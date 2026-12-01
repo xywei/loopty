@@ -1965,8 +1965,7 @@ def _relation(
     ``term`` is the statement's, which names it in a reason.
 
     Raises:
-        Unstatable: For a map isl computed (the part of a tile over one of its
-            loops), which has no text of loopty's.
+        Unstatable: For a computed map that has no independent text of loopty's.
     """
     parts: list[Any] = []
     inputs: tuple[str, ...] = ()

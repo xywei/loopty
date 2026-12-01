@@ -533,10 +533,12 @@ asked about, and claims core Lean has no words for; each says so with
   so has `tests/kernels/windows.py` a split after a window whose reader is a
   scatter-add, `y[node[i]] += ...`: the window's classes, and none of two
   updates.
-- **A part of a tile isl computed:** a statement in one of two tiled loops is
-  split by the part of the tile's map over its loop, which isl computes; a
-  cast with such a step is left `decided`; none of the examples has one;
-  issue [#189](https://github.com/xywei/loopty/issues/189).
+- **Affine projections requiring an existential witness.** When a statement
+  runs in a subset of a map's loops, Loopty can retain the original
+  conjuncts on those coordinates if zero on the discarded coordinates
+  satisfies all remaining conjuncts at every size. A tile has this property,
+  so Lean checks its projected split and subsequent casts. Other projected
+  maps can stay `decided isl` when the discarded constraints need a witness.
 - **Some counterexamples:** a cast refused on a class a substitution carries
   over, or a window refused at a read in a sum, is refuted by isl with
   instances that do not give every variable of the part (the producer's
