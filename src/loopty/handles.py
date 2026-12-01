@@ -454,12 +454,21 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
         _NAMED[id(term)] = (term, named)
         return named
     calls: dict[str, tuple[str, ...]] = {}
+    inlined_at: dict[str, str] = {}
     for found in term.scopes:
         for stmt_id in found.statements:
             calls[stmt_id] = (found.call,)
+    sites = {(*call.within, call.label): call.where for call in term.calls}
     for call in term.calls:
+        scope = (*call.within, call.label)
+        chain = ", ".join(
+            f"{index.scope_path(scope[:depth])} called at {sites[scope[:depth]]}"
+            for depth in range(len(scope), 0, -1)
+            if scope[:depth] in sites
+        )
         for stmt_id in call.statements:
-            calls.setdefault(stmt_id, (*call.within, call.label))
+            calls.setdefault(stmt_id, scope)
+            inlined_at.setdefault(stmt_id, chain)
 
     def called(stmt_id: str) -> str:
         labels = calls.get(stmt_id)
@@ -478,6 +487,7 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
         calls=lambda label: index.scope_path((label,)),
         arrays=arrays,
         binders=term.binders,
+        inlined_at=inlined_at,
     )
 
 

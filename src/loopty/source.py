@@ -317,12 +317,14 @@ class Named:
         calls: Callable[[str], str] | None = None,
         arrays: Callable[[str], str] | None = None,
         binders: Iterable[Binder] = (),
+        inlined_at: Mapping[str, str] | None = None,
     ) -> None:
         if isinstance(stmts, Mapping):
             self.stmts = dict(stmts)
         else:
             self.stmts = {stmt.id: stmt for stmt in stmts}
         self.binders = tuple(binders)
+        self.inlined_at = dict(inlined_at or {})
         self.called = called or _label
         self.calls = calls or _same
         self.arrays = arrays or _same
@@ -348,8 +350,10 @@ class Named:
         return f"{stmt.text} ({self.where(stmt_id)})"
 
     def where(self, stmt_id: str) -> str:
-        """``spmv.py:114``, and the call where two statements share the line."""
+        """The source line, with the caller locations of an inlined statement."""
         stmt = self.stmts[stmt_id]
+        if stmt_id in self.inlined_at:
+            return f"{stmt.where}, {self.inlined_at[stmt_id]}"
         if len(self.places.get((stmt.text, stmt.where), ())) > 1:
             return f"{stmt.where}, {self.called(stmt_id)}"
         return stmt.where
