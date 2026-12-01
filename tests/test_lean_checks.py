@@ -1360,6 +1360,12 @@ def test_lean_fails_where_a_dependence_joins_two_work_items(lean: Any) -> None:
     jacobi = stencil().jacobi
     with pytest.raises(IllegalCast) as refused:
         Schedule(jacobi, sizes={"nt": 8, "nx": 8}).tag(jacobi.i, "g.0")
+    counterexample = refused.value.fact.term.lean_obligation().counterexample
+    assert counterexample.part == "dependence_1_work_item"
+    assert "on work items 0 and 1 of g.0" in counterexample.text
+    actual = lean.establish(refused.value.fact)
+    assert actual.status is Status.REFUTED
+    assert actual.provenance["lean_counterexample"].startswith("Lean confirmed")
     planted = replace(refused.value.fact.term, refuted=False, refusal=None)
     parts = planted.lean_obligation().parts
     result = lean.establish(
@@ -1376,6 +1382,57 @@ def test_lean_fails_where_a_dependence_joins_two_work_items(lean: Any) -> None:
     )
     failed = [r["name"] for r in result.provenance["lean_parts"] if not r["proved"]]
     assert failed == ["dependence_1_work_item", "dependence_2_work_item"]
+
+
+@kernel
+def copies_on_two_loops(
+    x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = x[i]
+    for k in z.dom:
+        z[k] = y[k]
+
+
+@kernel
+def copies_a_local_sum(
+    x: Arr[Fin[8], Real], y: Arr[Fin[1], Real], z: Arr[Fin[8], Real]
+):
+    y[0] = reduce_sum(x[j] for j in x.dom)
+    for i in z.dom:
+        z[i] = y[0]
+
+
+def test_crossing_supplies_the_actual_hidden_starts_and_sum_result(lean, monkeypatch):
+    from loopty import schedule as scheduling
+    from test_work_items import total_into_its_own_array
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduling, "_grid_base", lambda kernel, loop: None)
+        src = copies_on_two_loops
+        with pytest.raises(IllegalCast) as unknown:
+            Schedule(src, sizes={"n": 8}).tag({src.i: "g.0", src.k: "g.0"})
+    src = copies_a_local_sum
+    with pytest.raises(IllegalCast) as summed:
+        Schedule(src).tag({src.j: "l.0", src.i: "l.0"})
+    src = total_into_its_own_array
+    with pytest.raises(IllegalCast) as within:
+        Schedule(src).tag(src.k, "l.0")
+    for refusal, names in (
+        (unknown.value, {"start_i", "start_k"}),
+        (summed.value, {"result_l_0"}),
+        (within.value, set()),
+    ):
+        fact = refusal.fact
+        counterexample = fact.term.lean_obligation().counterexample
+        assert counterexample is not None
+        assert names <= set(counterexample.point)
+        for name in names:
+            assert counterexample.point[name] == fact.term.refusal.hidden[name]
+        # Only the public size hint belongs in the user-facing source witness.
+        assert not (names & set(refusal.witness[2]))
+        result = lean.establish(fact)
+        assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
 
 
 @kernel

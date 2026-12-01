@@ -2146,20 +2146,29 @@ def cast_obligation(cast: Any) -> Any:
     """
     origin = cast.schedule
     steps = tuple(cast.steps)
+    # Logical parameters can have different fresh names in isl and Lean.
+    # Record them as the independent part is stated, for concrete replay.
+    work_binders: dict[str, dict[str, str]] = {}
+    within_cells: dict[str, tuple] = {}
     try:
         if cast.kind == "bijective":
             parts = _bijective_parts(origin, steps)
         else:
-            parts = _monotone_parts(origin, steps)
+            parts = _monotone_parts(origin, steps, work_binders, within_cells)
     except Unstatable as exc:
         return _declined(str(exc))
     counterexample = None
     if cast.refusal is not None:
-        counterexample = _refusal(origin, steps, cast.refusal, parts)
+        counterexample = _refusal(
+            origin, steps, cast.refusal, parts, work_binders, within_cells
+        )
     return _obligation(parts, counterexample, refuted=cast.refuted)
 
 
-def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
+def _monotone_parts(
+    origin: Any, steps: Sequence[Any], work_binders: dict[str, dict[str, str]],
+    within_cells: dict[str, tuple],
+) -> list[Any]:
     lanky = _lanky_obligations()
     term = origin._term
     parts = []
@@ -2295,21 +2304,24 @@ def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
             )
         parts.append(lanky.Part(found.name, found.label, claim.close(goal)))
         if work is not None and not private_conflict:
+            name = f"{found.name}_work_item"
+            work_binders[name] = {}
             together = _work_item_goal(
                 claim,
                 work,
                 (a.id, found.first[3], chain_a[-1]),
                 (b.id, found.second[3], chain_b[-1]),
+                bound_parameters=work_binders[name],
             )
             parts.append(
                 lanky.Part(
-                    f"{found.name}_work_item",
+                    name,
                     f"{found.label}, on one work item",
                     claim.close(together),
                 )
             )
     if work is not None:
-        parts += _within_parts(origin, steps, work)
+        parts += _within_parts(origin, steps, work, within_cells)
     if not parts:
         # no two accesses a dependence can join: there is nothing to reverse
         parts.append(
@@ -2329,6 +2341,7 @@ def _work_item_goal(
     other: tuple[str, str, Mapping[str, Any]],
     *,
     may_share: bool = False,
+    bound_parameters: dict[str, str] | None = None,
 ) -> Any:
     """Two instances run on one work item of every hardware axis, as a proposition.
 
@@ -2351,9 +2364,12 @@ def _work_item_goal(
     def start(loop: str) -> Any:
         if loop not in starts:
             known = work.starts.get(loop)
-            starts[loop] = (
-                claim.fresh(f"start_{loop}") if known is None else plain(known)
-            )
+            if known is None:
+                starts[loop] = claim.fresh(f"start_{loop}")
+                if bound_parameters is not None:
+                    bound_parameters[starts[loop].name] = work.start_parameters[loop]
+            else:
+                starts[loop] = plain(known)
         return starts[loop]
 
     def at(end: tuple[str, str, Mapping[str, Any]], axis: str) -> Any:
@@ -2369,6 +2385,8 @@ def _work_item_goal(
             if axis not in results:
                 name = "".join(c if c.isalnum() else "_" for c in axis)
                 results[axis] = claim.fresh(f"result_{name}")
+                if bound_parameters is not None:
+                    bound_parameters[results[axis].name] = work.result_parameters[axis]
             return results[axis]
         return None
 
@@ -2385,7 +2403,9 @@ def _work_item_goal(
     return conjunction(equal)
 
 
-def _within_parts(origin: Any, steps: Sequence[Any], work: Any) -> list[Any]:
+def _within_parts(
+    origin: Any, steps: Sequence[Any], work: Any, cells: dict[str, tuple]
+) -> list[Any]:
     """A statement's sum reading a cell its own instruction writes, apart.
 
     One instance makes both accesses, so the pair is no dependence class, and
@@ -2460,6 +2480,7 @@ def _within_parts(origin: Any, steps: Sequence[Any], work: Any) -> list[Any]:
         same = _same_cell(origin, stmt, stmt, cell, write[2], chain[0], chain[0])
         claim.hypotheses.append(same)
         written = _cell(term, stmt, write[1], write[2])
+        cells[f"within_{count}"] = (stmt, cell, write)
         parts.append(
             lanky.Part(
                 f"within_{count}",
@@ -2730,7 +2751,8 @@ def _bijective_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
 
 
 def _refusal(
-    origin: Any, steps: Sequence[Any], refusal: Any, parts: Sequence[Any]
+    origin: Any, steps: Sequence[Any], refusal: Any, parts: Sequence[Any],
+    work_binders: Mapping[str, Mapping[str, str]], within_cells: Mapping[str, tuple],
 ) -> Any:
     """The refused class and isl's pair, as a counterexample to its part.
 
@@ -2740,7 +2762,8 @@ def _refusal(
     """
     from lanky.terms import structurally_equal
 
-    dep, witness = refusal
+    crossing = isinstance(refusal, _schedule_module()._WorkItemRefusal)
+    dep, witness = (refusal.dependence, refusal.witness) if crossing else refusal
     if not witness:
         return None
     (source_id, source), (sink_id, sink), params = witness
@@ -2750,11 +2773,34 @@ def _refusal(
         "waw": ("write", "write"),
     }
     wanted = kinds.get(dep.kind)
+    text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+    if crossing:
+        one, other = refusal.items
+        text += f", on work items {one} and {other} of {refusal.axis}"
+    if crossing and dep.within_read is not None:
+        for name, (stmt, cell, write) in within_cells.items():
+            if (
+                stmt.id != source_id or stmt.id != sink_id or source != sink
+                or write[1] != dep.array
+                or not structurally_equal(cell, dep.within_read)
+                or not structurally_equal(write[2], dep.sink_indices)
+            ):
+                continue
+            part = next(p for p in parts if p.name == name)
+            try:
+                values = dict(params)
+                values.update(_stages(origin, stmt, steps, source, params, "a", part))
+            except (Unstatable, isl.Error, KeyError, ValueError):
+                return None
+            return _counterexample(part, values, text)
+        return None
     for found in _cast_classes(origin, steps):
         a, b, first, second = found.a, found.b, found.first, found.second
         if (found.kind == "window") != (getattr(dep, "window", None) is not None):
             continue
         if (a.id, b.id) != (dep.source, dep.sink) or (first[0], second[0]) != wanted:
+            continue
+        if crossing and (first[3], second[3]) != (dep.source_part, dep.sink_part):
             continue
         if first[1] != dep.array or not structurally_equal(
             tuple(first[2]), tuple(dep.source_indices)
@@ -2765,7 +2811,8 @@ def _refusal(
         ):
             # the producer's instance, a sum's binders: no point isl gave
             return None
-        part = next((p for p in parts if p.name == found.name), None)
+        name = f"{found.name}_work_item" if crossing else found.name
+        part = next((p for p in parts if p.name == name), None)
         if part is None:
             return None
         try:
@@ -2774,7 +2821,12 @@ def _refusal(
                 values |= _stages(origin, stmt, steps, coords, params, tag, part)
         except (Unstatable, isl.Error, KeyError, ValueError):
             return None
-        text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+        if crossing:
+            values |= {
+                binder: refusal.hidden[parameter]
+                for binder, parameter in work_binders[name].items()
+                if parameter in refusal.hidden
+            }
         return _counterexample(part, values, text)
     return None
 
