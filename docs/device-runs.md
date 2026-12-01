@@ -38,6 +38,40 @@ Every result below is identical on the two device classes. That is worth saying
 plainly: nothing loopty did depended on the device, and the one refusal below is
 loopy's, not the hardware's.
 
+### Guarded reductions on PoCL 7.0 and 7.1 CPU devices
+
+The later 0.4 release gate found a PoCL 7.0 CPU optimizer error in a serial
+loop over four rows. PoCL 7.1 on a CPU with LLVM 21.1.8 reproduced it.
+The following kernel runs as one work item with `m = 2`, `n = 4`,
+`a = [0.5, 0.25]` and an initially zero output.
+
+```c
+__kernel void guarded_sum(int m, int n, __global const double *x,
+                          __global const double *a, __global double *y)
+{
+    for (int i = 0; i < n; ++i)
+        if (x[i] > 0.0) {
+            double acc = 0.0;
+            for (int j = 0; j < m; ++j)
+                acc += a[j] * (2.0 * x[i]);
+            y[i] = acc;
+        }
+}
+```
+
+| `x` | Expected output | Optimized PoCL CPU output |
+|---|---|---|
+| `[1, -2, 3, 0]` | `[1.5, 0, 4.5, 0]` | `[1.5, 0, 0, 0]` |
+| `[-1, 2, 3, 4]` | `[0, 3, 4.5, 6]` | `[0, 0, 4.5, 6]` |
+
+The Intel CPU runtime agreed with the native result in the release gate.
+Building with `-cl-opt-disable` also produced the expected outputs on both
+affected PoCL versions. Loopty supplies that flag when running a kernel
+with a guarded reduction on those CPU runtimes. The device check is
+`tests/test_hoist.py::test_guarded_sum_on_an_opencl_device`.
+The original release-gate investigation includes a smaller OpenCL C reproducer.
+[Loopty issue #331](https://github.com/xywei/loopty/issues/331)
+
 ## The three commands, per demo
 
 `python FILE`, `lanky check FILE` and `loopty run FILE --target opencl` were run
