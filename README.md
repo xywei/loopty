@@ -1543,11 +1543,10 @@ on the inputs it runs.
 - **Loop arithmetic outside a subscript is 32 bits wide compiled**
   ([#162](https://github.com/xywei/loopty/issues/162)). A sum of loop
   variables and sizes used as a value, `y[i] = i + n`, `(i + n) // 2` or
-  `1.0 * (i + n)`, wraps round compiled once it passes `2**31`, which takes a
-  size past about `2**30`; natively it is exact. `loopty run` reports it only
-  on an input that large. Make the first operand a 64-bit integer:
-  `y[i] = i * np.int64(1) + n`. A loop bound and a condition on the loops,
-  `if i + n > 5:`, stay 32 bits wide: keep their sums below `2**31`.
+  `1.0 * (i + n)`, stays in the backend's 32-bit index type. A compiled call
+  now raises with the overflowing coordinates if a value sum or a predicate
+  sum exceeds int32 on the call's concrete loops. To compute a value in 64
+  bits, use `y[i] = i * np.int64(1) + n`. Keep loop bounds inside int32.
 - **Integers past 64 bits**
   ([#139](https://github.com/xywei/loopty/issues/139)). Arithmetic of loop
   variables, sizes and literals alone is exact natively, as Python's integers

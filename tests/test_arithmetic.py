@@ -109,6 +109,29 @@ def test_an_unreachable_index_overflow_does_not_refuse_the_call():
     agrees(guarded_index_shift, lambda: {"y": np.zeros(4)})
 
 
+@kernel
+def index_half(e: Arr[Fin[k], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        if i < e.dom.size:
+            y[i] = (i + e.dom.size) // 2 + e[i] * np.int64(1)
+
+
+@kernel
+def index_predicate(e: Arr[Fin[k], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        if i < e.dom.size and i + e.dom.size > 5:
+            y[i] = 1 + e[i]
+
+
+@pytest.mark.parametrize("kern", [index_half, index_predicate])
+def test_a_value_or_predicate_sum_exceeding_int32_is_refused(kern):
+    # Only the extent enters the calculation. This view has one backing byte.
+    e = np.broadcast_to(np.array(0, dtype=np.int8), (2**31 - 1,))
+    with pytest.raises(OverflowError, match=r"signed 32-bit.*at i = 1"):
+        LoopyExecutor().run(kern, e=e, y=np.zeros(3, np.int64))
+    agrees(kern, lambda: {"e": np.zeros(8, np.int8), "y": np.zeros(3, np.int64)})
+
+
 def test_correlated_indices_can_cancel_in_an_integer_overflow_check():
     import islpy as isl
     from lanky.terms import Var

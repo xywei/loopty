@@ -437,7 +437,10 @@ def refuse_where_native_does(
             )
         try:
             for part, points in parts:
-                _operations(part, term, stmt, promotion, points, sizes)
+                _operations(
+                    part, term, stmt, promotion, points, sizes,
+                    index_value=part is not stmt.assignee.indices,
+                )
             _store(term, stmt, promotion, sizes, flags)
         except _CallRefusal as refusal:
             before = _checks_before(stmt, flags)
@@ -482,21 +485,29 @@ def _operations(
     promotion: Any,
     loops: isl.Set,
     sizes: Mapping[str, int],
+    *,
+    index_value: bool = True,
 ) -> None:
     """:func:`refuse_where_native_does` of the operations in ``expr``."""
     from lanky.terms import init_args
+
+    def visit(node: Any, points: isl.Set = loops, *, value: bool = index_value) -> None:
+        _operations(node, term, stmt, promotion, points, sizes, index_value=value)
 
     if expr is None:
         return
     if isinstance(expr, Reduction):
         inner = _summed_points(expr, stmt)
-        _operations(expr.body, term, stmt, promotion, inner, sizes)
+        visit(expr.body, inner)
         return
     if isinstance(expr, Access):
-        _operations(expr.indices, term, stmt, promotion, loops, sizes)
+        visit(expr.indices, value=False)
+        return
+    if isinstance(expr, prim.Subscript):
+        visit(expr.index, value=False)
         return
     if isinstance(expr, prim.If):
-        _operations(expr.condition, term, stmt, promotion, loops, sizes)
+        visit(expr.condition)
         from loopty.trace import _unstated, constraints_of
 
         constraints = constraints_of(expr.condition)
@@ -512,22 +523,22 @@ def _operations(
                 # A condition can name a scalar absent from this loop domain.
                 selected = None
             if selected is not None:
-                _operations(expr.then, term, stmt, promotion, loops & selected, sizes)
-                _operations(expr.else_, term, stmt, promotion, loops - selected, sizes)
+                visit(expr.then, loops & selected)
+                visit(expr.else_, loops - selected)
                 return
-        _operations(expr.then, term, stmt, promotion, loops, sizes)
-        _operations(expr.else_, term, stmt, promotion, loops, sizes)
+        visit(expr.then)
+        visit(expr.else_)
         return
     if isinstance(expr, tuple | list):
         for item in expr:
-            _operations(item, term, stmt, promotion, loops, sizes)
+            visit(item)
         return
     if not isinstance(expr, prim.ExpressionNode):
         return
     if isinstance(expr, _CONVERTING):
-        _operation(expr, term, stmt, promotion, loops, sizes)
+        _operation(expr, term, stmt, promotion, loops, sizes, index_value=index_value)
     for arg in init_args(expr):
-        _operations(arg, term, stmt, promotion, loops, sizes)
+        visit(arg)
 
 
 def _summed_points(reduction: Reduction, stmt: Stmt) -> isl.Set:
@@ -585,6 +596,8 @@ def _operation(
     promotion: Any,
     loops: isl.Set,
     sizes: Mapping[str, int],
+    *,
+    index_value: bool,
 ) -> None:
     """:func:`refuse_where_native_does` of one operation, operand by operand.
 
@@ -624,16 +637,23 @@ def _operation(
                 prefix = node
                 if position < len(operands) - 1:
                     prefix = type(node)(operands[: position + 1])
-                witness = _integer_overflow(prefix, loops, sizes)
+                bits = 32 if index_value and promotion.index_sum(prefix) else 64
+                witness = _integer_overflow(prefix, loops, sizes, bits=bits)
                 if witness is not None:
+                    fix = (
+                        "Convert one operand to np.int64 before a value sum, "
+                        "or keep a loop predicate's arithmetic inside int32"
+                        if bits == 32 else
+                        "Use the native run for exact integers, or convert an "
+                        "operand to a real before the operation if floating-point "
+                        "arithmetic is intended"
+                    )
                     raise _CompiledIntegerOverflow(
                         f"the compiled run of {term.name} stops before it starts: "
                         "it cannot represent "
-                        f"{_written(prefix)} at {stmt.where} as a signed 64-bit "
+                        f"{_written(prefix)} at {stmt.where} as a signed {bits}-bit "
                         f"integer ({witness}). Python computes this loop "
-                        "arithmetic exactly. Use the native run for exact "
-                        "integers, or convert an operand to a real before the "
-                        "operation if floating-point arithmetic is intended"
+                        f"arithmetic exactly. {fix}"
                     )
 
 
@@ -708,9 +728,9 @@ def _integer_span(
 
 
 def _integer_overflow(
-    expr: Any, loops: isl.Set, sizes: Mapping[str, int]
+    expr: Any, loops: isl.Set, sizes: Mapping[str, int], *, bits: int = 64
 ) -> str | None:
-    """Find a concrete point where exact index arithmetic leaves signed int64.
+    """Find a concrete point where exact index arithmetic leaves its compiled range.
 
     Most expressions fit even over the whole index type. For the rest,
     intersect with the actual loop domain, using interval bounds to discard
@@ -727,10 +747,11 @@ def _integer_overflow(
     from loopty import flow
 
     affines: dict[int, isl.PwAff] = {}
+    limit = 1 << (bits - 1)
 
     def inside(ranges: Mapping[str, tuple[int, int]], region: isl.Set | None) -> bool:
         span = _integer_span(expr, ranges, affines, region)
-        return span is None or (-(2**63) <= span[0] and span[1] < 2**63)
+        return span is None or (-limit <= span[0] and span[1] < limit)
 
     if inside(full, None):
         return None
@@ -768,7 +789,7 @@ def _integer_overflow(
             continue
         if widest is None:
             coords = ", ".join(f"{dims[k]} = {ranges[dims[k]][0]}" for k in positions)
-            return f"outside int64 at {coords}" if coords else "outside int64"
+            return f"outside int{bits} at {coords}" if coords else f"outside int{bits}"
         low, high = ranges[dims[widest]]
         mid = (low + high) // 2
         pending.append(region.lower_bound_val(isl.dim_type.set, widest, mid + 1))
