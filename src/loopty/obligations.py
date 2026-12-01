@@ -1930,6 +1930,7 @@ def _time(
     tags: Mapping[str, str],
     stmt_id: str,
     values: Mapping[str, Any],
+    unordered: frozenset[str] = frozenset(),
 ) -> list[Any]:
     """A statement's time vector at ``values``, as :func:`loopty.schedule._time_map`.
 
@@ -1939,7 +1940,7 @@ def _time(
     """
     schedule = _schedule_module()
     layout = schedule._Layout(stmt_ids=tuple(coords), coords=dict(coords))
-    nests = schedule._nests(layout, order, dict(tags))
+    nests = schedule._nests(layout, order, dict(tags), unordered)
     coefficients = schedule._coefficients(layout.stmt_ids, nests)
     depth = max((len(nest) for nest in nests.values()), default=0)
     nest = nests[stmt_id]
@@ -2147,6 +2148,8 @@ def cast_obligation(cast: Any) -> Any:
     origin = cast.schedule
     steps = tuple(cast.steps)
     try:
+        if cast.kind == "disjoint-writes":
+            return _concurrent_update_obligation(origin, steps, *cast.refusal)
         if cast.kind == "bijective":
             parts = _bijective_parts(origin, steps)
         else:
@@ -2157,6 +2160,76 @@ def cast_obligation(cast: Any) -> Any:
     if cast.refusal is not None:
         counterexample = _refusal(origin, steps, cast.refusal, parts)
     return _obligation(parts, counterexample, refuted=cast.refuted)
+
+
+def _concurrent_update_obligation(
+    origin: Any, steps: Sequence[Any], array: str, witness: tuple
+) -> Any:
+    """Distinct updates to the same cell must run at different ordered times
+    on the same work item. Rebuild both instances from the source statements
+    and the recorded step maps, including steps that removed a writer.
+    """
+    from loopty.term import commutes
+
+    term = origin._term
+    gone = set(origin._gone).union(*(s.gone for s in steps))
+    writers = [
+        stmt
+        for stmt in term.stmts
+        if stmt.id not in gone and stmt.assignee.array == array and commutes(stmt)
+    ]
+    if any(_schedule_module()._unread(stmt.assignee.indices) for stmt in writers):
+        raise Unstatable(
+            f"an update of {array} has an index isl cannot read exactly"
+        )
+    step = steps[-1]
+    (source_id, source), (sink_id, sink), params = witness
+    parts = []
+    counterexample = None
+    for a in writers:
+        for b in writers:
+            claim = Claim(term)
+            claim.hypotheses.extend(step.assumptions)
+            first = _chain(claim, origin, a, steps, "a")
+            second = _chain(claim, origin, b, steps, "b")
+            claim.hypotheses.append(
+                lexicographically_before(
+                    _stage_time(origin, steps, 0, a.id, first[0]),
+                    _stage_time(origin, steps, 0, b.id, second[0]),
+                )
+            )
+            claim.hypotheses.append(
+                _equal(
+                    [substitute(plain(i), first[0]) for i in a.assignee.indices],
+                    [substitute(plain(i), second[0]) for i in b.assignee.indices],
+                )
+            )
+            times = _equal(
+                _stage_time(origin, steps, len(steps), a.id, first[-1]),
+                _stage_time(origin, steps, len(steps), b.id, second[-1]),
+            )
+            goals = [LogicalNot(times)]
+            if step.work is not None:
+                goals.append(
+                    _work_item_goal(
+                        claim, step.work, (a.id, "", first[-1]), (b.id, "", second[-1])
+                    )
+                )
+            label = f"updates of {array} by {_said(term, a.id)} and {_said(term, b.id)}"
+            part = _lanky_obligations().Part(
+                f"updates_{len(parts)}", label, claim.close(conjunction(goals))
+            )
+            parts.append(part)
+            if (a.id, b.id) == (source_id, sink_id):
+                try:
+                    values = dict(params)
+                    values |= _stages(origin, a, steps, source, params, "a", part)
+                    values |= _stages(origin, b, steps, sink, params, "b", part)
+                except (Unstatable, isl.Error, KeyError, ValueError):
+                    continue
+                text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+                counterexample = _counterexample(part, values, text)
+    return _obligation(parts, counterexample, refuted=True)
 
 
 def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
@@ -2486,7 +2559,7 @@ def _stage_time(
             origin._origin_layout.coords, origin._origin_order, {}, stmt_id, values
         )
     step = steps[stage - 1]
-    return _time(step.new, step.order, step.tags, stmt_id, values)
+    return _time(step.new, step.order, step.tags, stmt_id, values, step.unordered)
 
 
 @dataclass(frozen=True)

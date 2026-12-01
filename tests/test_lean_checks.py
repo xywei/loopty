@@ -1285,6 +1285,53 @@ def test_run_names_a_cast_lean_was_not_asked_about_when_verbose(
     ) in out
 
 
+@kernel
+def mirrored_updates(a: Arr[Fin[4], Real], y: Arr[Fin[4], Real]):
+    for i in a.dom:
+        y[i] += a[i]
+    for j in a.dom:
+        y[3 - j] += a[j]
+
+
+def test_lean_confirms_affine_update_collisions_in_time_and_on_work_items(lean) -> None:
+    from loopty import IllegalCast, Schedule
+    from test_scatter import rowsum
+
+    for tag in ("ilp", "vec"):
+        split = Schedule(rowsum).split(rowsum.j, 2)
+        with pytest.raises(IllegalCast) as caught:
+            split.tag(rowsum.j.inner, tag)
+        fact = caught.value.fact
+        assert fact.kind == "disjoint-writes"
+        assert fact.decided_by == "isl"
+        ob = fact.term.lean_obligation()
+        point = ob.counterexample.point
+        assert point["r_a"] == point["r_b"]
+        assert point["j_inner_a2"] != point["j_inner_b2"]
+        answer = lean.establish(fact).provenance["lean_counterexample"]
+        assert "Lean confirmed" in answer
+
+    # A planted pair of one instance twice violates the original-order
+    # hypothesis. Lean must not confirm it as a real race.
+    from dataclasses import replace
+
+    source, sink, params = caught.value.witness
+    bad = replace(fact.term, refusal=(fact.term.refusal[0], (source, source, params)))
+    assert source != sink
+    planted = lean.establish(replace(fact, term=bad))
+    assert "Lean confirmed" not in planted.provenance["lean_counterexample"]
+
+    first = Schedule(mirrored_updates, target="opencl")
+    with pytest.raises(IllegalCast) as caught:
+        first.tag({mirrored_updates.i: "g.0", mirrored_updates.j: "g.0"})
+    fact = caught.value.fact
+    (one, source), (two, sink), _sizes = caught.value.witness
+    assert one != two
+    assert source["i"] == 3 - sink["j"]
+    assert source["i"] != sink["j"]
+    assert "Lean confirmed" in lean.establish(fact).provenance["lean_counterexample"]
+
+
 def test_every_refused_cast_is_proved_false_at_isls_pair(lean: Any) -> None:
     for label, exc in _refused_casts():
         fact = lean.establish(exc.fact)

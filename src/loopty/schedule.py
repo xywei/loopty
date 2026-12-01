@@ -3183,6 +3183,8 @@ class Step:
     #: Where each instance runs on the launch grid after the step
     #: (:func:`_work_items`), or ``None`` when no loop is on a hardware axis.
     work: Any = None
+    #: Statement loops a prioritized reduction runs outside, which give no order.
+    unordered: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, eq=False)
@@ -6895,6 +6897,7 @@ class Schedule:
         the casts after it (see :class:`Step`), and the target is asked
         again whether it can build the schedule.
         """
+        unordered = frozenset().union(*draft.outside.values())
         record = Step(
             text=text,
             recipe=recipe,
@@ -6908,6 +6911,7 @@ class Schedule:
             assumptions=self._assumptions,
             gone=gone,
             window=window,
+            unordered=unordered,
         )
         loops = self._moved_loops(draft, text)
         draft.shown = functools.partial(self._shown, loops=loops)
@@ -7903,6 +7907,7 @@ class Schedule:
             set(self._params) | set(self._term.sizes),
             sums,
         )
+        unordered = frozenset().union(*draft.outside.values())
         record = Step(
             text=text,
             recipe=recipe,
@@ -7921,6 +7926,7 @@ class Schedule:
             gone=gone,
             substituted=substituted,
             work=work,
+            unordered=unordered,
         )
         records = (*self._records, record)
 
@@ -7963,7 +7969,6 @@ class Schedule:
         instances = step.range()
         # A loop a sum runs outside of interleaves the sum's terms of every
         # instance in it, so it orders none of them (see :meth:`prioritize`).
-        unordered = frozenset().union(*draft.outside.values())
         time = _time_map(layout, draft.order, draft.tags, unordered)
         schedule = reindex.apply_range(time).intersect_domain(self._origin)
 
@@ -8038,7 +8043,17 @@ class Schedule:
                     oracle=oracle,
                     reason=message,
                     about=array,
-                    term=IslOnly(UPDATES_ISL_ONLY),
+                    term=(
+                        Cast(
+                            self._first(), records, "disjoint-writes",
+                            refusal=(array, witness), refuted=True,
+                        )
+                        if oracle == "isl"
+                        else IslOnly(
+                            "the updates select a cell read from an array on this "
+                            "input, witnessed by the native trace"
+                        )
+                    ),
                 )
             )
             raise IllegalCast(
@@ -9374,14 +9389,6 @@ def _subscript_text(dep: _Dep, term: Term | None = None) -> str:
         if stmt is not None:
             indices = as_spelled(stmt, *indices, binders=term.binders)
     return f"{dep.array}[{', '.join(render(i) for i in indices)}]"
-
-
-#: Why a step's claim that it runs no two updates of one cell at the same
-#: time is not stated for Lean.
-UPDATES_ISL_ONLY = (
-    "the updates a step runs at the same time are read off its order and its "
-    "work items, from sets isl computes, which loopty states for isl only"
-)
 
 
 def _cell_text(
