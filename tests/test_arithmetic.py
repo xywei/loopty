@@ -2194,7 +2194,6 @@ def test_the_smallest_int32_is_left_to_loopy_on_opencl():
     from loopty.lower import _CExpressions, _OpenCLExpressions
 
     assert _CExpressions.wraps and not _OpenCLExpressions.wraps
-    pytest.importorskip("pyopencl")
     code = emit_code(plus_negations, target="opencl")
     assert "k[i] + -2147483648" in code and "2147483647 - 1" not in code
 
