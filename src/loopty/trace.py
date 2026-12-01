@@ -1345,7 +1345,10 @@ class Tracer:
         self._asked_at.add(asking)
         self._asks += 1
         if self._asks > MAX_ASKS:
-            raise TraceError(_unending_message(condition, where))
+            refusal = TraceError(_unending_message(condition, where))
+            # The message already gives the count and the last condition.
+            refusal.branch = ""
+            raise refusal
         known = self._asked_values.get(id(held))
         if known is not None and known[0] is held:
             # The value Python holds, flag = x[i] > 0.0, asked again: what it
@@ -7284,8 +7287,10 @@ def _run_every_path(
         except _EmptyPath:
             pass
         except TraceError as exc:
+            if getattr(exc, "branch", None) is not None:
+                raise
             path = tracer.path_text()
-            if not path or getattr(exc, "branch", None) is not None:
+            if not path:
                 raise
             refusal = TraceError(f"{exc} (on the branch where {path})")
             refusal.branch = path
