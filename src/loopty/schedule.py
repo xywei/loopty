@@ -905,6 +905,15 @@ def _as_maps(mapping: Any) -> tuple[Any, dict[str, isl.Map] | None]:
 
 
 @dataclass(frozen=True)
+class _CarriedRead:
+    """The two original read sites that supply a read moved by substitution."""
+
+    producer: str
+    producer_indices: tuple[Any, ...]
+    reader_indices: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
 class _Dep:
     """One dependence: which instances, through which cell of which array.
 
@@ -924,6 +933,7 @@ class _Dep:
     relation: isl.Map
     source_part: str = ""
     sink_part: str = ""
+    carried_read: _CarriedRead | None = None
     #: The placement of a window the two accesses share a slot of, for a
     #: dependence a contraction added (see :meth:`Schedule.contract`): they
     #: touch one slot, not one cell.
@@ -7355,6 +7365,7 @@ class Schedule:
                 later = to_producer.apply_range(self._before)
                 earlier = to_producer.apply_range(self._before.reverse())
                 for read, indices, _producer_part in reads:
+                    carried_read = _CarriedRead(producer.id, tuple(indices), tuple(at))
                     moved = tuple(
                         substitute(_plain(index), renaming) for index in indices
                     )
@@ -7379,6 +7390,7 @@ class Schedule:
                                     relation=after,
                                     source_part=part,
                                     sink_part=writer_part,
+                                    carried_read=carried_read,
                                     through=array,
                                 )
                             )
@@ -7395,6 +7407,7 @@ class Schedule:
                                     relation=before.reverse(),
                                     source_part=writer_part,
                                     sink_part=part,
+                                    carried_read=carried_read,
                                     through=array,
                                 )
                             )
@@ -7412,6 +7425,7 @@ class Schedule:
                                         relation=mine.coalesce(),
                                         source_part="sum",
                                         sink_part="",
+                                        carried_read=carried_read,
                                         through=array,
                                     )
                                 )
@@ -8474,19 +8488,18 @@ class Schedule:
         (:func:`_widened`), whose relation pairs every two instances: the
         pair isl picks out of it need not touch one cell, and one that
         does, on an input, is the collision the refusal is about,
-        ``cell[0, 1] = cell[1, 2] = 1``. Not for one a substitution carried
-        over (:attr:`_Dep.through`): its read is the producer's, made again
-        at the reader, which no run of the term makes, and a pair of the
-        reader's own reads would not be one of its pairs. The inputs are
+        ``cell[0, 1] = cell[1, 2] = 1``. For a carried read, follow the
+        consumer's read of the intermediate to the producer that stored that
+        version and compare the producer's original read with the write. The inputs are
         the schedule's example inputs, then the module's
         ``example_inputs()``, then the drawn ones (:meth:`_example_logs`);
         ``drawn`` asks the drawn ones alone (``True``) or the others alone
         (``False``). Returns the witness, as :meth:`_pair_in` gives one, and
         the :class:`~loopty.faithful.Collision`, or ``None``.
         """
-        if not _widened(dep) or dep.through:
+        if not _widened(dep):
             return None
-        from loopty.faithful import collisions
+        from loopty.faithful import carried_collisions, collisions
 
         kinds = {
             "raw": ("write", "read"),
@@ -8503,7 +8516,10 @@ class Schedule:
 
         for logged in self._example_logs(drawn):
             fixed = [_at_sizes(relation, logged.sizes) for relation in violating]
-            found_pairs = collisions(self._term, logged, dep.array, wanted)
+            found_pairs = (
+                carried_collisions(self._term, logged, dep)
+                if dep.through else collisions(self._term, logged, dep.array, wanted)
+            )
             for found in itertools.islice(found_pairs, _PAIRS_ASKED):
                 for position, relation in enumerate(fixed):
                     if self._holds(relation, found.first, found.second):
@@ -8745,8 +8761,8 @@ class Schedule:
         note = ""
         if _widened(dep):
             why = (
-                f"substitute({self._shown_array(dep.through)}) reads {dep.array} "
-                f"where {dep.through} was read, which no run of an input shows"
+                f"no example input connects that read of {dep.through} to a "
+                f"producer read and a conflicting write of {dep.array}"
                 if dep.through
                 else "no example input has two such instances on one cell"
             )
