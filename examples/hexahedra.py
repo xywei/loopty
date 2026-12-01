@@ -677,24 +677,10 @@ def example_inputs() -> dict:
 # }}}
 
 
-def _settled(facts: list) -> str:
-    """``all decided by isl``, or ``4 proved by lean, 1 decided by isl``."""
-    counts: dict[tuple[str, str], int] = {}
-    for fact in facts:
-        key = (fact.status.value, fact.decided_by)
-        counts[key] = counts.get(key, 0) + 1
-    if len(counts) == 1:
-        ((status, by),) = counts
-        return f"all {status} by {by}"
-    return ", ".join(
-        f"{count} {status} by {by}" for (status, by), count in counts.items()
-    )
-
-
 def main() -> int:
     """Natively against the dense operators, the fusions and windows, and the device."""
     from loopty.executor import LoopyExecutor, differences
-    from loopty.obligations import prove
+    from loopty.obligations import prove, verdict_summary
 
     data = inputs()
     passes(**data["passes"])
@@ -724,7 +710,7 @@ def main() -> int:
     derived = True
     for fact in contracted.facts():
         # Lean, where Mathlib is, proves what the derived passes leave
-        fact = prove(fact) if fact.kind == "rewrite" else fact
+        fact = prove(fact)
         derived = derived and fact.status.value != "refuted"
         print(f"  {fact.status.value:8} {fact.decided_by or '-':11} {fact.statement}")
     kept = LoopyExecutor().differential(weak_grad, contracted, inputs()["weak_grad"])
@@ -757,6 +743,7 @@ def main() -> int:
     for name, window in passes_contracted.windows.items():
         print(f"  {name} kept in {window.placement}")
     for fact in passes_contracted.facts():
+        fact = prove(fact)
         print(f"  {fact.status.value:8} {fact.decided_by:4} {fact.statement}")
     by_hand = LoopyExecutor().differential(
         passes, passes_contracted, inputs()["passes"]
@@ -779,7 +766,7 @@ def main() -> int:
         legal = legal and all(fact.status.value in settled for fact in cast)
         print(
             f"  {schedule.term.name}: {'.'.join(schedule.history)}: "
-            f"{len(cast)} facts, {_settled(cast)}"
+            f"{len(cast)} facts, {verdict_summary(cast)}"
         )
     ok = kept.status.value == kept_div.status.value == by_hand.status.value == "tested"
     return 0 if native and derived and ok and legal else 1
