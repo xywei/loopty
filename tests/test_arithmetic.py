@@ -2333,6 +2333,44 @@ def test_a_numpy_scalar_subtracted_is_subtracted_as_written():
 
 
 @kernel
+def left_scalars(
+    x: Arr[Fin[n], np.float32],  # noqa: F821
+    a: Arr[Fin[n], np.int8],  # noqa: F821
+    table: Arr[Fin[m], Int],  # noqa: F821
+    product: Arr[Fin[n], Real],  # noqa: F821
+    difference: Arr[Fin[n], Int],  # noqa: F821
+    index: Arr[Fin[n], Int],  # noqa: F821
+    gathered: Arr[Fin[n], Int],  # noqa: F821
+):
+    for i in x.dom:
+        product[i] = np.float64(0.1) * x[i]
+        difference[i] = np.uint8(5) - a[i]
+        index[i] = np.uint8(200) + i
+        gathered[i] = table[np.uint8(200) + i]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar add:RuntimeWarning")
+def test_a_numpy_scalar_on_the_left_keeps_its_dtype():
+    def make() -> dict:
+        return {
+            "x": np.full(57, 3, np.float32),
+            "a": np.full(57, -128, np.int8),
+            "table": np.arange(300, dtype=np.int64),
+            "product": np.zeros(57),
+            "difference": np.zeros(57, np.int64),
+            "index": np.zeros(57, np.int64),
+            "gathered": np.zeros(57, np.int64),
+        }
+
+    native = make()
+    left_scalars(**native)
+    assert native["product"][0] == 0.1 * 3
+    assert native["difference"][0] == 133
+    assert native["index"][-1] == native["gathered"][-1] == 0
+    agrees(left_scalars, make)
+
+
+@kernel
 def broken_off(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
     """A difference, and then a body that raises."""
     for j in x.dom:
@@ -2351,7 +2389,9 @@ def test_a_difference_is_marked_only_in_a_body_being_traced():
     from loopty.trace import _writing_differences
 
     def wrapped() -> tuple:
-        return vars(SymbolicMixin)["__sub__"], vars(SymbolicMixin)["__rsub__"]
+        return tuple(vars(SymbolicMixin).get(name) for name in (
+            "__sub__", "__rsub__", "__array_priority__",
+        ))
 
     own = wrapped()
     i = Var("i")
@@ -2361,11 +2401,16 @@ def test_a_difference_is_marked_only_in_a_body_being_traced():
     with _writing_differences():
         assert type(i - 1) is Difference and type(1 - i) is Difference
         assert type(i + -1) is Add
-        seen: list[type] = []
-        thread = threading.Thread(target=lambda: seen.append(type(i - 1)))
+        assert type((np.int8(5) * i).children[0]) is np.int8
+        seen: list[tuple[type, type]] = []
+
+        def elsewhere() -> None:
+            seen.append((type(i - 1), type((np.int8(5) * i).children[0])))
+
+        thread = threading.Thread(target=elsewhere)
         thread.start()
         thread.join()
-        assert seen == [Add]
+        assert seen == [(Add, int)]
     assert wrapped() == own
     with pytest.raises(RuntimeError, match="broke off"):
         broken_off.trace()
