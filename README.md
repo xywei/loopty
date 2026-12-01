@@ -1554,16 +1554,15 @@ on the inputs it runs.
   you want a real, compute in one from the start: `(1.0 * i) ** 5`.
 - **Values too large for a narrow numpy integer**
   ([#166](https://github.com/xywei/loopty/issues/166),
-  [#159](https://github.com/xywei/loopty/issues/159),
-  [#177](https://github.com/xywei/loopty/issues/177)). numpy raises when a
+  [#159](https://github.com/xywei/loopty/issues/159)). numpy raises when a
   value does not fit an integer type such as `np.int16`, and loopty refuses a
   compiled run before it starts wherever isl finds such a value at the call's
   sizes. The check misses a product of loop variables, `a[i] + i * i` of an
   `np.int16` `a`, loop arithmetic in a ragged row's loop, and a `uint64` past
   `2**63` stored into an `Int` array: the compiled run wraps these round, and
   `loopty run` raises the native run's error only on an input that reaches
-  one. It also refuses one case numpy completes, a sum whose `if` clause
-  repeats the statement's guard. In each case, widen the narrow value first,
+  one. A sum inside a Python `if` computes only where the branch and its
+  generator's clause both hold. To widen the narrow value first, write
   `a[i] * np.int64(1) + i * i`, which both runs compute alike, and store a
   `uint64` into an `np.uint64` array.
 - **A few spellings fail without naming the fix**

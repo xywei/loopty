@@ -3626,6 +3626,25 @@ def summed_with_a_clause_guarded(
 
 
 @kernel
+def repeated_sum_clause(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        if i < 1:
+            y[i] = reduce_sum(a[j] + i * 200 for j in a.dom if i < 1)
+
+
+@kernel
+def implied_sum_clause(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        if i < 1:
+            y[i] = reduce_sum(a[j] + i * 100 for j in a.dom if i < 2)
+
+
+@pytest.mark.parametrize("kern", [repeated_sum_clause, implied_sum_clause])
+def test_a_sum_skips_points_outside_its_python_branch(kern):
+    agrees(kern, lambda: {"a": np.ones(3, np.int8), "y": np.zeros(3, np.int64)})
+
+
+@kernel
 def summed_guarded(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
     """A sum with no clause under a guard: computed at every j."""
     for i in a.dom:

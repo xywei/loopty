@@ -511,7 +511,10 @@ def _summed_points(reduction: Reduction, stmt: Stmt) -> isl.Set:
     domain, and then the sum's ``domain`` is asked, a part of those points;
     the points the guard leaves out are left to the native refusal (#166).
     """
-    if reduction.loop_domain is None:
+    if stmt.path or reduction.loop_domain is None:
+        # A Python if skips the entire statement, including the creation and
+        # evaluation of its generator. The reduction's domain includes both
+        # that path and the generator's own clauses, even when they coincide.
         return reduction.domain
     if stmt.guard is None:
         # Nothing but the clause narrowed the domain.
