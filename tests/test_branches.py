@@ -340,6 +340,25 @@ def test_a_branch_that_raises_is_refused_with_its_path() -> None:
         term_of(checked)
 
 
+def test_an_unbounded_run_reports_the_count_and_the_last_condition(monkeypatch) -> None:
+    from importlib import import_module
+
+    monkeypatch.setattr(import_module("loopty.trace"), "MAX_ASKS", 6)
+
+    def looping(u: Arr[Fin[n], Real]):  # noqa: F821
+        for i in u.dom:
+            for _ in range(7):
+                if u[i] >= 1.0:
+                    pass
+
+    with pytest.raises(TraceError) as caught:
+        term_of(looping)
+    message = str(caught.value)
+    assert "more than 6 times in one run" in message
+    assert message.count("u[i] >= 1.0") == 1
+    assert "on the branch where" not in message
+
+
 def test_a_condition_on_a_closed_loops_variable_is_refused() -> None:
     def after(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         for i in x.dom:

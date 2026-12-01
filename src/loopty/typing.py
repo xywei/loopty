@@ -2616,6 +2616,20 @@ class AfterCall:
         return render(self.claim)
 
 
+class RestatedPostcondition(AfterCall):
+    """The callee owns the proof of a postcondition restated at its call."""
+
+    def lean_obligation(self) -> Any:
+        from lanky.obligations import Obligation
+
+        return Obligation(
+            declined=(
+                f"this row restates the postcondition of {self.kernel} at its call. "
+                f"See the postcondition row of {self.kernel} for its proof status"
+            )
+        )
+
+
 def postcondition_statement(term: Term, claim: Any) -> str:
     """A postcondition as the ledger says it, and the tolerance its reals are taken to.
 
@@ -3387,7 +3401,7 @@ def _call_facts(
                     f"after each call {_call_text(call)} at {call.where}: "
                     f"{postcondition_statement(term, call.post)}"
                 ),
-                term=AfterCall(call.callee, call.post),
+                term=RestatedPostcondition(call.callee, call.post),
                 status=Status.DECIDED,
                 decided_by="call",
                 provenance={
