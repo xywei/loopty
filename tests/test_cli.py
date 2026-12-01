@@ -122,6 +122,48 @@ def test_run_writes_the_ledger_as_json(tmp_path) -> None:
     assert {"bijective", "monotone", "agreement"} <= kinds
 
 
+def test_run_reports_an_oracle_error_on_an_otherwise_settled_cast(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    from loopty import obligations
+
+    def record_error(fact):
+        return fact.with_status(
+            fact.status, raised=["lean raised ValueError: bad term"]
+        )
+
+    monkeypatch.setattr(obligations, "prove", record_error)
+    assert main(["run", str(write_fixture(tmp_path))]) == 0
+    out = capsys.readouterr().out
+    assert "RAISED scale at " in out
+    assert "  lean raised ValueError: bad term" in out
+
+
+def test_check_names_the_missing_constructor_in_a_postponed_annotation(
+    tmp_path, capsys
+):
+    path = write_fixture(
+        tmp_path,
+        """
+from __future__ import annotations
+def make():
+    from lanky.prelude import Fin, Real
+    from loopty import Arr, kernel
+    @kernel
+    def copy(x: Arr[Fin[4], Real], y: Arr[Fin[4], Real]):
+        for i in y.dom:
+            y[i] = x[i]
+    return copy
+copy = make()
+""",
+    )
+    assert main(["check", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "the annotation of x in make.<locals>.copy uses Arr" in out
+    assert "Import Arr at module level" in out
+    assert "RecursionError" not in out
+
+
 def test_emit_code_prints_the_generated_source(tmp_path, capsys) -> None:
     path = write_fixture(tmp_path)
     assert main(["run", str(path), "--emit-code"]) == 0

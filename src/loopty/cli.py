@@ -580,7 +580,7 @@ class RunVerb:
     def run(self, args: Any, /) -> int:
         """Run the verb; returns the process exit code."""
         from lanky.check import import_path
-        from lanky.cli import refutation_lines
+        from lanky.cli import refutation_lines, report_raised
         from lanky.ledger import Ledger, Status
         from lanky.plugins import registry
 
@@ -744,6 +744,7 @@ class RunVerb:
             if report_missing is not None:
                 report_missing(ledger)
             report_unproved(ledger, verbose=getattr(args, "verbose", False))
+        report_raised(ledger)
         show_lean = getattr(args, "show_lean", None)
         if show_lean is not None and report_lean is not None:
             report_lean(ledger, show_lean)
