@@ -2098,70 +2098,6 @@ def _same_cell(
     return conjunction(parts)
 
 
-def _class_label(term: Term, a: Stmt, b: Stmt, first: tuple, second: tuple) -> str:
-    """``u[t, i - 1] read by ... (f.py:3) after u[t + 1, i] is written by the
-    same statement``: each statement named as a message names it, and each
-    cell with the loops the source names (:func:`_cell`), and the one the
-    zeros of an array write, the cell the other statement reaches, as ``the
-    same cell``."""
-    second_cell = _cell(term, b, second[1], second[2])
-    first_cell = (
-        "the same cell" if _added(a) else _cell(term, a, first[1], first[2])
-    )
-    verb = {
-        ("write", "read"): ("read", "written"),
-        ("read", "write"): ("overwritten", "read"),
-        ("write", "write"): ("written again", "written"),
-    }[first[0], second[0]]
-    return (
-        f"{second_cell} {verb[0]} by {_said(term, b.id)} after {first_cell} is "
-        f"{verb[1]} by "
-        + ("the same statement" if a.id == b.id else _said(term, a.id))
-    )
-
-
-def cast_obligation(cast: Any) -> Any:
-    """A cast fact of a schedule, stated for Lean (:class:`loopty.schedule.Cast`).
-
-    ``monotone``: one part per dependence class. Two instances, one of each
-    statement, in their domains, that touch one cell and that the source runs
-    in that order, keep that order after every step: the time vectors of the
-    last step's order (its parallel loops left out) compare as the source's
-    do. A cast whose tags put a loop on a hardware axis claims besides that no
-    dependence joins two work items: one more part per dependence class, that
-    the two instances run on one work item of every axis (see
-    :func:`_work_item_goal`), and one per read a statement's sum makes of the
-    array its own instruction writes, on an axis where the two run apart.
-
-    ``bijective``: three parts per statement the last step moves, over the
-    instances as the steps before it left them: every instance has an image
-    (an existential, with isl's functional form of the map as the witness),
-    one only, and no two instances share one.
-
-    The classes are those of the term as the steps leave it
-    (:func:`_cast_classes`): a statement a substitution or a window took out
-    is in none; the reads a substitution computes again read what its
-    producer read, at the instance that stored the cell; and a window's
-    accesses, two that touch one slot, keep the order they ran in when it
-    was taken.
-    """
-    origin = cast.schedule
-    steps = tuple(cast.steps)
-    try:
-        if cast.kind == "disjoint-writes":
-            return _concurrent_update_obligation(origin, steps, *cast.refusal)
-        if cast.kind == "bijective":
-            parts = _bijective_parts(origin, steps)
-        else:
-            parts = _monotone_parts(origin, steps)
-    except Unstatable as exc:
-        return _declined(str(exc))
-    counterexample = None
-    if cast.refusal is not None:
-        counterexample = _refusal(origin, steps, cast.refusal, parts)
-    return _obligation(parts, counterexample, refuted=cast.refuted)
-
-
 def _concurrent_update_obligation(
     origin: Any, steps: Sequence[Any], array: str, witness: tuple
 ) -> Any:
@@ -2230,6 +2166,70 @@ def _concurrent_update_obligation(
                 text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
                 counterexample = _counterexample(part, values, text)
     return _obligation(parts, counterexample, refuted=True)
+
+
+def _class_label(term: Term, a: Stmt, b: Stmt, first: tuple, second: tuple) -> str:
+    """``u[t, i - 1] read by ... (f.py:3) after u[t + 1, i] is written by the
+    same statement``: each statement named as a message names it, and each
+    cell with the loops the source names (:func:`_cell`), and the one the
+    zeros of an array write, the cell the other statement reaches, as ``the
+    same cell``."""
+    second_cell = _cell(term, b, second[1], second[2])
+    first_cell = (
+        "the same cell" if _added(a) else _cell(term, a, first[1], first[2])
+    )
+    verb = {
+        ("write", "read"): ("read", "written"),
+        ("read", "write"): ("overwritten", "read"),
+        ("write", "write"): ("written again", "written"),
+    }[first[0], second[0]]
+    return (
+        f"{second_cell} {verb[0]} by {_said(term, b.id)} after {first_cell} is "
+        f"{verb[1]} by "
+        + ("the same statement" if a.id == b.id else _said(term, a.id))
+    )
+
+
+def cast_obligation(cast: Any) -> Any:
+    """A cast fact of a schedule, stated for Lean (:class:`loopty.schedule.Cast`).
+
+    ``monotone``: one part per dependence class. Two instances, one of each
+    statement, in their domains, that touch one cell and that the source runs
+    in that order, keep that order after every step: the time vectors of the
+    last step's order (its parallel loops left out) compare as the source's
+    do. A cast whose tags put a loop on a hardware axis claims besides that no
+    dependence joins two work items: one more part per dependence class, that
+    the two instances run on one work item of every axis (see
+    :func:`_work_item_goal`), and one per read a statement's sum makes of the
+    array its own instruction writes, on an axis where the two run apart.
+
+    ``bijective``: three parts per statement the last step moves, over the
+    instances as the steps before it left them: every instance has an image
+    (an existential, with isl's functional form of the map as the witness),
+    one only, and no two instances share one.
+
+    The classes are those of the term as the steps leave it
+    (:func:`_cast_classes`): a statement a substitution or a window took out
+    is in none; the reads a substitution computes again read what its
+    producer read, at the instance that stored the cell; and a window's
+    accesses, two that touch one slot, keep the order they ran in when it
+    was taken.
+    """
+    origin = cast.schedule
+    steps = tuple(cast.steps)
+    try:
+        if cast.kind == "disjoint-writes":
+            return _concurrent_update_obligation(origin, steps, *cast.refusal)
+        if cast.kind == "bijective":
+            parts = _bijective_parts(origin, steps)
+        else:
+            parts = _monotone_parts(origin, steps)
+    except Unstatable as exc:
+        return _declined(str(exc))
+    counterexample = None
+    if cast.refusal is not None:
+        counterexample = _refusal(origin, steps, cast.refusal, parts)
+    return _obligation(parts, counterexample, refuted=cast.refuted)
 
 
 def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:

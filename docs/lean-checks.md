@@ -529,7 +529,12 @@ asked about, and claims core Lean has no words for; each says so with
   the same work item. The theorem follows the original assignments through the
   recorded step maps, including preceding splits. An `ilp` or `vec` refusal
   can therefore be independently confirmed at the two instances isl reported.
-
+  The casts of a schedule
+  with updates are stated for Lean without the classes of two updates of one
+  cell, which need no order; `examples/assembly.py` has them all proved, and
+  so has `tests/kernels/windows.py` a split after a window whose reader is a
+  scatter-add, `y[node[i]] += ...`: the window's classes, and none of two
+  updates.
 - **A part of a tile isl computed:** a statement in one of two tiled loops is
   split by the part of the tile's map over its loop, which isl computes; a
   cast with such a step is left `decided`; none of the examples has one;
