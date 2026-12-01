@@ -534,55 +534,27 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
     #: OpenCL C has no ``-fwrapv``; see :meth:`NumpyArithmetic.map_constant`.
     wraps = False
 
-    def map_comparison(self, expr: Any, type_context: Any) -> Any:
-        """``==`` and ``!=`` of complex operands, part by part (#158).
+    compare_complex_equality_by_parts = True
 
-        ``cdouble_real(z[i]) == cdouble_real(w[i]) && cdouble_imag(z[i]) ==
-        cdouble_imag(w[i])``, with ``||`` and ``!=`` for ``!=``, which is
-        what numpy computes, NaNs included: a NaN part makes ``==`` false and
-        ``!=`` true. Each operand is first converted into the complex type
-        numpy compares in, the type loopy infers for their difference, as a
-        sum of the two converts it; a real operand is compared with the real
-        part, in that type's precision, and ``0`` with the imaginary part,
-        and a complex literal by its two parts.
-        Any other comparison is :class:`NumpyArithmetic`'s, and the C targets
-        compare C99's complex types with C's own operators.
-        """
-        from loopy.expression import dtype_to_type_context
-        from loopy.types import NumpyType
-
-        if expr.operator not in ("==", "!="):
-            return super().map_comparison(expr, type_context)
-        common = self.infer_type(expr.left - expr.right)
-        if not common.is_complex():
-            return super().map_comparison(expr, type_context)
+    def _complex_projection_names(self, common: Any) -> tuple[str, str]:
         name = self.complex_type_name(common)
-        context = dtype_to_type_context(self.kernel.target, common)
-        real = NumpyType(np.dtype(common.numpy_dtype.type(0).real.dtype))
+        return f"{name}_real", f"{name}_imag"
 
-        def parts(operand: Any) -> tuple[Any, Any]:
-            if isinstance(operand, complex | np.complexfloating):
-                kind = real.numpy_dtype.type
-                return (
-                    self.rec(kind(operand.real), context),
-                    self.rec(kind(operand.imag), context),
-                )
-            if self.infer_type(operand).is_complex():
-                value = self.rec(operand, context, common)
-                return (
-                    prim.Variable(f"{name}_real")(value),
-                    prim.Variable(f"{name}_imag")(value),
-                )
-            return self.rec(operand, context, real), 0
+    def map_call(self, expr: Any, type_context: Any) -> Any:
+        """Retain the side of the complex sqrt cut indicated by signed zero."""
+        from loopy.codegen import SeenFunction
 
-        left, right = parts(expr.left), parts(expr.right)
-        compared = tuple(
-            prim.Comparison(mine, expr.operator, theirs)
-            for mine, theirs in zip(left, right, strict=True)
-        )
-        if expr.operator == "==":
-            return prim.LogicalAnd(compared)
-        return prim.LogicalOr(compared)
+        result = super().map_call(expr, type_context)
+        if isinstance(result, prim.Call) and isinstance(result.function, prim.Variable):
+            function = result.function.name
+            if function in ("cfloat_sqrt", "cdouble_sqrt"):
+                typ = self.infer_type(expr)
+                name = f"loopty_{function}"
+                self.codegen_state.seen_functions.add(
+                    SeenFunction("loopty_complex_sqrt", name, (typ,), (typ,))
+                )
+                return prim.Call(prim.Variable(name), result.parameters)
+        return result
 
     def map_power(self, expr: Any, type_context: Any) -> Any:
         """A complex number to a small natural power, as numpy multiplies it.

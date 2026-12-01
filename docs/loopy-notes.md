@@ -1497,9 +1497,10 @@ the one loopy infers for the difference (`cdouble_cast(z[i])` of a
 and `0` with the imaginary part, and a complex literal by its parts. The
 mapper is the target's, so a schedule retargeted to OpenCL gets it too.
 
-**What it does not cover.** An ordering of complex values (`<`), which numpy
-orders lexicographically and C does not order at all, is not lowered on
-either target, and fails in the compiler (#163).
+Ordering compares the real parts first and breaks ties with the imaginary
+parts, in NumPy's common precision. A NaN in the part being compared makes
+the ordering false. A NaN imaginary part is consulted only on a real tie
+(#163).
 
 ## 27. loopy types an elementary function of an integer, or a complex part of a real, otherwise than numpy
 
@@ -1526,10 +1527,9 @@ neither target has, is refused by the trace, naming `sqrt(1.0 * k[i])`.
 **What it does not cover.** A function of a complex number is the target
 library's (`csqrt`, `clog`, ... on C, pyopencl's `cdouble_sqrt`, ... on
 OpenCL), and numpy computes its own: the two agree to the `approx` tolerance,
-not bit for bit. On the branch cut they can disagree outright: pyopencl's
-`cdouble_sqrt` ignores the sign of a zero imaginary part, so `sqrt` of
-`complex(-4, -0.0)` is `+2j` on OpenCL and `-2j` in numpy and C's `csqrt`,
-and the differential refutes the run (#196). `sqrt`, `real`, `imag` and
+not bit for bit. On the real axis the OpenCL complex square root preserves
+the sign of the imaginary zero, so `sqrt(complex(-4, -0.0))` gives `-2j`
+and the positive-zero input gives `+2j` (#196). `sqrt`, `real`, `imag` and
 `conj` of a real agree bit for bit. loopy's plain OpenCL target has no
 complex functions at all; loopty's OpenCL target is pyopencl's.
 
