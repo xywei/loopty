@@ -6795,6 +6795,25 @@ def _array_priority(self: Any) -> float:
     raise AttributeError("__array_priority__")
 
 
+def _numpy_member(name: str, function: str) -> property:
+    """A scalar NumPy object-loop method or complex part of a traced value."""
+    def member(value: Any) -> Any:
+        if not getattr(_SUBTRACTING, "depth", 0):
+            raise AttributeError(name)
+        from loopty.math import _applied
+
+        if name in ("real", "imag"):
+            return _applied(function, value)
+        return functools.partial(_applied, function, value)
+
+    return property(member)
+
+
+_NUMPY_MEMBERS = {
+    name: _numpy_member(name, function) for name, function in _NUMPY_NAMES.items()
+}
+
+
 @contextlib.contextmanager
 def _writing_differences() -> Iterator[None]:
     """Build every ``-`` a body writes as a :class:`~loopty.term.Difference`.
@@ -6819,6 +6838,9 @@ def _writing_differences() -> Iterator[None]:
         if _SUBTRACTING_BODIES == 0:
             if not hasattr(SymbolicMixin, "__array_priority__"):
                 SymbolicMixin.__array_priority__ = _array_priority
+            for name, member in _NUMPY_MEMBERS.items():
+                if not hasattr(SymbolicMixin, name):
+                    setattr(SymbolicMixin, name, member)
             for name, wrapped in _DIFFERENCE_OPERATORS.items():
                 _SUBTRACTION_SAVED[name] = vars(SymbolicMixin).get(name)
                 own = getattr(SymbolicMixin, name)
@@ -6836,6 +6858,9 @@ def _writing_differences() -> Iterator[None]:
             if _SUBTRACTING_BODIES == 0:
                 if vars(SymbolicMixin).get("__array_priority__") is _array_priority:
                     del SymbolicMixin.__array_priority__
+                for name, member in _NUMPY_MEMBERS.items():
+                    if vars(SymbolicMixin).get(name) is member:
+                        delattr(SymbolicMixin, name)
                 for name, wrapped in _DIFFERENCE_OPERATORS.items():
                     saved = _SUBTRACTION_SAVED.pop(name, None)
                     if vars(SymbolicMixin).get(name) is not wrapped:
