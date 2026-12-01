@@ -146,6 +146,7 @@ from loopty.term import (
     Binder,
     Callsite,
     Difference,
+    ExplicitProduct,
     Reduction,
     Stmt,
     Term,
@@ -5249,7 +5250,11 @@ def _a(dtype: Any) -> str:
 
 def _negated(expr: Any) -> Any:
     """``t`` of ``-1 * t``, which pymbolic builds ``-t`` as; ``None`` otherwise."""
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if (
+        isinstance(expr, prim.Product)
+        and not isinstance(expr, ExplicitProduct)
+        and len(expr.children) == 2
+    ):
         sign, operand = expr.children
         if isinstance(sign, int) and not isinstance(sign, bool) and sign == -1:
             return operand
@@ -5344,8 +5349,7 @@ def _refuse_truth_negation(node: prim.Product, promotion: Any, where: str) -> No
         "a bool, and numpy refuses '-' of a bool ('The numpy boolean negative, "
         "the `-` operator, is not supported'), while the compiled kernel "
         "negates it as the integer 0 or 1, so the compiled run would compute a "
-        f"value where the native one has none. pymbolic builds '-{shown}' as "
-        f"'-1 * {shown}', so that is refused too. Write '~{shown}' for 'not', "
+        f"value where the native one has none. Write '~{shown}' for 'not', "
         f"or '-(1 * {shown})' for the integer"
     )
 
@@ -6765,6 +6769,8 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
             from lanky.terms import Product
 
             return Difference((self, Product((-1, other))))
+        if inside and isinstance(other, bool | np.bool_):
+            _refuse_bool_operand(name, self, other, sys._getframe(1))
         result = _SUBTRACTION_OWN[name](self, other)
         if (
             inside
@@ -6779,7 +6785,50 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
     return operation
 
 
-_DIFFERENCE_OPERATORS = {name: _difference_operator(name) for name in _SUBTRACTIONS}
+def _refuse_bool_operand(name: str, term: Any, truth: Any, frame: Any) -> None:
+    """Name the integer spelling when pymbolic refuses a literal bool."""
+    symbol = "+" if "add" in name else "-" if "sub" in name else "*"
+    first = name.startswith("__r")
+    value = str(bool(truth))
+    operand = _shown(term)
+    source = f"{value} {symbol} {operand}" if first else f"{operand} {symbol} {value}"
+    fixed = (
+        f"{int(truth)} {symbol} {operand}"
+        if first else f"{operand} {symbol} {int(truth)}"
+    )
+    raise TraceError(
+        f"{source} at {_location(frame)} uses the truth value {value} in arithmetic. "
+        f"Write '{fixed}' to use the integer {int(truth)}"
+    )
+
+
+def _written_operator(name: str) -> Callable[..., Any]:
+    """Retain a written product by -1 and diagnose literal bool operands."""
+    from lanky.terms import Product
+
+    def operation(self: Any, *operands: Any) -> Any:
+        if getattr(_SUBTRACTING, "depth", 0):
+            if name == "__neg__":
+                # Pymbolic implements unary minus by calling __rmul__(-1).
+                return Product((-1, self))
+            (other,) = operands
+            if isinstance(other, bool | np.bool_):
+                _refuse_bool_operand(name, self, other, sys._getframe(1))
+            if "mul" in name and isinstance(other, int | np.integer) and other == -1:
+                children = (other, self) if name == "__rmul__" else (self, other)
+                return ExplicitProduct(children)
+        return _SUBTRACTION_OWN[name](self, *operands)
+
+    return operation
+
+
+_DIFFERENCE_OPERATORS = {
+    **{name: _difference_operator(name) for name in _SUBTRACTIONS},
+    **{
+        name: _written_operator(name)
+        for name in ("__add__", "__radd__", "__mul__", "__rmul__", "__neg__")
+    },
+}
 
 
 @contextlib.contextmanager

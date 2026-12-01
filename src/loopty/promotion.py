@@ -104,7 +104,7 @@ from loopty.contract import (
     compiled_storage,
     native_storage,
 )
-from loopty.term import Access, ArrType, Reduction, Term, subtracted
+from loopty.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtracted
 
 __all__ = ["Promotion", "Step"]
 
@@ -308,6 +308,7 @@ def _negation(expr: Any) -> bool:
     """
     return (
         isinstance(expr, prim.Product)
+        and not isinstance(expr, ExplicitProduct)
         and len(expr.children) == 2
         and any(_integer_literal(child) and child == -1 for child in expr.children)
     )
@@ -315,7 +316,11 @@ def _negation(expr: Any) -> bool:
 
 def _subtrahend(expr: Any) -> Any:
     """``x`` of ``-1 * x``, which pymbolic builds ``-x`` and ``a - x`` with."""
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if (
+        isinstance(expr, prim.Product)
+        and not isinstance(expr, ExplicitProduct)
+        and len(expr.children) == 2
+    ):
         sign, operand = expr.children
         if _integer_literal(sign) and sign == -1:
             return operand

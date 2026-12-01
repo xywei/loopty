@@ -1312,9 +1312,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   refusal and computed compiled (#166). So is a value stored into a signed
   integer array that does not hold it, a `uint64` past `2**63` into `Int`,
   an `Int` into an `np.int8` array, or a real past `2**63`, or a NaN, into
-  `Int`, whose value only the compiled kernel knows (#159). The written `-1 *
-  u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
-  it computes (#168). A numpy scalar on the left of a term is traced as the
+  `Int`, whose value only the compiled kernel knows (#159). For unsigned
+  `u`, NumPy and the trace both refuse the written `-1 * u[i]`. The unary
+  negation `-u[i]` wraps in the unsigned dtype. A numpy scalar on the left
+  of a term is traced as the
   Python number it equals: `np.float64(0.1) * x[i]` as `0.1 * x[i]`, single
   precision beside a `float32`, and `x[np.uint8(200) + i]` as `x[200 + i]`,
   not taken round (#167). Two statements of one kernel whose lowered
@@ -1568,13 +1569,11 @@ on the inputs it runs.
   `uint64` into an `np.uint64` array.
 - **A few spellings fail without naming the fix**
   ([#172](https://github.com/xywei/loopty/issues/172),
-  [#173](https://github.com/xywei/loopty/issues/173),
   [#175](https://github.com/xywei/loopty/issues/175)). A sum in a guard,
   `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
   already used as iname`: compute the sum into an array in a statement of its
-  own and read that array in the condition. A truth value first in arithmetic,
-  `True - k[i]`, fails while tracing with Python's `TypeError`: write the
-  integer, `1 - k[i]`. `k[i] - -(2**63)` of an `Int` is refused as a literal
+  own and read that array in the condition. `k[i] - -(2**63)` of an `Int`
+  is refused as a literal
   past 64 bits, though numpy computes it: write `k[i] + -(2**63)`, the same
   value in `int64`.
 - **A refused program has written its outputs**

@@ -1460,8 +1460,9 @@ narrow type keeps its conversion back into it, and is not read (#157). An
 `If`, whose branches C converts to one type, is not planned: a body cannot
 write one, and `abs` of an integer lowers without one; `abs` of a real in a
 guard is one whose branches are of the real's type (note 20). The written
-`-1 * u[i]` of an unsigned `u`, which numpy refuses at every point, is one
-node with `-u[i]`, which it computes, and is read as the second (#168).
+`-1 * u[i]` of an unsigned `u` carries an explicit multiplication in the
+trace. NumPy refuses the negative Python literal in that operation, and the
+trace names the same refusal. Unary `-u[i]` keeps its unsigned wrap (#168).
 loopy maps a subexpression of an instruction to the result of an equal one
 of an earlier instruction (`lp.make_kernel` caches by the expression), and
 pymbolic finds `np.uint64(1)` equal to `np.float64(1.0)`: `-1 * 1ul` in one
