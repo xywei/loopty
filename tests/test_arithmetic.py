@@ -3670,6 +3670,97 @@ def summed_with_a_clause_guarded(
 
 
 @kernel
+def repeated_sum_clause(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        if i < 1:
+            y[i] = reduce_sum(a[j] + i * 200 for j in a.dom if i < 1)
+
+
+@kernel
+def implied_sum_clause(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        if i < 1:
+            y[i] = reduce_sum(a[j] + i * 100 for j in a.dom if i < 2)
+
+
+@pytest.mark.parametrize("kern", [repeated_sum_clause, implied_sum_clause])
+def test_a_sum_skips_points_outside_its_python_branch(kern):
+    agrees(kern, lambda: {"a": np.ones(3, np.int8), "y": np.zeros(3, np.int64)})
+
+
+@kernel
+def converted_square(a: Arr[Fin[n], np.int16], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        y[i] = a[i] + i * i
+
+
+@kernel
+def stored_unsigned(u: Arr[Fin[n], np.uint64], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in u.dom:
+        y[i] = u[i] * 1
+
+
+@kernel
+def stored_if_read(mask: Arr[Fin[n], Int], y: Arr[Fin[n], np.int8]):  # noqa: F821
+    for i in y.dom:
+        if mask[i] > 0:
+            y[i] = i
+
+
+@kernel
+def ragged_unsigned(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    u: Arr[Fin[n], Fin[cnt], np.uint32],  # noqa: F821
+    y: Arr[Fin[n], Fin[cnt], Int],  # noqa: F821
+):
+    for r in u.dom:
+        for j in u.dom[r]:
+            y[r, j] = u[r, j] + (j - 3)
+
+
+def test_conversions_depending_on_a_product_or_an_array_value():
+    from loopty.refusal import RefusedNatively
+
+    def square(size):
+        return {"a": np.ones(size, np.int16), "y": np.zeros(size, np.int64)}
+
+    agrees(converted_square, lambda: square(182))
+    with pytest.raises(RefusedNatively, match=r"33124 at i = 182"):
+        LoopyExecutor().run(converted_square, **square(183))
+
+    def copy(values):
+        return {"u": np.array(values, np.uint64), "y": np.zeros(len(values), np.int64)}
+
+    agrees(stored_unsigned, lambda: copy([0, 2**63 - 1]))
+    invalid = copy([0, 2**63])
+    with pytest.raises(RefusedNatively, match="i = 1.*too large to convert"):
+        LoopyExecutor().run(stored_unsigned, **invalid)
+    assert not invalid["y"].any()
+
+    def masked(mask):
+        return {"mask": np.array(mask, np.int64), "y": np.full(129, -1, np.int8)}
+
+    agrees(stored_if_read, lambda: masked([1] * 128 + [0]))
+    with pytest.raises(RefusedNatively, match=r"i = 128.*128 out of bounds for int8"):
+        LoopyExecutor().run(stored_if_read, **masked([0] * 128 + [1]))
+
+
+def test_ragged_conversions_use_the_actual_row_lengths():
+    from loopty.refusal import RefusedNatively
+
+    def rows(counts):
+        return {
+            "cnt": np.array(counts, np.int64),
+            "u": Arr.ragged(counts, values=np.ones(sum(counts)), dtype=np.uint32),
+            "y": Arr.ragged(counts, values=np.zeros(sum(counts)), dtype=np.int64),
+        }
+
+    LoopyExecutor().run(ragged_unsigned, **rows([0, 0]))
+    with pytest.raises(RefusedNatively, match=r"r = 1, j = 0.*-3 out of bounds"):
+        LoopyExecutor().run(ragged_unsigned, **rows([0, 2]))
+
+
+@kernel
 def summed_guarded(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
     """A sum with no clause under a guard: computed at every j."""
     for i in a.dom:
@@ -3708,6 +3799,36 @@ def as_reals(d: Arr[Fin[n], Nat], z: Arr[Fin[n], Real]):  # noqa: F821
     """Every count, as a real: a requirement that d holds naturals."""
     for i in d.dom:
         z[i] = 1.0 * d[i]
+
+
+@program
+def checked_then_unsigned(x, before, u, y):
+    c = Arr.zeros_like(x, dtype=np.int64)
+    truncated(x, c)
+    as_reals(c, before)
+    stored_unsigned(u, y)
+
+
+@pytest.mark.parametrize("first", [-1.0, 2.0])
+def test_a_data_dependent_refusal_preserves_an_earlier_checkpoint(first):
+    from loopty.refusal import RefusedNatively
+
+    data = {
+        "x": Arr.from_numpy(np.array([first])),
+        "before": Arr.from_numpy(np.array([-5.0])),
+        "u": Arr.from_numpy(np.array([2**63], np.uint64)),
+        "y": Arr.from_numpy(np.array([-7], np.int64)),
+    }
+    if first < 0:
+        with pytest.raises(ValueError) as failed:
+            LoopyExecutor().run(checked_then_unsigned, **data)
+        assert not isinstance(failed.value, OverflowError)
+        assert data["before"].numpy().tolist() == [-5.0]
+    else:
+        with pytest.raises(RefusedNatively, match="too large to convert"):
+            LoopyExecutor().run(checked_then_unsigned, **data)
+        assert data["before"].numpy().tolist() == [2.0]
+    assert data["y"].numpy().tolist() == [-7]
 
 
 @program

@@ -1306,13 +1306,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   a literal is left to numpy's refusal natively, and computed as an integer
   compiled. Loop arithmetic beside a numpy integer that does not hold it is
   refused compiled where isl reads it and the call's sizes fix its loops
-  (#153); a product of loop variables, a ragged row's loop, a store under a
-  guard isl does not read, and a sum's body under both a guard and the
-  generator's `if` clause where the guard is false, are left to the native
-  refusal and computed compiled (#166). So is a value stored into a signed
-  integer array that does not hold it, a `uint64` past `2**63` into `Int`,
-  an `Int` into an `np.int8` array, or a real past `2**63`, or a NaN, into
-  `Int`, whose value only the compiled kernel knows (#159). The written `-1 *
+  (#153). A square uses exact integer square-root bounds. For a general
+  product, a ragged loop or a store selected by array contents, the executor
+  checks any unresolved integer conversion in source order on private output
+  buffers (#166). This also checks a `uint64` stored into `Int` and an `Int`
+  stored into `np.int8` (#159). Floating-point stores such as NaN into `Int`
+  can still differ from the native refusal. The written `-1 *
   u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
   it computes (#168). A numpy scalar keeps its dtype on either side of an
   operator: `np.float64(0.1) * x[i]` multiplies a `float32` in double
@@ -1548,16 +1547,13 @@ on the inputs it runs.
   you want a real, compute in one from the start: `(1.0 * i) ** 5`.
 - **Values too large for a narrow numpy integer**
   ([#166](https://github.com/xywei/loopty/issues/166),
-  [#159](https://github.com/xywei/loopty/issues/159),
-  [#177](https://github.com/xywei/loopty/issues/177)). numpy raises when a
+  [#159](https://github.com/xywei/loopty/issues/159)). numpy raises when a
   value does not fit an integer type such as `np.int16`, and loopty refuses a
-  compiled run before it starts wherever isl finds such a value at the call's
-  sizes. The check misses a product of loop variables, `a[i] + i * i` of an
-  `np.int16` `a`, loop arithmetic in a ragged row's loop, and a `uint64` past
-  `2**63` stored into an `Int` array: the compiled run wraps these round, and
-  `loopty run` raises the native run's error only on an input that reaches
-  one. It also refuses one case numpy completes, a sum whose `if` clause
-  repeats the statement's guard. In each case, widen the narrow value first,
+  compiled run for that conversion. isl checks shape-dependent values such
+  as `a[i] + i * i`. A conversion depending on the data can require a
+  reference execution before the compiled schedule runs. A sum inside a
+  Python `if` computes only where the branch and its generator's clause
+  both hold. To widen the narrow value first, write
   `a[i] * np.int64(1) + i * i`, which both runs compute alike, and store a
   `uint64` into an `np.uint64` array.
 - **A few spellings fail without naming the fix**

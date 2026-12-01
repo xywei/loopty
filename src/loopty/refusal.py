@@ -33,6 +33,7 @@ compiled run starts, and raises :class:`RefusedNatively`, an
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -338,6 +339,10 @@ class RefusedNatively(OverflowError):
     statement: str | None = None
 
 
+class _NeedsValues(Exception):
+    """The concrete guard, row length or expression decides this conversion."""
+
+
 #: The operations numpy converts a Python int beside a numpy integer for, into
 #: the integer's type, refusing one it does not hold. A comparison compares
 #: the two exactly, and ``/`` divides them in double.
@@ -389,11 +394,11 @@ def refuse_where_native_does(
       the points the call is made at (:func:`_converted`, #232).
 
     An integer of 64 bits that is signed is not asked about, since loop
-    arithmetic leaves it only past 64 bits, which is #139's limit; nor is
-    arithmetic isl cannot read, a product of two loop variables say, nor
-    loops whose bounds the call's sizes do not fix, a ragged row's, nor a
-    store under a guard isl does not read, which stores where an array's
-    entries say: those are left to the native refusal (#166).
+    arithmetic leaves it only past 64 bits, which is #139's limit. A square
+    uses the integer square root of the limit. For unresolved products,
+    data-dependent guards and ragged bounds, a NumPy reference run on
+    private written buffers checks the actual conversions (#166). This also
+    catches an unsigned value too large for a signed integer store (#159).
 
     A program's statement after a checked point runs only where the point
     passed (:meth:`loopty.compose._Composer.guarded`), and natively the call
@@ -412,6 +417,7 @@ def refuse_where_native_does(
     promotion = Promotion(term)
     flags = {flag for flag, _message in term.checks}
     deferred: RefusedNatively | None = None
+    checked_values = False
     for call in term.calls:
         _converted(term, call, promotion, sizes)
     for stmt in term.stmts:
@@ -430,7 +436,13 @@ def refuse_where_native_does(
         try:
             for part, points in parts:
                 _operations(part, term, stmt, promotion, points, sizes)
-            _store(term, stmt, promotion, sizes, flags)
+            _store(term, stmt, promotion, sizes, flags, supplied)
+        except _NeedsValues:
+            if not checked_values:
+                concrete = _check_concrete_values(term, supplied, flags)
+                if concrete is not None:
+                    return concrete
+                checked_values = True
         except RefusedNatively as refusal:
             before = _checks_before(stmt, flags)
             if not before:
@@ -448,6 +460,53 @@ def refuse_where_native_does(
                 deferred.checks = before
                 deferred.statement = stmt.id
     return deferred
+
+
+def _check_concrete_values(
+    term: Term, supplied: Mapping[str, Any], flags: set[str]
+) -> RefusedNatively | None:
+    """Run the existing NumPy term interpreter on private written buffers.
+
+    A shape proof cannot see a row length that the code reads, the contents
+    of a masked store, or a value produced by an earlier program call. Walking
+    the source schedule keeps those reads, writes and checkpoint failures in
+    their native order. Successful calls still execute their compiled schedule.
+    """
+    from loopty.executor import _copy
+    from loopty.interpret import CheckFailed, _Run
+
+    class ConversionCheck(_Run):
+        def instance(self, member: Any) -> None:
+            try:
+                super().instance(member)
+            except OverflowError as error:
+                stmt = member.stmt
+                point = ", ".join(
+                    f"{name} = {member.env[name]}" for name in stmt.inames
+                )
+                refusal = RefusedNatively(
+                    f"the compiled run of {term.name} refuses the conversion at "
+                    f"{stmt.where}{' (' + point + ')' if point else ''}: {error}"
+                )
+                refusal.statement = stmt.id
+                refusal.checks = _checks_before(stmt, flags)
+                raise refusal from error
+
+    written = {stmt.assignee.array for stmt in term.stmts}
+    copies = {
+        name: _copy(value) if name in written else value
+        for name, value in supplied.items()
+    }
+    try:
+        ConversionCheck(term, copies).run(limit=None)
+    except RefusedNatively as refusal:
+        if refusal.checks:
+            return refusal
+        raise
+    except CheckFailed:
+        # The compiled program runs until this checkpoint and reports it.
+        pass
+    return None
 
 
 def _checks_before(stmt: Stmt, flags: set[str]) -> frozenset[str]:
@@ -511,7 +570,10 @@ def _summed_points(reduction: Reduction, stmt: Stmt) -> isl.Set:
     domain, and then the sum's ``domain`` is asked, a part of those points;
     the points the guard leaves out are left to the native refusal (#166).
     """
-    if reduction.loop_domain is None:
+    if stmt.path or reduction.loop_domain is None:
+        # A Python if skips the entire statement, including the creation and
+        # evaluation of its generator. The reduction's domain includes both
+        # that path and the generator's own clauses, even when they coincide.
         return reduction.domain
     if stmt.guard is None:
         # Nothing but the clause narrowed the domain.
@@ -580,12 +642,24 @@ def _operation(
             dtype = _narrow_integer(beside)
             if dtype is None or not _loop_arithmetic(value, value_native):
                 continue
-            leaves = _leaves(value, dtype, loops, sizes, term, others)
+            leaves = _leaves(value, dtype, loops, sizes, term, others, concrete=True)
             if leaves is None:
                 continue
+            if _runtime_guard(stmt, dict(term.checks)):
+                raise _NeedsValues
             raise RefusedNatively(_operation_message(node, value, dtype, leaves, stmt))
         if position - 1 < len(steps):
             accumulated = steps[position - 1].native
+
+
+def _runtime_guard(stmt: Stmt, flags: Collection[str]) -> bool:
+    """Whether actual values beyond a program's checkpoint flags mask the store."""
+    if not stmt.unnarrowed:
+        return False
+    from lanky.terms import Comparison, Subscript, Var, render
+
+    checks = {render(Comparison(Subscript(Var(flag), 0), "==", 0)) for flag in flags}
+    return any(conjunct not in checks for conjunct, _why in stmt.unnarrowed)
 
 
 def _store(
@@ -594,6 +668,7 @@ def _store(
     promotion: Any,
     sizes: Mapping[str, int],
     flags: Collection[str] = (),
+    supplied: Mapping[str, Any] | None = None,
 ) -> None:
     """:func:`refuse_where_native_does` of the store a statement makes.
 
@@ -603,14 +678,8 @@ def _store(
     statement runs at all, and are asked after the run
     (:attr:`RefusedNatively.checks`).
     """
-    from lanky.terms import Comparison, Subscript, Var, render
-
     from loopty.contract import native_storage
 
-    checks = {render(Comparison(Subscript(Var(flag), 0), "==", 0)) for flag in flags}
-    if any(conjunct not in checks for conjunct, _why in stmt.unnarrowed):
-        # Its domain holds points its guard masks, at which nothing is stored.
-        return
     typ = dict(term.params).get(stmt.assignee.array)
     if typ is None:
         typ = dict(term.temporaries).get(stmt.assignee.array)
@@ -621,16 +690,27 @@ def _store(
         return
     dtype = _narrow_integer((stored.type(0),))
     value = stmt.expr
+    native = promotion.types(value)[0]
+    if native and stored.kind == "i" and any(
+        isinstance(sample, np.integer)
+        and not np.can_cast(sample.dtype, stored, casting="safe")
+        for sample in native
+    ):
+        if not _read_fits(term, value, stored, supplied or {}):
+            raise _NeedsValues
+        return
     # A literal under a guard, which the trace leaves to the call's sizes: the
     # guard masks the store, and numpy converts only what is stored.
     literal = isinstance(value, int) and not isinstance(value, bool)
     if dtype is None or not (
-        literal or _loop_arithmetic(value, promotion.types(value)[0])
+        literal or _loop_arithmetic(value, native)
     ):
         return
-    leaves = _leaves(value, dtype, stmt.domain, sizes, term, ())
+    leaves = _leaves(value, dtype, stmt.domain, sizes, term, (), concrete=True)
     if leaves is None:
         return
+    if _runtime_guard(stmt, flags):
+        raise _NeedsValues
     raise RefusedNatively(
         f"the compiled run of {term.name} stops before it starts: the store of "
         f"{_shown(value)} into {stmt.assignee.array} at {stmt.where} stores a "
@@ -640,6 +720,34 @@ def _store(
         "would convert it as C does and store a value where the native one "
         f"has none. Give {stmt.assignee.array} a type that holds it, as an "
         f"array of Int, or keep the value inside {dtype}"
+    )
+
+
+def _read_fits(
+    term: Term, value: Any, stored: np.dtype, supplied: Mapping[str, Any]
+) -> bool:
+    """Fast path for a read-only integer array copied into a signed dtype."""
+    if isinstance(value, prim.Product) and len(value.children) == 2:
+        left, right = value.children
+        if isinstance(right, int) and right == 1:
+            value = left
+        elif isinstance(left, int) and left == 1:
+            value = right
+    if isinstance(value, Access):
+        name = value.array
+    elif (
+        isinstance(value, prim.Subscript) and isinstance(value.aggregate, prim.Variable)
+    ):
+        name = value.aggregate.name
+    else:
+        return False
+    if any(stmt.assignee.array == name for stmt in term.stmts) or name not in supplied:
+        return False
+    source = supplied[name]
+    array = source.numpy() if hasattr(source, "numpy") else np.asarray(source)
+    info = np.iinfo(stored)
+    return not array.size or (
+        int(array.min()) >= int(info.min) and int(array.max()) <= int(info.max)
     )
 
 
@@ -731,6 +839,8 @@ def _leaves(
     sizes: Mapping[str, int],
     term: Term,
     others: Sequence[Any],
+    *,
+    concrete: bool = False,
 ) -> str | None:
     """Where the loop arithmetic ``expr`` leaves ``dtype``, at the call's sizes.
 
@@ -749,12 +859,28 @@ def _leaves(
     info = np.iinfo(dtype)
     try:
         text = flow.expr_text(expr, None, None)
+        condition = f"{text} < {int(info.min)} or {text} > {int(info.max)}"
     except (flow.NonAffine, TypeError, ValueError):
-        return None
+        # i*i fits precisely when |i| <= floor(sqrt(max)). This gives isl an
+        # affine query even for a billion-point loop, without walking it.
+        if (
+            isinstance(expr, prim.Product) and len(expr.children) == 2
+            and all(isinstance(c, prim.Variable) for c in expr.children)
+            and expr.children[0].name == expr.children[1].name
+        ):
+            text = expr.children[0].name
+            limit = math.isqrt(int(info.max))
+            condition = f"{text} < {-limit} or {text} > {limit}"
+        elif concrete:
+            raise _NeedsValues from None
+        else:
+            return None
     dims = list(loops.get_var_names(isl.dim_type.set))
     named = flow.free_names(text)
     params = sorted((named | set(loops.get_var_names(isl.dim_type.param))) - set(dims))
     if any(name not in sizes for name in params):
+        if concrete:
+            raise _NeedsValues
         return None
     fixed = " and ".join(f"{name} = {sizes[name]}" for name in params) or "true"
     try:
@@ -763,7 +889,7 @@ def _leaves(
         outside = check_names(
             isl.Set(
                 f"[{', '.join(params)}] -> {{ [{', '.join(dims)}] : "
-                f"({text} < {int(info.min)} or {text} > {int(info.max)}) "
+                f"({condition}) "
                 f"and {fixed} }}"
             ),
             f"the points where {text} leaves {dtype}",
@@ -793,6 +919,8 @@ def _leaves(
     except NamingError:
         raise
     except (isl.Error, flow.NonAffine, ValueError):
+        if concrete:
+            raise _NeedsValues from None
         return None
     values.update({name: sizes[name] for name in params})
     try:

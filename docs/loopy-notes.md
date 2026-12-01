@@ -948,11 +948,11 @@ starts (`refusal.refuse_where_native_does`, #153), a sum's body where the
 generator's `if` clause holds, which skips the body natively, and a
 program's call after a checked point once the run has shown the point
 passed, since natively the call after a failing point is refused with the
-point's error. It computes it in C's type where isl cannot read the
-arithmetic, the sizes do not fix its loop, or a guard isl does not read
-masks the store (#166). A value stored into a signed integer array that does
-not hold it, a `uint64` past `2**63` into `Int`, is refused natively and
-converted compiled (#159). An affine subscript with no division is computed
+point's error. Integer squares are checked by their exact square-root bounds.
+Conversions whose values or reached points depend on data are checked by
+the source-order term interpreter on private written buffers, including
+ragged row loops, masked stores (#166), and unsigned values stored into
+signed arrays (#159). An affine subscript with no division is computed
 in loopy's 32-bit index type, which `-fwrapv` makes right for its sums and
 products; any other subscript is widened, a sum of loop variables and sizes
 in it included (`x[(i + n) // 2]`, #149, note 23). What the plan leaves in
