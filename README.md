@@ -1314,10 +1314,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   an `Int` into an `np.int8` array, or a real past `2**63`, or a NaN, into
   `Int`, whose value only the compiled kernel knows (#159). The written `-1 *
   u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
-  it computes (#168). A numpy scalar on the left of a term is traced as the
-  Python number it equals: `np.float64(0.1) * x[i]` as `0.1 * x[i]`, single
-  precision beside a `float32`, and `x[np.uint8(200) + i]` as `x[200 + i]`,
-  not taken round (#167). Two statements of one kernel whose lowered
+  it computes (#168). A numpy scalar keeps its dtype on either side of an
+  operator: `np.float64(0.1) * x[i]` multiplies a `float32` in double
+  precision, and `x[np.uint8(200) + i]` takes the sum round in `uint8`.
+  Two statements of one kernel whose lowered
   arithmetic differs only by the dtype of an equal literal are generated
   with the first one's literal, since loopy maps a subexpression to the
   result of an equal one, and pymbolic finds a numpy scalar equal to any
@@ -1532,12 +1532,6 @@ on the inputs it runs.
   for every instance of y[i] = x[i + 4] (shift.py:9)`, reads `refuted` or
   `assumed`. Put the access under a condition isl can read, which decides
   the fact: `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]`.
-- **A numpy scalar on the left of an operation loses its type**
-  ([#167](https://github.com/xywei/loopty/issues/167)). `np.float64(0.1) *
-  x[i]` is traced as `0.1 * x[i]`, so beside a `float32` `x` the compiled run
-  multiplies in single precision where numpy uses double. The difference is
-  within the tolerance `loopty run` allows a `float32` input, so it reads
-  `tested`. Put the scalar on the right: `x[i] * np.float64(0.1)`.
 - **Loop arithmetic outside a subscript is 32 bits wide compiled**
   ([#162](https://github.com/xywei/loopty/issues/162)). A sum of loop
   variables and sizes used as a value, `y[i] = i + n`, `(i + n) // 2` or
