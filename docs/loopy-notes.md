@@ -936,11 +936,13 @@ numpy scalar of its sort natively however the caller passed it
 (`contract.native_scalar`, #102), so beside a `float32` it is strong, and the
 operation is planned as numpy computes it.
 
-**What it does not cover.** A result outside 64 bits wraps round compiled,
-and natively wraps or is refused, as numpy does, but for arithmetic of loop
-variables, sizes and literals alone, which is Python's natively and exact:
-`1.0 * i ** 5` past `i = 6208` is a wider number natively, which the
-differential fact reports (#139). numpy converts a Python int beside a numpy
+Loop variables, sizes and Python integer literals compute exactly natively.
+The call checks their growing arithmetic over the concrete loop domain
+before running compiled code. `1.0 * i ** 5` first exceeds int64 at
+`i = 6209`. A call reaching that index raises with its coordinates (#139).
+An array-dependent loop bound still needs differential evidence.
+
+**What it does not cover.** numpy converts a Python int beside a numpy
 integer into the integer's type and refuses one the type does not hold:
 `u[i] + (i - 3)` of a `uint32` `u` at `i = 0`. The compiled run is refused
 too where the call's sizes reach such a point, which isl finds before it

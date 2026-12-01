@@ -1283,8 +1283,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
 - Integers are 64 bits wide in both runs, and a result outside 64 bits wraps
   round compiled where numpy wraps or refuses, which is numpy's limit too.
   Arithmetic of loop variables, sizes and literals alone is Python's natively,
-  which is exact: `1.0 * i ** 5` past `i = 6208` is a wider number natively
-  and wraps compiled, which the differential fact reports (#139).
+  which is exact. The compiler checks sums, products, powers and left shifts
+  of these integers against the call's loop bounds. For example, `1.0 * i ** 5`
+  runs through `i = 6208` and raises before executing a call that reaches
+  `i = 6209`. The error gives the expression and its loop coordinates (#139).
   A loop bound, and a subscript loopy reads as affine with no division, are
   loopy's index arithmetic, 32 bits wide; under `-fwrapv` such a subscript's
   sums and products give the cell it names. Any other subscript is computed
@@ -1549,9 +1551,11 @@ on the inputs it runs.
 - **Integers past 64 bits**
   ([#139](https://github.com/xywei/loopty/issues/139)). Arithmetic of loop
   variables, sizes and literals alone is exact natively, as Python's integers
-  are, and 64 bits wide compiled: `1.0 * i ** 5` wraps round compiled past
-  `i = 6208`, which `loopty run` reports on an input that reaches it. Where
-  you want a real, compute in one from the start: `(1.0 * i) ** 5`.
+  are, and 64 bits wide compiled. A call whose concrete loops reach an
+  unrepresentable sum, product, power or left shift raises `OverflowError`.
+  A loop whose bounds depend on an array read still needs a differential
+  check. Where you want a real, compute in one from the start:
+  `(1.0 * i) ** 5`.
 - **Values too large for a narrow numpy integer**
   ([#166](https://github.com/xywei/loopty/issues/166),
   [#159](https://github.com/xywei/loopty/issues/159),

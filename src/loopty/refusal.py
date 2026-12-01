@@ -322,7 +322,14 @@ def _called_in_a_guard(error: KeyError, lowering: Lowering) -> LoweringError | N
 # {{{ loop arithmetic beside a numpy integer that does not hold it (#153)
 
 
-class RefusedNatively(OverflowError):
+class _CallRefusal(OverflowError):
+    """A refusal that may belong after a program's checked points."""
+
+    checks: frozenset[str] = frozenset()
+    statement: str | None = None
+
+
+class RefusedNatively(_CallRefusal):
     """The compiled run refused a call at a point where the native run is refused.
 
     numpy refuses there, with an ``OverflowError``, a Python int beside a
@@ -334,8 +341,9 @@ class RefusedNatively(OverflowError):
     program at the call it is in (#176).
     """
 
-    checks: frozenset[str] = frozenset()
-    statement: str | None = None
+
+class _CompiledIntegerOverflow(_CallRefusal):
+    """Exact Python index arithmetic exceeds the compiled integer range."""
 
 
 #: The operations numpy converts a Python int beside a numpy integer for, into
@@ -355,7 +363,7 @@ _CONVERTING = (
 
 def refuse_where_native_does(
     term: Term, supplied: Mapping[str, Any]
-) -> RefusedNatively | None:
+) -> _CallRefusal | None:
     """Refuse the compiled run of ``term`` on ``supplied`` where the native run is.
 
     Arithmetic of loop variables and sizes is a Python int natively, and
@@ -411,7 +419,7 @@ def refuse_where_native_does(
     sizes = resolve_sizes(dict(term.params), supplied)
     promotion = Promotion(term)
     flags = {flag for flag, _message in term.checks}
-    deferred: RefusedNatively | None = None
+    deferred: _CallRefusal | None = None
     for call in term.calls:
         _converted(term, call, promotion, sizes)
     for stmt in term.stmts:
@@ -431,12 +439,12 @@ def refuse_where_native_does(
             for part, points in parts:
                 _operations(part, term, stmt, promotion, points, sizes)
             _store(term, stmt, promotion, sizes, flags)
-        except RefusedNatively as refusal:
+        except _CallRefusal as refusal:
             before = _checks_before(stmt, flags)
             if not before:
                 raise
             if deferred is None:
-                deferred = RefusedNatively(
+                deferred = type(refusal)(
                     str(refusal).replace(
                         "stops before it starts",
                         "stops at the call, since the program's checked points "
@@ -486,6 +494,29 @@ def _operations(
         return
     if isinstance(expr, Access):
         _operations(expr.indices, term, stmt, promotion, loops, sizes)
+        return
+    if isinstance(expr, prim.If):
+        _operations(expr.condition, term, stmt, promotion, loops, sizes)
+        from loopty.trace import _unstated, constraints_of
+
+        constraints = constraints_of(expr.condition)
+        if constraints and not _unstated(expr.condition):
+            params = loops.get_var_names(isl.dim_type.param)
+            dims = loops.get_var_names(isl.dim_type.set)
+            try:
+                selected = isl.Set(
+                    f"[{', '.join(params)}] -> {{ [{', '.join(dims)}] : "
+                    f"{' and '.join(constraints)} }}"
+                )
+            except isl.Error:
+                # A condition can name a scalar absent from this loop domain.
+                selected = None
+            if selected is not None:
+                _operations(expr.then, term, stmt, promotion, loops & selected, sizes)
+                _operations(expr.else_, term, stmt, promotion, loops - selected, sizes)
+                return
+        _operations(expr.then, term, stmt, promotion, loops, sizes)
+        _operations(expr.else_, term, stmt, promotion, loops, sizes)
         return
     if isinstance(expr, tuple | list):
         for item in expr:
@@ -586,6 +617,163 @@ def _operation(
             raise RefusedNatively(_operation_message(node, value, dtype, leaves, stmt))
         if position - 1 < len(steps):
             accumulated = steps[position - 1].native
+            if (
+                isinstance(node, prim.Sum | prim.Product | prim.Power | prim.LeftShift)
+                and _loop_arithmetic(node, accumulated)
+            ):
+                prefix = node
+                if position < len(operands) - 1:
+                    prefix = type(node)(operands[: position + 1])
+                witness = _integer_overflow(prefix, loops, sizes)
+                if witness is not None:
+                    raise _CompiledIntegerOverflow(
+                        f"the compiled run of {term.name} stops before it starts: "
+                        "it cannot represent "
+                        f"{_written(prefix)} at {stmt.where} as a signed 64-bit "
+                        f"integer ({witness}). Python computes this loop "
+                        "arithmetic exactly. Use the native run for exact "
+                        "integers, or convert an operand to a real before the "
+                        "operation if floating-point arithmetic is intended"
+                    )
+
+
+def _integer_span(
+    expr: Any,
+    variables: Mapping[str, tuple[int, int]],
+    affines: Mapping[int, isl.PwAff] | None = None,
+    region: isl.Set | None = None,
+) -> tuple[int, int] | None:
+    """Enclose a Python integer expression using the ranges of its variables."""
+    if isinstance(expr, int):
+        return expr, expr
+    if isinstance(expr, prim.Variable):
+        return variables.get(expr.name)
+    if affines is not None and region is not None and id(expr) in affines:
+        values = affines[id(expr)].intersect_domain(region)
+        return values.min_val().to_python(), values.max_val().to_python()
+    if not isinstance(expr, _CONVERTING):
+        return None
+    operands = _operands(expr)
+    current = _integer_span(operands[0], variables, affines, region)
+    for operand in operands[1:]:
+        right = _integer_span(operand, variables, affines, region)
+        if current is None or right is None:
+            return None
+        low, high = current
+        a, b = right
+        if isinstance(expr, prim.Sum):
+            current = low + a, high + b
+        elif isinstance(expr, prim.Product):
+            ends = (low * a, low * b, high * a, high * b)
+            current = min(ends), max(ends)
+        elif isinstance(expr, prim.Power | prim.LeftShift):
+            if a < 0:
+                return None
+            # Beyond 64, only the sign, parity and whether |base| exceeds
+            # one matter for leaving int64. Do not allocate a huge Python int
+            # just to diagnose a loop-dependent exponent or shift.
+            exponents = {min(x, 64 + x % 2) for x in (a, b)}
+            if b > a:
+                exponents.update(min(x, 64 + x % 2) for x in (a + 1, b - 1))
+            bases = {low, high} | {x for x in (-1, 0, 1) if low <= x <= high}
+            if isinstance(expr, prim.Power):
+                ends = [x ** e for x in bases for e in exponents]
+            else:
+                ends = [x << e for x in bases for e in exponents]
+            current = min(ends), max(ends)
+        elif isinstance(expr, prim.FloorDiv):
+            divisors = {a, b} | {x for x in (-1, 1) if a <= x <= b}
+            divisors.discard(0)
+            if not divisors:
+                return None
+            ends = [x // d for x in (low, high) for d in divisors]
+            current = min(ends), max(ends)
+        elif isinstance(expr, prim.Remainder):
+            if a == b and low == high and a != 0:
+                current = low % a, low % a
+            else:
+                current = min(a + 1, 0), max(b - 1, 0)
+        elif isinstance(expr, prim.RightShift) and a >= 0:
+            ends = [x >> min(e, 64) for x in (low, high) for e in (a, b)]
+            current = min(ends), max(ends)
+        elif isinstance(expr, prim.BitwiseXor):
+            if low == high and a == b:
+                current = low ^ a, low ^ a
+            else:
+                bits = max(abs(x).bit_length() for x in (low, high, a, b))
+                current = (-(1 << bits) if low < 0 or a < 0 else 0, (1 << bits) - 1)
+        else:
+            return None
+    return current
+
+
+def _integer_overflow(
+    expr: Any, loops: isl.Set, sizes: Mapping[str, int]
+) -> str | None:
+    """Find a concrete point where exact index arithmetic leaves signed int64.
+
+    Most expressions fit even over the whole index type. For the rest,
+    intersect with the actual loop domain, using interval bounds to discard
+    whole regions at once. Splitting a possibly overflowing box until its
+    coordinates are fixed prevents spurious reports from correlated inames.
+    """
+    names = {node.name for node in walk(expr) if isinstance(node, prim.Variable)}
+    dims = loops.get_var_names(isl.dim_type.set)
+    fixed = {name: (int(value), int(value)) for name, value in sizes.items()}
+    positions = [i for i, name in enumerate(dims) if name in names]
+    index_limits = -(2**31), 2**31 - 1
+    full = {**fixed, **{dims[i]: index_limits for i in positions}}
+
+    from loopty import flow
+
+    affines: dict[int, isl.PwAff] = {}
+
+    def inside(ranges: Mapping[str, tuple[int, int]], region: isl.Set | None) -> bool:
+        span = _integer_span(expr, ranges, affines, region)
+        return span is None or (-(2**63) <= span[0] and span[1] < 2**63)
+
+    if inside(full, None):
+        return None
+    params = loops.get_var_names(isl.dim_type.param)
+    for k, name in enumerate(params):
+        if name not in sizes:
+            return None
+        loops = loops.fix_val(isl.dim_type.param, k, int(sizes[name]))
+    # Correlated variables can give much sharper bounds than their individual
+    # ranges. In a diagonal domain i-j may be identically zero.
+    known = {name: str(value) for name, value in sizes.items() if name not in dims}
+    space = f"[{', '.join(params)}] -> {{ [{', '.join(dims)}] -> "
+    for node in walk(expr):
+        if isinstance(node, prim.Sum | prim.Product | prim.FloorDiv | prim.Remainder):
+            try:
+                reading = flow.expr_text(node, known)
+                affines[id(node)] = isl.PwAff(space + f"[{reading}] }}")
+            except (flow.NonAffine, isl.Error):
+                pass
+    pending = [loops]
+    while pending:
+        region = pending.pop()
+        if region.is_empty():
+            continue
+        ranges = fixed.copy()
+        widest = None
+        width = 0
+        for k in positions:
+            low = region.dim_min_val(k).to_python()
+            high = region.dim_max_val(k).to_python()
+            ranges[dims[k]] = low, high
+            if high - low > width:
+                width, widest = high - low, k
+        if inside(ranges, region):
+            continue
+        if widest is None:
+            coords = ", ".join(f"{dims[k]} = {ranges[dims[k]][0]}" for k in positions)
+            return f"outside int64 at {coords}" if coords else "outside int64"
+        low, high = ranges[dims[widest]]
+        mid = (low + high) // 2
+        pending.append(region.lower_bound_val(isl.dim_type.set, widest, mid + 1))
+        pending.append(region.upper_bound_val(isl.dim_type.set, widest, mid))
+    return None
 
 
 def _store(

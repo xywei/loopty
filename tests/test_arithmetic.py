@@ -67,6 +67,61 @@ def same_bits(left: np.ndarray, right: np.ndarray) -> bool:
     )
 
 
+@kernel
+def index_fifth(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * i ** 5
+
+
+@kernel
+def index_shift(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * (i << 62)
+
+
+@kernel
+def guarded_index_shift(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = (i << 62) if i < 2 else 0
+
+
+@kernel
+def signed_fifth(x: Arr[Fin[n], Int], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in x.dom:
+        y[i] = 1.0 * x[i] ** 5
+
+
+@pytest.mark.parametrize(("kern", "first"), [(index_fifth, 6209), (index_shift, 2)])
+def test_compiled_index_arithmetic_stops_at_the_first_unrepresentable(kern, first):
+    agrees(kern, lambda: {"y": np.zeros(first)})
+    untouched = np.full(first + 1, -1.0)
+    with pytest.raises(OverflowError, match=rf"signed 64-bit.*at i = {first}"):
+        LoopyExecutor().run(kern, y=untouched)
+    assert np.all(untouched == -1.0)
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar power")
+def test_a_numpy_int64_power_keeps_its_native_overflow():
+    agrees(signed_fifth, lambda: {"x": np.array([6209], np.int64), "y": np.zeros(1)})
+
+
+def test_an_unreachable_index_overflow_does_not_refuse_the_call():
+    agrees(guarded_index_shift, lambda: {"y": np.zeros(4)})
+
+
+def test_correlated_indices_can_cancel_in_an_integer_overflow_check():
+    import islpy as isl
+    from lanky.terms import Var
+
+    from loopty.refusal import _integer_overflow
+
+    i, j = Var("i"), Var("j")
+    points = isl.Set("{ [i,j] : 0 <= i < 2000000000 and j = i }")
+    assert _integer_overflow((i - j) << 62, points, {}) is None
+    assert _integer_overflow((i - j - 2) << 62, points, {}) is None
+    assert _integer_overflow((i - j - 3) << 62, points, {}) is not None
+
+
 # {{{ an integer quotient (#82)
 
 
