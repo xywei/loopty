@@ -53,6 +53,7 @@ piece after one starts at a value argument the executor computes
 from __future__ import annotations
 
 import atexit
+import copy
 import dataclasses
 import functools
 import os
@@ -404,22 +405,31 @@ class _ProcessCompiler(CCompiler):
     kernels of every target share the directory, and a kernel built twice in
     a process is compiled once (:meth:`_tempname`).
 
-    A process forked from this one has the compiler too. It builds in its
-    parent's directory while that is there, and after that in one of its own,
-    which it removes at its exit (``os._exit`` runs no exit handlers, so a
-    child that leaves that way keeps it). Only the process that made a
-    directory removes it.
+    A forked child allocates its own directory on its first build. Only its
+    owner removes a directory. A build in a later exit handler uses a fresh
+    temporary directory for that call.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self._owner = os.getpid()
+        self._removed = False
         atexit.register(self._remove)
 
     def build(self, *args: Any, **kwargs: Any) -> Any:
-        if self._owner != os.getpid() and not os.path.isdir(self.tempdir):
+        if self._owner != os.getpid():
             self.tempdir = tempfile.mkdtemp(prefix="tmp_loopy")
             self._owner = os.getpid()
+            self._removed = False
+        if self._removed:
+            # An earlier-registered application exit handler can still build.
+            # Its build must clean up here since our exit handler already ran.
+            with tempfile.TemporaryDirectory(
+                prefix="tmp_loopy", ignore_cleanup_errors=True
+            ) as directory:
+                late = copy.copy(self)
+                late.tempdir = directory
+                return CCompiler.build(late, *args, **kwargs)
         return super().build(*args, **kwargs)
 
     def _tempname(self, name: str) -> str:
@@ -437,6 +447,7 @@ class _ProcessCompiler(CCompiler):
 
     def _remove(self) -> None:
         if self._owner == os.getpid():
+            self._removed = True
             shutil.rmtree(self.tempdir, ignore_errors=True)
 
 
