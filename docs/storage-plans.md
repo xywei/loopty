@@ -80,8 +80,8 @@ rewrites. It rechecks the actual input/output objects through the
 ```python
 from lanky.ledger import Ledger
 
-phase_facts = windowed.storage_facts()
-ledger = Ledger([*windowed.facts(), *phase_facts])
+phase_facts = windowed.storage_facts(include_inputs=True)
+ledger = Ledger([*burgers.facts(), *windowed.facts(), *phase_facts])
 print(ledger.render())
 ```
 
@@ -90,13 +90,35 @@ checkpoint retains its input kernel, output kernel, request and source term.
 The snapshot binding detects later changes; it does not check the dependency
 ordering or generated code that follows the recorded phase.
 
-`rests_on` includes source definedness, no-clobber, assumptions, source reading
-and input-lowering correspondence. The latter remains an explicitly missing
-`storage-input` prerequisite until a checker establishes it. In the ledger above,
-effective strength is therefore assumed even when the local rewrite is decided.
-Adding real prerequisite facts lets the ordinary lanky support graph determine
-strength; callers must not manufacture a decided input-correspondence fact merely
-to remove an assumed row. Argument contracts belong in that eventual input chain.
+The default `storage_facts()` returns one rewrite fact per checkpoint. With
+`include_inputs=True` the ledger also gets the `storage-input` facts those
+rewrites depend on and their symbolic caller contracts. For the fused Burgers
+three-slot modulo window, both phase checks are locally `decided` on C and
+OpenCL. The chain runs from the traced assignments through the actual
+pre-window instructions to their actual modulo-window replacements.
+
+The input checker reconstructs each loop shift from its source and physical
+write. For divergence, a write to `rhs[i]` corresponds to `rhs[j - 1]`, so the
+candidate shift is `j = i + 1`. The checker compares the complete guarded
+instance sets under the declared parameter assumptions, each read at that shift,
+the grouping and literals of the value expression, and the resulting instance
+map used by the lifetime obligations. It also checks the argument and temporary
+declarations, physical axes and arithmetic options. Removing the dense zero-fill
+rests on the original definedness fact. The source reading, preceding cast facts
+and caller contract remain prerequisites. The caller contract records the
+declared shape, float64 storage and buffer aliasing conditions for these symbolic
+checks. Its applicability to an invocation stays `assumed`, so the full ledger
+cannot report more assurance than those prerequisites supply.
+
+This input rule covers one common dense size, scalar assignments to translated
+indices, affine comparisons over sums of sizes and loop variables, and binary
+float64 arithmetic on those arrays. Unknown source operations, reductions, other
+storage types and transformations beyond translation by fusion need additional
+rules. Their input facts carry an explicit `assumed` limit. Corrupting either
+endpoint of a supported check refutes that checkpoint. Even recomputing a
+locally consistent modulo output from a corrupted input leaves the complete
+chain refuted. Final dependency ordering and code generation have separate
+assurance requirements.
 
 Changing schedule transformations conservatively invalidates inherited checkpoint applicability,
 including changes that might ultimately be shown harmless. Attaching example
