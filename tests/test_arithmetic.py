@@ -2169,6 +2169,22 @@ def above_the_smallest(k: Arr[Fin[n], Int], b: Arr[Fin[n], Bool]):  # noqa: F821
         b[i] = k[i] > -(2**63)
 
 
+@kernel
+def subtract_smallest(k: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in k.dom:
+        y[i] = k[i] - -(2**63)
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar subtract")
+def test_subtract_the_smallest_int64_wraps_as_numpy_does():
+    agrees(subtract_smallest, lambda: {
+        "k": np.array([-(2**63), -1, 0, 1, 2**63 - 1], np.int64),
+        "y": np.zeros(5, np.int64),
+    })
+    for target in ("c", "opencl"):
+        assert "9223372036854775807" in emit_code(subtract_smallest, target=target)
+
+
 def test_the_smallest_int64_is_written_as_c_writes_it():
     # -9223372036854775808 is the negation of 9223372036854775808, which no
     # signed type of C holds: GCC reads it in 128 bits and warns that it is

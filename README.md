@@ -1568,15 +1568,12 @@ on the inputs it runs.
   `uint64` into an `np.uint64` array.
 - **A few spellings fail without naming the fix**
   ([#172](https://github.com/xywei/loopty/issues/172),
-  [#173](https://github.com/xywei/loopty/issues/173),
-  [#175](https://github.com/xywei/loopty/issues/175)). A sum in a guard,
+  [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
   `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
   already used as iname`: compute the sum into an array in a statement of its
   own and read that array in the condition. A truth value first in arithmetic,
   `True - k[i]`, fails while tracing with Python's `TypeError`: write the
-  integer, `1 - k[i]`. `k[i] - -(2**63)` of an `Int` is refused as a literal
-  past 64 bits, though numpy computes it: write `k[i] + -(2**63)`, the same
-  value in `int64`.
+  integer, `1 - k[i]`.
 - **A refused program has written its outputs**
   ([#176](https://github.com/xywei/loopty/issues/176)). When a compiled
   program raises `RefusedNatively` for a call that follows one of its checks

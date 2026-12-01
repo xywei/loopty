@@ -1257,7 +1257,17 @@ class ExpressionLowerer(Mapper):
         return TypeCast(dtype, operand)
 
     def map_sum(self, expr: Any) -> prim.Expression:
-        operands = _subtracted_zero(expr, self.lowering.promotion)
+        promotion = self.lowering.promotion
+        last = len(expr.children) - 1
+        if promotion is not None and promotion.subtracts_minimum_int64(expr, last):
+            # Add half the modulus by toggling the sign bit. ~INT64_MAX
+            # spells that bit in signed int64 on C and OpenCL without a
+            # literal past int64 or a signed addition that can overflow.
+            start = expr.children[:last]
+            left = start[0] if len(start) == 1 else prim.Sum(start)
+            sign_bit = prim.BitwiseNot(np.int64(2**63 - 1))
+            return prim.BitwiseXor((self.rec(left), sign_bit))
+        operands = _subtracted_zero(expr, promotion)
         return self._operation(expr, operands, lambda ops: prim.Sum(tuple(ops)))
 
     def map_product(self, expr: Any) -> prim.Expression:
