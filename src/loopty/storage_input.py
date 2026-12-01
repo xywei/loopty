@@ -316,7 +316,7 @@ def _value(
 
 
 def _abi(source: Any, request: Any) -> Any:
-    from loopty.lower import InKernelOpenCLTarget, InProcessCTarget
+    from loopty.lower import CheckedOpenCLTarget, InKernelOpenCLTarget, InProcessCTarget
 
     unit = request.kernel
     _require(
@@ -325,9 +325,14 @@ def _abi(source: Any, request: Any) -> Any:
         "input does not have exactly the traced entry point",
     )
     entry = unit.default_entrypoint
-    targets = {"c": InProcessCTarget, "opencl": InKernelOpenCLTarget}
+    targets = {
+        "c": (InProcessCTarget,),
+        "opencl": (CheckedOpenCLTarget, InKernelOpenCLTarget),
+    }
+    if request.target not in targets:
+        raise UnsupportedInput(f"input correspondence on target {request.target}")
     _require(
-        type(unit.target) is targets.get(request.target)
+        type(unit.target) in targets[request.target]
         and type(entry.target) is type(unit.target),
         "input target differs",
     )

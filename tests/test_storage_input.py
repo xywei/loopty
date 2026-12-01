@@ -38,6 +38,15 @@ def test_burgers_source_through_modulo_uses_real_phase_and_contract_facts(target
     assert "object at 0x" not in ledger.to_json()
 
 
+def test_opencl_input_can_be_checked_without_the_python_device_bindings(monkeypatch):
+    from loopty import lower
+
+    monkeypatch.setattr(lower, "pyopencl_installed", lambda: False)
+    schedule = windowed(WINDOWS.fused.retarget("opencl"))
+    assert isinstance(schedule.kernel.target, lower.CheckedOpenCLTarget)
+    assert schedule.storage_facts(include_inputs=True)[1].status is Status.DECIDED
+
+
 def _insn(entry, name, **changes):
     return entry.copy(
         instructions=[
