@@ -1308,12 +1308,60 @@ def test_lean_confirms_a_layouts_refutation_at_isls_cell(lean: Any) -> None:
     def folded(i: Fin[4]) -> Fin[2]:  # noqa: F821
         return i // 2
 
+    def wide(a: Fin[4], b: Fin[5]) -> Fin[16]:  # noqa: F821
+        return 4 * a + b
+
+    def even(i: Fin[n]) -> Fin[2 * n]:  # noqa: F821
+        return 2 * i
+
     _bounds, injective, _onto = layout(folded).facts()
-    for fact in (wrong, inside, injective):
+    outside, _, _ = layout(wide).facts()
+    _, _, missing = layout(even).facts()
+    for fact in (wrong, inside, injective, outside, missing):
         refuted = IslOracle().establish(fact)
         assert refuted.status is Status.REFUTED, fact.statement
         said = lean.establish(refuted).provenance.get("lean_counterexample", "")
         assert said.startswith("Lean confirmed the counterexample"), said
+
+
+@kernel
+def source_entries(x: Arr[Fin[n], Real], f: Arr[Fin[n], Real]):  # noqa: F821
+    for i in x.dom:
+        f[i] = x[i] * 2.0
+
+
+@kernel
+def sum_positive_entries(f: Arr[Fin[n], Real], result: Arr[Fin[1], Real]):  # noqa: F821
+    result[0] = reduce_sum(f[j] for j in f.dom if j >= 1)
+
+
+@program
+def sum_from_workspace(x, result):
+    f = Arr.zeros_like(x)
+    source_entries(x, f)
+    sum_positive_entries(f, result)
+
+
+def test_lean_confirms_carried_read_and_sum_refusals_at_their_missing_coordinates(lean):
+    from test_scatter import twice_and_added_back
+
+    with pytest.raises(IllegalCast) as moved:
+        Schedule(twice_and_added_back, sizes={"n": 8}).substitute(
+            twice_and_added_back.f
+        )
+    with pytest.raises(IllegalCast) as overwritten:
+        Schedule(sum_from_workspace, sizes={"n": 4}).contract(
+            sum_from_workspace.f, lambda i: i % 1
+        )
+    carried = moved.value.fact.term.lean_obligation().counterexample
+    assert carried.part.startswith("carried_")
+    assert carried.point["i_p"] == moved.value.witness[0][1]["i_0"] > 0
+    read = overwritten.value.fact.term.lean_obligation().counterexample
+    assert read.part == "read_0"
+    assert read.point["j_s"] == overwritten.value.witness[1][1]["i"] >= 1
+    for fact in (moved.value.fact, overwritten.value.fact):
+        result = lean.establish(fact)
+        assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
 
 
 def test_lean_does_the_arithmetic_of_two_layouts_at_a_number(lean: Any) -> None:
