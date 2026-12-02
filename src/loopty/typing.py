@@ -2410,6 +2410,19 @@ def write_disjointness_facts(
             ),
             sizes,
         )
+        if not collisions.is_empty() and flow.fiber_parameters(term, stmt.domain):
+            facts.append(Fact(
+                id=identifier, kind="disjoint-writes", statement=statement,
+                term=None, status=Status.ASSUMED, where=stmt.where, owner=owner,
+                provenance={
+                    "statement": stmt.id, "array": footprint.array,
+                    "kind": footprint.kind, "native": True,
+                    "reason": "different instances can select different rows; "
+                              "native writes check whether their cells coincide",
+                },
+                rests_on=layouts.get(footprint.array, ()),
+            ))
+            continue
         if footprint.input_cells is not None and collisions.is_empty():
             facts.append(Fact(
                 id=identifier, kind="disjoint-writes", statement=statement,

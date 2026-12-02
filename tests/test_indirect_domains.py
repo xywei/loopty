@@ -194,3 +194,42 @@ def test_the_selector_itself_is_read_before_an_empty_row(target):
     y = Arr.zeros(Fin[1])
     with pytest.raises(IndexError):
         run(selector_read, target, L=L, p=p, y=y)
+
+
+DIAGONAL = Where[i : Fin[n], j : Fin[n], j == i]
+
+
+@kernel
+def crossing(L: Arr[DIAGONAL, Real], p: Arr[Fin[n], Fin[n]], y: Arr[Fin[2 * n], Real]):
+    for k in p.dom:
+        for j in L.dom[p[k]]:
+            y[k + j] = L[p[k], j] + k
+
+
+def test_different_iterations_can_select_different_rows_of_one_expression():
+    from lanky.ledger import Status
+
+    from loopty import flow
+    from loopty.oracle import IslOracle
+    from loopty.typing import write_disjointness_facts
+
+    # k=0 selects j=1; k=1 selects j=0. Both write cell 1.
+    (fact,) = write_disjointness_facts(crossing.term, "crossing")
+    checked = IslOracle().establish(fact) if fact.term is not None else None
+    assert checked is None or checked.status is not Status.DECIDED
+    assert not flow.dependences(crossing.term).is_empty()
+
+    from loopty.dataflow import stores
+    from loopty.schedule import IllegalCast
+
+    assert "y" not in stores(crossing.term, "crossing").facts
+    with pytest.raises(IllegalCast):
+        Schedule(crossing, target="opencl").tag(crossing.k, "g.0")
+    with pytest.raises(IllegalCast):
+        Schedule(crossing).affine("{[k,j] -> [back,col]: back=-k and col=j}")
+    for target in ["native", "c"]:
+        L = Arr.from_cells(DIAGONAL, np.zeros(2), n=2)
+        p = Arr.from_numpy(np.array([1, 0], dtype=np.int32))
+        y = Arr.from_numpy(np.full(4, -1.0))
+        run(crossing, target, L=L, p=p, y=y)
+        assert y.numpy().tolist() == [-1.0, 1.0, -1.0, -1.0]

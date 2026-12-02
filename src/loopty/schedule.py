@@ -295,7 +295,7 @@ from pymbolic.mapper.substitutor import substitute
 from loopty import idx
 from loopty import oracle as isl_oracle
 from loopty.description import MapText, Unstatable, describe, map_text, map_text_of
-from loopty.flow import bounds_dimension
+from loopty.flow import bounds_dimension, independent_fibers
 from loopty.handles import (
     Array,
     Call,
@@ -556,7 +556,7 @@ def _instances(term: Term, layout: _Layout, domains: dict[str, isl.Set]) -> isl.
     """The set of all statement instances of a term, in one space."""
     out: isl.Set | None = None
     for stmt_id, domain in domains.items():
-        lifted = _embed(domain, layout.index(stmt_id), layout)
+        lifted = _embed(independent_fibers(term, domain), layout.index(stmt_id), layout)
         out = lifted if out is None else out.union(lifted)
     if out is None:  # pragma: no cover - a term always has a statement
         raise ValueError("a term with no statements has no instances")
