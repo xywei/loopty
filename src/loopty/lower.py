@@ -62,7 +62,7 @@ import shutil
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import islpy as isl
 import loopy as lp
@@ -122,6 +122,9 @@ from loopty.term import (
     free_name_sorts_message,
     subtracted,
 )
+
+if TYPE_CHECKING:
+    from loopty.layout import Layout
 
 __all__ = [
     "COUNT_PARAM",
@@ -1934,7 +1937,7 @@ class Lowering:
     reduction_inames: dict[str, tuple[str, ...]] = field(default_factory=dict)
     contraction: bool = True
     temporaries: tuple[str, ...] = ()
-    storage: dict[str, str] = field(default_factory=dict)
+    storage: dict[str, str | Layout] = field(default_factory=dict)
     tables: dict[str, str] = field(default_factory=dict)
     bases: dict[str, tuple[str, int]] = field(default_factory=dict)
     checks: dict[str, str] = field(default_factory=dict)
@@ -2588,7 +2591,7 @@ class _Builder:
     """Mutable scratch space for one lowering; see :func:`lower_generic`."""
 
     def __init__(
-        self, term: Term, target: str, layouts: Mapping[str, str] | None = None
+        self, term: Term, target: str, layouts: Mapping[str, str | Layout] | None = None
     ) -> None:
         self.term = term
         self.target = target
@@ -2780,6 +2783,10 @@ class _Builder:
         its base is a term of the sizes alone.
         """
         domain = typ.domain
+        if typ.layout is not None:
+            return prim.Subscript(
+                prim.Variable(name), typ.layout.physical_indices(indices)
+            )
         union = isinstance(domain, Union)
         pieces = domain.pieces if union else (domain,)
         if union:
@@ -3089,8 +3096,8 @@ class _Builder:
 
 
 def _storage_plan(
-    term: Term, layouts: Mapping[str, str] | None
-) -> dict[str, str]:
+    term: Term, layouts: Mapping[str, str | Layout] | None
+) -> dict[str, str | Layout]:
     """The layout of every array over a domain: ``"box"`` unless ``layouts`` says.
 
     ``layouts`` may name only arrays over a domain, and only a layout of
@@ -3098,11 +3105,13 @@ def _storage_plan(
     ragged array has one layout and no choice to make.
     """
     arrays = {name: typ for name, typ in term.params if isinstance(typ, ArrType)}
-    plan = {name: "box" for name, typ in arrays.items() if typ.domain is not None}
-    # A program's own array over a domain is a temporary, stored boxed: its
-    # box is its shape, and nothing would give a packed one its table.
-    made = {name for name, typ in term.temporaries if typ.domain is not None}
-    plan.update((name, "box") for name in made)
+    plan = {
+        name: typ.layout or "box"
+        for name, typ in arrays.items()
+        if typ.domain is not None
+    }
+    made = {name: typ for name, typ in term.temporaries if typ.domain is not None}
+    plan.update((name, typ.layout or "box") for name, typ in made.items())
     for name, storage in (layouts or {}).items():
         if name in made:
             raise LoweringError(
@@ -3116,6 +3125,13 @@ def _storage_plan(
                 f"{term.name}, so it has no layout to choose; a dense or ragged "
                 "array is stored one way"
             )
+        if arrays[name].layout is not None:
+            if storage is not arrays[name].layout:
+                raise LoweringError(
+                    f"{name} declares storage through "
+                    f"{arrays[name].layout.name} in its type"
+                )
+            continue
         if storage not in STORAGES:
             raise LoweringError(
                 f"an array over a domain is stored "
@@ -3804,7 +3820,7 @@ def _writes_its_row(writer: Stmt, row: int, shifts: Sequence[int]) -> bool:
 
 @declining()
 def lower_generic(
-    term: Term, target: str = "c", layouts: Mapping[str, str] | None = None
+    term: Term, target: str = "c", layouts: Mapping[str, str | Layout] | None = None
 ) -> Lowering:
     """Lower ``term``, keeping the map from term statements to instructions.
 
@@ -4645,7 +4661,11 @@ def _arguments(
     def shape_of(typ: ArrType, ragged: bool, name: str) -> tuple[Any, ...] | None:
         if ragged:
             return None
-        if typ.domain is not None:
+        if typ.layout is not None:
+            from loopty.layout import components
+
+            shape = tuple(_plain(extent) for extent in components(typ.layout.buffer))
+        elif typ.domain is not None:
             # Only a single domain in a box has a shape, and only when no
             # extent of the box can be negative (box_is_shape); a union, or
             # packed rows, is a flat buffer of a length no loop bound states.
@@ -4685,9 +4705,15 @@ def _arguments(
         strides directly and let loopy pass other strides from the supplied
         buffer. Such a stride is a device argument even for a constant index.
         """
-        if ragged or typ.domain is not None or len(typ.axes) < 2:
+        if typ.layout is not None:
+            from loopty.layout import components
+
+            axes = components(typ.layout.buffer)
+        else:
+            axes = typ.axes
+        if ragged or len(axes) < 2:
             return None
-        trailing = [_plain(size) for size in typ.axes[1:]]
+        trailing = [_plain(size) for size in axes[1:]]
         strides: list[Any] = [1]
         for size in reversed(trailing):
             strides.insert(0, size * strides[0] if strides[0] != 1 else size)
@@ -4890,14 +4916,19 @@ def _temporary(
             "a temporary has no offsets for its rows to be found by, so make "
             "it a parameter of the program instead"
         )
-    if typ.domain is not None and not box_is_shape(typ.domain):
+    if typ.layout is None and typ.domain is not None and not box_is_shape(typ.domain):
         raise LoweringError(
             f"{name} is an array {term.name} makes for itself over {typ.domain}, "
             "whose box has an extent that is negative at some size, or which is "
             "a union of pieces, so it has no box of its shape to be stored in; "
             "make it a parameter of the program instead"
         )
-    axes = typ.axes if typ.domain is None else typ.domain.box()
+    if typ.layout is not None:
+        from loopty.layout import components
+
+        axes = components(typ.layout.buffer)
+    else:
+        axes = typ.axes if typ.domain is None else typ.domain.box()
     shape = tuple(_plain(size) for size in axes)
     missing = sorted(
         {found for size in shape for found in _names_in(size)} - declared
@@ -4995,7 +5026,7 @@ def _names_in(expr: Any) -> set[str]:
 
 
 def lower(
-    term: Term, target: str = "c", layouts: Mapping[str, str] | None = None
+    term: Term, target: str = "c", layouts: Mapping[str, str | Layout] | None = None
 ) -> Any:
     """Build the loopy kernel for ``term`` on ``target``."""
     return lower_generic(term, target, layouts).kernel

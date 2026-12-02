@@ -397,12 +397,17 @@ class ArrType:
     dtype: object
     ragged: tuple[bool, ...]
     domain: Any = None
+    layout: Any = None
 
     def __post_init__(self) -> None:
         if len(self.axes) != len(self.ragged):
             raise ValueError(
                 f"{len(self.axes)} axes but {len(self.ragged)} raggedness flags"
             )
+        if self.layout is not None:
+            if self.domain is None:
+                raise ValueError("a declared storage layout needs a logical domain")
+            self.layout.check_domain(self.domain)
         if self.domain is not None and self.axes:
             raise ValueError("an array over a domain has no axes of its own")
 

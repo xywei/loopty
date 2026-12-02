@@ -323,6 +323,7 @@ def _rename_type(typ: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -
             axes=tuple(_tidy(rename_expr(axis, names, exprs)) for axis in typ.axes),
             dtype=_rename_sort(typ.dtype, names, exprs),
             ragged=typ.ragged,
+            layout=typ.layout,
             domain=(
                 None
                 if typ.domain is None
@@ -1955,6 +1956,15 @@ class _Composer:
                     f"{self.origin[name]}; nothing says the two have the same "
                     "points",
                 )
+            if mine.layout is not None:
+                if theirs.layout is not None and mine.layout is not theirs.layout:
+                    self.refuse(
+                        call,
+                        f"{name} is passed through two declared layouts, "
+                        f"{mine.layout.name} and {theirs.layout.name}",
+                    )
+                if theirs.layout is None:
+                    self.types[name] = dataclasses.replace(known, layout=mine.layout)
         first = mine.dtype if isinstance(mine, ArrType) else mine
         second = theirs.dtype if isinstance(theirs, ArrType) else theirs
         if str(first) != str(second):

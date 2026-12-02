@@ -6838,7 +6838,7 @@ def array_type(
             domain = index_domain(written[0])
         except TypeError as exc:
             raise TraceError(f"the type{at}, {spec!r}: {exc}") from exc
-        return ArrType(axes=(), dtype=spec.dtype, ragged=(), domain=domain)
+        return ArrType((), spec.dtype, (), domain, spec.layout)
     axes = tuple(_axis_size(axis) for axis in spec.axes)
     for size in axes:
         if not isinstance(size, int | np.integer | prim.ExpressionNode):
