@@ -91,7 +91,7 @@ def _mutate(entry, change):
         )
     if change == "orphan":
         return with_domains(
-            entry, [isl.BasicSet("[n] -> { [] : n >= 7 }"), entry.domains[1]]
+            entry, [isl.BasicSet("[n] -> { [] : n >= 7 }"), *entry.domains]
         )
     if change == "assumption":
         return entry.copy(assumptions=to_named_set(isl.Set("[n] -> { : n >= 4 }")))
