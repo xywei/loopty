@@ -1282,39 +1282,87 @@ def _writer_pieces(
 
 
 def final_store_obligation(
-    term: Term, writers: Sequence[Stmt], guards: Mapping[str, Any], verdict: Any,
+    term: Term, writers: Sequence[Stmt], pieces: Sequence[Any], verdict: Any
 ) -> Any:
-    """Every candidate instance precedes no later source store of its cell."""
-    parts = []
+    """Check selection, physical cell, source time, and coverage from the source."""
+    from loopty.hypotheses import substitute
+
+    lanky = _lanky_obligations()
     depth = flow.instance_space_depth(term)
-    for writer in writers:
-        if writer.id not in guards:
-            continue
-        for other in writers:
-            claim = Claim(term)
-            x = claim.coordinates(writer.inames, "selected")
-            y = claim.coordinates(other.inames, "other")
-            try:
-                for stmt, coords in ((writer, x), (other, y)):
-                    domain = _described(stmt.domain, f"the loops of {stmt.id}")
-                    claim.hypotheses.append(domain.predicate(coords))
-            except Unstatable as exc:
-                return _declined(str(exc))
-            claim.hypotheses.append(_renamed(guards[writer.id], writer.inames, x))
-            claim.hypotheses.append(_equal(
-                [_renamed(i, writer.inames, x) for i in writer.assignee.indices],
-                [_renamed(i, other.inames, y) for i in other.assignee.indices],
-            ))
-            earlier = lexicographically_before(
-                _source_time(writer, depth, x), _source_time(other, depth, y)
+    parts = []
+    by_id = {w.id: w for w in writers}
+    try:
+        for k, piece in enumerate(pieces):
+            last = by_id[piece.writer]
+            base = Claim(term)
+            cell = base.coordinates([v.name for v in piece.cell], "cell")
+            env = dict(zip((v.name for v in piece.cell), cell, strict=True))
+            x = [substitute(value, env) for value in piece.instance]
+            guard = substitute(piece.guard, env)
+            base.hypotheses.append(guard)
+            source = _described(last.domain, f"the loops of {_said(term, last.id)}")
+            actual = [_renamed(i, last.inames, x) for i in last.assignee.indices]
+            parts.append(
+                lanky.Part(
+                    f"bound_{k}",
+                    f"the selected instance of {_said(term, last.id)} stores this cell",
+                    base.close(
+                        conjunction([source.predicate(x), _equal(cell, actual)])
+                    ),
+                )
             )
-            goal = not earlier if isinstance(earlier, bool) else LogicalNot(earlier)
-            parts.append(_lanky_obligations().Part(
-                f"final_{writer.id}_{other.id}",
-                f"{other.id} cannot overwrite the selected cell of {writer.id}",
-                claim.close(goal),
-            ))
-    return _obligation(parts)
+            for j, other in enumerate(writers):
+                claim = Claim(term)
+                cell = claim.coordinates([v.name for v in piece.cell], "cell")
+                env = dict(zip((v.name for v in piece.cell), cell, strict=True))
+                x = [substitute(value, env) for value in piece.instance]
+                claim.hypotheses.append(substitute(piece.guard, env))
+                y = claim.coordinates(other.inames, "other")
+                domain = _described(
+                    other.domain, f"the loops of {_said(term, other.id)}"
+                )
+                claim.hypotheses.append(domain.predicate(y))
+                claim.hypotheses.append(
+                    _equal(
+                        cell,
+                        [_renamed(i, other.inames, y) for i in other.assignee.indices],
+                    )
+                )
+                if other is last:
+                    claim.hypotheses.append(LogicalNot(_equal(x, y)) if x else False)
+                goal = lexicographically_before(
+                    _source_time(other, depth, y), _source_time(last, depth, x)
+                )
+                parts.append(
+                    lanky.Part(
+                        f"last_{k}_{j}",
+                        f"{_said(term, last.id)} stores the final value "
+                        f"after any other write by {_said(term, other.id)}",
+                        claim.close(goal),
+                    )
+                )
+        for j, writer in enumerate(writers):
+            claim = Claim(term)
+            at = claim.coordinates(writer.inames, "writer")
+            domain = _described(writer.domain, f"the loops of {_said(term, writer.id)}")
+            claim.hypotheses.append(domain.predicate(at))
+            cell = [_renamed(i, writer.inames, at) for i in writer.assignee.indices]
+            covered = [
+                substitute(
+                    p.guard, dict(zip((v.name for v in p.cell), cell, strict=True))
+                )
+                for p in pieces
+            ]
+            parts.append(
+                lanky.Part(
+                    f"covered_{j}",
+                    f"each cell of {_said(term, writer.id)} has a final writer",
+                    claim.close(disjunction(covered)),
+                )
+            )
+    except (Unstatable, isl.Error, KeyError, ValueError) as exc:
+        return _declined(str(exc))
+    return _obligation(parts, refuted=verdict.ok is False)
 
 
 def single_assignment_obligation(
@@ -1493,7 +1541,9 @@ def _statable(
         if reals:
             if isinstance(node, complex) or type(node).__name__ in ("Sum", "Reduction"):
                 return False
-        elif isinstance(node, float | complex) or type(node).__name__ in _UNPRINTABLE:
+        elif isinstance(node, float | complex) or (
+            type(node).__name__ in _UNPRINTABLE and not isinstance(node, prim.Sum)
+        ):
             return False
         if isinstance(node, tuple | list):
             return all(plain(item) for item in node)

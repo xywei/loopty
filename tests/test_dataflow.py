@@ -164,7 +164,9 @@ def test_only_the_last_store_is_used_at_program_exit() -> None:
     assert post.status is Status.DECIDED
     assert post.rests_on == (final.id,)
     assert final.provenance["writers"] == ["S1"]
-    assert len(final.term.lean_obligation().parts) == 2
+    assert [part.name for part in final.term.lean_obligation().parts] == [
+        "bound_0", "last_0_0", "last_0_1", "covered_0", "covered_1"
+    ]
     assert not facts(kernels.twice, KIND)
 
 
