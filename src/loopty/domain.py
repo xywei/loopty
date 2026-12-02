@@ -801,6 +801,35 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
     pieces, each a ``Where``, a ``Sigma`` or a ``Fin[n]`` (a one-axis piece).
     A bare ``Fin[n]`` is an ordinary axis, not a domain, and gives ``None``.
     """
+    if isinstance(obj, tuple) and any(
+        isinstance(axis, Polyhedron | Union | SumType) for axis in obj
+    ):
+        if len(obj) == 1:
+            return index_domain(obj[0])
+        if not all(isinstance(axis, FinType | Polyhedron) for axis in obj):
+            raise TypeError("a Cartesian product takes Fin, Where or Sigma factors")
+        # Each factor has its own binder scope. A free size in one factor
+        # must remain free even when another factor binds that spelling.
+        taken = set().union(*(
+            axis.size_names() if isinstance(axis, Polyhedron) else _names(axis.bound)
+            for axis in obj
+        ))
+        binders = []
+        constraints = []
+        for axis in obj:
+            if isinstance(axis, FinType):
+                binders.append(("", axis.bound))
+                continue
+            renames = {}
+            for name, bound in axis.binders:
+                fresh = name
+                while fresh in taken:
+                    fresh += "_"
+                taken.add(fresh)
+                binders.append((fresh, substitute(bound, renames)))
+                renames[name] = prim.Variable(fresh)
+            constraints.extend(substitute(prop, renames) for prop in axis.constraints)
+        return Polyhedron.build(binders, constraints, "Where")
     if isinstance(obj, Polyhedron):
         return obj
     if isinstance(obj, Union):

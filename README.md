@@ -1346,9 +1346,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   result of an equal one, and pymbolic finds a numpy scalar equal to any
   number of its value (#170). See notes 19, 20, 23 and 25 in
   `docs/loopy-notes.md`.
-- A polyhedral domain is an array's whole index set, so it cannot sit beside
-  a dense axis (`Arr[Fin[k], Where[...], Real]` is refused; write the axis as
-  a binder of the domain). The pieces of a union have the same number of axes,
+- Dense axes and polyhedra form a Cartesian product. For example,
+  `Arr[Fin[k], TRIANGLE, Real]` holds a batch of triangles and
+  `Arr.zeros((Fin[k], TRIANGLE), k=2, n=4)` allocates it.
+  The pieces of a union have the same number of axes,
   and a piece is chosen by a Python integer, never by a loop variable. A
   constraint is a conjunction of comparisons: `!=` and `|` are refused rather
   than widened (write a union instead), and the packed layout refuses a domain

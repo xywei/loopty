@@ -141,10 +141,33 @@ def test_a_domain_isl_cannot_state_exactly_is_refused(build, words) -> None:
         build()
 
 
-def test_a_domain_beside_other_axes_is_refused_when_the_type_is_read() -> None:
-    spec = Arr[TRIANGLE, Fin[n], Real]
-    with pytest.raises(TraceError, match="whole index set"):
-        array_type(spec, {"f": spec}, "f")
+@pytest.mark.parametrize("storage", ["box", "packed"])
+def test_batched_triangle_is_the_product_of_its_factors(storage):
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def fill(f: Arr[Fin[m], TRIANGLE, Real]):
+        for batch, row, col in f.dom:
+            f[batch, row, col] = batch * 100 + row * 10 + col
+
+    product = (Fin[m], TRIANGLE)
+    expected = [100*b + 10*r + c for b in range(2) for r in range(4) for c in range(r)]
+    for compiled in (False, True):
+        f = Arr.zeros(product, m=2, n=4, storage=storage)
+        if compiled:
+            schedule = Schedule(fill)
+            if storage == "packed":
+                schedule = schedule.pack(fill.f)
+            LoopyExecutor().run(schedule, f=f)
+        else:
+            fill(f=f)
+        assert f.cells().tolist() == expected
+
+
+def test_a_size_of_one_factor_can_be_a_binder_in_another():
+    domain = index_domain((TRIANGLE, Fin[i]))
+    assert domain.size_names() == {"n", "i"}
+    assert domain.fixed({"n": 3, "i": 2}).count == 6
 
 
 # }}}
