@@ -53,8 +53,9 @@ A ``layout`` fact the typing rules leave ``assumed`` is tried on the same runs
 their buffer and apart while the kernel writes its counts or its offsets is
 ``refuted`` by ``native`` at the first run that reads a row the layout puts off
 the buffer (a :class:`~loopty.arr.LayoutError`), or after which two rows share
-a cell or one lies off the buffer. A run that keeps them so is no test of it,
-since the claim is about every state of the run and not only its last.
+a cell or one lies off the buffer. Native ledger samples also check the row
+intervals immediately after changes to the buffers holding their counts or
+offsets, including inside a program's nested calls.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -136,6 +138,7 @@ def faithfulness_fact(
     line: int | None = None,
     observed: list[tuple[str, Any, dict[str, Any]]] | None = None,
     touched: list[Logged] | None = None,
+    layouts: LayoutRuns | None = None,
 ) -> Fact:
     """The ``trace-faithful`` fact of one kernel, established by running it.
 
@@ -185,7 +188,7 @@ def faithfulness_fact(
     verdict: Fact | None = None
     try:
         for label, arguments, recorded in _inputs(kernel, term):
-            if verdict is not None and observed is None:
+            if verdict is not None and observed is None and not layouts:
                 break
             if isinstance(arguments, str):
                 if verdict is None:
@@ -205,7 +208,8 @@ def faithfulness_fact(
                     observed.append((label, recorded, Raised(error)))
 
             log: list[Touch] | None = [] if touched is not None else None
-            outcome = _compare(kernel, term, label, arguments, after, failed, log)
+            outcome = _compare(kernel, term, label, arguments, after, failed, log,
+                               layouts=layouts, recorded=recorded)
             if outcome is None and touched is not None and log is not None:
                 touched.append(Logged(label, _sizes_of(term, arguments), log))
             if verdict is not None:
@@ -587,10 +591,92 @@ def _in_a_box(
     )
 
 
+@dataclass
+class LayoutRun:
+    """The first broken state and number of observed writes for one input."""
+
+    label: str
+    arguments: Any
+    writes: int = 0
+    broken: str | None = None
+    complete: bool = False
+    observable: bool = True
+
+
+class LayoutRuns:
+    """Observe supported argument layouts by physical buffer on each native run."""
+
+    def __init__(self, term: Term, facts: Sequence[Fact]) -> None:
+        from loopty.typing import _beyond_the_order, _rewritten_layouts
+
+        self.term = term
+        self.facts = [f for f in facts if f.kind == "layout" and f.term is None]
+        self.runs: dict[str, list[LayoutRun]] = {f.id: [] for f in self.facts}
+        self.testable = set()
+        if not self.facts:
+            return
+        families = _rewritten_layouts(term)
+        for fact in self.facts:
+            counts = fact.provenance["counts"]
+            offsets = term.offsets_of(counts)
+            lengths = counts if counts in term.array_types else offsets
+            if _beyond_the_order(term, lengths, offsets, families[counts]) is None:
+                self.testable.add(fact.id)
+
+    def __bool__(self) -> bool:
+        return bool(self.facts)
+
+    @contextmanager
+    def during(self, arguments, label, recorded):
+        from loopty.trace import _native_write
+
+        watchers = []
+        for fact in self.facts:
+            meta = fact.provenance
+            counts, arrays, layout = meta["counts"], meta["arrays"], meta["layout"]
+            if (
+                any(name not in arguments for name in [*arrays, *layout])
+                or not all(isinstance(arguments[a], Arr) and arguments[a].is_ragged
+                           for a in arrays)
+                or "deferred" in meta
+            ):
+                continue
+            buffers = [_buffer(arguments[name]) for name in meta["written"]]
+            if any(buffer is None for buffer in buffers):
+                continue
+            run = LayoutRun(label, recorded)
+            self.runs[fact.id].append(run)
+            watchers.append((run, counts, arrays, buffers))
+
+        def observe(changed):
+            for run, counts, arrays, buffers in watchers:
+                if run.broken or not any(np.shares_memory(changed, b) for b in buffers):
+                    continue
+                run.writes += 1
+                for array in arrays:
+                    try:
+                        broken = _broken_layout(self.term, counts, [array], arguments)
+                    except (ValueError, IndexError, OverflowError, TypeError):
+                        run.observable = False
+                        break
+                    if broken:
+                        run.broken = broken
+                        break
+
+        token = _native_write.set(observe)
+        try:
+            yield
+            for run, *_ in watchers:
+                run.complete = True
+        finally:
+            _native_write.reset(token)
+
+
 def layout_fact(
     term: Term,
     fact: Fact,
     observed: Sequence[tuple[str, Any, Any]],
+    layouts: LayoutRuns | None = None,
 ) -> Fact:
     """A ``layout`` fact the typing rules left ``assumed``, tried on native runs.
 
@@ -605,8 +691,9 @@ def layout_fact(
     native run reads them: row ``q`` starts at ``off[q]``, or at the array's
     own offset when the kernel declares none, and is ``cnt[q]`` long, or
     ``off[q + 1] - off[q]`` without counts, and an empty row is nowhere.
-    A run that leaves them apart and inside is no test of the fact, which is
-    about every state the run passes through; the fact stays ``assumed``.
+    LayoutRuns also checks intermediate states after each observed write.
+    A completed run supplies positive evidence when the row intervals cover
+    the requirements on this layout.
     """
     if fact.status is not Status.ASSUMED or fact.term is not None:
         return fact
@@ -639,6 +726,32 @@ def layout_fact(
             reason=f"{why}, so the rows do not stay inside the buffer and apart",
             **extra,
         )
+    if layouts is not None:
+        checked = []
+        for run in layouts.runs.get(fact.id, ()):
+            if run.broken:
+                extra = {}
+                if run.arguments is not None:
+                    extra["arguments"] = run.arguments
+                return fact.with_status(
+                    Status.REFUTED, decided_by="native",
+                    counterexample={"input": run.label, "write": run.writes},
+                    reason=f"on {run.label}, after layout write {run.writes}, the body "
+                           f"leaves {run.broken}, so the rows do not stay inside the "
+                           "buffer and apart", **extra,
+                )
+            if run.complete and run.observable:
+                checked.append({"input": run.label, "writes": run.writes})
+        if (
+            fact.id in layouts.testable
+            and any(item["writes"] for item in checked)
+            and all(run.observable for run in layouts.runs.get(fact.id, ()))
+        ):
+            return fact.with_status(
+                Status.TESTED, decided_by="native", inputs=checked,
+                reason="the rows stayed inside their buffers and apart after each "
+                       "layout write on the recorded native inputs",
+            )
     return fact
 
 
@@ -1401,6 +1514,7 @@ def _compare(
     after: Any = None,
     failed: Any = None,
     log: list[Touch] | None = None,
+    *, layouts: LayoutRuns | None = None, recorded: Any = None,
 ) -> tuple[str, Any] | None:
     """Run both meanings on one input; ``None`` when they agree.
 
@@ -1438,7 +1552,8 @@ def _compare(
         except Exception as exc:  # noqa: BLE001 - judged below, after the body
             failure = exc
         try:
-            kernel(**native)
+            with layouts.during(native, label, recorded) if layouts else nullcontext():
+                kernel(**native)
         except TraceError as exc:
             # Not an input the body refuses but a spelling it is refused for,
             # whatever the input: a guard such as ``~(i > 0)``, whose native

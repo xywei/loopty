@@ -668,6 +668,7 @@ class Kernel(_Decorated):
             )
             return self._facts
         from loopty.faithful import (
+            LayoutRuns,
             collision_fact,
             faithfulness_fact,
             layout_fact,
@@ -684,6 +685,7 @@ class Kernel(_Decorated):
         )
         observed: list[Any] = []
         touched: list[Any] | None = [] if native else None
+        layouts = LayoutRuns(term, stated)
         faithful = faithfulness_fact(
             self,
             term,
@@ -691,6 +693,7 @@ class Kernel(_Decorated):
             where=self.where,
             observed=observed,
             touched=touched,
+            layouts=layouts,
             **key,
         )
         tested = [
@@ -698,7 +701,7 @@ class Kernel(_Decorated):
                 self, term, observed, owner=self.qualname, where=self.where, **key
             )
             if fact.kind == "postcondition"
-            else layout_fact(term, fact, observed)
+            else layout_fact(term, fact, observed, layouts)
             if fact.kind == "layout"
             else collision_fact(term, fact, touched or ())
             if fact.kind == "disjoint-writes" and fact.provenance.get("native")
@@ -1130,7 +1133,12 @@ class Program(_Decorated):
                     ),
                 )
             )
-        from loopty.faithful import faithfulness_fact, no_term_fact
+        from loopty.faithful import (
+            LayoutRuns,
+            faithfulness_fact,
+            layout_fact,
+            no_term_fact,
+        )
 
         key = {"module": self.module, "line": self.line}
         try:
@@ -1149,8 +1157,8 @@ class Program(_Decorated):
             out.extend(rules.requirement_facts(term, self.qualname, **key))
             out.extend(rules.scoped_in_bounds_facts(term, self.qualname, **key))
             out.extend(rules.evaluation_bounds(term, self.qualname, **key))
-            out.extend(rules.layout_facts(term, self.qualname, **key))
-            out.extend(rules.definedness_facts(term, self.qualname, **key))
+            stated_layouts = rules.layout_facts(term, self.qualname, **key)
+            layouts = LayoutRuns(term, stated_layouts)
             observed: list[Any] | None = None if term.post is None else []
             faithful = faithfulness_fact(
                 self,
@@ -1158,8 +1166,11 @@ class Program(_Decorated):
                 owner=self.qualname,
                 where=self.where,
                 observed=observed,
+                layouts=layouts,
                 **key,
             )
+            out.extend(layout_fact(term, fact, (), layouts) for fact in stated_layouts)
+            out.extend(rules.definedness_facts(term, self.qualname, **key))
             out.extend(self._postcondition(term, observed or []))
             out.append(faithful)
         self._facts = tuple(out)
