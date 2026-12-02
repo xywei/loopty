@@ -86,10 +86,10 @@ def test_an_exact_class_is_compared_bit_for_bit_and_refutes() -> None:
 def test_a_miss_beyond_the_tolerance_refutes_and_says_the_tolerance() -> None:
     fact = post(kernels.off_mean)
     assert fact.status is Status.REFUTED
-    assert fact.provenance["reason"].endswith(
-        "false, to the approx tolerance, so off_mean does not establish its "
-        "postcondition"
-    )
+    reason = fact.provenance["reason"]
+    assert "false (y[0] is " in reason
+    assert "further apart than the approx class allows)" in reason
+    assert reason.endswith("off_mean does not establish its postcondition")
 
 
 def test_an_equation_nothing_in_which_rounds_is_compared_bit_for_bit() -> None:

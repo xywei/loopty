@@ -2173,7 +2173,8 @@ def write_disjointness_facts(
             f"distinct instances of {stmt_name(stmt.id)} write distinct cells of "
             f"{footprint.array}"
         )
-        if _is_widened(footprint.relation, stmt.assignee.indices):
+        relation = footprint.equality_coordinates
+        if _is_widened(relation, stmt.assignee.indices):
             subscript = _access_text(footprint.array, stmt.assignee.indices)
             facts.append(
                 Fact(
@@ -2200,7 +2201,6 @@ def write_disjointness_facts(
                 )
             )
             continue
-        relation = footprint.relation
         identity = isl.Map.identity(relation.get_space().domain().map_from_set())
         collisions = flow.assume_sizes(
             relation.apply_range(relation.reverse()).subtract(
@@ -2208,6 +2208,22 @@ def write_disjointness_facts(
             ),
             sizes,
         )
+        if footprint.input_cells is not None and collisions.is_empty():
+            facts.append(Fact(
+                id=identifier, kind="disjoint-writes", statement=statement,
+                term=Empty(collisions, description=statement, labels=labels),
+                status=Status.DECIDED, decided_by="type",
+                provenance={
+                    "statement": stmt.id, "array": footprint.array,
+                    "kind": footprint.kind,
+                    "distinct_indices": tuple(
+                        name for name in footprint.index_arrays if name
+                    ),
+                },
+                where=stmt.where, owner=owner,
+                rests_on=layouts.get(footprint.array, ()),
+            ))
+            continue
         facts.append(
             Fact(
                 id=identifier,
@@ -2265,7 +2281,7 @@ def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
         if footprint.kind != "acc" or stmt.exactness is None:
             continue
         indices = tuple(stmt.assignee.indices)
-        relation = footprint.relation
+        relation = footprint.equality_coordinates
         if _is_widened(relation, indices):
             out[stmt.id] = tuple(stmt.inames)
             continue
