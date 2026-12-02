@@ -233,8 +233,8 @@ which a hardware axis, ``ilp`` or ``vec`` gives them: each update reads the
 cell, adds and stores, and one can overwrite what the other added. Such a
 step is refused with the pair (:meth:`Schedule._concurrent_updates`) until
 :meth:`Schedule.atomic` makes the array's updates atomic, which on OpenCL
-is loopy's ``AtomicUpdate``. An ``exact`` update keeps its order as an
-``exact`` sum does.
+is loopy's ``AtomicUpdate``. Exact floating-point updates and sums keep
+their order. Fixed-width integer additions preserve every bit in any order.
 
 A witness from the example inputs
 ---------------------------------
@@ -1114,7 +1114,7 @@ def _dependences(
                         continue
                     if a_kind == "read" and b_kind == "read":
                         continue
-                    if _updating(a, b, a_array):
+                    if _updating(a, b, a_array, term):
                         continue
                     if len(a_indices) != len(b_indices):
                         continue
@@ -1147,7 +1147,7 @@ def _dependences(
     return tuple(out)
 
 
-def _updating(a: Stmt, b: Stmt, array: str) -> bool:
+def _updating(a: Stmt, b: Stmt, array: str, term: Term) -> bool:
     """Whether ``a`` and ``b`` both update ``array``, in updates that commute.
 
     An update reads and writes no other cell of the array it updates (see
@@ -1155,8 +1155,8 @@ def _updating(a: Stmt, b: Stmt, array: str) -> bool:
     it is that update.
     """
     return (
-        commutes(a)
-        and commutes(b)
+        commutes(a, term)
+        and commutes(b, term)
         and a.assignee.array == b.assignee.array == array
     )
 
@@ -1183,7 +1183,7 @@ def _updates(
     for a in term.stmts:
         for b in term.stmts:
             array = a.assignee.array
-            if not _updating(a, b, array):
+            if not _updating(a, b, array, term):
                 continue
             relation = (
                 _same_cell(
@@ -4558,7 +4558,10 @@ class Schedule:
             # reduction this iname is an iname *of*: two reductions can write
             # one array with different exactness, and consulting the first one
             # found would read the wrong contract.
-            accumulated, exactness = draft.reduction_info[draft.reductions[name]]
+            key = draft.reductions[name]
+            if key in self._term.integer_accumulations:
+                continue
+            accumulated, exactness = draft.reduction_info[key]
             if exactness == "exact":
                 shown = self._shown_array(accumulated)
                 message = (
@@ -7889,10 +7892,10 @@ class Schedule:
     def realize(self, handle: Any, tree: bool = True) -> Schedule:
         """Realize an accumulation, optionally as a reduction tree: ``realize(spmv.y)``.
 
-        A tree reassociates, so the result's exactness class drops to
-        ``reassoc`` and the fact records it; over an ``exact`` accumulation the
-        cast is rejected instead, because ``exact`` is a request for the bits and
-        a tree does not give them. The step moves no instance and changes no
+        A floating-point tree needs permission to reassociate and records a
+        ``reassoc`` comparison. An exact floating-point accumulation keeps
+        its source order. Fixed-width integer sums may use a tree with an
+        exact, bitwise comparison. The step moves no instance and changes no
         order, so, as :meth:`atomic`, it records no ``bijective`` or
         ``monotone`` fact of its own (#203).
         """
@@ -7904,7 +7907,8 @@ class Schedule:
             raise ValueError(
                 f"{text}: {handle!r} is not accumulated by {self._handles.name}"
             )
-        if tree and exactness == "exact":
+        floating = self._exactness_of(var, include_integers=False)
+        if tree and floating == "exact":
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and a "
                 "reduction tree reassociates it; ask for the accumulation at "
@@ -7922,7 +7926,7 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
-        if tree:
+        if tree and floating is not None:
             draft.reassoc.add(var)
         return self._commit(draft, text, recipe, cast=False)
 
@@ -7936,9 +7940,9 @@ class Schedule:
         leaves two updates of one cell in no order, or puts them on two work
         items, is refused with the pair, read off an example input where the
         cell is read from an array. After ``atomic(mass_action.y)`` it is
-        accepted, and
-        the sum is reassociated: the result is compared at ``reassoc`` or
-        weaker, as after a reduction tree (:meth:`realize`).
+        accepted. Integer sums keep their bitwise comparison. Floating-point
+        sums are compared at ``reassoc`` or weaker, as after a tree
+        (:meth:`realize`).
 
         On OpenCL each update becomes loopy's ``AtomicUpdate``, a
         compare-and-swap loop, and ``y`` is declared for atomics; the other
@@ -7951,8 +7955,8 @@ class Schedule:
 
         Refused with a ``ValueError`` when nothing updates ``array``, naming
         what each statement that writes it does instead, and with an
-        :class:`IllegalCast` when its accumulation is ``exact``, which asks
-        for the bits of the source's order, as :meth:`realize` refuses a
+        :class:`IllegalCast` when its floating-point accumulation is ``exact`
+        and asks for the bits of the source's order, as :meth:`realize` refuses a
         tree. The step moves no instance, so it records no cast of its own;
         a second ``atomic`` of the same array changes nothing.
         """
@@ -7982,7 +7986,7 @@ class Schedule:
                 f"nothing else of {array}, {array}[...] += v, and atomic makes "
                 "two such updates safe to run at the same time"
             )
-        exact = [stmt.id for stmt in updates if not commutes(stmt)]
+        exact = [stmt.id for stmt in updates if not commutes(stmt, self._term)]
         if exact:
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and "
@@ -8018,24 +8022,29 @@ class Schedule:
         """The arrays whose updates :meth:`atomic` made atomic."""
         return self._atomic
 
-    def _exactness_of(self, var: str) -> str | None:
+    def _exactness_of(self, var: str, *, include_integers: bool = True) -> str | None:
         """The strictest exactness class of any accumulation into ``var``.
 
         ``realize`` is a statement about the whole accumulation into an array,
         so when several reductions write one array it has to answer for all of
         them. Taking the strictest is the conservative join: one ``exact``
-        reduction among a dozen ``approx`` ones still forbids a reduction tree,
+        floating-point reduction among a dozen ``approx`` ones still forbids a tree,
         which is the direction a refusal has to err in. :meth:`tag` asks a
         narrower question and gets a narrower answer, through
         ``_Draft.reduction_info``.
         """
+        exclude = frozenset() if include_integers else self._term.integer_accumulations
         classes: list[str] = []
         for stmt in self._term.stmts:
             if stmt.assignee.array != var:
                 continue
             reductions = reductions_of(stmt.expr)
-            classes.extend(reduction.exactness for reduction in reductions)
-            if not reductions and stmt.kind == "accumulate":
+            classes.extend(
+                reduction.exactness
+                for position, reduction in enumerate(reductions)
+                if f"{stmt.id}:{position}" not in exclude
+            )
+            if not reductions and stmt.kind == "accumulate" and stmt.id not in exclude:
                 classes.append(
                     stmt.exactness or _element_exactness(self._term, var)
                 )
@@ -8562,7 +8571,10 @@ class Schedule:
                 continue
             if concurrent:
                 draft.concurrent.add(dep.array)
-            if concurrent or reordered:
+            if (concurrent or reordered) and (
+                dep.source not in self._term.integer_accumulations
+                or dep.sink not in self._term.integer_accumulations
+            ):
                 draft.reassoc.add(dep.array)
         if offending:
             return self._render_concurrent(text, offending, draft, work)

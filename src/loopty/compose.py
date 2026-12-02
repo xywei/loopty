@@ -168,7 +168,7 @@ from loopty.contract import (
     sort_bound,
     storage_wanted,
 )
-from loopty.description import describe, description_of
+from loopty.description import conjunction, describe, description_of
 from loopty.flow import NonAffine, domain_set, expr_text, free_names
 from loopty.hypotheses import (
     discharge,
@@ -1871,17 +1871,6 @@ class _Composer:
                     self.read_through.add(name)
                 continue
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
-            if typ.domain is not None and (
-                isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
-            ):
-                self.refuse(
-                    call,
-                    f"it is given {name}, which {writer} writes, an array over "
-                    f"{typ.domain} whose elements are {element}: what its "
-                    f"contract checks of them, natively, at the call, is not "
-                    "yet checked between the calls of a program. Call "
-                    f"{term.name} on its own, outside the program",
-                )
             if param in counts:
                 owner = counts[param]
                 self.refuse(
@@ -2224,6 +2213,14 @@ class _Composer:
             for k, ((_binder, bound), (_other, other)) in enumerate(
                 zip(first.binders, second.binders, strict=True)
             ):
+                if bool(set(first.names).intersection(_names_in(bound))) != bool(
+                    set(second.names).intersection(_names_in(other))
+                ):
+                    # A predicate can restrict a rectangular bound to the
+                    # same rows as a dependent one. An index coordinate
+                    # cannot settle a program size. Compare the exact sets
+                    # once the remaining size equations have been solved.
+                    continue
                 out.append(
                     (param, k, rename_expr(bound, renamed, exprs), False, other, False)
                 )
@@ -2851,8 +2848,33 @@ class _Composer:
         ``body`` maps the cell, ``array[c0, c1]``, to the proposition about it.
         """
         typ = self.program_type(array)
-        if not isinstance(typ, ArrType) or typ.domain is not None:
+        if not isinstance(typ, ArrType):
             return None
+        if typ.domain is not None:
+            from loopty.domain import Union, dimension_names
+
+            shape = typ.domain
+            pieces = shape.pieces if isinstance(shape, Union) else (shape,)
+            clauses = []
+            for position, piece in enumerate(pieces):
+                names = dimension_names(
+                    piece.ndim, self.taken | set(piece.size_names())
+                )
+                coords = tuple(Var(name) for name in names)
+                binders = tuple(
+                    (coord, FinType(piece.axis_bound(coords[:k])))
+                    for k, coord in enumerate(coords)
+                )
+                mapping = dict(zip(piece.names, coords, strict=True))
+                constraints = tuple(substitute(c, mapping) for c in piece.constraints)
+                guard = conjunction(constraints) if constraints else None
+                at = (position, *coords) if isinstance(shape, Union) else coords
+                cell = Subscript(Var(array), at[0] if len(at) == 1 else at)
+                clauses.append(Forall(binders, body(cell), guard))
+            claim = conjunction(clauses)
+            return Hypothesis(
+                claim, source=source, mentions=frozenset({array, *mentions})
+            )
         names = [f"c{k}" for k in range(len(typ.axes))]
         binders = []
         for k, (axis, ragged) in enumerate(zip(typ.axes, typ.ragged, strict=True)):
@@ -2937,8 +2959,8 @@ class _Composer:
         theorem the program cites, instantiated at them
         (:func:`loopty.hypotheses.theorem_instances`). A family of a theorem
         stands for a program array only where the array's cells are points of
-        the family's sort when the call is made: an array of one axis as long
-        as the family's domain, whose element sort the program's contract
+        the family's sort when the call is made: a dense array with the same
+        index domains as the family, whose element sort the program's contract
         checks on entry and nothing has written since, or a family of
         ``Int``.
         """
@@ -2946,22 +2968,27 @@ class _Composer:
         out = list(base)
         notes: list[str] = []
 
-        def applicable(array: str, domain: Any, codomain: Any) -> str | None:
+        def applicable(
+            array: str, domains: tuple[Any, ...], codomain: Any
+        ) -> str | None:
             typ = self.program_type(array) if array in self.types else None
             if (
                 not isinstance(typ, ArrType)
                 or typ.domain is not None
-                or len(typ.axes) != 1
-                or typ.ragged[0]
+                or len(typ.axes) != len(domains)
+                or any(typ.ragged)
             ):
-                return f"{array} is no array of one dense axis"
-            if not isinstance(domain, FinType) or not _same(
-                self.resolve(domain.bound), typ.axes[0]
-            ):
-                return (
-                    f"{array} has {_shown(typ.axes[0])} cells, and the family it "
-                    f"would stand for ranges over {domain}"
-                )
+                if len(domains) == 1:
+                    return f"{array} is no array of one dense axis"
+                return f"{array} does not have the family's {len(domains)} dense axes"
+            for axis, domain in zip(typ.axes, domains, strict=True):
+                if not isinstance(domain, FinType) or not _same(
+                    self.resolve(domain.bound), axis
+                ):
+                    return (
+                        f"{array} has {_shown(axis)} cells along an axis, and the "
+                        f"family it would stand for ranges over {domain}"
+                    )
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
             if not integral_sort(element):
                 return f"the elements of {array} are not integers"
@@ -3037,15 +3064,20 @@ class _Composer:
         where = slot.where
         checks: list[tuple[str, tuple[str, ...], isl.Set, Any]] = []
         if want.kind in ("element", "nat"):
-            dims = tuple(self.fresh("i") for _ in typ.axes)
-            bounds = [
-                Subscript(Var(axis.name), Var(dims[k - 1])) if ragged else axis
-                for k, (axis, ragged) in enumerate(
-                    zip(typ.axes, typ.ragged, strict=True)
-                )
-            ]
+            from loopty.domain import Union
+
+            dims = tuple(self.fresh("i") for _ in range(typ.ndim))
             table = self.reflections(dims)
-            domain = domain_set(dims, bounds, reflections=table)
+            if typ.domain is not None:
+                domain = typ.domain.isl_set(dims)
+            else:
+                bounds = [
+                    Subscript(Var(axis.name), Var(dims[k - 1])) if ragged else axis
+                    for k, (axis, ragged) in enumerate(
+                        zip(typ.axes, typ.ragged, strict=True)
+                    )
+                ]
+                domain = domain_set(dims, bounds, reflections=table)
             index = tuple(Var(d) for d in dims)
             cell = Subscript(Var(array), index[0] if len(index) == 1 else index)
             if want.kind == "element":
@@ -3071,7 +3103,21 @@ class _Composer:
                 what = f"the elements of {array} are naturals"
                 failure = f"an element of {array} is not a natural"
             goal = holds(cell)
-            checks.append((f"{slot.label}.check.{want.param}", dims, domain, breaks))
+            stem = f"{slot.label}.check.{want.param}"
+            if isinstance(typ.domain, Union):
+                # A physical union read chooses its piece with an integer.
+                # Compile one check loop per piece; the proof above still
+                # quantifies over the full union including the piece axis.
+                for position, piece in enumerate(typ.domain.pieces):
+                    names = tuple(self.fresh("i") for _ in range(piece.ndim))
+                    suffix = tuple(Var(k) for k in names)
+                    mapping = dict(zip(dims, (position, *suffix), strict=True))
+                    checks.append((
+                        f"{stem}.piece{position}", names, piece.isl_set(names),
+                        substitute(breaks, mapping),
+                    ))
+            else:
+                checks.append((stem, dims, domain, breaks))
             found = self.cells_hypothesis(array, holds, "", set())
             claimed = found.claim if found is not None else goal
             used = set(domain.get_var_names(isl.dim_type.param))

@@ -280,6 +280,19 @@ kernel's `options.build_options`, appended in that order. So the compiler is
 whatever `gcc` is on the path: GCC on Linux, clang on macOS. loopty puts
 `-fwrapv` into every kernel's build options on the C target (note 20).
 
+Loopty retains this flag for every C kernel. A result stored as floating
+point can still address memory through signed integer expressions. Their
+intermediates can exceed the signed range even when the final subscript is in
+bounds. The current lowering also relies on wrapping for affine sums and
+products that Loopy simplifies in its index type (note 19).
+
+The original timings used the best of 30 calls to the compiled kernel through
+Loopy's executor. A four-million-cell periodic stencil took 26.5 ms without the
+flag and 30.9 ms with it. A 2000 by 2000 matrix-vector reduction took 6.8 ms
+and 7.2 ms respectively. The elementwise scaled sum and guarded backward
+difference had the same reported times in both builds. These measurements came
+from the setup in [Loopty issue 143](https://github.com/xywei/loopty/issues/143).
+
 **Whether `a * b + c` becomes one fused multiply-add.** GCC's default is
 `-ffp-contract=fast` in the GNU dialects and `off` in a standard one such as
 `-std=c99`, and on x86-64 it can contract only when told the instruction exists

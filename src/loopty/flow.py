@@ -1749,7 +1749,7 @@ def dependences(term: Term) -> isl.Map:
     """
     prints = footprints(term)
     before = program_order(term)
-    updates = {stmt.id for stmt in term.stmts if commutes(stmt)}
+    updates = {stmt.id for stmt in term.stmts if commutes(stmt, term)}
     deps: isl.Map | None = None
     for first in prints:
         for second in prints:

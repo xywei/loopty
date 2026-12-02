@@ -2506,7 +2506,7 @@ def reduction_facts(
                         "exactness": stmt.exactness,
                         "op": "update",
                         "inames": list(loops),
-                        "commutes": commutes(stmt),
+                        "commutes": commutes(stmt, term),
                     },
                     where=stmt.where,
                     owner=owner,
@@ -2752,6 +2752,9 @@ def requirement_facts(
             "writer": requirement.writer,
             "offered": [hypothesis.source for hypothesis in requirement.offered],
         }
+        if requirement.flag is not None:
+            provenance["runtime_check"] = True
+            provenance["passed_runtime_checks"] = [identifier]
         if requirement.decided:
             provenance["used"] = [h.source for h in requirement.used]
             statement = requirement.statement
@@ -3075,6 +3078,11 @@ def scoped_in_bounds_facts(
         for name, typ in term.params
         if not isinstance(typ, ArrType) and _integral(typ)
     }
+    guarded = {
+        requirement_id(owner, req.call, req.kind, req.param, module=module, line=line)
+        for req in term.requirements
+        if req.flag is not None
+    }
     stmt_name = _names(term)
     facts: list[Fact] = []
     for scope in term.scopes:
@@ -3149,6 +3157,10 @@ def scoped_in_bounds_facts(
                             "access": text,
                             "statement": stmt.id,
                             "call": scope.call,
+                            "passed_runtime_checks": [
+                                item for item in _rests_on(outcome.used)
+                                if item in guarded
+                            ],
                             "used": [h.source for h in outcome.used],
                         },
                         where=stmt.where,
