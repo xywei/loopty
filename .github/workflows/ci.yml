@@ -10,6 +10,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  python-compatibility:
+    name: Check Python 3.14 wheel metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Check that pip reports the supported Python range
+        run: |
+          set -euo pipefail
+          uv build --wheel --no-sources --python 3.13
+          uv venv --seed --python 3.14 "${RUNNER_TEMP}/py314"
+          if "${RUNNER_TEMP}/py314/bin/python" -m pip install --no-index --no-deps dist/*.whl > install.log 2>&1; then
+            echo "The wheel unexpectedly installed on Python 3.14" >&2
+            exit 1
+          fi
+          cat install.log
+          grep -F "Package 'loopty' requires a different Python: 3.14" install.log
+
   test:
     runs-on: ubuntu-latest
     strategy:

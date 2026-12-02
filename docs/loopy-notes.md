@@ -107,12 +107,10 @@ used to go through `map_domain`; since it became an affine map rewritten by
 loopty itself (note 13), nothing in loopty calls `map_domain`, and only the
 first method holds the pin.
 
-**The second consequence, which is easy to miss.** islpy 2025.x publishes no
-cp314 wheels, so the pin also pins the interpreter: a machine whose only Python
-is 3.14 cannot install loopty at all. `.github/workflows/ci.yml` runs 3.12 and
-3.13 for that reason, `requires-python` is `>=3.12`, and the device runs needed
-a uv-provisioned CPython 3.13 rather than the host's 3.14. If the pin moves, the
-interpreter matrix moves with it.
+islpy 2025.x publishes no CPython 3.14 wheels. Loopty declares
+`requires-python = ">=3.12,<3.14"` for this dependency range. CI runs the
+suite on 3.12 and 3.13 and checks that pip rejects the wheel on 3.14.
+Revisit the interpreter range and CI matrix together when the islpy pin moves.
 
 ## 5. Two deprecation warnings that are loopy's, not loopty's
 
