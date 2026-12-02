@@ -1073,6 +1073,7 @@ def stated_writers(term: Term, writers: Sequence[Stmt]) -> list[Stmt]:
         writer
         for writer in writers
         if all(conjunct in flags for conjunct, _why in writer.unnarrowed)
+        and not flow.fiber_parameters(term, writer.domain)
     ]
 
 

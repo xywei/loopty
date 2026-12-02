@@ -227,7 +227,8 @@ def _zeros_at_exit(term: Term, owner: str, module: str | None, line: int | None)
             # A data-dependent guard or indirect index overapproximates writes.
             # Subtracting the larger image only discards potential zero cells.
             image = flow.access_relation(
-                stmt.inames, stmt.domain, stmt.assignee.indices
+                stmt.inames, flow.independent_fibers(term, stmt.domain),
+                stmt.assignee.indices
             ).range()
             written = written.union(image)
         survived = initialized.subtract(written).coalesce()
@@ -403,6 +404,8 @@ def _single_assignment(term: Term, array: str) -> tuple[Any, list[Stmt], list] |
             "holds what it held on entry plus every update, not what one "
             "statement stores"
         )
+    if any(flow.fiber_parameters(term, stmt.domain) for stmt in writers):
+        return f"the writers of {array} may select a different row at each instance"
     if len(stated_writers(term, writers)) != len(writers):
         return (
             f"a statement stores into {array} under a guard isl cannot state, so "
