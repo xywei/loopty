@@ -4083,3 +4083,56 @@ def test_a_refused_call_after_a_checked_point_keeps_what_ran_before_it() -> None
 
 
 # }}}
+
+
+def test_unconditional_refusal_preserves_earlier_calls() -> None:
+    from loopty.refusal import RefusedNatively
+
+    @program
+    def shifted_then_refused(u, v, w, y, z):
+        shifted_reals(u, v)
+        runtime_negative(w, y)
+        shifted_reals(v, z)
+
+    def inputs():
+        return dict(
+            u=Arr.from_numpy(np.ones(3)),
+            v=Arr.zeros(3),
+            w=Arr.from_numpy(np.full(3, 7, np.uint32)),
+            y=Arr.from_numpy(np.full(3, -5, np.int64)),
+            z=Arr.zeros(3),
+        )
+
+    expected = inputs()
+    with pytest.raises(OverflowError):
+        shifted_then_refused(**expected)
+    for obj in (
+        shifted_then_refused,
+        shifted_then_refused.term,
+        Schedule(shifted_then_refused),
+    ):
+        args = inputs()
+        with pytest.raises(
+            RefusedNatively, match="keeps what the calls before it wrote"
+        ):
+            LoopyExecutor().run(obj, **args)
+        for name in ("v", "y", "z"):
+            np.testing.assert_array_equal(args[name].numpy(), expected[name].numpy())
+
+
+def test_an_earlier_checked_point_wins_over_a_failed_allocation() -> None:
+    @program
+    def checked_before_short(u, v, z, later):
+        shifted_reals(u, v)
+        c = Arr.zeros_like(u, dtype=np.int64)
+        truncated(u, c)
+        as_reals(c, z)
+        t = Arr.zeros((u.dom.size - 5,))
+        shifted_reals(t, later)
+
+    u = Arr.from_numpy(np.array([-1.0, 2.0, 3.0]))
+    v, z, later = Arr.zeros(3), Arr.zeros(3), Arr.zeros(0)
+    with pytest.raises(ValueError, match="stops before as_reals"):
+        LoopyExecutor().run(checked_before_short, u, v, z, later)
+    np.testing.assert_array_equal(v.numpy(), [0, 3, 4])
+    np.testing.assert_array_equal(z.numpy(), 0)

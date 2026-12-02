@@ -378,8 +378,12 @@ before.
 
 `scripts/lean_coverage.py` offers every fact isl decides about every example
 and test kernel to Lean, the casts each file's `rejected*` functions refuse
-included, from an empty proof cache. Its report, with Lean v4.29.1 (a
-file's time is Lean's on all its facts, a part's on one declaration):
+included, from an empty proof cache. The tool also offers Lean program
+postconditions stated from what the calls store. Their table gives the
+program's incoming evidence, the result with the available Lean project
+and the time. The following recorded run on Lean v4.29.1 measured the isl
+facts. Each file's time covers all its facts and each part's time covers
+one declaration.
 
 Of 1710 facts isl decides in 34 files (12 of them a claim a kernel cites, applied to what isl decided), Lean proved 1644; 28 stay decided; 37 refuted facts have their negation proved at isl's counterexample; 1 refuted facts are stated for isl only. 573 more facts are not isl's to decide (by type, tested, assumed).
 
