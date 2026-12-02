@@ -1,0 +1,184 @@
+"""Compare the selected logical values of sequential materialized windows.
+
+Each map is an observation of a candidate's actual operations. Domains are
+producer or consumer instances, times are lexicographic sequential timestamps.
+The checker chooses the last physical write itself; a backend does not supply
+a producer selection to trust.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import islpy as isl
+import pymbolic.primitives as prim
+
+from loopty.backend_evidence import InvalidStorageEvidence
+from loopty.storage_input import UnsupportedInput
+from loopty.window import _walk
+
+
+@dataclass(frozen=True)
+class Residence:
+    logical_write: isl.Map
+    stored_slot: isl.Map
+    write_time: isl.Map
+    read_time: isl.Map
+    read_slots: tuple[isl.Map, ...]
+    capacity: int
+
+    def selected_values(self) -> tuple[isl.Map, ...]:
+        """Resolve every physical read to the last earlier write of that slot."""
+        writes = self.stored_slot
+        readers = self.read_time.domain()
+        if self.capacity < 1 or writes.dim(isl.dim_type.out) != 1:
+            raise InvalidStorageEvidence(
+                "a window needs a positive one-dimensional allocation"
+            )
+        for mapping in (writes, self.logical_write, self.write_time):
+            if not mapping.is_single_valued() or not mapping.domain().is_equal(
+                writes.domain()
+            ):
+                raise InvalidStorageEvidence(
+                    "producer observation is partial or ambiguous"
+                )
+        if not self.write_time.is_injective() or not self.read_time.is_single_valued():
+            raise InvalidStorageEvidence(
+                "window events have ambiguous sequential times"
+            )
+        if not self.read_slots:
+            raise InvalidStorageEvidence("no observed consumer reads")
+        bound = isl.Set(f"{{ [slot] : 0 <= slot < {self.capacity} }}")
+        earlier = isl.Map.lex_gt(self.write_time.range().space)
+        before_read = self.read_time.apply_range(earlier)
+        selected = []
+        for slots in self.read_slots:
+            if not slots.domain().is_equal(readers) or not slots.is_single_valued():
+                raise InvalidStorageEvidence(
+                    "consumer observation is partial or ambiguous"
+                )
+            if not writes.range().union(slots.range()).is_subset(bound):
+                raise InvalidStorageEvidence(
+                    "materialized address outside the allocation"
+                )
+            candidates = slots.apply_range(writes.reverse()).apply_range(
+                self.write_time
+            )
+            latest = candidates.intersect(before_read).lexmax()
+            value = latest.apply_range(self.write_time.reverse()).apply_range(
+                self.logical_write
+            )
+            if not value.domain().is_equal(readers):
+                raise InvalidStorageEvidence(
+                    "consumer reads a slot before initialization"
+                )
+            selected.append(value)
+        return tuple(selected)
+
+
+def check_residence(expected: tuple[isl.Map, ...], candidate: Residence) -> None:
+    selected = candidate.selected_values()
+    if len(expected) != len(selected):
+        raise InvalidStorageEvidence("consumer read count differs")
+    for position, (wanted, actual) in enumerate(zip(expected, selected, strict=True)):
+        if not actual.is_equal(wanted):
+            raise InvalidStorageEvidence(
+                f"window read {position} selects a different logical value"
+            )
+
+
+def _accesses(entry, instruction, array, *, write=False):
+    from loopy.symbolic import condition_to_set, get_access_map
+
+    domain = entry.get_inames_domain(instruction.within_inames).to_set()
+    domain = domain.intersect_params(entry.assumptions.to_set())
+    for predicate in instruction.predicates:
+        condition = condition_to_set(domain.space, predicate)
+        if condition is None:
+            raise UnsupportedInput(
+                "cannot reconstruct a non-affine materialization guard"
+            )
+        domain = domain.intersect(condition)
+    nodes = [instruction.assignee] if write else _walk(instruction.expression)
+    return tuple(
+        get_access_map(domain, node.index_tuple)
+        for node in nodes
+        if isinstance(node, prim.Subscript) and node.aggregate.name == array
+    )
+
+
+def compare_sequential_window(checkpoint, candidate, storage_name):
+    """Check ordinary Burgers-style window reads on actual lowered instructions.
+
+    The source writer must store the logical coordinate that it reads from one
+    input. Its candidate's value accesses then identify that writer's logical
+    coordinate, independently of its output address. Source and candidate have
+    one producer and one consumer in a common loop; at each point the producer
+    precedes the consumer. Execution order, arithmetic, and conversion evidence
+    are separate from this address comparison.
+    """
+    source = checkpoint.request.kernel.default_entrypoint
+    actual = candidate.default_entrypoint
+    logical = checkpoint.request.array
+
+    def endpoints(entry, name):
+        writers = [i for i in entry.instructions if name in i.assignee_var_names()]
+        readers = [i for i in entry.instructions if name in i.read_dependency_names()]
+        if len(entry.instructions) != 2 or len(writers) != 1 or len(readers) != 1:
+            raise UnsupportedInput(
+                "requires one ordinary window producer and one consumer"
+            )
+        return writers[0], readers[0]
+
+    sw, sr = endpoints(source, logical)
+    aw, ar = endpoints(actual, storage_name)
+    names = sw.read_dependency_names() & source.arg_dict.keys()
+    inputs = [name for name in names if _accesses(source, sw, name)]
+    if len(inputs) != 1:
+        raise UnsupportedInput("requires one logical input array to the window writer")
+    (input_name,) = inputs
+    (source_writes,) = _accesses(source, sw, logical, write=True)
+    if not all(a.is_equal(source_writes) for a in _accesses(source, sw, input_name)):
+        raise UnsupportedInput("the logical writer reads a different coordinate")
+    values = _accesses(actual, aw, input_name)
+    if not values or not all(a.is_equal(values[0]) for a in values):
+        raise InvalidStorageEvidence(
+            "materialized writer has no unique logical input coordinate"
+        )
+    (axis,) = sw.within_inames
+    if any(i.within_inames != {axis} for i in (sr, aw, ar)):
+        raise UnsupportedInput("requires one shared sequential context")
+    if any(entry.iname_tags(axis) for entry in (source, actual)):
+        raise UnsupportedInput(
+            "hardware lanes require an ownership and synchronization check"
+        )
+    (stored,) = _accesses(actual, aw, storage_name, write=True)
+    slots = _accesses(actual, ar, storage_name)
+    (output,) = _accesses(actual, ar, next(iter(ar.assignee_var_names())), write=True)
+    if sr.assignee_var_names() != ar.assignee_var_names():
+        raise InvalidStorageEvidence("materialized consumer writes a different output")
+    (original_output,) = _accesses(
+        source, sr, next(iter(sr.assignee_var_names())), write=True
+    )
+    if not output.is_equal(original_output):
+        raise InvalidStorageEvidence(
+            "materialized consumer writes different output cells"
+        )
+    shape = actual.temporary_variables[storage_name].shape
+    if len(shape) != 1 or not isinstance(shape[0], int):
+        raise UnsupportedInput("requires a constant physical window capacity")
+
+    def time(domain, phase):
+        return isl.Map(f"{{ [j] -> [t, k] : t=j and k={phase} }}").intersect_domain(
+            domain
+        )
+
+    observation = Residence(
+        values[0],
+        stored,
+        time(stored.domain(), 0),
+        time(output.domain(), 1),
+        slots,
+        shape[0],
+    )
+    check_residence(_accesses(source, sr, logical), observation)
