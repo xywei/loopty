@@ -219,7 +219,11 @@ def test_the_postcondition_of_a_callee_is_restated_at_every_call() -> None:
     assert "postcondition row of symmetric" in fact.term.lean_obligation().declined
     (post,) = _facts(calls.symmetric, "postcondition")
     assert fact.rests_on == (post.id,)
-    assert "M[c, 0, 1] == M[c, 1, 0]" in fact.statement
+    assert (
+        "forall j_0 in Fin(3), k_0 in Fin(3). M[c, j_0, k_0] == M[c, k_0, j_0]"
+        in fact.statement
+    )
+    assert "forall j in Fin(3), k in Fin(3)" in post.statement
     assert fact.statement.startswith(
         "after each call symmetric(u[cell[c]], M[c]) at calls.py:104:"
     )

@@ -34,9 +34,11 @@ a kernel of the same name defined somewhere else has an id of its own.
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import sys
 from collections.abc import Iterable, Iterator
+from types import FunctionType
 from typing import Any
 
 import numpy as np
@@ -83,6 +85,32 @@ __all__ = [
     "program",
     "schedule_facts",
 ]
+
+
+def _annotations(fn: Any) -> dict[str, Any]:
+    """Retain finite binders in the postcondition when reading annotations."""
+    if "quantified" in inspect.signature(evaluate_annotations).parameters:
+        return evaluate_annotations(fn, quantified=("return",))
+    # The 0.6 reader binds literal domains through a context manager.
+    # Give each annotation to that reader once and keep the author's globals.
+    from lanky.terms import _binding_literals
+
+    annotations = inspect.get_annotations(fn, eval_str=False)
+    if "return" not in annotations or not isinstance(annotations["return"], str):
+        return evaluate_annotations(fn)
+    view = FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    view.__qualname__ = fn.__qualname__
+    view.__kwdefaults__ = fn.__kwdefaults__
+    view.__annotations__ = {
+        name: a for name, a in annotations.items() if name != "return"
+    }
+    found = evaluate_annotations(view)
+    view.__annotations__ = {"return": annotations["return"]}
+    with _binding_literals():
+        found.update(evaluate_annotations(view))
+    return found
 
 
 class _Decorated:
@@ -188,7 +216,7 @@ class _Decorated:
         """
         from loopty.math import as_traced
 
-        evaluated = evaluate_annotations(self.fn)
+        evaluated = _annotations(self.fn)
         for name, annotation in evaluated.items():
             if name == "return" or not isinstance(annotation, prim.Subscript):
                 continue
