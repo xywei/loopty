@@ -542,8 +542,43 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
     :meth:`map_comparison`.
     """
 
-    #: OpenCL C has no ``-fwrapv``; see :meth:`NumpyArithmetic.map_constant`.
-    wraps = False
+    # OpenCL's signed operations can be represented with unsigned arithmetic
+    # followed by a bit-preserving conversion. Signed literals stay signed.
+    wraps = True
+
+    def _signed_operation(self, expr: Any, type_context: Any) -> Any:
+        """Compute a signed sum or product modulo its inferred integer width."""
+        dtype = self.infer_type(expr).numpy_dtype
+        if dtype.kind != "i":
+            return None
+        identity = 0 if isinstance(expr, prim.Sum) else 1
+        children = tuple(
+            child for child in expr.children
+            if not (isinstance(child, int | np.integer) and child == identity)
+        )
+        if not children:
+            return identity
+        if len(children) == 1 and self.infer_type(children[0]).numpy_dtype == dtype:
+            return self.rec(children[0], type_context)
+        # uint avoids the promotion of ushort * ushort to signed int.
+        name = self.kernel.target.dtype_to_typename(self.infer_type(expr))
+        work = "ulong" if dtype.itemsize == 8 else "uint"
+        convert = prim.Variable(f"convert_{work}")
+        operands = tuple(
+            convert(self.rec(child, type_context)) for child in children
+        )
+        total = type(expr)(operands)
+        if dtype.itemsize < 4:
+            total = prim.Variable(f"convert_u{name}")(total)
+        return prim.Variable(f"as_{name}")(total)
+
+    def map_sum(self, expr: Any, type_context: Any) -> Any:
+        wrapped = self._signed_operation(expr, type_context)
+        return super().map_sum(expr, type_context) if wrapped is None else wrapped
+
+    def map_product(self, expr: Any, type_context: Any) -> Any:
+        wrapped = self._signed_operation(expr, type_context)
+        return super().map_product(expr, type_context) if wrapped is None else wrapped
 
     def map_comparison(self, expr: Any, type_context: Any) -> Any:
         """``==`` and ``!=`` of complex operands, part by part (#158).
@@ -608,6 +643,18 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         (:func:`_natural_power`); any other is loopy's.
         """
         exponent = expr.exponent
+        dtype = self.infer_type(expr)
+        power_type = self.infer_type(exponent)
+        if dtype.numpy_dtype.kind == "i" and power_type.numpy_dtype.kind in "iu":
+            from loopy.codegen import SeenFunction
+
+            name = f"loopty_pow_{dtype.numpy_dtype}_{power_type.numpy_dtype}"
+            self.codegen_state.seen_functions.add(
+                SeenFunction("loopty_signed_pow", name, (dtype, power_type), (dtype,))
+            )
+            return prim.Variable(name)(
+                self.rec(expr.base, type_context), self.rec(exponent, type_context)
+            )
         if (
             isinstance(exponent, int | np.integer)
             and not isinstance(exponent, bool)

@@ -2279,17 +2279,45 @@ def test_the_smallest_int64_is_written_as_c_writes_it():
     assert "(-9223372036854775807l - 1)" in emit_code(above_the_smallest)
 
 
-def test_the_smallest_int32_is_left_to_loopy_on_opencl():
-    # OpenCL C has no -fwrapv, and its compilers (PoCL's, for one) fold k[i]
-    # + (-2147483647 - 1) of an int32 k into k[i] | (-2147483647 - 1), which
-    # a sum that cannot overflow is: -1 at k[i] = -1, where numpy wraps round
-    # to 2**31 - 1. loopy's literal, a long, computes that sum without
-    # overflow, which a store into an int32 array takes round as numpy does.
+def test_the_smallest_int32_is_added_modulo_its_width_on_opencl():
     from loopty.lower import _CExpressions, _OpenCLExpressions
 
-    assert _CExpressions.wraps and not _OpenCLExpressions.wraps
+    assert _CExpressions.wraps and _OpenCLExpressions.wraps
     code = emit_code(plus_negations, target="opencl")
-    assert "k[i] + -2147483648" in code and "2147483647 - 1" not in code
+    assert "as_int(" in code and "(-2147483647 - 1)" in code
+
+
+@kernel
+def device_wrapping(
+    k: Arr[Fin[n], np.int32],  # noqa: F821
+    x: Arr[Fin[n], Int],  # noqa: F821
+    y: Arr[Fin[n], Fin[6], Int],  # noqa: F821
+):
+    for i in x.dom:
+        y[i, 0] = k[i] + -(2**31)
+        y[i, 1] = k[i] * k[i]
+        y[i, 2] = x[i] + 1
+        y[i, 3] = x[i] * 3
+        y[i, 4] = x[i] ** 3
+        y[i, 5] = -k[i]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered")
+def test_opencl_signed_arithmetic_wraps_before_widening_or_comparison():
+    from loopy.diagnostic import LoopyError
+
+    cl = pytest.importorskip("pyopencl")
+    try:
+        cl.create_some_context(interactive=False)
+    except (cl.Error, LoopyError):
+        pytest.skip("no OpenCL device")
+    k = np.array([-1, -(2**31), 2**31 - 1, 65536], np.int32)
+    x = np.array([2**63 - 1, -(2**63), 2**62, -65536], np.int64)
+    expected = np.zeros((4, 6), np.int64)
+    actual = np.zeros_like(expected)
+    device_wrapping(k=k, x=x, y=expected)
+    LoopyExecutor(target="opencl").run(device_wrapping, k=k, x=x, y=actual)
+    assert np.array_equal(actual, expected)
 
 
 @kernel

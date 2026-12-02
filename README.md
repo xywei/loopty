@@ -1619,10 +1619,10 @@ on the inputs it runs.
   (`examples/l2p.py`'s `on_a_gpu`). The demos were run on two device classes
   by hand, and
   [docs/device-runs.md](https://github.com/xywei/loopty/blob/main/docs/device-runs.md)
-  has the commands and the transcripts. Signed integer overflow is undefined
-  in OpenCL C, which has no `-fwrapv`, so a signed integer sum that
-  overflows, which numpy wraps round, can come out otherwise there: run such
-  a kernel on the C target.
+  has the commands and the transcripts. The OpenCL target computes signed
+  sums, products and integer powers in unsigned arithmetic, then converts
+  the bits back to the planned signed width. An `int32` sum consequently
+  wraps in `int32` before a store widens it to `Int`.
 - **A claim's or a postcondition's statement is lanky's reading of it.**
   loopty traces a kernel's body itself and checks that trace, the
   `trace-faithful` fact. A claim, and the postcondition after a kernel's

@@ -1445,11 +1445,11 @@ np.uint8(3)`, since pymbolic's `-` negates it in its own type, to
 the negation of `2147483648`, a `long`, so `k[i] + -2147483648` of an
 `int32` `k` was computed in 64 bits; loopty's C target writes it as
 `(-2147483647 - 1)`, and the smallest `int64` as `(-9223372036854775807l -
-1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target does not:
-OpenCL C has no `-fwrapv`, and an OpenCL compiler (PoCL's, for one) folds
-`k[i] + (-2147483647 - 1)` into `k[i] | (-2147483647 - 1)`, which is the sum
-where it cannot overflow, so loopy's literal, a `long`, is left there, with
-which the sum does not overflow. pymbolic builds `x[i] - 0` as `x[i] + 0` and
+1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target uses
+the same signed literal and computes the sum in unsigned arithmetic of the
+appropriate width. Reinterpreting the low bits as signed gives NumPy's
+wrapped sum before any outer operation widens it (#174). pymbolic builds
+`x[i] - 0` as `x[i] + 0` and
 `x[i] - i` as `x[i] + -1 * i`, the integer `0` at `i = 0`, and C's `-0.0 + 0`
 is `0.0` where numpy's `-0.0 - 0` is `-0.0`: a real difference writes a
 subtracted integer zero as `-0.0` in its precision
