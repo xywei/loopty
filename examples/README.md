@@ -1896,7 +1896,7 @@ decided  isl            hexahedra.py:265  passes                 gradient_along_
 tested   native         hexahedra.py:290  passes                 forall x in Fin(3), e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n).
                                                                    grad[x, e, k, j, i]
                                                                    == sum(Ft[3*x + d, k, c]*Fs[3*x + d, j, b]*Fr[3*x + d, i, a]*G[3*x + d, e, c, b, a]*u[e, c, b, a]
-                                                                     for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n))
+                                                                     for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n)), to the approx tolerance
 tested   interpreter    hexahedra.py:290  passes                 the traced term computes what the body computes
 decided  isl            hexahedra.py:317  passes                 every cell of passes.w that passes reads, passes.metric has stored by the time it is read,
                                                                    so passes runs without the zeros passes.w is made with
@@ -1923,7 +1923,8 @@ decided  isl            hexahedra.py:282  div_passes             divergence_alon
 tested   native         hexahedra.py:326  div_passes             forall e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n).
                                                                    div[e, k, j, i] ==
                                                                    sum(Ft[d, k, c]*Fs[d, j, b]*Fr[d, i, a]*sum(G[3*x + d, e, c, b, a]*f[x, e, c, b, a]
-                                                                       for x in Fin(3)) for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n))
+                                                                       for x in Fin(3)) for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n)),
+                                                                   to the approx tolerance
 tested   interpreter    hexahedra.py:326  div_passes             the traced term computes what the body computes
 decided  isl            hexahedra.py:383  weak_grad              w[x, d, e, k, j, i] is in bounds for every instance of w[x, d, e, k, j, i] = G[x, d, e, k, j, i] *
                                                                    u[e, k, j, i] (hexahedra.py:383)

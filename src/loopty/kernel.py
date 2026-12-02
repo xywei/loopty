@@ -1240,7 +1240,6 @@ class Program(_Decorated):
             observed,
             owner=self.qualname,
             where=self.where,
-            at_class=True,
             **key,
         )
         if tested.status is Status.REFUTED:
