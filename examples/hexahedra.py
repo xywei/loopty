@@ -645,6 +645,12 @@ def example_inputs() -> dict:
             "v": Arr.from_numpy(nine),
             "vs": Arr.zeros((9, *nodes)),
         },
+        "rs_pair": {
+            "Fr": grad_in["Fr"],
+            "w": Arr.from_numpy(nine),
+            "Fs": grad_in["Fs"],
+            "vs": Arr.zeros((9, *nodes)),
+        },
         "gradient_along_t": {
             "Ft": grad_in["Ft"],
             "vs": Arr.from_numpy(nine),

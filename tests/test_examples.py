@@ -200,6 +200,7 @@ KERNELS = {
         "div_passes",
         "metric_along_r",
         "contravariant_along_r",
+        "rs_pair",
     },
     "advection": {
         "reference_velocity",
@@ -1132,6 +1133,7 @@ def test_the_hexahedra_demo_decides_its_layouts_and_its_programs() -> None:
         "div_passes",
         "metric_along_r",
         "contravariant_along_r",
+        "rs_pair",
     }
     assert all(fact["status"] == "decided" for fact in defined), defined
     # each operator states what it leaves, the dense Kronecker operators:
