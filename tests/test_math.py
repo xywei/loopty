@@ -417,7 +417,9 @@ def test_a_postcondition_calls_the_functions_the_body_calls() -> None:
     (post,) = [fact for fact in roots.facts() if fact.kind == "postcondition"]
     assert post.statement.endswith("y[i] == sqrt(x[i]), to the approx tolerance")
     assert post.status is Status.TESTED, post.provenance
-    (over_reals,) = [fact for fact in roots.facts() if fact.kind == "real-postcondition"]
+    (over_reals,) = [
+        fact for fact in roots.facts() if fact.kind == "real-postcondition"
+    ]
     assert over_reals.status is Status.DECIDED, over_reals.provenance
     assert over_reals.provenance["numeric_domain"] == "real numbers"
 

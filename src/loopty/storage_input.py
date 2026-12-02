@@ -562,7 +562,8 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
         producers = tuple(
             iid
             for stmt, (_, iid, _) in zip(source.stmts, record.rows, strict=True)
-            if stmt.assignee.array == request.array and (stmt.id != zeros or retains_zero)
+            if stmt.assignee.array == request.array
+            and (stmt.id != zeros or retains_zero)
         )
         removed = tuple(
             iid for sid, iid, _ in record.rows
