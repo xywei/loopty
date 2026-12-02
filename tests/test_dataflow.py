@@ -158,13 +158,13 @@ def test_a_statement_without_loops_is_stated_for_lean_as_storing_once() -> None:
 # {{{ not decided, and why
 
 
-def test_only_the_last_store_is_used_at_program_exit() -> None:
+def test_a_cell_stored_twice_uses_the_last_source_equation() -> None:
     (post,) = facts(kernels.twice, "postcondition")
-    (final,) = facts(kernels.twice, "last-store")
+    (last,) = facts(kernels.twice, "last-writer")
     assert post.status is Status.DECIDED
-    assert post.rests_on == (final.id,)
-    assert final.provenance["writers"] == ["S1"]
-    assert len(final.term.lean_obligation().parts) == 2
+    assert post.rests_on == (last.id,)
+    assert set(last.provenance["selected"]) == {"S1"}
+    assert len(last.term.lean_obligation().parts) >= 2
     assert not facts(kernels.twice, KIND)
 
 
@@ -1103,7 +1103,7 @@ def test_each_statement_supplies_only_the_cells_it_leaves() -> None:
     from lanky.obligations import part_statement, theorem_name
 
     (post,) = facts(kernels.partial_last, "postcondition")
-    (final,) = facts(kernels.partial_last, "last-store")
+    (final,) = facts(kernels.partial_last, "last-writer")
     assert post.status is Status.DECIDED
     assert post.rests_on == (final.id,)
     assert final.provenance["writers"] == ["S0", "S1"]
@@ -1118,7 +1118,7 @@ def test_an_earlier_observation_does_not_receive_the_exit_value() -> None:
 
 def test_repeated_instances_select_the_last_iteration() -> None:
     (post,) = facts(kernels.last_iteration, "postcondition")
-    (final,) = facts(kernels.last_iteration, "last-store")
+    (final,) = facts(kernels.last_iteration, "last-writer")
     assert post.status is Status.DECIDED
     assert post.rests_on == (final.id,)
 

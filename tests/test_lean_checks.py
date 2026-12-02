@@ -1474,6 +1474,33 @@ def test_rectangular_layout_proves_and_refutes_actual_physical_coordinates(lean)
         assert "Lean confirmed" in refuted.provenance["lean_counterexample"]
 
 
+def test_the_last_pieces_are_checked_against_independent_source_order(lean):
+    from dataclasses import replace
+    from functools import partial
+
+    from loopty.obligations import Stated, last_write_obligation
+    from test_dataflow import kernels
+    from test_last_postconditions import parity, repeated_instances
+
+    for k in (kernels.twice, parity, repeated_instances):
+        for f in k.facts():
+            if f.kind in ("last-writer", "postcondition"):
+                proved = lean.establish(f)
+                assert proved.status is Status.PROVED, (k, proved.provenance)
+
+    k = kernels.twice
+    (last,) = (f for f in k.facts() if f.kind == "last-writer")
+    from loopty.dataflow import _final_pieces
+
+    first = k.term.stmts[0]
+    wrong = _final_pieces(k.term, first, first.domain)
+    wrong_term = replace(last.term, lean=Stated(partial(
+        last_write_obligation, k.term, k.term.stmts, wrong
+    )))
+    planted = lean.establish(replace(last, term=wrong_term))
+    assert planted.status is not Status.PROVED
+
+
 def test_lean_confirms_a_layouts_refutation_at_isls_cell(lean: Any) -> None:
     # The DOFArray in C order inside the element, and a layout that folds two
     # cells onto one address: isl refutes each with a point, and Lean proves
