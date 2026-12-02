@@ -4552,7 +4552,7 @@ class SymArr:
             if self.type.domain is not None:
                 return None
             return _GatherView(self, parts[0], where)
-        if _whole_key(key) or not 0 < len(parts) < self.ndim:
+        if _whole_key(key) or not 0 < len(parts) < self.point_rank(parts):
             return None
         return _RowView(self, parts, where)
 

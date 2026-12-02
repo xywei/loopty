@@ -277,8 +277,9 @@ def test_union_pieces_have_their_own_coordinate_arity(storage, target):
     assert a.cells().tolist() == [7, 8, 17, 27, 28]
     with pytest.raises(IndexError):
         _ = a[0, 1, 0]
+    assert a[1, 1].cells().tolist() == [17.0]
     with pytest.raises(IndexError):
-        _ = a[1, 1]
+        _ = a.dom[0, 1]
 
 
 def test_same_isl_coordinates_with_different_piece_arities_are_distinct():

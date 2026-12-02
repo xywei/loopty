@@ -839,7 +839,7 @@ class Arr:
     def __getitem__(self, key: Any) -> Any:
         if self._domain is not None:
             parts = key if isinstance(key, tuple) else (key,)
-            if 0 < len(parts) < self._domain.ndim and all(
+            if 0 < len(parts) < self._point_rank(parts) and all(
                 isinstance(part, int | np.integer)
                 and not isinstance(part, bool | np.bool_)
                 for part in parts
