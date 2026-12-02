@@ -81,6 +81,7 @@ from loopty.tolerance import (
 
 if TYPE_CHECKING:
     from loopty.domain import Fixed
+    from loopty.layout import Layout
     from loopty.lower import Lowering
 
 __all__ = [
@@ -324,7 +325,7 @@ def _call_arguments(
             storage = lowering.storage.get(name, "box")
             layout = layouts[name]
             buffer = value.stored(storage, layout)
-            if name in shapeless:
+            if name in shapeless and isinstance(storage, str):
                 buffer = buffer.reshape(-1)
             out[name] = _as_numpy(buffer, dtypes.get(name))
             table = lowering.tables.get(name)
@@ -658,7 +659,7 @@ class LoopyExecutor:
     def _write_back(
         supplied: dict,
         results: dict,
-        storage: dict[str, str] | None = None,
+        storage: dict[str, str | Layout] | None = None,
         layouts: Mapping[str, Fixed] | None = None,
     ) -> None:
         """Copy the outputs into the arrays the caller handed in.

@@ -781,6 +781,58 @@ class Layout:
         assert out is not None
         return out.coalesce()
 
+    def check_domain(self, domain: Any) -> None:
+        """Require a total in-bounds injection from the argument's actual cells."""
+        if self.polynomial:
+            raise LayoutError(
+                f"{self.name} needs a size fixed before its typed storage map "
+                "can be checked at every cell"
+            )
+        if self.size_names() - set(domain.size_names()):
+            raise LayoutError(
+                f"the sizes of the buffer of {self.name} must be supplied "
+                f"by the array domain {domain}"
+            )
+        relation = self.relation()
+        actual = domain.isl_set()
+        cells = relation.domain()
+        if actual.dim(isl.dim_type.set) != self.rank or not actual.is_equal(cells):
+            raise LayoutError(
+                f"{self.name} and the array domain {domain} have "
+                "different logical cells"
+            )
+        if not relation.range().is_subset(self.addresses()):
+            raise LayoutError(f"{self.name} places a logical cell outside its buffer")
+        if not relation.is_injective():
+            raise LayoutError(
+                f"{self.name} stores distinct logical cells at one address"
+            )
+
+    def physical_indices(self, indices: Sequence[Any]) -> tuple[Any, ...]:
+        """The coordinates used by generated code, selected by the source pieces."""
+        from loopty.description import description_of
+        from loopty.hypotheses import substitute
+        from loopty.lower import _plain
+
+        result: tuple[Any, ...] = ()
+        for piece in reversed(self.pieces):
+            at = dict(zip(piece.names, indices, strict=True))
+            values = tuple(
+                substitute(_plain(value), at) for value in components(piece.address)
+            )
+            if not result:
+                result = values
+                continue
+            source = description_of(piece.cells)
+            if source is None:
+                raise LayoutError(f"{piece.label} has no source guard for its cells")
+            condition = _plain(source.predicate(indices))
+            result = tuple(
+                prim.If(condition, value, fallback)
+                for value, fallback in zip(values, result, strict=True)
+            )
+        return result
+
     def addresses(self) -> isl.Set:
         """The buffer's addresses, ``{ [a] : 0 <= a < k }``, described."""
         return flow.domain_set(

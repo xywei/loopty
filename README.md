@@ -1616,11 +1616,19 @@ on the inputs it runs.
   or a window refused at a read in a sum, is refuted by isl with no
   counterexample stated for Lean
   ([#215](https://github.com/xywei/loopty/issues/215)).
-- **A declared layout stands on its own**
+- **Declared layout arguments**
   ([#216](https://github.com/xywei/loopty/issues/216)). A layout can return a physical address such as
   `(element, a + 3*b + 9*c)` in `(Fin[ne], Fin[27])`. Bounds, injectivity,
   coverage, and agreement with another layout are checked on those coordinates.
-  A kernel can call the layout function explicitly to access its buffer.
+  `Arr[STORED, Real, storage_index]` declares the storage of a domain argument.
+  The kernel reads and writes logical cells such as `coeffs[a, b]`. Its bounds
+  facts depend on the layout's bounds fact, and disjoint writes depend on the
+  layout's injectivity. The native interpreter, C, and OpenCL address the
+  physical buffer through the same declaration. Use
+  `Arr.from_buffer(STORED, buf, storage=storage_index)` to share a physical
+  NumPy buffer. A layout used in an argument must be quasi-affine, cover that
+  argument's domain exactly, and map each cell to a distinct in-bounds address.
+  Physical padding is allowed.
 - **The OpenCL target is not run in CI**
   ([#174](https://github.com/xywei/loopty/issues/174)). `--target opencl`,
   with the `opencl` extra, generates OpenCL and runs it through pyopencl, and

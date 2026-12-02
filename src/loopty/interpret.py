@@ -380,7 +380,9 @@ class _Run:
                     f"fix no {', '.join(missing)}"
                 )
             sizes = {size: int(self.sizes[size]) for size in needed}
-            return Arr.zeros(typ.domain, dtype=dtype, **sizes)
+            return Arr.zeros(
+                typ.domain, dtype=dtype, storage=typ.layout or "box", **sizes
+            )
         try:
             shape = tuple(int(evaluate(axis, dict(self.sizes))) for axis in typ.axes)
         except Exception as exc:  # noqa: BLE001 - said as the reason
