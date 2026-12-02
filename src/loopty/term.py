@@ -845,6 +845,8 @@ class Term:
     #: Conditions Python evaluated whose branches left no use in a statement.
     #: They read at their source position and write no cell.
     evaluations: tuple[Stmt, ...] = ()
+    #: Storage explicitly selected for a program-owned domain array.
+    temporary_storage: tuple[tuple[str, str], ...] = ()
 
     @property
     def omittable_inputs(self) -> frozenset[str]:

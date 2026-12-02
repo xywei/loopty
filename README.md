@@ -591,8 +591,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   `outer_product(u, u, z)`; and a callee may take an array over a
   `Where`, `Sigma` or union domain, whose sizes are unified across the calls
   and whose points two calls given it have to agree on, compared as isl sets
-  (#74); an array the program makes over a domain is stored boxed, and
-  `Schedule.pack` packs an argument over one. A body that does anything to
+  (#74). A program can allocate a packed temporary with
+  `Arr.zeros(TRIANGLE, n=x.dom.size, storage="packed")`. A union temporary
+  keeps its pieces consecutively. `Schedule.pack` also packs a program's
+  temporary or argument over a domain. A body that does anything to
   an argument but pass it to a kernel, make an array like it, or read its
   sizes, is refused
   with a `TraceError` naming the fix.
@@ -1295,11 +1297,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
   the program's arrays can speak of. The kernels an array is passed to have to declare the same
   element sort for it, and every call has to read a ragged family's rows
   through the same offsets; a loop in the body whose trip count is an
-  argument (a host loop) is refused, and so are an array made like a ragged
-  one, an array made over a union of pieces, which is stored as one box
-  (#208). When a later call consumes a domain array of `Fin[m]` or `Nat`,
-  its check visits each declared point, including those in every union piece.
-  A
+  argument (a host loop) and an array made like a ragged one are refused.
+  When a later call consumes a domain array of `Fin[m]` or `Nat`, its check
+  visits each declared point, including those in every union piece. A
   temporary made like a parameter, `Arr.zeros_like(u)`, has `u`'s dtype
   natively, so the compiled program refuses a `u` whose dtype does not hold
   what the compiled temporary holds: `float64` for `Real`, the dtype itself

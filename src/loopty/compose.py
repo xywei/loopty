@@ -780,6 +780,7 @@ class _Made:
     dtype: Any = None
     declared: Any = None
     sizes: dict[str, Any] | None = None
+    storage: str = "box"
 
 
 @dataclass
@@ -886,20 +887,16 @@ class _Recorder:
 
         ``shape`` is a domain (``Where[...]``) with a value for each of its
         sizes, or a tuple of axes; a size is a number, or a size of an array
-        of the program, ``x.dom.size``. It is stored boxed.
+        of the program, ``x.dom.size``. A domain can use boxed or packed storage.
         """
         from loopty.domain import index_domain
 
         where = _where(frame)
-        if storage != "box":
-            raise TraceError(
-                f"the program {self.name} makes an array at {where} stored "
-                f"{storage!r}, and an array a program makes is stored boxed: a "
-                "packed one would need its table of row starts, which nothing "
-                "computes for it. Leave storage out"
-            )
         domain = index_domain(shape)
         if domain is not None:
+            from loopty.arr import _storage
+
+            _storage(storage)
             declared: Any = domain
             missing = sorted(domain.size_names() - set(sizes))
             if missing:
@@ -923,6 +920,7 @@ class _Recorder:
         made = self.events[-1]
         assert isinstance(made, _Made) and made.value is value
         made.declared = declared
+        made.storage = storage if domain is not None else "box"
         made.sizes = dict(sizes)
         return value
 
@@ -2405,15 +2403,23 @@ class _Composer:
             )
         from loopty.domain import Union
 
-        if not isinstance(mine.domain, Union) and not isinstance(theirs.domain, Union):
-            for (_a, first), (_b, second) in zip(
-                mine.domain.binders, theirs.domain.binders, strict=True
-            ):
-                renamed = dict(zip(mine.domain.names, theirs.domain.names, strict=True))
-                first = self.resolve(rename_expr(first, renamed, {}))
-                second = self.resolve(second)
-                if not _same(first, second):
-                    self.equate(first, second)
+        lefts = mine.domain.pieces if isinstance(mine.domain, Union) else (mine.domain,)
+        rights = (
+            theirs.domain.pieces
+            if isinstance(theirs.domain, Union) else (theirs.domain,)
+        )
+        if type(mine.domain) is type(theirs.domain) and len(lefts) == len(rights):
+            for left, right in zip(lefts, rights, strict=True):
+                renamed = dict(zip(left.names, right.names, strict=True))
+                for (_a, first), (_b, second) in zip(
+                    left.binders, right.binders, strict=True
+                ):
+                    first = self.resolve(rename_expr(first, renamed, {}))
+                    second = self.resolve(second)
+                    if set(_names_in((first, second))) & set(right.names):
+                        continue
+                    if not _same(first, second):
+                        self.equate(first, second)
             mine = _rename_type(mine, {}, self.resolved)
             theirs = _rename_type(theirs, {}, self.resolved)
         if not _same_domain(mine.domain, theirs.domain):
@@ -2535,6 +2541,13 @@ class _Composer:
             if requirement.flag is not None and requirement.array in self.made:
                 self.stored_wide(requirement.array, self.made[requirement.array])
         resolved = self.resolved
+        packed = set()
+        for name, made in self.made.items():
+            source = made.value.like
+            if made.storage == "packed" or (
+                source is not None and source.name in packed
+            ):
+                packed.add(name)
         return Term(
             name=self.program,
             params=tuple((name, _rename_type(t, {}, resolved)) for name, t in params),
@@ -2554,6 +2567,9 @@ class _Composer:
             offsets=tuple(self.layout.items()),
             where=self.recorder.where,
             temporaries_like=tuple(self.inherits),
+            temporary_storage=tuple(
+                (name, "packed") for name, _typ in temporaries if name in packed
+            ),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
             exit_hypotheses=exit_hypotheses,
@@ -3430,19 +3446,8 @@ class _Composer:
     def domain_zeros(self, name: str, typ: ArrType, made: _Made, block: int) -> Stmt:
         """The statement that zeroes an array the program made over a domain.
 
-        Over the points of the domain, which is the array's every cell. A
-        union of pieces is refused: a temporary is stored boxed, as one array
-        of the box's shape, which a union's pieces are not.
+        Over every logical point, including the piece dimension of a union.
         """
-        from loopty.domain import Union
-
-        if isinstance(typ.domain, Union):
-            raise TraceError(
-                f"{self.program} makes {name} at {made.where} over {typ.domain}, "
-                "a union of pieces, and an array a program makes over a domain "
-                "is stored as one box; make it a parameter of the program, or "
-                "make one array for each piece"
-            )
         inames = tuple(self.fresh("i") for _ in range(typ.domain.ndim))
         domain = typ.domain.isl_set(inames)
         return Stmt(
