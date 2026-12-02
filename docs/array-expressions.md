@@ -31,8 +31,14 @@ array expression and one temporary per intermediate, with the node's dtype
 and shape. Run `lanky check heat_program.py` to inspect the resulting
 obligations, or import its program and pass it to `Schedule`.
 
-The translator accepts concrete NumPy examples or Pytato placeholders and handles float64 and Boolean
-arrays. Operations include elementwise arithmetic, basic slices, broadcasting,
+The translator accepts concrete NumPy examples or Pytato placeholders. It
+supports booleans, native-endian signed and unsigned integers of 8–64 bits,
+and `float32` and `float64`. Generated conversions retain NumPy's scalar width
+at each intermediate. A sum of `int8` or booleans uses NumPy's platform signed
+integer accumulator, and a sum of narrow unsigned values uses its unsigned
+counterpart. An explicit `dtype` chooses the accumulator.
+
+Operations include elementwise arithmetic, basic slices, broadcasting,
 reshape, transpose, comparisons, where, elementary functions, and maximum/sum/einsum
 reductions with zero-based concrete limits. A scalar occupies one array cell.
 Sum reductions follow the generated Loopty iteration order. Pytato is needed
@@ -63,3 +69,10 @@ as its producer. Source comments record the array function and line when
 Python profiling hooks are available. Maximum reductions require a nonempty
 concrete reduction axis. The maximum propagates NaNs and selects the later
 value for equal signed zeros in traversal order.
+
+
+An integer array can gather from a concrete axis. For example, `u[indices]`
+accepts negative indices down to `-len(u)`. The generated kernel interprets
+the index array as NumPy's platform-sized signed indices and adds the axis
+length to a negative value once. Values outside the resulting extent raise
+`IndexError` on native and compiled calls.
