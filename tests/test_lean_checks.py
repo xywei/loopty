@@ -1384,6 +1384,21 @@ def test_every_refused_cast_is_proved_false_at_isls_pair(lean: Any) -> None:
         assert fact.provenance["lean_refuted_by"] in ("decide", "omega"), label
 
 
+def test_rectangular_layout_proves_and_refutes_actual_physical_coordinates(lean):
+    from loopty import IslOracle
+    from test_layout_buffers import carried, dof_rows
+
+    oracle = IslOracle()
+    for fact in (*dof_rows.facts(), *dof_rows.same_as("N3,N0,N1,N2").facts()):
+        established = lean.establish(oracle.establish(fact))
+        assert established.status is Status.PROVED, established.provenance
+    bounds, _, onto = carried.facts()
+    for fact in (bounds, onto, *carried.same_as(dof_rows).facts()):
+        refuted = lean.establish(oracle.establish(fact))
+        assert refuted.status is Status.REFUTED
+        assert "Lean confirmed" in refuted.provenance["lean_counterexample"]
+
+
 def test_lean_confirms_a_layouts_refutation_at_isls_cell(lean: Any) -> None:
     # The DOFArray in C order inside the element, and a layout that folds two
     # cells onto one address: isl refutes each with a point, and Lean proves

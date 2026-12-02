@@ -3312,10 +3312,13 @@ def _address(piece: Any, coords: Sequence[Any], written: bool = False) -> Any:
     3`` (:attr:`loopty.layout.Piece.written`), so that Lean does the
     arithmetic (#275).
     """
+    from loopty.layout import components
+
     address = piece.address
     if written and getattr(piece, "written", None) is not None:
         address = piece.written
-    return _renamed(plain(address), piece.names, coords)
+
+    return tuple(_renamed(plain(a), piece.names, coords) for a in components(address))
 
 
 def _in_buffer(layout: Any, address: Any) -> Any:
@@ -3326,10 +3329,13 @@ def _in_buffer(layout: Any, address: Any) -> Any:
     """
     if not layout.polynomial:
         buffer = _described(layout.addresses(), "the addresses of the buffer")
-        return buffer.predicate([address])
-    return conjunction(
-        [Comparison(0, "<=", address), Comparison(address, "<", plain(layout.buffer))]
-    )
+        return buffer.predicate(address)
+    from loopty.layout import components
+
+    return conjunction([
+        part for a, extent in zip(address, components(layout.buffer), strict=True)
+        for part in (Comparison(0, "<=", a), Comparison(a, "<", plain(extent)))
+    ])
 
 
 # {{{ a layout at every size: the steps omega lacks
@@ -3580,11 +3586,12 @@ def layout_bounds_obligation(layout: Any, verdict: Any) -> Any:
                 # The failed subset is of addresses. The part quantifies over
                 # one piece's cells; read an actual preimage in that piece.
                 params = dict(verdict.parameters or {})
-                address, = verdict.witness
+                address = tuple(verdict.witness)
                 cell = _cell_at(layout, address, params)
                 if cell is not None:
                     relation = _fixed(piece.relation(), params)
-                    relation = relation.fix_val(isl.dim_type.out, 0, address)
+                    for axis, value in enumerate(address):
+                        relation = relation.fix_val(isl.dim_type.out, axis, value)
                     for i, value in enumerate(cell):
                         relation = relation.fix_val(isl.dim_type.in_, i, value)
                     if not relation.is_empty():
@@ -3616,7 +3623,7 @@ def layout_injective_obligation(layout: Any, verdict: Any) -> Any:
                 one = _piece_place(claim, first, "c")
                 other = _piece_place(claim, second, "d")
                 claim.hypotheses.append(
-                    Comparison(_address(first, one), "==", _address(second, other))
+                    _equal(_address(first, one), _address(second, other))
                 )
                 hints = (
                     _radix_injective_hints(layout, one, other)
@@ -3664,8 +3671,10 @@ def layout_onto_obligation(layout: Any, verdict: Any) -> Any:
 
     lanky = _lanky_obligations()
     try:
+        from loopty.layout import _buffer_text
+
         claim = _layout_claim(layout)
-        (x,) = claim.coordinates(("address",))
+        x = claim.coordinates(layout.address_names)
         claim.hypotheses.append(_in_buffer(layout, x))
         options = []
         for piece in layout.pieces:
@@ -3675,7 +3684,7 @@ def layout_onto_obligation(layout: Any, verdict: Any) -> Any:
             body = conjunction(
                 [
                     cells.predicate(values),
-                    Comparison(_address(piece, values), "==", x),
+                    _equal(_address(piece, values), x),
                 ]
             )
             options.append(
@@ -3683,12 +3692,12 @@ def layout_onto_obligation(layout: Any, verdict: Any) -> Any:
             )
         goal = disjunction(options) if len(options) > 1 else options[0]
         if layout.polynomial:
-            hints = _radix_onto_hints(layout, x)
+            hints = _radix_onto_hints(layout, x[0]) if len(x) == 1 else lanky.Hints()
         else:
             hints = _isl_inverse(layout, x)
         part = lanky.Part(
             "onto",
-            f"a cell at every address of Fin({layout.buffer})",
+            f"a cell at every address of {_buffer_text(layout.buffer)}",
             claim.close(goal),
             hints,
         )
@@ -3698,10 +3707,10 @@ def layout_onto_obligation(layout: Any, verdict: Any) -> Any:
     if not verdict.ok and verdict.witness:
         from loopty.layout import _explained
 
-        address, = verdict.witness
+        address = tuple(verdict.witness)
         params = dict(verdict.parameters or {})
         counterexample = _counterexample(
-            part, {**params, x.name: address},
+            part, {**params, **_point([v.name for v in x], address)},
             _explained(layout, "onto", verdict) or f"address {address}",
         )
     return _obligation([part], counterexample, refuted=verdict.ok is False)
@@ -3735,10 +3744,10 @@ def _isl_inverse(layout: Any, x: Any) -> Any:
             pieces.append(
                 lanky.Piece(
                     tuple(
-                        _aff_term(value.get_at(k), [x], params)
+                        _aff_term(value.get_at(k), x, params)
                         for k in range(value.dim(isl.dim_type.out))
                     ),
-                    _set_term(where, [x], params),
+                    _set_term(where, x, params),
                     index if multiple else None,
                 )
             )
@@ -3774,9 +3783,8 @@ def layout_same_obligation(first: Any, second: Any, verdict: Any) -> Any:
                 coords = _piece_place(claim, one)
                 cells = _described(other.cells, f"the cells of {other.label}")
                 claim.hypotheses.append(cells.predicate(coords))
-                goal = Comparison(
+                goal = _equal(
                     _address(one, coords, written=True),
-                    "==",
                     _address(other, coords, written=True),
                 )
                 parts.append(

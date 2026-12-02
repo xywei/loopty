@@ -16,9 +16,10 @@ to its address, whose annotations say which cells and which addresses::
 The parameters are the cell's indices, one ``Fin`` per axis, or one
 parameter over a domain whose points are the cells, ``cell: Where[a: Fin[2],
 b: Fin[Q], a + b < Q]``, unpacked in the body. The return annotation is the
-buffer, ``Fin[k]``. The annotations are read as a kernel's are, so the
-sizes need no definition; the body is run once on symbolic indices, so the
-address is quasi-affine: a sum of the indices times numbers, with ``//`` and
+buffer, ``Fin[k]`` or a tuple such as ``(Fin[ne], Fin[N**3])``. The annotations
+are read as a kernel's are, so the sizes need no definition. The body runs once
+on symbolic indices. A quasi-affine address is a sum of indices times numbers, with
+``//`` and
 ``%`` by numbers. The numbers it computes with are module constants, as
 ``N`` is here, and ``ne``, which only the annotations name, is not read there.
 
@@ -97,6 +98,20 @@ class LayoutError(TypeError):
     """A layout written in a way that cannot be read, with how to write it."""
 
 
+def components(value: Any) -> tuple[Any, ...]:
+    """The coordinates of an address, or the extents of its buffer."""
+    return value if isinstance(value, tuple) else (value,)
+
+
+def _shaped(values: Sequence[Any]) -> Any:
+    """Keep the original scalar representation of a one-axis buffer."""
+    return values[0] if len(values) == 1 else tuple(values)
+
+
+def _buffer_text(shape: Any) -> str:
+    return " × ".join(f"Fin({extent})" for extent in components(shape))
+
+
 @dataclass(frozen=True, eq=False)
 class Piece:
     """One function of a layout: its cells, its address, its buffer.
@@ -129,7 +144,7 @@ class Piece:
     @property
     def polynomial(self) -> bool:
         """Whether the address multiplies an index by a size, which isl cannot state."""
-        return not _affine(self.address)
+        return any(not _affine(a) for a in components(self.address))
 
     def run(self, args: Sequence[Any], sizes: dict[str, Any] | None = None) -> Any:
         """The function called with ``args``, ``sizes`` the sizes it computes with.
@@ -145,10 +160,10 @@ class Piece:
             from loopty.lower import _plain
 
             values = {**(sizes or {}), **dict(zip(self.names, args, strict=True))}
-            at = substitute(self.address, values)
+            at = [substitute(a, values) for a in components(self.address)]
             if all(isinstance(value, int) for value in values.values()):
-                return evaluate(_plain(at), {})
-            return at
+                return _shaped([evaluate(_plain(a), {}) for a in at])
+            return _shaped(at)
         fn = _with_sizes(self.fn, sizes or {}) if self.sizes else self.fn
         return fn(*args)
 
@@ -180,8 +195,9 @@ class Piece:
             isinstance(value, numbers.Integral)
             for value in (*values, *sizes.values())
         ):
-            stated = evaluate(
-                _plain(self.address), {**sizes, **dict(zip(self.names, values))}
+            env = {**sizes, **dict(zip(self.names, values, strict=True))}
+            stated = _shaped(
+                [evaluate(_plain(a), env) for a in components(self.address)]
             )
             if got == stated:
                 return None
@@ -189,11 +205,12 @@ class Piece:
             return f"{got} for ({cell}), where its facts say {stated}"
         # the stated term at the call's own indices, not a second call's term:
         # a function that answers differently when called again would pass
-        address = substitute(
-            self.address, {**sizes, **dict(zip(self.names, values, strict=True))}
-        )
+        bindings = {**sizes, **dict(zip(self.names, values, strict=True))}
+        address = _shaped([substitute(a, bindings) for a in components(self.address)])
         if _same_address(got, address):
             return None
+        if isinstance(address, tuple) or isinstance(got, tuple):
+            return f"{got}, where its facts say {address}"
         return f"{render(got)}, where its facts say {render(address)}"
 
     def at(self, values: dict[str, int]) -> Piece:
@@ -215,7 +232,9 @@ class Piece:
 
     def relation(self) -> isl.Map:
         """``{ [c0, c1] -> [address] }`` over the cells, cells positional."""
-        relation = flow.access_relation(self.names, self.cells, (self.address,))
+        relation = flow.access_relation(
+            self.names, self.cells, components(self.address)
+        )
         for k in range(len(self.names)):
             relation = relation.set_dim_name(isl.dim_type.in_, k, f"c{k}'")
         return relation
@@ -354,6 +373,8 @@ def _folded(expr: Any, values: dict[str, int]) -> Any:
     """``expr`` at the sizes ``values``, multiplied out where it is a polynomial."""
     from loopty.hypotheses import substitute
 
+    if isinstance(expr, tuple):
+        return tuple(_folded(v, values) for v in expr)
     if not values or isinstance(expr, int):
         return expr
     found = polynomial(substitute(expr, dict(values)))
@@ -389,6 +410,12 @@ def _same_address(got: Any, stated: Any) -> bool:
 
     from loopty.lower import _plain
 
+    if isinstance(got, tuple) or isinstance(stated, tuple):
+        return (
+            isinstance(got, tuple) and isinstance(stated, tuple)
+            and len(got) == len(stated)
+            and all(_same_address(a, b) for a, b in zip(got, stated, strict=True))
+        )
     got, stated = _plain(got), _plain(stated)
     if structurally_equal(got, stated):
         return True
@@ -434,7 +461,14 @@ def _piece(fn: Any) -> Piece:
     annotations = evaluate_annotations(fn)
     params = list(inspect.signature(fn).parameters)
     buffer = annotations.get("return")
-    if not isinstance(buffer, FinType):
+    from typing import get_args, get_origin
+
+    if get_origin(buffer) is tuple:
+        buffer = get_args(buffer)
+    coordinates = components(buffer)
+    if isinstance(buffer, tuple) and len(coordinates) == 1:
+        raise LayoutError(f"{name}: write a one-axis buffer as Fin[k]")
+    if not coordinates or any(not isinstance(axis, FinType) for axis in coordinates):
         raise LayoutError(
             f"{name}: the return annotation says which addresses the layout "
             f"stores its cells at, -> Fin[k], and {name} has "
@@ -463,7 +497,8 @@ def _piece(fn: Any) -> Piece:
         cells = flow.domain_set(names, bounds, names=names)
         args = tuple(Var(n) for n in names)
     # the sizes the annotations name, which the body may compute with
-    known = set(cells.get_var_names(isl.dim_type.param)) | _sizes(buffer.bound, names)
+    bounds = tuple(_normal(axis.bound) for axis in coordinates)
+    known = set(cells.get_var_names(isl.dim_type.param)) | _sizes(bounds, names)
     sizes: dict[str, Any] = {}
     run = fn
     while True:
@@ -488,23 +523,33 @@ def _piece(fn: Any) -> Piece:
                 "or a size, // and % by a number"
             ) from None
     # products that cancel, n * i - n * i + i, leave what isl reads
-    address = _normal(address)
-    found = None
-    if not isinstance(address, bool) and not _affine(address):
-        found = polynomial(address)
-    if isinstance(address, bool) or not (
-        _affine(address) or (found is not None and _linear_in(found, names))
+    values = components(address)
+    if len(values) != len(bounds) or (
+        isinstance(address, tuple) != isinstance(buffer, tuple)
     ):
         raise LayoutError(
-            f"{name}: the address {address} is not a sum of the indices times "
-            "numbers or sizes, with // and % by numbers, which isl and Lean can "
-            "state"
+            f"{name}: the returned address must have the {len(bounds)} "
+            "coordinates stated by the buffer annotation"
         )
+    normalized = []
+    for value in values:
+        value = _normal(value)
+        found = None if isinstance(value, bool) or _affine(value) else polynomial(value)
+        if isinstance(value, bool) or not (
+            _affine(value) or (found is not None and _linear_in(found, names))
+        ):
+            raise LayoutError(
+                f"{name}: the address {value} is not a sum of the indices times "
+                "numbers or sizes, with // and % by numbers, which isl and Lean can "
+                "state"
+            )
+        normalized.append(value)
+    address = _shaped(normalized)
     packed = len(params) == 1 and index_domain(annotations.get(params[0])) is not None
     extents = () if packed else tuple(annotations[p].bound for p in params)
     # every size the body read, which a call has to give it to run
     used = tuple(sorted(sizes))
-    bound = _normal(buffer.bound)
+    bound = _shaped(bounds)
     written = _written(fn, args, names, sizes, address)
     return Piece(fn, names, cells, address, bound, packed, used, extents, written)
 
@@ -551,10 +596,13 @@ def _written(
         symbolic = _with_sizes(fn, symbols)(*args)
         if isinstance(symbolic, bool):
             return None
-        written = substitute(_plain(symbolic), constants)
+        written = _shaped([
+            substitute(_plain(coord), constants) for coord in components(symbolic)
+        ])
     except Exception:  # noqa: BLE001 - then the folded address is the one stated
         return None
-    if structurally_equal(written, _plain(address)) or not _same_address(
+    folded = tuple(_plain(a) for a in components(address))
+    if structurally_equal(components(written), folded) or not _same_address(
         written, address
     ):
         return None
@@ -656,8 +704,8 @@ class Layout:
         isl cannot state such a layout at every size, and asks its facts at a
         few (see the module).
         """
-        return any(piece.polynomial for piece in self.pieces) or not _affine(
-            self.buffer
+        return any(piece.polynomial for piece in self.pieces) or any(
+            not _affine(extent) for extent in components(self.buffer)
         )
 
     @property
@@ -735,7 +783,16 @@ class Layout:
 
     def addresses(self) -> isl.Set:
         """The buffer's addresses, ``{ [a] : 0 <= a < k }``, described."""
-        return flow.domain_set(("address",), [self.buffer], names=("address",))
+        return flow.domain_set(
+            self.address_names, components(self.buffer), names=self.address_names
+        )
+
+    @property
+    def address_names(self) -> tuple[str, ...]:
+        shape = components(self.buffer)
+        return ("address",) if len(shape) == 1 else tuple(
+            f"address{k}" for k in range(len(shape))
+        )
 
     def size_names(self) -> frozenset[str]:
         """Every size the layout's cells, addresses and buffer name."""
@@ -758,7 +815,8 @@ class Layout:
             return ()
         indices = set(self.pieces[0].names)
         monomials: list[tuple[str, ...]] = []
-        for expr in (self.buffer, *(piece.address for piece in self.pieces)):
+        coordinates = (a for piece in self.pieces for a in components(piece.address))
+        for expr in (*components(self.buffer), *coordinates):
             found = polynomial(expr)
             if found is None:
                 continue
@@ -787,7 +845,7 @@ class Layout:
         by the same few steps, which Lean is given (see the module). ``None``
         for any other layout, and for one of pieces.
         """
-        if len(self.pieces) != 1:
+        if len(self.pieces) != 1 or len(components(self.buffer)) != 1:
             return None
         (piece,) = self.pieces
         if piece.packed or len(piece.extents) != len(piece.names):
@@ -876,7 +934,7 @@ class Layout:
     def _statements(self) -> list[tuple[str, str]]:
         """Each fact's kind and statement, in the order :meth:`facts` has them."""
         owner = self.name
-        buffer = f"Fin({self.buffer})"
+        buffer = _buffer_text(self.buffer)
         return [
             (
                 "layout-in-bounds",
@@ -917,7 +975,7 @@ class Layout:
         for piece in self.pieces:
             sizes |= set(piece.cells.get_var_names(isl.dim_type.param))
         sizes |= set(addresses.get_var_names(isl.dim_type.param))
-        buffer = f"Fin({self.buffer})"
+        buffer = _buffer_text(self.buffer)
         labels = _labels(self)
         cells = (
             f"the cells of {self.pieces[0].label}"
@@ -1021,6 +1079,10 @@ class SameLayout:
                 f"{first.name} has cells of rank {first.rank} and {second.name} of "
                 f"rank {second.rank}, so they are no layouts of the same cells"
             )
+        if len(components(first.buffer)) != len(components(second.buffer)):
+            raise LayoutError(
+                f"{first.name} and {second.name} have different physical address ranks"
+            )
         self.first = first
         self.second = second
         self.__wrapped__ = first.pieces[0].fn
@@ -1088,7 +1150,7 @@ def _apart(first: Layout, second: Layout, lean: Any = None) -> Any:
             f"cells {first.name} and {second.name} store at different "
             "addresses, given with the address one of the two has for it"
         ),
-        labels=(*_labels(first), "address"),
+        labels=(*_labels(first), *first.address_names),
         lean=lean,
         explain=partial(_explained_apart, first, second),
     )
@@ -1170,7 +1232,7 @@ def _without(obj: Any, values: Any) -> Any:
     return obj
 
 
-def _address_of(layout: Layout, cell: Sequence[int], params: Any) -> int | None:
+def _address_of(layout: Layout, cell: Sequence[int], params: Any) -> Any:
     """The address ``layout`` stores ``cell`` at, at the sizes, or ``None``."""
     from loopty.oracle import sample_point
 
@@ -1178,15 +1240,16 @@ def _address_of(layout: Layout, cell: Sequence[int], params: Any) -> int | None:
     for k, value in enumerate(cell):
         relation = relation.fix_val(isl.dim_type.in_, k, int(value))
     point = sample_point(relation.range())
-    return None if point is None else int(point[0])
+    return None if point is None else _shaped([int(v) for v in point])
 
 
-def _cell_at(layout: Layout, address: int, params: Any) -> tuple[int, ...] | None:
+def _cell_at(layout: Layout, address: Any, params: Any) -> tuple[int, ...] | None:
     """A cell ``layout`` stores at ``address``, at the sizes, or ``None``."""
     from loopty.oracle import sample_point
 
     relation = _fixed(layout.relation(), params)
-    relation = relation.fix_val(isl.dim_type.out, 0, int(address))
+    for axis, value in enumerate(components(address)):
+        relation = relation.fix_val(isl.dim_type.out, axis, int(value))
     point = sample_point(relation.domain())
     return None if point is None else tuple(int(v) for v in point)
 
@@ -1202,7 +1265,7 @@ def _explained(layout: Layout, kind: str, verdict: Any) -> str | None:
     params = dict(verdict.parameters or {})
     at = _sizes_words(params)
     # a layout at a size (Layout.at) says the buffer as it was written
-    buffer = f"Fin({getattr(layout, '_written', layout.buffer)})"
+    buffer = _buffer_text(getattr(layout, "_written", layout.buffer))
     name = layout.name
     try:
         if kind == "one-for-one":
@@ -1214,7 +1277,7 @@ def _explained(layout: Layout, kind: str, verdict: Any) -> str | None:
                 f"{name} stores {_cell_words(layout, one)} and "
                 f"{_cell_words(layout, other)} both at {where}{at}"
             )
-        (address,) = witness
+        address = _shaped(witness)
         if kind == "onto":
             return f"{name} stores no cell at {address} of {buffer}{at}"
         cell = _cell_at(layout, address, params)
@@ -1339,6 +1402,19 @@ def dim_tags(tags: str, of: Layout) -> Layout:
     ):
         written = None
     shown = f"dim_tags {tags}"
+    if isinstance(of.buffer, tuple):
+        shape = components(of.buffer)
+        if any(type(extent) is not int or extent <= 0 for extent in shape[1:]):
+            raise LayoutError(
+                f"dim_tags for {of.name} need fixed positive inner buffer extents"
+            )
+        offset = address
+        inner = []
+        for extent in reversed(shape[1:]):
+            inner.append(prim.Remainder(offset, extent))
+            offset = prim.FloorDiv(offset, extent)
+        address = (offset, *reversed(inner))
+        written = None
     tagged = Piece(
         _Named(piece.fn, shown),
         piece.names,

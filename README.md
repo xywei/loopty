@@ -1617,10 +1617,10 @@ on the inputs it runs.
   counterexample stated for Lean
   ([#215](https://github.com/xywei/loopty/issues/215)).
 - **A declared layout stands on its own**
-  ([#216](https://github.com/xywei/loopty/issues/216)). Its buffer is one
-  axis, `-> Fin[k]`, and an argument of a kernel does not name the layout it
-  is stored through: a kernel reads through the layout's function, and its
-  facts do not rest on the layout's.
+  ([#216](https://github.com/xywei/loopty/issues/216)). A layout can return a physical address such as
+  `(element, a + 3*b + 9*c)` in `(Fin[ne], Fin[27])`. Bounds, injectivity,
+  coverage, and agreement with another layout are checked on those coordinates.
+  A kernel can call the layout function explicitly to access its buffer.
 - **The OpenCL target is not run in CI**
   ([#174](https://github.com/xywei/loopty/issues/174)). `--target opencl`,
   with the `opencl` extra, generates OpenCL and runs it through pyopencl, and
