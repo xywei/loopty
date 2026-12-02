@@ -193,7 +193,12 @@ the first, which runs first, has a hypothesis that is `False` as written, and is
 it again.
 
 A kernel's postcondition is decided from what its statements store
-(`loopty.dataflow`): where no cell of an array is stored twice or read before
+(`loopty.dataflow`). A cell written several times can use a `last-store`
+fact. For each selected region Lean checks the source instance and cell,
+that every competing same-cell writer precedes it, and that the regions
+cover every source store. The cell's final equation uses the value at that
+instance. The existing `single-assignment` rule applies where no cell of an
+array is stored twice or read before
 its store, what a statement stores is what the cell holds when the kernel
 returns, so each statement is an equation about the arrays the kernel leaves,
 `∀ r, 0 ≤ r → r < n → off (r + 1) = off r + cnt r`. Lean proves the
