@@ -1710,8 +1710,9 @@ def test_an_integer_a_callee_is_given_keeps_its_update_exact() -> None:
     assert (stmt.kind, stmt.exactness) == ("accumulate", "exact")
     kinds = {fact.kind for fact in _facts(tally)}
     assert "exactness" in kinds and "disjoint-writes" not in kinds
-    with pytest.raises(IllegalCast, match="the accumulation into tally.m is exact"):
-        Schedule(tally).atomic(tally.m)
+    schedule = Schedule(tally).atomic(tally.m)
+    assert schedule.reassociated == frozenset()
+    assert schedule.buildable == (True, "")
 
 
 def test_a_window_of_an_array_called_kernels_store_and_read() -> None:

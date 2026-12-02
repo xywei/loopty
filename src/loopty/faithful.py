@@ -338,40 +338,33 @@ def postcondition_fact(
     it held after, since a program that calls the kernel skips a check on the
     strength of a ``tested`` postcondition (see :mod:`loopty.compose`).
 
-    ``kernel`` may be a program, whose sizes its term's types give. With
-    ``at_class``, which a program's postcondition is tested with, an
-    equation that reads an array the program writes is compared at that
-    array's class (:func:`loopty.tolerance.output_class`), ``approx`` for
-    reals, as the compiled run is compared with the native one: a program's
-    calls sum in an order of their own, ``weak_grad``'s three passes against
-    the dense operator its claim states, and the two agree as reals, which
-    Lean shows (:mod:`loopty.unfolding`), and as floats to rounding. Every
-    other comparison of a program's is exact; a kernel's equations of reals
-    are read by :mod:`loopty.reals`, as above.
+    A program and a kernel use the class of each individual equality,
+    including its input arrays and scalar parameters. Finite rectangular
+    domains can evaluate a rounded equality over all their cells at once.
+    The earlier ``at_class`` keyword remains accepted for existing callers.
     """
-    from lanky.terms import render, truth_value
+    from lanky.terms import render
 
     from loopty.contract import resolve_sizes
     from loopty.math import FUNCTIONS as MATH
-    from loopty.reals import at_the_class, statement, tolerance_words
+    from loopty.reals import statement, tolerance_words
     from loopty.typing import AfterCall, postcondition_id
 
     post = term.post
-    # an equation of reals that rounds, compared within its class's tolerance;
-    # a program's (``at_class``) is compared at its outputs' class below
-    judged = post if at_class else at_the_class(term, post)
+    classes = _classes_of(post, term)
     inputs: list[dict[str, Any]] = []
 
     def fact(status: Status, **provenance: Any) -> Fact:
         return Fact(
             id=postcondition_id(owner, module=module, line=line),
             kind="postcondition",
-            statement=render(post) if at_class else statement(term, post),
+            statement=statement(term, post),
             term=AfterCall(term.name, post),
             status=status,
             decided_by="native" if status is not Status.ASSUMED else None,
             provenance={
                 "kernel": term.name,
+                "classes": classes,
                 "inputs": inputs,
                 "seed": SEED,
                 "samples": SAMPLES,
@@ -408,11 +401,8 @@ def postcondition_fact(
         try:
             with np.errstate(all="ignore"), warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                if at_class:
-                    failure = _at_class(post, context, term)
-                    holds = failure is None
-                else:
-                    holds = truth_value(evaluate(judged, context), judged)
+                failure = _at_class(post, context, term)
+                holds = failure is None
         except Exception as exc:  # noqa: BLE001 - said in the provenance
             inputs.append(
                 {
@@ -461,8 +451,6 @@ def postcondition_fact(
                 f"could not be evaluated after the others ({tried})"
             ),
         )
-    if at_class:
-        return fact(Status.TESTED, compared=held, classes=_classes_of(post, term))
     return fact(Status.TESTED, compared=held)
 
 
@@ -473,62 +461,23 @@ _NEAR = "__loopty_near__"
 
 def _classes_of(post: Any, term: Term) -> dict[str, str]:
     """The class each equation of ``post`` is compared at, by its rendering."""
-    from lanky.terms import Forall, conjuncts, render
+    from lanky.terms import render
 
-    out = {}
-    for part in conjuncts(post):
-        body = part.body if isinstance(part, Forall) else part
-        out[render(body)] = _class_of(body, term)
-    return out
+    from loopty.reals import _walk, comparison_class
 
-
-def _class_of(body: Any, term: Term) -> str:
-    """The class an equation is compared at: the weakest of the outputs it reads.
-
-    ``exact`` for anything but an equation, and for one that reads no array
-    the program writes.
-    """
-
-    from loopty.trace import EXACTNESS_ORDER
-
-    if not (isinstance(body, prim.Comparison) and body.operator == "=="):
-        return "exact"
-    written = {stmt.assignee.array for stmt in term.stmts}
-    params = {name for name, _ in term.params}
-    read = _arrays_read(body) & written & params
-    classes = [output_class(term, name) for name in sorted(read)]
-    known = [c for c in classes if c in EXACTNESS_ORDER] or ["exact"]
-    return max(known, key=EXACTNESS_ORDER.index)
-
-
-def _arrays_read(expr: Any) -> set[str]:
-    """The arrays ``expr`` reads a cell of."""
-    from lanky.terms import init_args
-
-    out: set[str] = set()
-
-    def visit(node: Any) -> None:
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
-        ):
-            out.add(node.aggregate.name)
-        if isinstance(node, prim.ExpressionNode):
-            for arg in init_args(node):
-                visit(arg)
-        elif isinstance(node, tuple | list):
-            for item in node:
-                visit(item)
-
-    visit(expr)
-    return out
+    return {
+        render(node): comparison_class(term, node)
+        for node in _walk(post)
+        if isinstance(node, prim.Comparison) and node.operator == "=="
+    }
 
 
 def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
     """Where ``post`` is false, each equation compared at its class; ``None`` where not.
 
-    A conjunct that is an equation of an output of a class weaker than
-    ``exact`` (:func:`_class_of`) is evaluated over all its points at once,
-    each binder a column of indices, and its two sides compared cell by cell
+    An equality that rounds (:func:`loopty.reals.comparison_class`) is evaluated
+    over all its points at once. Each binder is a column of indices.
+    The two sides are compared cell by cell
     as :func:`loopty.tolerance.disagreement` compares two runs: the dense
     operator ``weak_grad`` claims is a sum over ``4 n**3`` terms at every
     one of ``3 ne n**3`` points, which point by point takes seconds. A
@@ -539,17 +488,22 @@ def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
     """
     from lanky.terms import Call, Forall, Var, conjuncts, render, truth_value
 
+    from loopty.reals import at_the_class, comparison_class
+
     for part in conjuncts(post):
         binders, body, guard = (
             (part.binders, part.body, part.guard)
             if isinstance(part, Forall)
             else ((), part, None)
         )
-        exactness = _class_of(body, term)
+        equality = isinstance(body, prim.Comparison) and body.operator == "=="
+        exactness = comparison_class(term, body) if equality else "exact"
         if exactness == "exact":
-            if not truth_value(evaluate(part, dict(context)), part):
+            judged = at_the_class(term, part)
+            if not truth_value(evaluate(judged, dict(context)), judged):
                 return f"{render(part)} is false"
             continue
+        guard = at_the_class(term, guard)
         try:
             failure = _in_a_box(binders, body, guard, context, exactness)
         except _NotABox:
@@ -625,8 +579,9 @@ def _in_a_box(
         return None
     k = int(np.argmax(bad))
     at = ", ".join(f"{name}={int(column[k])}" for name, column in zip(names, columns))
+    position = f"at {at}, " if at else ""
     return (
-        f"at {at}, {render(body.left)} is {left[k].item()!r} and "
+        f"{position}{render(body.left)} is {left[k].item()!r} and "
         f"{render(body.right)} is {right[k].item()!r}, further apart than the "
         f"{exactness} class allows"
     )
@@ -1351,6 +1306,8 @@ def _draw(
     sort: Any, shape: tuple[int, ...], sizes: Mapping[str, int], rng: Any
 ) -> np.ndarray:
     """Values of one sort, of one shape; see :func:`sample_arguments`."""
+    from loopty.idx import Distinct
+
     base = sort.base if isinstance(sort, Refined) else sort
     if isinstance(base, FinType):
         bound = _extent(base.bound, sizes)
@@ -1358,6 +1315,11 @@ def _draw(
             if int(np.prod(shape)) == 0:
                 return np.zeros(shape, dtype=np.int64)
             raise _NoSample(f"{base} has no points at {dict(sizes)}")
+        if isinstance(base, Distinct):
+            count = int(np.prod(shape))
+            if count > bound:
+                raise _NoSample(f"{count} distinct cells cannot fit in {base}")
+            return rng.choice(bound, size=shape, replace=False).astype(np.int64)
         return rng.integers(0, bound, size=shape, dtype=np.int64)
     name = getattr(base, "name", None)
     if name == "Nat":

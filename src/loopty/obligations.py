@@ -2008,8 +2008,7 @@ def _relation(
     ``term`` is the statement's, which names it in a reason.
 
     Raises:
-        Unstatable: For a map isl computed (the part of a tile over one of its
-            loops), which has no text of loopty's.
+        Unstatable: For a computed map that has no independent text of loopty's.
     """
     parts: list[Any] = []
     inputs: tuple[str, ...] = ()
@@ -2088,7 +2087,7 @@ def _classes(origin: Any) -> list[tuple[Stmt, Stmt, tuple, tuple]]:
                     if first[0] == "read" and second[0] == "read":
                         continue
                     if (a.id, b.id) in updating and schedule._updating(
-                        a, b, first[1]
+                        a, b, first[1], term
                     ):
                         continue
                     out.append((a, b, first, second))
