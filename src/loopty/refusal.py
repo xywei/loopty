@@ -571,6 +571,13 @@ def refuse_where_native_does(
                 deferred.checks = before
                 deferred.statement = stmt.id
     if _check_access_values(term, sizes):
+        if any(stmt.unnarrowed for stmt in term.stmts):
+            # Some non-affine guards already have a source-located static
+            # diagnostic. Preserve it before walking any concrete bad cell.
+            import loopy as lp
+
+            with naming_the_fix(lowering):
+                lp.generate_code_v2(kernel)
         if not checked_values:
             concrete = _check_concrete_values(term, supplied, flags)
             if concrete is not None:
@@ -578,13 +585,6 @@ def refuse_where_native_does(
                     return deferred
                 return concrete
         if _rounded_address(term, promotion):
-            # Preserve loopy's more specific diagnostics for a kernel it
-            # cannot build. A buildable kernel still needs an index proof
-            # independent of target rounding before it can run.
-            import loopy as lp
-
-            with naming_the_fix(lowering):
-                lp.generate_code_v2(kernel)
             raise IndexError(
                 f"{term.name}: a floating-point computation can change which cells "
                 "the compiled kernel accesses, and its in-bounds facts do not "

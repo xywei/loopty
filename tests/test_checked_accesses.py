@@ -118,3 +118,17 @@ def test_a_reference_branch_cannot_prove_a_target_dependent_access(monkeypatch):
             float_mask, x=np.arange(3, dtype=float), a=np.array([0, 12], np.int8),
             w=np.zeros(2), y=np.zeros(2),
         )
+
+
+def test_flat_csr_reduction_checks_the_indirect_read_before_launch(monkeypatch):
+    import hand_terms as ht
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("a bad column in the last CSR row reached the compiled executor")
+
+    monkeypatch.setattr(lp.TranslationUnit, "executor", unexpected_launch)
+    arrays = ht.csr_example()
+    arrays["col"][-1] = arrays["x"].size
+    with pytest.raises(IndexError, match="out of bounds"):
+        LoopyExecutor().run(ht.spmv_term(), **arrays)
+    assert arrays["y"][0] == arrays["val"][:2] @ arrays["x"][arrays["col"][:2]]
