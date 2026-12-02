@@ -69,3 +69,52 @@ def test_resource_fallback_retains_two_source_passes(plan):
     )
     assert not plan.fits(device)
     assert len(plan.sources) == 2
+
+
+def test_reduction_body_and_result_bind_different_instances(plan):
+    import islpy as isl
+
+    edges = plan.fact.provenance["reduction_dependencies"]
+    tile = edges["r-result-to-s-body"]
+    reduce = edges["s-body-to-result"]
+    assert tile["consumer"] == reduce["producer"] != reduce["consumer"]
+    assert edges["r-body-to-result"]["consumer"] == tile["producer"]
+
+    # Each lane reads row b from its producer lane while accumulating a
+    # distinct result for j. The sum's b coordinate is absent from its store.
+    product = isl.Map(tile["pairs"])
+    result = isl.Map(reduce["pairs"])
+    good = isl.Map("{ [1,0,0,2,1] -> [1,0,0,0,1,2] }")
+    wrong_group = isl.Map("{ [1,0,0,2,1] -> [0,0,0,0,1,2] }")
+    wrong_lane = isl.Map("{ [1,0,0,2,1] -> [1,0,0,0,1,1] }")
+    assert good.is_subset(product)
+    assert wrong_group.intersect(product).is_empty()
+    assert wrong_lane.intersect(product).is_empty()
+    assert isl.Map("{ [1,0,0,0,1,2] -> [1,0,0,0,1] }").is_subset(result)
+    assert isl.Map("{ [1,0,0,0,1,2] -> [1,0,0,2,1] }").intersect(result).is_empty()
+
+
+@pytest.mark.parametrize(
+    "change", ["missing", "reversed", "writer", "pairs", "version"]
+)
+def test_replay_requires_every_reduction_endpoint(plan, change):
+    from copy import deepcopy
+
+    provenance = deepcopy(plan.fact.provenance)
+    edges = provenance["reduction_dependencies"]
+    tile = edges["r-result-to-s-body"]
+    if change == "missing":
+        del edges["s-body-to-result"]
+    elif change == "reversed":
+        tile["producer"], tile["consumer"] = tile["consumer"], tile["producer"]
+    elif change == "writer":
+        tile["consumer"] = edges["s-body-to-result"]["consumer"]
+    elif change == "version":
+        provenance["dependency_checker"] = "different checker"
+    else:
+        tile["pairs"] = "{ [q,e,k,j,i] -> [q,e,k,j,i,b] : false }"
+    changed = replace(plan, fact=replace(plan.fact, provenance=provenance))
+    with pytest.raises(
+        InvalidWorkgroup, match="dependency endpoints or instance pairs"
+    ):
+        changed.verify()
