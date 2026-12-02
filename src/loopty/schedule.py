@@ -6316,6 +6316,26 @@ class Schedule:
             }
         )
         if windowed:
+            # Rebuild an immediately preceding modulo window over the reads
+            # this substitution actually moves. Keep its original placement,
+            # including an inferred one-cell window which may now be unsafe.
+            if len(windowed) == 1 and self._steps[-1][0] == "contract":
+                from loopty.storage_evidence import StorageOracle
+
+                if self._storage_checkpoints:
+                    checkpoint = self._storage_checkpoints[-1]
+                    check = StorageOracle().establish(checkpoint.fact(self))
+                    if (
+                        checkpoint.request.array == windowed[0]
+                        and checkpoint.result.evidence is not None
+                        and check.status.value == "decided"
+                    ):
+                        prior = checkpoint.input_schedule
+                        kept = self._steps[-1][1][0]
+                        options = dict(self._steps[-1][2], registers=False)
+                        return prior.substitute(handle).contract(
+                            kept, checkpoint.request.placement, **options
+                        )
             placement = self._windows[windowed[0]].placement
             kept = self._shown_array(windowed[0])
             raise ValueError(
@@ -6611,23 +6631,26 @@ class Schedule:
                 f"{text}: {handle!r} is kept in a window already, "
                 f"{self._windows[array].placement}"
             )
-        # A substitution moved its producer's reads to where the array it
-        # computes is read, which the reads of the term do not show (#229).
+        # Source expressions are expanded independently of Loopy's rules.
+        # Each resulting read retains the guard, domain and coordinates of
+        # its actual consumer, including its displacement through the producer.
+        composed = False
         for record in self._records:
             if record.substituted is None:
                 continue
-            computed, through, _readers = record.substituted
+            _computed, through, _readers = record.substituted
             if any(
                 kind == "read" and name == array
                 for kind, name, _indices, _part in _accesses(through, term)
             ):
-                raise ValueError(
-                    f"{text}: {record.text} computes {self._shown_array(computed)} "
-                    f"from {handle!r} where it is read, so {handle!r} is read "
-                    f"there too, which a window is not taken over; keep "
-                    f"{handle!r} in a window or compute "
-                    f"{self._shown_array(computed)} where it is read, not both"
-                )
+                from loopty.storage_input import composed_source
+
+                term = composed_source(self._term, self._substituted)
+                composed = True
+                if self._kernel is None or registers is True:
+                    raise ValueError(f"{text}: composed reads require a modulo kernel")
+                registers = False
+                break
         producers, readers = win.preconditions(
             term,
             array,
@@ -6683,7 +6706,7 @@ class Schedule:
             )
 
         # as for a substitution: the zeros dropped where the schedule was made
-        unseen = self._unseen.get(array)
+        unseen = None if composed else self._unseen.get(array)
         fact = unseen or self._definedness_fact(
             producers, readers, array, text, recipe, losing="a window would not"
         )
@@ -6864,6 +6887,8 @@ class Schedule:
         staged._order = [loop for loop in self._order if loop in live]
         draft = staged._draft()
         checkpoint = None
+        if composed:
+            draft.kernel = lp.expand_subst(draft.kernel)
         if draft.kernel is not None:
             from loopty.backend import WindowRequest, lower_window
             from loopty.storage_evidence import StorageCheckpoint
@@ -6894,6 +6919,15 @@ class Schedule:
             input_key = LoopyKeyBuilder()(request.kernel)
             reading = fact_id("trace-faithful", **self._definition)
             input_record = InputEvidence.capture(self, request, reading)
+            if composed:
+                # An accepted composition binds the effective typed source
+                # to the actual expanded instructions and the modulo rewrite.
+                input_record.verify(self._term, request, self)
+                if result.evidence is None:
+                    raise ValueError(
+                        f"{text}: cannot verify modulo rewrite of moved reads"
+                    )
+                result.evidence.verify(request, result.kernel)
             input_id = self._fact_id(
                 "storage-input", self._steps, input_record.key or input_key
             )

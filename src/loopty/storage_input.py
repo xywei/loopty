@@ -78,6 +78,48 @@ def _source_fragment(source: Any) -> None:
             raise UnsupportedInput(f"{stmt.id} is outside scalar assignment coverage")
 
 
+def composed_source(source: Any, arrays: tuple[str, ...]) -> Any:
+    """Expand pointwise source reads at their logical consumers for a storage check."""
+    from pymbolic.mapper import IdentityMapper
+
+    from loopty.compose import rename_expr
+    from loopty.schedule import _computed_in, _not_pointwise
+    from loopty.trace import accesses_in
+
+    _source_fragment(source)
+    if len(arrays) != 1:
+        raise UnsupportedInput("storage composition requires one pointwise producer")
+    (array,) = arrays
+    writers = [
+        stmt for stmt in source.stmts
+        if stmt.assignee.array == array and stmt.id != f"{array}.zeros"
+    ]
+    if len(writers) != 1 or _not_pointwise(writers[0], array, source):
+        raise UnsupportedInput(f"{array} requires one pointwise producer")
+    (producer,) = writers
+    if _computed_in(source, producer) != np.dtype("float64"):
+        raise UnsupportedInput(f"the stored conversion of {array} needs a rule")
+    (axis,) = producer.inames
+
+    class Reads(IdentityMapper):
+        def map_subscript(self, expr):
+            if isinstance(expr.aggregate, p.Variable) and expr.aggregate.name == array:
+                index = _one_index(expr.index, UnsupportedInput)
+                return rename_expr(producer.expr, {}, {axis: index})
+            return super().map_subscript(expr)
+
+    expand = Reads()
+    stmts = []
+    for stmt in source.stmts:
+        elsewhere = (stmt.guard, *stmt.assignee.indices)
+        if any(a.array == array for e in elsewhere for a in accesses_in(e)):
+            raise UnsupportedInput(f"{stmt.id} uses {array} in a guard or write index")
+        if any(a.array == array for a in accesses_in(stmt.expr)):
+            stmt = replace(stmt, expr=expand(stmt.expr))
+        stmts.append(stmt)
+    return replace(source, stmts=tuple(stmts))
+
+
 @dataclass(frozen=True)
 class InputEvidence:
     """A proposed source/Loopy binding. Only verify() decides correspondence."""
@@ -90,6 +132,7 @@ class InputEvidence:
     prerequisites: tuple[str, ...]
     caller_id: str
     versions: tuple[str, ...]
+    substituted: tuple[str, ...] = ()
     key: str = ""
     limit: str | None = None
     schema: int = 1
@@ -117,15 +160,22 @@ class InputEvidence:
             (reading, caller, *(fact.id for fact in schedule._facts)),
             caller,
             _input_versions(),
+            schedule._substituted,
         )
         try:
             if schedule._rewrites or any(
-                kind not in {"fuse", "assume"} for kind, _, _ in schedule._steps
+                kind not in {"fuse", "assume", "substitute"}
+                for kind, _, _ in schedule._steps
             ):
                 raise UnsupportedInput(
-                    "input schedule uses a transformation beyond loop fusion"
+                    "input schedule uses a transformation beyond loop fusion "
+                    "and pointwise substitution"
                 )
             _source_fragment(schedule.term)
+            if record.substituted:
+                if request.kernel.default_entrypoint.substitutions:
+                    raise UnsupportedInput("storage input retains substitution rules")
+                composed_source(schedule.term, record.substituted)
             try:
                 key = record.identity(schedule.term, request)
             except TypeError as exc:
@@ -144,6 +194,7 @@ class InputEvidence:
                 source,
                 self.rows,
                 self.gone,
+                self.substituted,
                 self.mapping,
                 self.assumptions,
                 self.prerequisites,
@@ -172,6 +223,7 @@ class InputEvidence:
             and request.target == origin.target
             and self.rows == self._rows(origin)
             and self.gone == origin._gone
+            and self.substituted == origin._substituted
             and self.mapping.is_equal(origin._reindex)
             and self.assumptions == origin._assumptions
             and self.caller_id == caller
@@ -179,8 +231,10 @@ class InputEvidence:
             == (reading, caller, *(fact.id for fact in origin._facts)),
             "input context or prerequisites differ from the originating schedule",
         )
-        if self.gone:
-            defined = origin._unseen.get(request.array)
+        for name, _ in source.temporaries:
+            if f"{name}.zeros" not in self.gone:
+                continue
+            defined = origin._unseen.get(name)
             _require(
                 defined is not None and defined.id in self.prerequisites,
                 "omitted initialization lacks its source definedness prerequisite",
@@ -189,7 +243,10 @@ class InputEvidence:
             self.key == self.identity(source, request),
             "input evidence belongs to a different source, context or kernel",
         )
-        _check(source, request, self)
+        effective = (
+            composed_source(source, self.substituted) if self.substituted else source
+        )
+        _check(effective, request, self)
 
 
 def _one_index(indices: Any, error: type[ValueError]) -> Any:
@@ -315,7 +372,7 @@ def _value(
     return (operator, *values)
 
 
-def _abi(source: Any, request: Any) -> Any:
+def _abi(source: Any, request: Any, substituted: tuple[str, ...]) -> Any:
     from loopty.lower import CheckedOpenCLTarget, InKernelOpenCLTarget, InProcessCTarget
 
     unit = request.kernel
@@ -388,13 +445,14 @@ def _abi(source: Any, request: Any) -> Any:
             address_space=space,
         )
         for name, _ in source.temporaries
+        if name not in substituted
     }
     _require(entry.temporary_variables == temps, "input temporary declarations differ")
     return entry
 
 
 def _check(source: Any, request: Any, record: InputEvidence) -> None:
-    entry = _abi(source, request)
+    entry = _abi(source, request, record.substituted)
     (size,) = source.sizes
     arrays = {name for name, _ in (*source.params, *source.temporaries)}
     size_domain = isl.Set(f"[{size}] -> {{ : 0 <= {size} < {2**31} }}")
@@ -420,9 +478,12 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
         "input contains missing, repeated or unbound instructions",
     )
     zeros = f"{request.array}.zeros"
+    omitted = {f"{name}.zeros" for name, _ in source.temporaries}
+    omitted.update(stmt.id for stmt in source.stmts
+                   if stmt.assignee.array in record.substituted)
     _require(
-        record.gone <= {zeros},
-        "input omits a source statement other than initialization",
+        record.gone <= omitted,
+        "input omits a source statement other than initialization or substitution",
     )
     _require(
         request.array in dict(source.temporaries),
@@ -488,13 +549,12 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
         lhs = _one_index(stmt.assignee.indices, UnsupportedInput)
         source_legal = logical.intersect_params(legal_sizes)
         orig_offset = _cell(lhs, axis, source_legal, UnsupportedInput)
-        if stmt.id == zeros:
+        if stmt.id in omitted and stmt.id == f"{stmt.assignee.array}.zeros":
             dense = isl.Set(
                 f"[{size}] -> {{ [x] : 0 <= x < {size} }}"
             ).intersect_params(assumed)
             _require(
-                stmt.assignee.array == request.array
-                and type(stmt.expr) is int
+                type(stmt.expr) is int
                 and stmt.expr == 0
                 and stmt.guard is None
                 and orig_offset == 0

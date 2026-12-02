@@ -1608,10 +1608,15 @@ on the inputs it runs.
   read, so a window that is safe can be refused there. A window of a size, `f_window[n]`, is one
   for every work item (in global memory on OpenCL), so a loop it drops
   cannot go on a hardware axis after it; a window of a number of cells is
-  each work item's own. An array
-  kept in a window, and another computed from it where it is read, are
-  refused together, in either order: `substitute` moves the reads of the
-  window to where the other is read. A substitution through two
+  each work item's own. A dense one-axis `Real` modulo window can feed a
+  pointwise substitution. If `g[j] = f[j] + 1` and a consumer reads
+  `g[k - 3]`, `substitute(g).contract(f)` includes the moved `f[k - 3]`
+  read and infers four slots after fusion. An immediately preceding
+  `contract(f, lambda j: j % 4, registers=False)` checks the same accesses
+  again when `g` is substituted. A smaller window identifies the moved
+  reader and the write that reused its slot. Other stored conversions,
+  register shifts, and wider source fragments still need correspondence rules.
+  A substitution through two
   intermediates, one computed from the other, is refused, unless the first
   is computed from arrays nothing in the program writes (grudge's `v.n`
   from the normals, in `examples/advection.py`): substitute one of them.
