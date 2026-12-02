@@ -384,11 +384,12 @@ def test_a_postcondition_calls_the_functions_the_body_calls() -> None:
     # The claim is evaluated after each native run with numpy's sqrt, where
     # it was "not evaluated: UnknownVariableError: sqrt" and stayed assumed.
     (post,) = [fact for fact in roots.facts() if fact.kind == "postcondition"]
-    assert post.statement.endswith("y[i] == sqrt(x[i])")
-    assert post.provenance["native"] == "tested", post.provenance
-    # and decided from the term (#113): what y stores is the claim, an
-    # equation of reals isl reads as an atom
-    assert post.status is Status.DECIDED, post.provenance
+    assert post.statement.endswith("y[i] == sqrt(x[i]), to the approx tolerance")
+    assert post.status is Status.TESTED, post.provenance
+    (over_reals,) = [fact for fact in roots.facts() if fact.kind == "real-postcondition"]
+    assert over_reals.status is Status.DECIDED, over_reals.provenance
+    assert over_reals.provenance["numeric_domain"] == "real numbers"
+
 
 
 
