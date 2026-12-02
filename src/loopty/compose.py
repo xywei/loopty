@@ -1256,6 +1256,7 @@ class _Composer:
         #: rests on is the fact of, by its id.
         self.faithfuls: dict[str, Any] = {}
         self.standings: dict[str, str | None] = {}
+        self.preserved: dict[str, Hypothesis] = {}
         #: What last wrote each program array, by name.
         self.last_writer: dict[str, str] = {}
         #: The offsets some call has read rows through so far, and those an
@@ -2559,7 +2560,7 @@ class _Composer:
                 source is not None and source.name in packed
             ):
                 packed.add(name)
-        return Term(
+        term = Term(
             name=self.program,
             params=tuple((name, _rename_type(t, {}, resolved)) for name, t in params),
             sizes=tuple(sorted(self.sizes)),
@@ -2610,6 +2611,9 @@ class _Composer:
                 for site in slot.callsites
             ),
         )
+        for name in term.checked_arrays & self.made.keys():
+            self.stored_wide(name, self.made[name])
+        return term
 
     def table_name(self, name: str, values: Any) -> str:
         """Share one term name for the same immutable table across calls and claims."""
@@ -2673,6 +2677,10 @@ class _Composer:
         stmts: list[Stmt] = []
         requirements: list[Requirement] = []
         scopes: list[Scope] = []
+        downstream = {
+            want.array for call in self.slots if isinstance(call, _Done)
+            for want in call.wants if want.kind in ("element", "nat")
+        }
         for slot in self.slots:
             if not isinstance(slot, _Done):
                 made, block = slot
@@ -2747,6 +2755,13 @@ class _Composer:
             )
             written |= slot.written
             valid = [h for h in valid if not (h.mentions & slot.written)]
+            self.preserved = {
+                name: h for name, h in self.preserved.items()
+                if not (h.mentions & slot.written)
+            }
+            for param, name in slot.arrays.items():
+                if name in slot.written and (name in downstream or self.citations):
+                    self.preserve_element_sort(slot, param, name)
             if slot.post is not None:
                 identifier = self.restatement_id(slot.kernel)
                 self.postconditions[identifier] = slot.kernel
@@ -2777,6 +2792,59 @@ class _Composer:
             if keep_exit else ()
         )
         return stmts, requirements, scopes, flag_types, exit_hypotheses
+
+    def preserve_element_sort(self, slot: _Done, param: str, name: str) -> None:
+        """Carry established stores and the incoming sort of untouched cells."""
+        from loopty.typing import established_element_writes
+
+        typ = self.program_type(name)
+        bound = _fin_bound(typ.dtype)
+        if bound is None and typ.dtype is not Nat:
+            return
+        mutable = self.arrays_in(bound) if bound is not None else set()
+        for axis, ragged in zip(typ.axes, typ.ragged, strict=True):
+            if ragged and isinstance(axis, prim.Variable):
+                mutable.add(axis.name)
+                offsets = self.layout.get(axis.name)
+                if offsets is not None:
+                    mutable.add(offsets)
+        if mutable & slot.written:
+            return
+        stores = established_element_writes(slot.kernel, param)
+        if not stores:
+            return
+        # A copy can rely on earlier stores in the same producer. Preserve the
+        # width of each intermediate, since a narrowed Fin or Nat changes the
+        # value the next store reads. An unmapped callee-local stays checked.
+        arrays = {fact.provenance["array"] for fact in stores}
+        if not arrays <= slot.arrays.keys():
+            return
+        storage = tuple(sorted(slot.arrays[array] for array in arrays))
+        facts = tuple(fact.id for fact in stores)
+
+        def inside(cell: Any) -> Any:
+            lower = Comparison(0, "<=", cell)
+            if bound is None:
+                return lower
+            return LogicalAnd((lower, Comparison(cell, "<", bound)))
+
+        found = self.cells_hypothesis(
+            name, inside, f"the established element-sort facts of {slot.label} "
+            f"for every write into {name}", mutable,
+        )
+        if found is not None:
+            faithful = self.faithful_id(slot.kernel)
+            self.faithfuls[faithful] = slot.kernel
+            entered = tuple(
+                self.requirement_id(slot.label, want.kind, want.param)
+                for want in slot.wants
+            )
+            # The source store facts have just been decided. The call's own
+            # requirements were discharged or checked before it ran.
+            self.standings.update(dict.fromkeys((*facts, *entered)))
+            self.preserved[name] = dataclasses.replace(
+                found, rests_on=(*facts, faithful, *entered), stored_arrays=storage,
+            )
 
     def weakly_supported(self, used: Sequence[Hypothesis]) -> list[str]:
         """Why the facts ``used`` rest on are not all at least ``tested``.
@@ -3036,7 +3104,7 @@ class _Composer:
 
         def applicable(
             array: str, domains: tuple[Any, ...], codomain: Any
-        ) -> str | None:
+        ) -> str | Hypothesis | None:
             typ = self.program_type(array) if array in self.types else None
             if (
                 not isinstance(typ, ArrType)
@@ -3061,19 +3129,24 @@ class _Composer:
             wanted = getattr(codomain, "name", None)
             if wanted == "Int":
                 return None
+            natural = wanted == "Nat" and (
+                isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
+            )
+            finite = (
+                isinstance(codomain, FinType) and isinstance(element, FinType)
+                and _same(self.resolve(element.bound), codomain.bound)
+            )
             if array in written:
+                preserved = self.preserved.get(array)
+                if (natural or finite) and preserved is not None:
+                    return preserved
                 return (
                     f"{array} is written before the call, and nothing establishes "
                     f"that its cells are points of {codomain}, which the family "
                     "it would stand for ranges over"
                 )
-            if wanted == "Nat" and (
-                isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
-            ):
+            if natural or finite:
                 return None
-            if isinstance(codomain, FinType) and isinstance(element, FinType):
-                if _same(self.resolve(element.bound), codomain.bound):
-                    return None
             return (
                 f"the elements of {array} are points of {typ.dtype}, and the family "
                 f"it would stand for ranges over {codomain}"
@@ -3284,19 +3357,24 @@ class _Composer:
             f"{what} where {slot.label} is called at {where}, after {want.writer} "
             f"wrote {array}"
         )
-        outcome = discharge(
-            domain,
-            goal,
-            offered,
-            integral=self.integral_arrays(),
-            known=self.known_names(),
-            nonneg=set(self.sizes),
-            reflected=reflected,
-            description=(
-                f"points at which a cell of {array} breaks the requirement of "
-                f"{slot.label} where the hypotheses used hold"
-            ),
+
+        def decide(hypotheses: Sequence[Hypothesis]):
+            return discharge(
+                domain, goal, hypotheses, integral=self.integral_arrays(),
+                known=self.known_names(), nonneg=set(self.sizes), reflected=reflected,
+                description=(
+                    f"points at which a cell of {array} breaks the requirement of "
+                    f"{slot.label} where the hypotheses used hold"
+                ),
+            )
+
+        outcome = decide(offered)
+        preserved = (
+            self.preserved.get(array) if want.kind in ("element", "nat") else None
         )
+        if not outcome.decided and preserved is not None:
+            offered = (*offered, preserved)
+            outcome = decide(offered)
         common = {
             "call": slot.label,
             "kernel": kernel,

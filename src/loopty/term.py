@@ -476,6 +476,8 @@ class Hypothesis:
     source: str
     rests_on: tuple[str, ...] = ()
     mentions: frozenset[str] = frozenset()
+    #: Producer values whose native storage width the proof relies on.
+    stored_arrays: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # A frozenset of strings prints in the order of the process's hash
@@ -904,13 +906,17 @@ class Term:
         checked point reads in 64 bits (:func:`loopty.contract.array_storage`),
         and the compiled run refuses one passed in fewer, which the native run
         would narrow (:func:`loopty.contract.checked_storage`): the checked
-        point reads what the native contract reads.
+        point reads what the native contract reads. A store proof replacing a
+        check, or establishing a theorem's family type, needs the same width.
         """
-        return frozenset(
-            requirement.array
-            for requirement in self.requirements
-            if requirement.flag is not None
-        )
+        checked = {req.array for req in self.requirements if req.flag is not None}
+        for group in (
+            *(req.used for req in self.requirements),
+            *(scope.hypotheses for scope in self.scopes),
+        ):
+            for hypothesis in group:
+                checked.update(hypothesis.stored_arrays)
+        return frozenset(checked)
 
     @property
     def array_types(self) -> dict[str, ArrType]:

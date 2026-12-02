@@ -1500,17 +1500,17 @@ def test_the_last_pieces_are_checked_against_independent_source_order(lean):
     planted = lean.establish(replace(last, term=wrong_term))
     assert planted.status is not Status.PROVED
 
-    # A real last writer with a shifted inverse or an incomplete cell set
-    # must also fail. A valid writer ID alone cannot establish either part.
+    # Keep the final statement but supply a different cell's instance or
+    # omit all odd cells. Validity and coverage are separate obligations.
     writer = k.term.stmts[1]
     (correct,) = _final_pieces(k.term, writer, writer.domain)
+    wrong_coordinate = replace(correct, instance=(correct.cell[0] + 1,))
     from lanky.terms import Comparison
 
-    shifted = replace(correct, instance=(correct.cell[0] + 1,))
-    even_only = replace(correct, guard=Comparison(correct.cell[0] % 2, "==", 0))
-    for piece in (shifted, even_only):
+    only_even = replace(correct, guard=Comparison(correct.cell[0] % 2, "==", 0))
+    for candidate in (wrong_coordinate, only_even):
         question = replace(last.term, lean=Stated(partial(
-            last_write_obligation, k.term, k.term.stmts, (piece,)
+            last_write_obligation, k.term, k.term.stmts, (candidate,)
         )))
         assert lean.establish(replace(last, term=question)).status is not Status.PROVED
 
