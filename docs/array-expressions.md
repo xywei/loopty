@@ -103,3 +103,9 @@ Path("weak_gradient.py").write_text(source)
 The regression compares all three gradient components with the independent
 dense Kronecker operator on the same input, first with NumPy and then with
 the generated program running natively, in C, and on OpenCL.
+
+The scalar math functions of `loopty.math` that have NumPy counterparts
+are available through the array namespace, including inverse trigonometric
+functions, logarithms, rounding, and binary `arctan2`, `fmin`, and `fmax`.
+Operands use NumPy broadcasting. The generated code contains the original
+source line beside each named intermediate when Python has the source file.
