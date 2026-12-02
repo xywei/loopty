@@ -3331,6 +3331,7 @@ class Window:
     refusal: Any = None
     refuted: bool = False
     private: bool = True
+    versioned: bool = False
 
     @property
     def producer(self) -> Stmt:
@@ -3365,15 +3366,10 @@ class Defined:
     producers: tuple[Stmt, ...]
     readers: tuple[Stmt, ...]
 
-    def lean_obligation(self) -> Any:
-        """How Lean is to check it (see :mod:`lanky.obligations`)."""
+    def written_before(self) -> tuple[list, list, Any]:
+        """Read points, eligible source writers and their strict coverage."""
         from loopty import flow
-        from loopty.obligations import (
-            IslOnly,
-            defined_obligation,
-            stated_writers,
-            written_before,
-        )
+        from loopty.obligations import stated_writers, written_before
 
         term = self.term
         places = [
@@ -3389,6 +3385,14 @@ class Defined:
             found = written_before(term, self.array, writers, places)
         except Exception:  # noqa: BLE001 - a question isl cannot be asked is isl's
             found = None
+        return places, writers, found
+
+    def lean_obligation(self) -> Any:
+        """How Lean is to check it (see :mod:`lanky.obligations`)."""
+        from loopty.obligations import IslOnly, defined_obligation
+
+        term = self.term
+        places, writers, found = self.written_before()
         if found is None:
             return IslOnly(
                 f"a read of {self.array} or its write is one isl cannot list, so "
@@ -6408,9 +6412,11 @@ class Schedule:
           stored before the read, so no read sees the zeros, which a window
           does not keep: the ``definedness`` fact, as :meth:`substitute`
           asks it;
-        * no read sees its slot overwritten: between an instance that stored
-          the cell a read reads and the read, in the order the schedule has
-          now, no instance stores another cell into the same slot. That is
+        * no read sees its slot overwritten. For a repeatedly written
+          dense axis, each read selects the last source store at its cell.
+          That store must run before the read, with no intervening write
+          to the same physical slot. Other affine accesses compare every
+          producer with stores of different cells in its slot. That is
           the ``no-clobber`` fact, decided by isl and refuted with the read,
           the cell it reads and the instance that overwrote its slot; Lean
           proves it from loopty's own description (see
@@ -6584,6 +6590,20 @@ class Schedule:
         time = _time_map(self._layout, self._order, self._tags, unordered)
         schedule = self._reindex.apply_range(time).intersect_domain(self._origin)
         before = win.earlier(schedule, self._origin)
+        # A dense translated store has one possible writing instance per
+        # statement and cell. Select its last original source time; reuse that
+        # one relation for both the proposed placement and a refusal's fix.
+        selected: list[isl.Map | None] = [None] * len(reads)
+        versioned = (
+            not writes.is_injective() and win.source_offsets(producers) is not None
+        )
+        if versioned:
+            from loopty.flow import schedule_of
+
+            source = schedule_of(term)
+            source, instances = win._aligned(source, self._origin)
+            source = source.intersect_domain(instances)
+            selected = [win.last_writers(read, writes, source) for read in reads]
         if domain is None:
             sizes = tuple(_plain(size) for size in arrtype.axes)
             names = _cell_names(
@@ -6597,8 +6617,8 @@ class Schedule:
         def smallest() -> Any:
             """The window found along the order, or ``None``: none is smaller."""
             pairs = None
-            for read in reads:
-                live = win.live_pairs(read, writes, before)
+            for read, last in zip(reads, selected, strict=True):
+                live = win.live_pairs(read, writes, before, selected=last)
                 if pairs is None:
                     pairs = live
                 else:
@@ -6638,8 +6658,11 @@ class Schedule:
             schedule=self._first(),
             steps=self._records,
             private=literal,
+            versioned=versioned,
         )
-        clobbered = self._clobbered(window, found, reads, writes, before, shown)
+        clobbered = self._clobbered(
+            window, found, reads, writes, before, shown, selected
+        )
         if clobbered is not None and given is not None:
             # the refusal names the fix: the window that keeps every read
             fix = (
@@ -6658,6 +6681,7 @@ class Schedule:
                     writes,
                     before,
                     shown,
+                    selected,
                 )
                 fix = (
                     f"; contract({handle!r}) finds the smallest window that keeps "
@@ -6876,6 +6900,7 @@ class Schedule:
         writes: isl.Map,
         before: isl.Map,
         text: str,
+        selected: Sequence[isl.Map | None],
     ) -> tuple[Any, tuple, str] | None:
         """The first read whose slot is overwritten before it, or ``None``.
 
@@ -6886,8 +6911,10 @@ class Schedule:
         from loopty import window as win
 
         mapping = window.placement.isl_map()
-        for k, (access, read) in enumerate(zip(found, reads, strict=True)):
-            bad = win.clobbers(read, writes, mapping, before)
+        for k, (access, read, last) in enumerate(
+            zip(found, reads, selected, strict=True)
+        ):
+            bad = win.clobbers(read, writes, mapping, before, selected=last)
             if bad.is_empty():
                 continue
             triple = self._triple_in(bad)
@@ -6921,6 +6948,12 @@ class Schedule:
                 f"{window.array}[{theirs}] there"
                 f"{self._sizes_shown(params)}"
             )
+            if (stored_by, stored) == (writer, other):
+                message = (
+                    f"{text} illegal: {reading} reads {window.array}[{cell}] before "
+                    f"its selected source writer {storing} runs"
+                    f"{self._sizes_shown(params)}"
+                )
             return k, triple, message
         return None
 
@@ -6971,8 +7004,13 @@ class Schedule:
                 statement,
                 status="decided",
                 witness=None,
-                detail="no instance stores another cell into a slot between the "
-                "write of a cell and a read of it",
+                detail=(
+                    "each read sees the last source writer at its cell, with "
+                    "no intervening store to its physical slot"
+                    if window.versioned else
+                    "no instance stores another cell into a slot between the "
+                    "write of a cell and a read of it"
+                ),
                 step=recipe,
                 about=window.array,
                 rests_on=(definedness.id,),
@@ -6985,7 +7023,11 @@ class Schedule:
             statement,
             status="refuted",
             witness=triple,
-            detail="a read sees its slot overwritten by another cell",
+            detail=(
+                "a read misses its last source value in the physical slot"
+                if window.versioned else
+                "a read sees its slot overwritten by another cell"
+            ),
             step=recipe,
             reason=message,
             about=window.array,
@@ -7404,6 +7446,14 @@ class Schedule:
                         f"the read sees the zeros the array was made with, and "
                         f"{losing}"
                     )
+        if why and verdict.ok is True and len(producers) > 1:
+            # A later write to this cell does not imply that the reader saw
+            # zeros. Ask for a strictly earlier source writer at every read.
+            claim = Defined(self._term, array, tuple(producers), tuple(readers))
+            _places, _writers, found = claim.written_before()
+            if found is not None:
+                why, witness = "", None
+                detail = "every cell read has a strictly earlier source writer"
         return _Definedness(
             status=(
                 "decided" if not why else "assumed" if verdict.ok is None else "refuted"

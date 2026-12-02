@@ -3830,6 +3830,35 @@ def layout_same_obligation(first: Any, second: Any, verdict: Any) -> Any:
 # {{{ a window: no read sees its slot overwritten
 
 
+def _last_source_write(
+    term: Term, producers: Sequence[Stmt], cell: Any, first: Stmt, reader: Stmt,
+    w: Sequence[Any], r: Sequence[Any],
+) -> list[Any]:
+    """Name the sole candidate of every translated store at this source cell."""
+    from loopty.window import source_offsets
+
+    offsets = source_offsets(producers)
+    if offsets is None:
+        raise Unstatable("last source writer needs a translated dense store")
+    depth = flow.instance_space_depth(term)
+    start = _source_time(first, depth, w)
+    end = _source_time(reader, depth, r)
+    selected = [lexicographically_before(start, end)]
+    for writer, offset in zip(producers, offsets, strict=True):
+        at = [cell - offset]
+        domain = _described(writer.domain, f"the loops of {_said(term, writer.id)}")
+        middle = _source_time(writer, depth, at)
+        intervenes = conjunction([
+            domain.predicate(at),
+            lexicographically_before(start, middle),
+            lexicographically_before(middle, end),
+        ])
+        selected.append(
+            not intervenes if isinstance(intervenes, bool) else LogicalNot(intervenes)
+        )
+    return selected
+
+
 def window_obligation(window: Any) -> Any:
     """The ``no-clobber`` fact of a :class:`loopty.schedule.Window`, for Lean.
 
@@ -3844,9 +3873,9 @@ def window_obligation(window: Any) -> Any:
     the checker's order has (:func:`_time`). A refused window is stated with
     isl's triple, at which Lean proves the part false.
 
-    ``w`` is any instance that stored the cell, not only the last before
-    the read, which claims more than the window needs where a cell is stored
-    twice, and is what isl decided (:func:`loopty.window.clobbers`).
+    For repeated translated writes, select the latest source version from
+    the statements' guards and original time. Check that it still arrives
+    before the reader and no store to its physical slot intervenes.
     """
     from loopty import window as win
 
@@ -3899,15 +3928,26 @@ def window_obligation(window: Any) -> Any:
                     claim.hypotheses += [
                         _equal(read, stored),
                         _equal(placement.at(other), placement.at(stored)),
-                        LogicalNot(_equal(other, stored)),
-                        lexicographically_before(time_w, time_v),
                     ]
-                    overwritten = lexicographically_before(time_v, time_r)
+                    wv = lexicographically_before(time_w, time_v)
+                    vr = lexicographically_before(time_v, time_r)
+                    if window.versioned:
+                        claim.hypotheses += _last_source_write(
+                            term, producers, read[0], first, access.stmt,
+                            list(chain_w[0].values()), list(chain_r[0].values()),
+                        )
+                        overwritten = conjunction([wv, vr])
+                    else:
+                        claim.hypotheses += [LogicalNot(_equal(other, stored)), wv]
+                        overwritten = vr
                     goal = (
-                        not overwritten
-                        if isinstance(overwritten, bool)
+                        not overwritten if isinstance(overwritten, bool)
                         else LogicalNot(overwritten)
                     )
+                    if window.versioned:
+                        goal = conjunction([
+                            lexicographically_before(time_w, time_r), goal
+                        ])
                     cell = _cell(term, access.stmt, window.array, access.indices)
                     label = (
                         f"{_said(term, access.stmt.id)} reads {cell} before "
