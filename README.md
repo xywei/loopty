@@ -1069,9 +1069,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   `imag` and `conj` of a real are the number, `0` and the number. One numpy
   computes in half precision, `sqrt` of an `int8`, is a `TraceError` naming
   `sqrt(1.0 * k[i])`. A value of one compares as any value does,
-  `if sqrt(x[i]) > 1.5:`, and numpy's own `np.sqrt`, Python's
-  `math.sqrt` and `z[i].real` are refused when traced, naming the function
-  of `loopty.math` to write. `examples/layer_potential.py` is pytential's QBX
+  `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt` and the other supported scalar
+  functions trace to the same calls, as do `z[i].real`, `z[i].imag` and
+  `z[i].conjugate()`. Python's `math.sqrt` still requires a concrete float.
+  `examples/layer_potential.py` is pytential's QBX
   single and double layer over complex points. `ipow(x, n)` is `x` to an
   integer power multiplied out as loopy multiplies one, by squaring, in both
   runs, so they agree bit for bit and the compiled kernel calls loopy's own
@@ -1375,9 +1376,7 @@ interface can change in a minor release; the CHANGELOG says when one does.
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
   `uint64` value given for `Fin[m]`, `Nat` or `Int` is refused, since the
-  contract refuses one past `int64` (#232). A call that reads one cell of a
-  row, `first(A[i])`, leaves `A`'s second size in no loop, which fails to
-  compile (#220). A domain
+  contract refuses one past `int64` (#232). A domain
   declared outside an annotation, for `Arr.zeros(TRIANGLE, ...)` in a
   program, names its binders and sizes as lanky variables, `i, j, n =
   Var("i"), Var("j"), Var("n")` (#210). A program's array over a domain
@@ -1458,12 +1457,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   statement is on runs on every work item of it, so every dependence to or
   from it is refused, even where each work item reads back only what it
   wrote itself (every work item storing one value into one cell, say; loopy
-  refuses such a statement for the axis it lacks in any case). The body of a
-  sum on such an axis is taken to read on every work item of it, though each
-  read happens on the work item of the sum's loop, and the work item a sum's
-  statement stores its result from is taken to be one unknown work item, the
-  same for every such statement, though loopy always uses the first. Both
-  are coarser than the check could be, and refuse more. Without a kernel to
+  refuses such a statement for the axis it lacks in any case). On OpenCL, Loopty
+  reads a local sum's result-writer iname and its singleton domain from the
+  realized kernel. For a direct sum of an indexed array load, it can also
+  place a shared cell on the exact body work item when the other instruction
+  writes a constant along that axis. Other body reads keep the conservative
+  placement on every work item. Without a kernel to
   read a loop's start off (after an `affine` step the kernel rewrite could
   not write), only two instances of one loop are taken to share a work item.
 - Zeros a read sees follow a loop that stores the array, and not a split
@@ -1562,9 +1561,9 @@ on the inputs it runs.
 - **A few spellings fail without naming the fix**
   ([#172](https://github.com/xywei/loopty/issues/172),
   [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
-  `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
-  already used as iname`: compute the sum into an array in a statement of its
-  own and read that array in the condition. A truth value first in arithmetic,
+  `if reduce_sum(x[j] for j in x.dom) > 1:`, raises a source-located
+  `TraceError`. Compute the sum into an array in a statement of its own and
+  read that array in the condition. A truth value first in arithmetic,
   `True - k[i]`, fails while tracing with Python's `TypeError`: write the
   integer, `1 - k[i]`.
 - **A refused program has written its outputs**
@@ -1616,10 +1615,10 @@ on the inputs it runs.
   (`examples/l2p.py`'s `on_a_gpu`). The demos were run on two device classes
   by hand, and
   [docs/device-runs.md](https://github.com/xywei/loopty/blob/main/docs/device-runs.md)
-  has the commands and the transcripts. Signed integer overflow is undefined
-  in OpenCL C, which has no `-fwrapv`, so a signed integer sum that
-  overflows, which numpy wraps round, can come out otherwise there: run such
-  a kernel on the C target.
+  has the commands and the transcripts. The OpenCL target computes signed
+  sums, products and integer powers in unsigned arithmetic, then converts
+  the bits back to the planned signed width. An `int32` sum consequently
+  wraps in `int32` before a store widens it to `Int`.
 - **A claim's or a postcondition's statement is lanky's reading of it.**
   loopty traces a kernel's body itself and checks that trace, the
   `trace-faithful` fact. A claim, and the postcondition after a kernel's

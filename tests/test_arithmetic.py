@@ -2279,17 +2279,45 @@ def test_the_smallest_int64_is_written_as_c_writes_it():
     assert "(-9223372036854775807l - 1)" in emit_code(above_the_smallest)
 
 
-def test_the_smallest_int32_is_left_to_loopy_on_opencl():
-    # OpenCL C has no -fwrapv, and its compilers (PoCL's, for one) fold k[i]
-    # + (-2147483647 - 1) of an int32 k into k[i] | (-2147483647 - 1), which
-    # a sum that cannot overflow is: -1 at k[i] = -1, where numpy wraps round
-    # to 2**31 - 1. loopy's literal, a long, computes that sum without
-    # overflow, which a store into an int32 array takes round as numpy does.
+def test_the_smallest_int32_is_added_modulo_its_width_on_opencl():
     from loopty.lower import _CExpressions, _OpenCLExpressions
 
-    assert _CExpressions.wraps and not _OpenCLExpressions.wraps
+    assert _CExpressions.wraps and _OpenCLExpressions.wraps
     code = emit_code(plus_negations, target="opencl")
-    assert "k[i] + -2147483648" in code and "2147483647 - 1" not in code
+    assert "as_int(" in code and "(-2147483647 - 1)" in code
+
+
+@kernel
+def device_wrapping(
+    k: Arr[Fin[n], np.int32],  # noqa: F821
+    x: Arr[Fin[n], Int],  # noqa: F821
+    y: Arr[Fin[n], Fin[6], Int],  # noqa: F821
+):
+    for i in x.dom:
+        y[i, 0] = k[i] + -(2**31)
+        y[i, 1] = k[i] * k[i]
+        y[i, 2] = x[i] + 1
+        y[i, 3] = x[i] * 3
+        y[i, 4] = x[i] ** 3
+        y[i, 5] = -k[i]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered")
+def test_opencl_signed_arithmetic_wraps_before_widening_or_comparison():
+    from loopy.diagnostic import LoopyError
+
+    cl = pytest.importorskip("pyopencl")
+    try:
+        cl.create_some_context(interactive=False)
+    except (cl.Error, LoopyError):
+        pytest.skip("no OpenCL device")
+    k = np.array([-1, -(2**31), 2**31 - 1, 65536], np.int32)
+    x = np.array([2**63 - 1, -(2**63), 2**62, -65536], np.int64)
+    expected = np.zeros((4, 6), np.int64)
+    actual = np.zeros_like(expected)
+    device_wrapping(k=k, x=x, y=expected)
+    LoopyExecutor(target="opencl").run(device_wrapping, k=k, x=x, y=actual)
+    assert np.array_equal(actual, expected)
 
 
 @kernel
@@ -4178,3 +4206,78 @@ def test_a_refused_call_after_a_checked_point_keeps_what_ran_before_it() -> None
 
 
 # }}}
+
+
+def test_a_data_dependent_conversion_keeps_earlier_unconditional_writes() -> None:
+    from loopty.refusal import RefusedNatively
+
+    @program
+    def fill_then_convert(x, prior, large, result):
+        shifted_reals(x, prior)
+        stored_unsigned(large, result)
+
+    prior = Arr.zeros(1)
+    result = Arr.from_numpy(np.array([-7], np.int64))
+    with pytest.raises(RefusedNatively, match="too large to convert"):
+        LoopyExecutor().run(
+            fill_then_convert,
+            x=Arr.from_numpy(np.ones(1)),
+            prior=prior,
+            large=Arr.from_numpy(np.array([2**63], np.uint64)),
+            result=result,
+        )
+    assert prior.numpy().tolist() == [2.0]
+    assert result.numpy().tolist() == [-7]
+
+
+def test_unconditional_refusal_preserves_earlier_calls() -> None:
+    from loopty.refusal import RefusedNatively
+
+    @program
+    def shifted_then_refused(u, v, w, y, z):
+        shifted_reals(u, v)
+        runtime_negative(w, y)
+        shifted_reals(v, z)
+
+    def inputs():
+        return dict(
+            u=Arr.from_numpy(np.ones(3)),
+            v=Arr.zeros(3),
+            w=Arr.from_numpy(np.full(3, 7, np.uint32)),
+            y=Arr.from_numpy(np.full(3, -5, np.int64)),
+            z=Arr.zeros(3),
+        )
+
+    expected = inputs()
+    with pytest.raises(OverflowError):
+        shifted_then_refused(**expected)
+    for obj in (
+        shifted_then_refused,
+        shifted_then_refused.term,
+        Schedule(shifted_then_refused),
+    ):
+        args = inputs()
+        with pytest.raises(
+            RefusedNatively, match="keeps what the calls before it wrote"
+        ):
+            LoopyExecutor().run(obj, **args)
+        for name in ("v", "y", "z"):
+            np.testing.assert_array_equal(args[name].numpy(), expected[name].numpy())
+
+
+def test_an_earlier_checked_point_wins_over_a_failed_allocation() -> None:
+    @program
+    def checked_before_short(u, v, z, later):
+        shifted_reals(u, v)
+        c = Arr.zeros_like(u, dtype=np.int64)
+        truncated(u, c)
+        as_reals(c, z)
+        t = Arr.zeros((u.dom.size - 5,))
+        shifted_reals(t, later)
+
+    u = Arr.from_numpy(np.array([-1.0, 2.0, 3.0]))
+    v, z, later = Arr.zeros(3), Arr.zeros(3), Arr.zeros(0)
+    with pytest.raises(ValueError, match="stops before as_reals"):
+        LoopyExecutor().run(checked_before_short, u, v, z, later)
+    np.testing.assert_array_equal(v.numpy(), [0, 3, 4])
+    np.testing.assert_array_equal(z.numpy(), 0)

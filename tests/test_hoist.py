@@ -383,6 +383,27 @@ def test_an_operand_under_a_guard_is_computed_under_it() -> None:
     )
 
 
+def test_guarded_sum_on_an_opencl_device() -> None:
+    cl = pytest.importorskip("pyopencl")
+    try:
+        context = cl.create_some_context(interactive=False)
+    except (cl.Error, RuntimeError) as exc:
+        pytest.skip(f"no OpenCL device: {exc}")
+    if "cl_khr_fp64" not in context.devices[0].extensions.split():
+        pytest.skip("device has no double precision")
+    executor = LoopyExecutor(target="opencl")
+    schedule = Schedule(guarded, target="opencl")
+    for rows, expected in (
+        ([1, -2, 3, 0], [1.5, 0, 4.5, 0]),
+        ([-1, 2, 3, 4], [0, 3, 4.5, 6]),
+    ):
+        result = executor.run(
+            schedule, x=np.array(rows, dtype=np.float64),
+            a=np.array([0.5, 0.25]), y=np.zeros(4),
+        )
+        np.testing.assert_array_equal(result["y"], expected)
+
+
 def test_an_operand_of_an_inner_sum_moves_only_if_it_reads_no_outer_binder() -> None:
     code = body(emit_code(nested), "nested")
     assert "invariant_0 = x[i] * 3.0;" in code
