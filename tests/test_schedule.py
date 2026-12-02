@@ -1495,15 +1495,15 @@ def test_a_statement_in_one_of_two_tiled_loops_is_split_by_its_own_loop() -> Non
     assert [fact.status.value for fact in rows_first.facts()] == ["decided"] * 4
     assert np.array_equal(_row_totals_run(rows_first), want)
 
-    # An affine map that is two maps side by side is taken apart the same way;
-    # its kernel is out of reach, because the row and the fiber are two loopy
-    # domains, and says so.
+    # The outer and inner maps lower independently. Reversing the row
+    # preserves its fiber, including rows with no entries.
     apart = Schedule(term, sizes={"n": 5}).affine(
         "[n] -> { [r, j] -> [q, k] : q = n - 1 - r and k = j }"
     )
     assert apart._layout.coords["S0"] == ("q",)
-    assert [f.status.value for f in apart.facts()] == ["decided", "decided", "refuted"]
-    assert "one loopy domain" in apart.buildable[1]
+    assert [f.status.value for f in apart.facts()] == ["decided", "decided"]
+    assert apart.buildable == (True, "")
+    np.testing.assert_array_equal(_row_totals_run(apart), want)
 
     # A skew mixes the two loops: S0 has no j to shift, and the skew has no
     # part over r alone that means anything for it.
