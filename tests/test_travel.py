@@ -678,7 +678,16 @@ def test_a_flat_access_is_in_bounds_where_the_scan_was_called() -> None:
         if fact.provenance["requirement"] == "element"
     ]
     assert element.status is Status.ASSUMED
-    assert ledger().support(scoped).under == (element.id,)
+    assert element.provenance["runtime_check"]
+    assert scoped.provenance["passed_runtime_checks"] == [element.id]
+    support = ledger().support(scoped)
+    if hasattr(Status, "CHECKED"):
+        assert support.under == ()
+        assert ledger().support(element).effective is Status.CHECKED
+        # The other premise, the scan postcondition, has native test evidence.
+        assert support.effective is Status.TESTED
+    else:
+        assert support.under == (element.id,)
     fact = LoopyExecutor().differential(
         travel.flat, Schedule(travel.flat), travel.example_inputs()["flat"]
     )
