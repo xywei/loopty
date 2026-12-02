@@ -523,20 +523,48 @@ def _point(names: Sequence[str], values: Sequence[int]) -> dict[str, int]:
     return {name: int(value) for name, value in zip(names, values, strict=True)}
 
 
-def _counterexample(part: Any, point: Mapping[str, int], text: str) -> Any:
+def _reflected_cells(
+    term: Term, parameters: Mapping[str, int],
+    inames: Sequence[str], coords: Sequence[Any],
+) -> list[Any]:
+    """The values isl used for reflected subscript expressions at a witness."""
+    return [
+        Comparison(_renamed(expr, inames, coords), "==", parameters[symbol])
+        for symbol, expr in term.reflections.items() if symbol in parameters
+    ]
+
+
+def _counterexample(
+    part: Any, point: Mapping[str, int], text: str, conditions: Sequence[Any] = ()
+) -> Any:
     """A counterexample to ``part``, with a value for each of its variables.
 
     Variables the point does not reach (a size that is not one of isl's
     parameters, since nothing in the question mentions it) take ``0``,
-    which a size's non-negativity allows; an array has no value, and a
-    counterexample to a part that reads one is not stated
-    (:func:`lanky.obligations.negation_source` says so).
+    which a size's non-negativity allows. For an array-valued point, isl
+    supplies consistent values for the cells needed by the part, fixing the
+    original scalar witness and any coordinates the solver already observed.
     """
+    counter = _lanky_obligations().Counterexample
+    if any(isinstance(sort, FnType) for _, sort in part.term.binders):
+        if "tables" not in counter.__dataclass_fields__:
+            return None
+        from loopty.array_witness import sample_tables
+
+        fixed = [
+            Comparison(var, "==", point[var.name])
+            for var, sort in part.term.binders if sort is Int and var.name in point
+        ]
+        found = sample_tables(part, (*fixed, *conditions, LogicalNot(part.term.body)))
+        if found is None:
+            return None
+        scalars, tables = found
+        return counter(part.name, scalars, text, tables=tables)
     values: dict[str, int] = {}
     for var, sort in part.term.binders:
         if sort is Int:
             values[var.name] = int(point.get(var.name, 0))
-    return _lanky_obligations().Counterexample(part.name, values, text)
+    return counter(part.name, values, text)
 
 
 # }}}
@@ -582,11 +610,12 @@ def in_bounds_obligation(
         return _declined(str(exc))
     counterexample = None
     if not verdict.ok:
-        counterexample = _reaching(places, verdict, parts, text)
+        counterexample = _reaching(term, places, verdict, parts, text)
     return _obligation(parts, counterexample, refuted=verdict.ok is False)
 
 
 def _reaching(
+    term: Term,
     places: Sequence[tuple[tuple[Any, ...], tuple[str, ...], Any]],
     verdict: Any,
     parts: Sequence[Any],
@@ -626,7 +655,8 @@ def _reaching(
             continue
         values = {**parameters, **_point(inames, coords)}
         shown = ", ".join(f"{name}={value}" for name, value in values.items())
-        return _counterexample(part, values, shown)
+        constraints = _reflected_cells(term, parameters, inames, coords)
+        return _counterexample(part, values, shown, constraints)
     return None
 
 
@@ -668,7 +698,19 @@ def mixed_in_bounds_obligation(
         part = _lanky_obligations().Part("in_bounds", label, claim.close(goal))
     except Unstatable as exc:
         return _declined(str(exc))
-    return _obligation([part], refuted=verdict.ok is False)
+    counterexample = None
+    if verdict.ok is False and verdict.witness is not None:
+        typed_axes = {axis for axis, _ in typed}
+        affine = [value for axis, value in enumerate(at) if axis not in typed_axes]
+        if len(affine) == len(verdict.witness):
+            reached = [
+                Comparison(value, "==", coordinate)
+                for value, coordinate in zip(affine, verdict.witness, strict=True)
+            ]
+            parameters = verdict.parameters or {}
+            reached.extend(_reflected_cells(term, parameters, inames, coords))
+            counterexample = _counterexample(part, parameters, "", reached)
+    return _obligation([part], counterexample, refuted=verdict.ok is False)
 
 
 # {{{ distinct instances write distinct cells
