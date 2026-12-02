@@ -1341,6 +1341,13 @@ class Tracer:
         no point takes it, natively or compiled.
         """
         where = _location(frame)
+        if any(isinstance(node, Sum | Reduction) for node in _nodes(condition)):
+            raise TraceError(
+                f"the condition {_shown(condition)!r} at {where} contains a reduction. "
+                "A reduction in a branch predicate has no separate compiled "
+                "instruction to compute its sum. Store the sum in an array in "
+                "a preceding statement and test that cell in the condition"
+            )
         sorts = {**self.params, **self.array_types}
         held = condition
         self._note_held_reads(held, where)
