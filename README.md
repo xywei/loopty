@@ -1434,9 +1434,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   their own keep sharing their loops, because loopy gives the statements of a
   loop one domain: the loops run over the union of the images, and each
   statement tests that a point is its own. For the acoustic pair every point
-  is one statement's; for maps whose images leave holes between them, such as
-  `S0` at `2t` and `S1` at `2t + 1` along the diamond, the loops run over the
-  hull of the union and visit the holes. A map the rewrite cannot write for
+  is one statement's. If several images lie on different residues of one
+  lattice, the shared loop respects their common stride. When `S0` uses
+  `2t` and `S1` uses `2t + 1` along the diamond, `b` advances by two and
+  every iteration runs a statement. General unions can still include guarded
+  holes inside their lattice. A map the rewrite cannot write for
   loopy, such as one over a row and the ragged fiber inside it, or maps that
   move two statements of one ragged fiber, or of two fibers of one row,
   differently, is a `refuted` `buildable` fact. See note 13 in `docs/loopy-notes.md`.

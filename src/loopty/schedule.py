@@ -10306,6 +10306,40 @@ def _substitution(mapping: isl.Map, domain: Any) -> dict[str, Any]:
     return out
 
 
+def _common_strides(images: isl.Set, hull: isl.BasicSet) -> isl.BasicSet:
+    """Keep each lattice shared by all images at a fixed outer-loop prefix."""
+    from math import gcd
+
+    kind = isl.dim_type.set
+    rank = images.dim(kind)
+    for axis in range(rank):
+        # Inner coordinates cannot establish a stride of an outer loop.
+        inner = rank - axis - 1
+        prefix = images.project_out(kind, axis + 1, inner) if inner else images
+        pieces = [
+            part.to_set().get_stride_info(axis) for part in prefix.get_basic_sets()
+        ]
+        stride = gcd(*(piece.get_stride().to_python() for piece in pieces))
+        if stride <= 1:
+            continue
+        space = isl.LocalSpace.from_space(prefix.get_space())
+        offset = pieces[0].get_offset()
+        difference = isl.Aff.var_on_domain(space, kind, axis) - offset
+        while stride > 1:
+            # Different pieces may be cosets of one larger stride. A point
+            # excluded by that candidate gives an actual displacement that
+            # every common stride must divide. Each retry strictly reduces it.
+            lattice = difference.mod_val(stride).zero_basic_set()
+            missed = prefix.subtract(lattice.to_set())
+            if missed.is_empty():
+                shared = lattice.add_dims(kind, inner) if inner else lattice
+                hull = hull.intersect(shared)
+                break
+            delta = difference.eval(missed.sample_point())
+            stride = gcd(stride, delta.to_python()) if delta.is_int() else 1
+    return hull
+
+
 def _shared_image(
     images: Mapping[str, isl.Set], before: Any, sizes: Sequence[str] = ()
 ) -> tuple[isl.BasicSet, dict[str, Any]]:
@@ -10316,9 +10350,10 @@ def _shared_image(
     loops have to run over every point either statement has. The domain is
     the union of the images when isl coalesces it into one basic set, which
     keeps a lattice both images lie on (the diamond's parity, say) for
-    :func:`_stepped` to step over, and the polyhedral hull of the union
-    otherwise, which only over-approximates. Each instruction whose image is
-    less than that domain gets it back as a predicate, the gist of its image
+    :func:`_stepped` to step over. Otherwise the polyhedral hull is
+    intersected with each stride shared by every image at a fixed prefix.
+    Each instruction whose image is less than that domain gets it back as
+    a predicate, the gist of its image
     in the domain as loopy writes a condition, as the lowering cuts back a
     statement an ``if`` narrows; a gist loopy cannot write is refused rather
     than dropped, since the instruction would then run at points it does not
@@ -10356,14 +10391,14 @@ def _shared_image(
                 f"[{', '.join(known)}] -> "
                 f"{{ : {' and '.join(f'{name} >= 0' for name in known)} }}"
             )
-            shared = union.intersect_params(
-                context.align_params(union.get_space())
-            ).polyhedral_hull()
+            union = union.intersect_params(context.align_params(union.get_space()))
+            shared = union.polyhedral_hull()
         if not shared.is_bounded():
             raise _Inexpressible(
                 f"the new loops run over every point of the images, {union}, "
                 "and no one loopy domain bounds them: their hull is unbounded"
             )
+        shared = _common_strides(union, shared)
     wide = _as_set(shared)
     predicates: dict[str, Any] = {}
     for key, image in images.items():
