@@ -246,8 +246,13 @@ def _storage(value: Any, typ: ArrType, written: bool) -> Arr:
     return value if want is None else native_copy(value, want)
 
 
-def _key(indices: Sequence[Any]) -> Any:
-    """A subscript key the way the body writes it: one index, or a tuple."""
+def _key(indices: Sequence[Any], array: Arr | None = None) -> Any:
+    """A source subscript, removing the fixed-rank padding of a union piece."""
+    if array is not None and array.domain is not None and array.domain.union:
+        rank = array._point_rank(indices)
+        if any(indices[rank:]):
+            raise InterpretError(f"the union point {tuple(indices)} has nonzero padding")
+        indices = indices[:rank]
     return indices[0] if len(indices) == 1 else tuple(indices)
 
 
@@ -808,7 +813,8 @@ class _Run:
             if stmt.kind == "evaluate":
                 return
             indices = [self.index(i, point) for i in stmt.assignee.indices]
-            self.arrays[stmt.assignee.array][_key(indices)] = value
+            array = self.arrays[stmt.assignee.array]
+            array[_key(indices, array)] = value
             if self.current is not None:
                 self._touched(
                     stmt.assignee.array, indices, "write", value, stmt.assignee.indices
@@ -1085,7 +1091,7 @@ class _Run:
         if array not in self.arrays:
             raise InterpretError(f"{array} is subscripted and is not an array")
         computed = [self.index(i, env) for i in indices]
-        key = _key(computed)
+        key = _key(computed, self.arrays[array])
         value = self.arrays[array][key]
         if self.current is not None:
             self._touched(array, computed, "read", value, indices)

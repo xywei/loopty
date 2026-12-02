@@ -1737,7 +1737,7 @@ def domain_arguments(
     for a parameter
     whose type is a box, or ragged rows, has cells that type does not have.
     """
-    from loopty.domain import fixed_set, same_points
+    from loopty.domain import compatible_ranks, fixed_set, same_points
 
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
     for name, typ in types.items():
@@ -1765,6 +1765,12 @@ def domain_arguments(
                 "Arr.from_cells(domain, values, ...), passing the sizes by name; "
                 "the kernel's own domain is kernel.arg_types"
                 f"[{name!r}].domain"
+            )
+        given = value.domain.domain
+        if given.ndim == typ.domain.ndim and not compatible_ranks(given, typ.domain):
+            raise ValueError(
+                f"the argument {name} is over {given}, and its type expects "
+                f"{typ.domain}: their pieces take different numbers of indices"
             )
         needed = typ.domain.size_names()
         missing = sorted(needed - set(sizes))
@@ -1798,7 +1804,9 @@ def domain_arguments(
                 f"the one has {value.domain.ndim} axes and the other "
                 f"{typ.domain.ndim}"
             )
-        elif value.domain.contains(witness):
+        elif value.domain.contains(witness[:value._point_rank(witness)]) and not any(
+            witness[value._point_rank(witness):]
+        ):
             differ = (
                 f"{list(witness)} is a point of the argument's and not of the "
                 "declared one"

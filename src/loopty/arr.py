@@ -41,7 +41,7 @@ from typing import Any
 
 import numpy as np
 
-from loopty.domain import STORAGES, Fixed, index_domain
+from loopty.domain import STORAGES, Fixed, Union, index_domain
 from loopty.idx import axis_size
 from loopty.term import ArrType
 
@@ -139,7 +139,7 @@ class Dom:
         names = _for_names(sys._getframe(1))
         if names is None or len(names) < 2:
             return iter(self.array._fiber(self.prefix))
-        left = self.array.ndim - self.axis
+        left = self.array._point_rank(self.prefix) - self.axis
         if not all(names) or len(names) > left:
             spelled = ", ".join(name or "(...)" for name in names)
             raise TypeError(
@@ -177,9 +177,10 @@ class Dom:
         if domain is not None:
             # Over a domain a fiber at a point outside it is empty, as it is in
             # a trace (see loopty.domain); a piece of a union has to exist.
-            if self.axis + 1 >= self.array.ndim:
+            rank = self.array._point_rank(self.prefix)
+            if self.axis + 1 >= rank:
                 raise IndexError(
-                    f"{self.array!r} has {self.array.ndim} axes; "
+                    f"{self.array!r} has {rank} axes; "
                     f"there is no axis {self.axis + 1} to take a fiber of"
                 )
             if domain.union and self.axis == 0:
@@ -766,6 +767,12 @@ class Arr:
                 )
         return key
 
+    def _point_rank(self, prefix: Sequence[Any]) -> int:
+        """The coordinate arity at a piece selected by the first index."""
+        if self._domain is not None and isinstance(self._domain.domain, Union):
+            return self._domain.domain.axes_at(prefix)
+        return self.ndim
+
     def _domain_address(self, key: Any) -> Any:
         """Where the point ``key`` is stored, once it is known to be a point.
 
@@ -777,13 +784,14 @@ class Arr:
         domain = self._domain
         assert domain is not None
         parts = key if isinstance(key, tuple) else (key,)
-        if len(parts) != domain.ndim or not all(
+        rank = self._point_rank(parts)
+        if len(parts) != rank or not all(
             isinstance(part, int | np.integer) and not isinstance(part, bool | np.bool_)
             for part in parts
         ):
             raise IndexError(
                 f"an array over {domain!r} is indexed at a point, one integer for "
-                f"each of its {domain.ndim} axes, and not at {key!r}"
+                f"each of its {rank} axes, and not at {key!r}"
             )
         point = tuple(int(part) for part in parts)
         if not domain.contains(point):

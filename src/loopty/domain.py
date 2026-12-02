@@ -649,9 +649,9 @@ class Union:
     """A disjoint union of pieces, ``Fin[n] + Fin[m]``: points ``(p, x)``.
 
     The first axis is the piece, a number below ``len(pieces)``, and the
-    others are a point of that piece, so every piece has as many axes as the
-    others. A body chooses a piece with a Python integer, ``U[0, i]``, and
-    iterates the pieces with ``for p in U.dom``, which a trace runs as the
+    others are a point of the selected piece. Pieces can have different ranks.
+    A body chooses a piece with a Python integer, ``U[0, i]``, and iterates
+    the pieces with ``for p in U.dom``, which a trace runs as the
     Python loop it is (see the module docstring).
     """
 
@@ -659,8 +659,25 @@ class Union:
 
     @property
     def ndim(self) -> int:
-        """The piece's axis first, then the axes of a piece."""
-        return 1 + self.pieces[0].ndim
+        """The tag plus the widest piece, the fixed rank used for isl maps."""
+        return 1 + max(self.piece_ranks)
+
+    @property
+    def piece_ranks(self) -> tuple[int, ...]:
+        """The source index arity of each piece, excluding its tag."""
+        return tuple(piece.ndim for piece in self.pieces)
+
+    def axes_at(self, prefix: Sequence[Any]) -> int:
+        """The point arity of a known piece, or the axes shared by all pieces."""
+        if prefix and isinstance(prefix[0], int | np.integer):
+            tag = int(prefix[0])
+            if 0 <= tag < len(self.pieces):
+                return 1 + self.pieces[tag].ndim
+        return 1 + min(self.piece_ranks)
+
+    def padded(self, logical: Sequence[Any]) -> tuple[Any, ...]:
+        """Embed a logical point into the union's fixed-rank coordinate space."""
+        return tuple(logical) + (0,) * (self.ndim - len(logical))
 
     def size_names(self) -> frozenset[str]:
         """The sizes every piece mentions."""
@@ -685,8 +702,10 @@ class Union:
         params: set[str] = set()
         sizes: set[str] = set()
         for position, piece in enumerate(self.pieces):
-            pieces, mentioned, extents = piece.constraint_texts(names[1:])
-            disjuncts.append(([f"{names[0]} = {position}", *pieces], extents))
+            end = piece.ndim + 1
+            pieces, mentioned, extents = piece.constraint_texts(names[1:end])
+            padding = [f"{name} = 0" for name in names[end:]]
+            disjuncts.append(([f"{names[0]} = {position}", *pieces, *padding], extents))
             params |= mentioned
             sizes |= extents
         return describe(
@@ -723,6 +742,25 @@ class Union:
 
     def __hash__(self) -> int:
         return hash(("Union", self.pieces))
+
+
+def compatible_ranks(left: Polyhedron | Union, right: Polyhedron | Union) -> bool:
+    """Whether an isl point has the same logical arity on both sides.
+
+    A shorter union piece is embedded with zeros in isl. A real zero index in
+    a longer piece may give the same embedding but a different source point.
+    Homogeneous domains remain comparable solely by their ordinary point sets.
+    """
+    variable = any(
+        isinstance(domain, Union) and len(set(domain.piece_ranks)) > 1
+        for domain in (left, right)
+    )
+    if not variable:
+        return left.ndim == right.ndim
+    return (
+        isinstance(left, Union) and isinstance(right, Union)
+        and left.piece_ranks == right.piece_ranks
+    )
 
 
 def dimension_names(count: int, avoid: Collection[str] = ()) -> tuple[str, ...]:
@@ -847,13 +885,6 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
                 f"the piece {piece} of {obj} is not a domain: a piece is Fin[n], "
                 "Where[...] or Sigma[...]"
             )
-    counts = {piece.ndim for piece in pieces}
-    if len(counts) > 1:
-        raise TypeError(
-            f"the pieces of {obj} have {', '.join(str(p.ndim) for p in pieces)} "
-            "axes, and a union's pieces have the same number of axes, so that "
-            "every point of it is (piece, one index per axis)"
-        )
     return Union(tuple(pieces))
 
 

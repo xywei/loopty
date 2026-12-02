@@ -1349,8 +1349,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
 - Dense axes and polyhedra form a Cartesian product. For example,
   `Arr[Fin[k], TRIANGLE, Real]` holds a batch of triangles and
   `Arr.zeros((Fin[k], TRIANGLE), k=2, n=4)` allocates it.
-  The pieces of a union have the same number of axes,
-  and a piece is chosen by a Python integer, never by a loop variable. A
+  A union can mix ranks. For `Fin[n] + TRIANGLE`, the source indexes the
+  first piece as `u[0, i]` and the second as `u[1, i, j]`. Each piece
+  keeps its own box or packed rows. A Python integer selects the piece. A
   constraint is a conjunction of comparisons: `!=` and `|` are refused rather
   than widened (write a union instead), and the packed layout refuses a domain
   whose rows skip columns (a remainder in a constraint). An array over a

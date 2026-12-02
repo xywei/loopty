@@ -391,9 +391,9 @@ def _ragged_axes(typ: ArrType) -> str:
 
 def _same_domain(first: Any, second: Any) -> bool:
     """Whether two domains, in one set of sizes, have the same points at every size."""
-    from loopty.domain import dimension_names
+    from loopty.domain import compatible_ranks, dimension_names
 
-    if first.ndim != second.ndim:
+    if not compatible_ranks(first, second):
         return False
     avoid = first.size_names() | second.size_names()
     names = dimension_names(first.ndim, avoid)
@@ -2132,7 +2132,7 @@ class _Composer:
                 or mine.domain.ndim != known.domain.ndim
                 or (
                     isinstance(mine.domain, Union)
-                    and len(mine.domain.pieces) != len(known.domain.pieces)
+                    and mine.domain.piece_ranks != known.domain.piece_ranks
                 )
             ):
                 self.refuse(
@@ -2209,7 +2209,7 @@ class _Composer:
                 f"given there, is {_shape_text(known)} as {self.origin[name]}",
             )
         if type(mine) is not type(theirs) or mine.ndim != theirs.ndim or (
-            isinstance(mine, Union) and len(mine.pieces) != len(theirs.pieces)
+            isinstance(mine, Union) and mine.piece_ranks != theirs.piece_ranks
         ):
             self.refuse(
                 call,
@@ -2865,7 +2865,10 @@ class _Composer:
                 mapping = dict(zip(piece.names, coords, strict=True))
                 constraints = tuple(substitute(c, mapping) for c in piece.constraints)
                 guard = conjunction(constraints) if constraints else None
-                at = (position, *coords) if isinstance(shape, Union) else coords
+                at = (
+                    shape.padded((position, *coords)) if isinstance(shape, Union)
+                    else coords
+                )
                 cell = Subscript(Var(array), at[0] if len(at) == 1 else at)
                 clauses.append(Forall(binders, body(cell), guard))
             claim = conjunction(clauses)
@@ -3108,7 +3111,8 @@ class _Composer:
                 for position, piece in enumerate(typ.domain.pieces):
                     names = tuple(self.fresh("i") for _ in range(piece.ndim))
                     suffix = tuple(Var(k) for k in names)
-                    mapping = dict(zip(dims, (position, *suffix), strict=True))
+                    point = typ.domain.padded((position, *suffix))
+                    mapping = dict(zip(dims, point, strict=True))
                     checks.append((
                         f"{stem}.piece{position}", names, piece.isl_set(names),
                         substitute(breaks, mapping),
