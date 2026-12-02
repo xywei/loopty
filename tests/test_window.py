@@ -377,10 +377,16 @@ def test_a_window_on_opencl_is_a_shift_register_unless_asked_otherwise() -> None
     on_device = WINDOWS.windowed.retarget("opencl")
     code = emit_code(on_device)
     assert "f_window[0] = f_window[1];" in code
-    assert "f_window[j + -3 * (j / 3)]" in emit_code(
+    modular = (
         Schedule(WINDOWS.burgers, target="opencl", sizes={"n": 16})
         .fuse(WINDOWS.burgers.flux.j, WINDOWS.burgers.divergence.i, shift=1)
         .contract(WINDOWS.burgers.f, registers=False)
+    )
+    assert repr(modular.windows["f"].placement) == "lambda j: j % 3"
+    modular_code = emit_code(modular)
+    assert "f_window[0] = f_window[1];" not in modular_code
+    assert any(
+        "f_window[" in line and "j / 3" in line for line in modular_code.splitlines()
     )
     # back on the C target the window is addressed modulo again
     assert "f_window[j + -3 * (j / 3)]" in emit_code(on_device.retarget("c"))
