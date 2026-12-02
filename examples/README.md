@@ -2057,10 +2057,12 @@ decided  isl            hexahedra.py:467  metric_along_r         every cell of w
 tested   interpreter    hexahedra.py:462  metric_along_r         the traced term computes what the body computes
 decided  isl            hexahedra.py:475  contravariant_along_r  every cell of w that along_r reads, contravariant stored before it
 tested   interpreter    hexahedra.py:470  contravariant_along_r  the traced term computes what the body computes
+decided  isl            hexahedra.py:786  rs_pair                every cell of v that along_s reads, along_r stored before it
+tested   interpreter    hexahedra.py:781  rs_pair                the traced term computes what the body computes
 
-151 facts: 123 decided, 28 tested
+153 facts: 124 decided, 29 tested
 
-WITHOUT LEAN: sum_factorization and 125 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT LEAN: sum_factorization and 126 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: sum_factorization and 4 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
@@ -2102,6 +2104,8 @@ metric_along_r: Schedule(metric_along_r, target='c')
   v: difference 0 within 1e-06 of each value (approx) -> tested
 contravariant_along_r: Schedule(contravariant_along_r, target='c')
   v: difference 0 within 1e-06 of each value (approx) -> tested
+rs_pair: Schedule(rs_pair, target='c')
+  vs: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS                          EFFECTIVE  BY           WHERE             OWNER                  STATEMENT
 ------------------------------  ---------  -----------  ----------------  ---------------------  ----------------------------------------------------------------------------------------------------
@@ -2229,10 +2233,13 @@ decided                         decided    isl          hexahedra.py:473  contra
                                                                                                    so contravariant_along_r runs without the zeros contravariant_along_r.w is made with
 tested                          tested     loopy        hexahedra.py:470  contravariant_along_r  the scheduled run of contravariant_along_r agrees with the native run to the
                                                                                                    accuracy its types state
+decided                         decided    isl          hexahedra.py:784  rs_pair                every cell of rs_pair.v that rs_pair reads, rs_pair.along_r has stored by the time it is read,
+                                                                                                   so rs_pair runs without the zeros rs_pair.v is made with
+tested                          tested     loopy        hexahedra.py:781  rs_pair                the scheduled run of rs_pair agrees with the native run to the accuracy its types state
 
-71 facts: 52 decided, 19 tested
+73 facts: 53 decided, 20 tested
 
-WITHOUT LEAN: 50 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT LEAN: 51 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: 2 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
