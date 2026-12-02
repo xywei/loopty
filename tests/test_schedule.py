@@ -1250,11 +1250,30 @@ def test_a_triangular_map_rewrites_the_row_bound_and_its_fiber() -> None:
     np.testing.assert_array_equal(result, [1, 0, 9, 5])
 
 
+def test_a_triangular_map_moves_a_ragged_fiber_and_its_length_lookup() -> None:
+    from lanky.terms import evaluate_annotations
+
+    from loopty.trace import trace
+
+    term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
+    schedule = Schedule(term).affine(
+        "{ [r, j] -> [q, k] : j >= 0 and q = r + 3 and k = j + r }"
+    )
+    assert schedule.buildable == (True, "")
+    result = run(
+        schedule,
+        cnt=np.array([0, 2, 1, 0], dtype=np.int64),
+        off_cnt=np.array([0, 0, 2, 3, 3], dtype=np.int32),
+        val=np.array([2.0, 3.0, 7.0]),
+        y=np.array([10.0, 20.0, 30.0, 40.0]),
+    )
+    np.testing.assert_array_equal(result["y"], [10.0, 25.0, 37.0, 40.0])
+
+
 def test_a_map_the_kernel_rewrite_cannot_write_is_reported_not_thrown() -> None:
     # The row and the fiber are two loopy domains, one nested in the other,
-    # and a map restricted to nonnegative rows needs a domain-specific
-    # argument to separate its two coordinates. The map
-    # is legal, so the casts are decided; what is refuted is buildability, and
+    # and this map leaves a gap in the fiber image. It is legal on every
+    # traced instance, so the casts are decided; what is refuted is buildability, and
     # the schedule has no kernel from then on.
     from lanky.terms import evaluate_annotations
 
@@ -1263,16 +1282,14 @@ def test_a_map_the_kernel_rewrite_cannot_write_is_reported_not_thrown() -> None:
     from loopty.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
-    schedule = Schedule(term, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r and r >= 0 }"
-    )
+    schedule = Schedule(term, sizes={"n": 4}).affine(ht.RAGGED_FIBER_WITH_GAP)
     assert [f.status.value for f in schedule.facts() if f.kind != "buildable"] == [
         "decided",
         "decided",
     ]
     ok, reason = schedule.buildable
     assert not ok
-    assert "not all defined by one loopy domain" in reason
+    assert "not one basic set" in reason
     (fact,) = [f for f in schedule.facts() if f.kind == "buildable"]
     assert (fact.status.value, fact.decided_by) == ("refuted", "loopy-target")
     assert schedule.kernel is None
@@ -1282,7 +1299,7 @@ def test_a_map_the_kernel_rewrite_cannot_write_is_reported_not_thrown() -> None:
     assert later.kernel is None
     assert later.buildable == (False, reason)
     assert [f.status.value for f in later.facts()][-2:] == ["decided", "decided"]
-    with pytest.raises(UnbuildableSchedule, match="one loopy domain"):
+    with pytest.raises(UnbuildableSchedule, match="not one basic set"):
         LoopyExecutor().run(later, cnt=np.array([1, 2]), val=np.ones(3), y=np.zeros(2))
 
 
@@ -1295,9 +1312,7 @@ def test_a_tag_names_a_loop_with_or_without_a_kernel() -> None:
     from loopty.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
-    unbuildable = Schedule(term, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r and r >= 0 }"
-    )
+    unbuildable = Schedule(term, sizes={"n": 4}).affine(ht.RAGGED_FIBER_WITH_GAP)
     assert unbuildable.kernel is None
     buildable = Schedule(term, sizes={"n": 4})
     loops = scope(term).loops
@@ -1331,9 +1346,7 @@ def test_a_tagged_loop_is_not_split_or_tiled_with_or_without_a_kernel(tag) -> No
         f"split(ragged_row_sums.r, 2): ragged_row_sums.r carries the tag {tag!r}; "
         "split it before tagging the loops it makes"
     )
-    unwritten = Schedule(term, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r and r >= 0 }"
-    )
+    unwritten = Schedule(term, sizes={"n": 4}).affine(ht.RAGGED_FIBER_WITH_GAP)
     assert unwritten.kernel is None
     tagged = unwritten.tag(scope(term).loops.q, tag)
     with pytest.raises(
