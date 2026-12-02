@@ -53,8 +53,6 @@ def _input_versions() -> tuple[str, ...]:
 
 
 class _SourceKey(LoopyKeyBuilder):
-    # Source statement domains can be unions, not just Loopy BasicSets.
-    update_for_Set = LoopyKeyBuilder.update_for_BasicSet
     update_for__Names = LoopyKeyBuilder.update_for_frozenset
 
 
@@ -520,11 +518,11 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
     (size,) = source.sizes
     arrays = {name for name, _ in (*source.params, *source.temporaries)}
     size_domain = isl.Set(f"[{size}] -> {{ : 0 <= {size} < {2**31} }}")
-    assumed = isl.Set.universe(size_domain.space)
+    assumed = isl.Set(f"[{size}] -> {{ : {size} >= 0 }}")
     for condition in record.assumptions:
         assumed = _guard(condition, assumed, size_domain, UnsupportedInput)
     _require(
-        as_isl(entry.assumptions).is_equal(assumed),
+        as_isl(entry.assumptions).params().is_equal(assumed),
         "input parameter assumptions differ",
     )
     legal_sizes = assumed.intersect(size_domain)
