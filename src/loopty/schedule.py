@@ -810,7 +810,9 @@ def _part(mapping: isl.Map, inside: Sequence[str]) -> isl.Map | None:
         part = part.set_dim_name(isl.dim_type.in_, k, name)
     for k, name in enumerate(mine):
         part = part.set_dim_name(isl.dim_type.out, k, name)
-    return part
+    source = map_text_of(mapping)
+    written = None if source is None else source.part(inside, mine)
+    return part if written is None else describe(part, written)
 
 
 def _reindexing(
@@ -3256,9 +3258,9 @@ class Step:
     ``old`` and ``new`` are each statement's coordinates before and after the
     step (the layouts, by statement id), ``maps`` the map of each statement
     the step moves as it was written (:class:`loopty.description.MapText`),
-    or ``None`` where isl computed it (the part of a tile over one of its
-    loops), and ``isl_maps`` the maps themselves, whose functional form isl
-    gives as the witness that a step is total. ``order`` and ``tags`` are the
+    or ``None`` where its projection has no independent text. ``isl_maps`` are
+    the maps themselves, whose functional form isl gives as the witness that a step
+    is total. ``order`` and ``tags`` are the
     loop nest after the step. ``parent`` is the schedule the step was taken
     from, and ``substitution`` whether the step computed an array where it is
     read, which changes what the instances read and so the dependences the
@@ -4687,6 +4689,8 @@ class Schedule:
         mapping: isl.Map,
         text: str,
         pieces: Mapping[str, isl.Map] | None = None,
+        *,
+        fusion: bool = False,
     ) -> None:
         """Record ``mapping`` as the draft's reindexing, and rename its loops.
 
@@ -4708,8 +4712,9 @@ class Schedule:
         in the kernel before the step and after it, so maps that take a loop
         in common take the same loops to the same new ones, and every
         statement that runs in those loops has to run in all of them and be
-        given a map; anything else is refused, naming the statement. Maps of
-        statements in different loops may take those loops to the same new
+        given a map. A fusion supplies one translation per call, which also
+        moves a statement that shares only some of those loops by its own
+        part. Maps of statements in different loops may take those loops to the same new
         ones, which fuses them (see :meth:`fuse`); each statement then gets
         the new loops in place of its own.
 
@@ -4722,7 +4727,7 @@ class Schedule:
         outputs = _dim_names(mapping, isl.dim_type.out)
         if pieces is not None:
             inputs = _taken_loops(pieces.values(), draft.order)
-            self._check_pieces(draft, pieces, inputs, outputs, text)
+            self._check_pieces(draft, pieces, inputs, outputs, text, fusion=fusion)
         if not inputs:
             raise ValueError(f"{text}: the map names no loop to replace")
         every = [mapping] if pieces is None else list(pieces.values())
@@ -4773,10 +4778,13 @@ class Schedule:
                 # keeps the loops it had, which are no loops of the kernel.
                 continue
             own = mapping if pieces is None else pieces[stmt_id]
-            if pieces is None and len(inside) != len(inputs):
-                part = _part(mapping, inside)
+            own_inputs = _dim_names(own, isl.dim_type.in_)
+            if (pieces is None or fusion) and len(inside) != len(own_inputs):
+                # A preceding fusion may have put a third call in just the
+                # outer loops. Move its instances along those coordinates.
+                part = _part(own, inside)
                 if part is None:
-                    outside = [name for name in inputs if name not in coords]
+                    outside = [name for name in own_inputs if name not in coords]
                     raise ValueError(
                         f"{text}: {self._stmt_shown(stmt_id)} runs in "
                         f"{', '.join(inside)} but not in {', '.join(outside)}, "
@@ -4813,6 +4821,8 @@ class Schedule:
         inputs: Sequence[str],
         outputs: Sequence[str],
         text: str,
+        *,
+        fusion: bool,
     ) -> None:
         """Refuse maps per statement that the statements' loops cannot take.
 
@@ -4883,7 +4893,7 @@ class Schedule:
                     "needs one"
                 )
             outside = [name for name in ins if name not in coords]
-            if outside:
+            if outside and not fusion:
                 mine = [name for name in ins if name in coords]
                 raise ValueError(
                     f"{text}: {self._mapped_shown(stmt_id)} runs in "
@@ -5366,7 +5376,7 @@ class Schedule:
         """
         mapping = recorded if pieces is None else next(iter(pieces.values()))
         draft = self._draft()
-        self._reindex_into(draft, mapping, text, pieces)
+        self._reindex_into(draft, mapping, text, pieces, fusion=recipe[0] == "fuse")
         inputs = (
             _dim_names(mapping, isl.dim_type.in_)
             if pieces is None
