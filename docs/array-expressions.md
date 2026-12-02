@@ -31,11 +31,35 @@ array expression and one temporary per intermediate, with the node's dtype
 and shape. Run `lanky check heat_program.py` to inspect the resulting
 obligations, or import its program and pass it to `Schedule`.
 
-The translator specializes concrete shapes and handles float64 and Boolean
+The translator accepts concrete NumPy examples or Pytato placeholders and handles float64 and Boolean
 arrays. Operations include elementwise arithmetic, basic slices, broadcasting,
-reshape, transpose, comparisons, where, elementary functions, and sum/einsum
+reshape, transpose, comparisons, where, elementary functions, and maximum/sum/einsum
 reductions with zero-based concrete limits. A scalar occupies one array cell.
 Sum reductions follow the generated Loopty iteration order. Pytato is needed
 only at generation time. Tests compare a heat stencil, a batched derivative
 matrix contraction, a broadcast conditional and a scalar sum against NumPy
 through both native Loopty and compiled C execution.
+
+A shared Pytato size parameter keeps a dimension symbolic in the generated
+annotations. To allocate a temporary with that dimension, the translator
+reads it from an input with the same leading extent. For example, this
+program accepts different row counts across invocations:
+
+```python
+import pytato as pt
+
+def blend(xp, u, weights):
+    scaled = u * weights
+    return scaled + u
+
+n = pt.make_size_param("n")
+u = pt.make_placeholder("u", shape=(n, 2), dtype=np.float64)
+weights = pt.make_placeholder("weights", shape=(2,), dtype=np.float64)
+Path("blend_program.py").write_text(program_source(blend, u=u, weights=weights))
+```
+
+The generated program exposes `scaled` as a temporary and `scaled_kernel`
+as its producer. Source comments record the array function and line when
+Python profiling hooks are available. Maximum reductions require a nonempty
+concrete reduction axis. The maximum propagates NaNs and selects the later
+value for equal signed zeros in traversal order.
