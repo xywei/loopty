@@ -258,6 +258,15 @@ def spmv(
 `reduce_sum` is Loopty's reduction frontend: it binds `j` over the symbolic
 fiber and traces the operation as an ISL-backed `loopty.term.Reduction`.
 
+The iterator determines the generated loop. For a Python integer `Q`,
+`reduce_sum(w[q] * x[q] for q in Fin[Q])` traces one addition per point
+and generates straight-line code. This also applies to a literal bound such
+as `Fin[4]`. The ledger groups the accesses and exactness of a single such
+binder. For a reduction whose loop you can split or tag, write
+`reduce_sum(w[q] * x[q] for q in w.dom)`. An array or table domain retains
+its binder even when its declared extent is four. A dependent inner bound,
+such as `for b in Fin[Q - q]`, then stays a loop over the triangle.
+
 `val: Arr[Fin[n], Fin[cnt], Real]` is a ragged shape: for each of the `n` rows,
 `cnt[r]` entries. The second axis names the counts array, which is what makes it
 a dependent sum rather than a rectangle, and `val.dom[r]` is the fiber over that
