@@ -547,7 +547,9 @@ class LoopyExecutor:
         _check_assumptions(obj, term, supplied)
         from loopty.refusal import naming_the_fix, refuse_where_native_does
 
-        refused = refuse_where_native_does(term, supplied)
+        refused = refuse_where_native_does(
+            term, supplied, kernel=kernel, lowering=lowering
+        )
         if refused is not None:
             # A program's call refused after a checked point (#176): natively
             # the program stops in it, with what the calls before it wrote,

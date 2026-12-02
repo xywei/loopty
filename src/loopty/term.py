@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import islpy as isl
@@ -884,6 +885,13 @@ class Term:
         out.update(self.temporaries)
         out.update((name, table_type(values)) for name, values in self.tables)
         return out
+
+    @cached_property
+    def access_check_sizes(self) -> tuple[isl.Set, ...] | None:
+        """Sizes at which an access may leave its array, or None when data decides."""
+        from loopty.refusal import access_check_sizes
+
+        return access_check_sizes(self)
 
     def offsets_of(self, counts: str) -> str | None:
         """The offsets array the rows over ``counts`` are indexed through.
