@@ -275,6 +275,19 @@ kernel's `options.build_options`, appended in that order. So the compiler is
 whatever `gcc` is on the path: GCC on Linux, clang on macOS. loopty puts
 `-fwrapv` into every kernel's build options on the C target (note 20).
 
+Loopty retains this flag for every C kernel. A result stored as floating
+point can still address memory through signed integer expressions. Their
+intermediates can exceed the signed range even when the final subscript is in
+bounds. The current lowering also relies on wrapping for affine sums and
+products that Loopy simplifies in its index type (note 19).
+
+The original timings used the best of 30 calls to the compiled kernel through
+Loopy's executor. A four-million-cell periodic stencil took 26.5 ms without the
+flag and 30.9 ms with it. A 2000 by 2000 matrix-vector reduction took 6.8 ms
+and 7.2 ms respectively. The elementwise scaled sum and guarded backward
+difference had the same reported times in both builds. These measurements came
+from the setup in [Loopty issue 143](https://github.com/xywei/loopty/issues/143).
+
 **Whether `a * b + c` becomes one fused multiply-add.** GCC's default is
 `-ffp-contract=fast` in the GNU dialects and `off` in a standard one such as
 `-std=c99`, and on x86-64 it can contract only when told the instruction exists
@@ -980,11 +993,11 @@ starts (`refusal.refuse_where_native_does`, #153), a sum's body where the
 generator's `if` clause holds, which skips the body natively, and a
 program's call after a checked point once the run has shown the point
 passed, since natively the call after a failing point is refused with the
-point's error. It computes it in C's type where isl cannot read the
-arithmetic, the sizes do not fix its loop, or a guard isl does not read
-masks the store (#166). A value stored into a signed integer array that does
-not hold it, a `uint64` past `2**63` into `Int`, is refused natively and
-converted compiled (#159). An affine subscript with no division is computed
+point's error. Integer squares are checked by their exact square-root bounds.
+Conversions whose values or reached points depend on data are checked by
+the source-order term interpreter on private written buffers, including
+ragged row loops, masked stores (#166), and unsigned values stored into
+signed arrays (#159). An affine subscript with no division is computed
 in loopy's 32-bit index type, which `-fwrapv` makes right for its sums and
 products; any other subscript is widened, a sum of loop variables and sizes
 in it included (`x[(i + n) // 2]`, #149, note 23). What the plan leaves in
