@@ -6602,6 +6602,7 @@ class Schedule:
         if draft.kernel is not None:
             from loopty.backend import WindowRequest, lower_window
             from loopty.storage_evidence import StorageCheckpoint
+            from loopty.storage_input import InputEvidence
 
             ids = self._lowering.insn_ids
             request = WindowRequest(
@@ -6626,20 +6627,25 @@ class Schedule:
             from loopy.tools import LoopyKeyBuilder
 
             input_key = LoopyKeyBuilder()(request.kernel)
+            reading = fact_id("trace-faithful", **self._definition)
+            input_record = InputEvidence.capture(self, request, reading)
+            input_id = self._fact_id(
+                "storage-input", self._steps, input_record.key or input_key
+            )
             checkpoint = StorageCheckpoint(
                 request=request,
                 result=result,
                 source=self._term,
                 prerequisites=(
                     fact.id, no_clobber.id,
-                    fact_id("trace-faithful", **self._definition),
-                    self._fact_id("storage-input", self._steps, input_key),
+                    reading, input_id,
                     *self._assumption_ids,
                 ),
+                input_record=input_record, input_schedule=self, input_id=input_id,
                 identifier=self._fact_id(
                     "storage-correspondence", (*self._steps, recipe),
                     LoopyKeyBuilder()((
-                        input_key, result.kernel,
+                        input_key, input_id, result.kernel,
                         None if result.evidence is None else (
                             result.evidence.request_key,
                             result.evidence.schema,
@@ -6663,20 +6669,30 @@ class Schedule:
             )
         return out
 
-    def storage_facts(self) -> tuple[Any, ...]:
+    def storage_facts(self, *, include_inputs: bool = False) -> tuple[Any, ...]:
         """Opt-in facts about retained storage phases, rechecked when requested.
 
         These complement :meth:`facts`; they do not establish final scheduling
-        or code generation. Source reading and input-lowering correspondence
-        remain prerequisites. Changed snapshots explicitly decline inherited
+        or code generation. With ``include_inputs=True``, also check the
+        source-to-input links and expose the caller's argument contracts.
+        Changed snapshots explicitly decline inherited
         checkpoints; retargeting replays transformations and captures new ones.
         """
         from lanky.check import establish
+        from lanky.plugins import registry
 
-        return tuple(
-            establish(checkpoint.fact(self))
-            for checkpoint in self._storage_checkpoints
-        )
+        registry.load_entry_points()
+        facts = [
+            establish(checkpoint.fact(self)) for checkpoint in self._storage_checkpoints
+        ]
+        if include_inputs:
+            contracts = {}
+            for checkpoint in self._storage_checkpoints:
+                facts.append(establish(checkpoint.input_fact(self)))
+                caller = checkpoint.caller_fact()
+                contracts[caller.id] = caller
+            facts.extend(contracts.values())
+        return tuple(facts)
 
     @property
     def windows(self) -> dict[str, Any]:
