@@ -546,7 +546,8 @@ i and b = t - i + 1 }`. isl decides its casts like any other, since an
 instance carries its statement. loopy gives the statements of a loop one
 domain, and the two have to share their loops to interleave, so the rewrite
 keeps one domain for the new loops, the union of the two images when isl
-coalesces it into one basic set and its polyhedral hull otherwise, and
+coalesces it into one basic set and the hull restricted to common strides
+otherwise, and
 predicates each instruction on its own image, as the lowering predicates a
 statement an `if` narrows. In each instruction the old loops are replaced by
 its own statement's inverse. For the acoustic pair the images are the points
@@ -556,10 +557,18 @@ statement's; the code tests which, `if (-1 * a + -1 * b + 2 * ((a + b) / 2) ==
 bit. The length of a ragged row, which an instruction of its own computes in
 the row's loop, moves with the statement whose fiber it bounds.
 
-**The limits of the fix.** Maps whose images leave holes between them, such
-as `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`, run over
-the hull of the union, which the stride above does not see: half its points
-belong to neither statement. The statements of a loop have to move from the
+For `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`,
+the images use residues zero and two of `a + b` modulo four. Both satisfy
+`a + b` even. The shared domain retains that constraint, and the generated
+loop uses `b = 2*b_step - a`. In this example the bounded lattice equals
+the union, so every iteration runs one of the two statements. Loopty checks
+each candidate stride against all source images after projecting away inner
+coordinates. A discarded point gives a displacement that the common stride
+must divide.
+
+**The limits of the fix.** Unions can have holes even inside their common
+lattice. Their instruction guards retain the source domains. The statements
+of a loop have to move from the
 same loops to the same new ones, and two statements of one ragged fiber cannot
 move by different maps, since the fiber is one domain; nor can two fibers of
 one row, since one instruction computes the row's length for both. isl decides
