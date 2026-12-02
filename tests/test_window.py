@@ -993,31 +993,24 @@ def scattered(u, node, rhs):
     WINDOWS.divergence(f, rhs)
 
 
-def test_a_window_of_an_array_that_is_updated_is_refused_with_the_fix() -> None:
-    # An update adds to the zeros, which a window drops, and the slot of
-    # f[j] holds f[j - 3] when f[j] is first updated: the window would add
-    # to it. So it is refused, found or given, with the two fixes.
+def test_a_point_update_keeps_its_zero_and_scatter_still_needs_the_full_array():
     fused = Schedule(added, sizes={"n": 16}).fuse(
         added.added_flux.j, added.divergence.i, shift=1
     )
     for placement in (None, lambda j: j % 3):
-        with pytest.raises(WindowError) as caught:
-            fused.contract(added.f, placement)
-        assert str(caught.value).endswith(
-            f"f[j] += 0.5 * u[j] * u[j] ({where(added_flux, 'f[j] +=')}) updates "
-            "f[j] in place, starting from the zeros f was "
-            "made with, and a window keeps a value stored once, without them; "
-            "store each cell once, f[j] = ... (a reduce_sum where the updates run "
-            "over a loop), or keep f whole"
-        )
+        schedule = fused.contract(added.f, placement, registers=False)
+        assert schedule.windows["f"].extents == (3,)
+        assert schedule.windows["f"].producers[0].id == "f.zeros"
+        assert "f.zeros" not in schedule._gone
+        agrees(added, schedule, burgers_inputs())
     # through a map, which cell an update adds into is read from an array
     with pytest.raises(WindowError) as caught:
         Schedule(scattered, sizes={"n": 16}).contract(scattered.f)
     assert str(caught.value) == (
         "contract(scattered.f): f[node[j]] += 0.5 * u[j] * u[j] "
         f"({where(scattered_flux, 'f[node[j]] +=')}) updates f[node[j]] in "
-        "place, starting from the zeros f was made with, and a window keeps a "
-        "value stored once, without them; keep f whole"
+        "place, starting from the zeros f was made with. The window can retain "
+        "initialization for one dense pointwise FP64 addition; keep f whole"
     )
 
 
