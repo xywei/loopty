@@ -678,7 +678,7 @@ was a `decided` cast and a buildable schedule (#63):
 | the same in one row loop, the second sum's body reading the first's row, `y[i]` | `MissingBarrierError`, for `y` | refused: "S1 reads it in a sum, on every work item of l.0" |
 | `s[0]` a sum on `l.0`, then `s[1]` a sum on `l.0` whose body reads `s[0]` | `MissingBarrierError`, for `s` | refused |
 | `a[t + 1, 7]` the sum over `k` on `l.0` of `a[t, k]` | `MissingBarrierError`: "Dependency 'S0 depends on S0_k_transfer' (for variable 'a')" | refused |
-| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: "S0 reads it in a sum, on every work item of l.0; S0 writes it on one work item of l.0" |
+| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: the shared cell is read on item 7 and written on item 0 |
 | `s[1] = s[0] +` a sum on `l.0`, after `s[0]` a sum on `l.0`, with or without a loop on `l.0` between them | builds | legal |
 | spmv's rows on `g.0` | builds | legal |
 
@@ -703,13 +703,23 @@ instance does both and the dependences, which are between two instances, do
 not list it (`schedule._within_instances`). `tests/test_work_items.py` keeps
 each row.
 
-The check is coarser than it could be in three places, all on the side of
-refusing: the body of a sum is taken to read on every work item, though each
-of its reads is on the work item of the sum's loop; the work item a sum's
-statement runs on is taken to be one unknown work item, the same for every
-such statement, though loopy always takes the first; and a schedule without a
-kernel (an `affine` step the kernel rewrite could not write) has no start to
-read off a loop, so only two instances of one loop share a work item there.
+For a local sum on OpenCL, Loopty inspects the actual assignments that
+`loopy.realize_reduction` produces. The final store must retain its assignee
+and run on a local iname whose full domain is a singleton. A direct array
+load in a local sum can also be placed at its reduction index. Every
+generated ancestor that reads its array must have the same subscript,
+predicates, local loop and hardware origin. The supported loop spans a
+constant integer interval at every outer instance.
+
+For `a[t + 1, 0] = reduce_sum(a[t, k] for k in ...)`, the shared cell is
+read at `k = 0` and its writer runs on work item 0. Loopy 2025.2 builds
+this recurrence. Writing cell 7 instead leaves a crossing from work item
+0 to work item 7. Lean's check states the source index equation and
+confirms the crossing at `k = 7`. A direct read of a local sum's result
+by a loop guarded to work item 0 also builds. Other transfer shapes keep
+the conservative body placement. A schedule with no backend kernel still
+has no hardware origins to compare between distinct loops.
+
 
 ## 15. A flat buffer gives loopy no size to read
 

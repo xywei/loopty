@@ -1458,12 +1458,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   statement is on runs on every work item of it, so every dependence to or
   from it is refused, even where each work item reads back only what it
   wrote itself (every work item storing one value into one cell, say; loopy
-  refuses such a statement for the axis it lacks in any case). The body of a
-  sum on such an axis is taken to read on every work item of it, though each
-  read happens on the work item of the sum's loop, and the work item a sum's
-  statement stores its result from is taken to be one unknown work item, the
-  same for every such statement, though loopy always uses the first. Both
-  are coarser than the check could be, and refuse more. Without a kernel to
+  refuses such a statement for the axis it lacks in any case). On OpenCL, Loopty
+  reads a local sum's result-writer iname and its singleton domain from the
+  realized kernel. For a direct sum of an indexed array load, it can also
+  place a shared cell on the exact body work item when the other instruction
+  writes a constant along that axis. Other body reads keep the conservative
+  placement on every work item. Without a kernel to
   read a loop's start off (after an `affine` step the kernel rewrite could
   not write), only two instances of one loop are taken to share a work item.
 - Zeros a read sees follow a loop that stores the array, and not a split

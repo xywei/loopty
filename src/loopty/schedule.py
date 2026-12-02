@@ -323,6 +323,7 @@ from loopty.lower import (
     reductions_of,
 )
 from loopty.obligations import IslOnly
+from loopty.reduction_endpoints import ReductionEndpoints, local_reduction_endpoints
 from loopty.source import Named, as_spelled, instances_text
 from loopty.term import Stmt, Term, commutes
 from loopty.typing import layout_fact_ids
@@ -1404,6 +1405,8 @@ class _WorkItems:
     starts: Mapping[str, Any] = field(default_factory=dict)
     start_parameters: Mapping[str, str] = field(default_factory=dict)
     result_parameters: Mapping[str, str] = field(default_factory=dict)
+    endpoints: ReductionEndpoints = field(default_factory=ReductionEndpoints)
+    result_items: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def placed(self, part: str, axis: str) -> isl.Map:
         """The work items along ``axis`` of an access made in ``part``.
@@ -1416,12 +1419,48 @@ class _WorkItems:
         return (self.coordinates if part == "" else self.spread)[axis]
 
 
+    def body_item(
+        self, axis: str, array: str, reader: str, read: tuple, writer: str, write: tuple
+    ) -> int | None:
+        return self.endpoints.body_item(
+            axis, array, reader, tuple(_plain(i) for i in read),
+            writer, tuple(_plain(i) for i in write),
+        )
+
+    def body_items(self, dep: _Dep, axis: str) -> tuple[int | None, int | None]:
+        if dep.window is not None or dep.through:
+            return None, None
+        if dep.kind == "war" and dep.source_part == "sum" and dep.sink_part == "":
+            return self.body_item(
+                axis, dep.array, dep.source, dep.within_read or dep.source_indices,
+                dep.sink, dep.sink_indices,
+            ), None
+        if dep.kind == "raw" and dep.sink_part == "sum" and dep.source_part == "":
+            return None, self.body_item(
+                axis, dep.array, dep.sink, dep.sink_indices,
+                dep.source, dep.source_indices,
+            )
+        return None, None
+
+    def placements(self, dep: _Dep, axis: str) -> tuple[isl.Map, isl.Map]:
+        """The source and sink owners where this dependence touches one cell."""
+        first = self.placed(dep.source_part, axis)
+        second = self.placed(dep.sink_part, axis)
+        a, b = self.body_items(dep, axis)
+        if a is not None:
+            first = first.fix_val(isl.dim_type.out, 0, a)
+        if b is not None:
+            second = second.fix_val(isl.dim_type.out, 0, b)
+        return first, second
+
+
 def _work_items(
     layout: _Layout,
     tags: Mapping[str, str],
     kernel: Any,
     taken: set[str],
     sums: Mapping[str, Sequence[str]] | None = None,
+    insn_ids: Mapping[str, str] | None = None,
 ) -> _WorkItems | None:
     """Each instance's work item along every hardware axis, or ``None``.
 
@@ -1503,10 +1542,23 @@ def _work_items(
             known.add(name)
             starts[name] = found[:2]
             expressions[name] = found[2]
+    endpoints = local_reduction_endpoints(kernel, insn_ids or {}, summed)
+    # A backend without evidence for one result retains the shared unknown
+    # for that axis. Mixed confirmed and unconfirmed results cannot establish
+    # that the different statements use the same singleton writer.
+    result_items = {
+        (stmt, axis): item
+        for (stmt, axis), item in endpoints.writers.items()
+        if all(
+            (other, axis) in endpoints.writers
+            for other, axes_here in summed.items() if axis in axes_here
+        )
+    }
     results = {
         axis: fresh("result_" + "".join(c if c.isalnum() else "_" for c in axis))
         for axis in axes
-        if any(axis in mine for mine in summed.values())
+        if any(axis in mine and (stmt, axis) not in result_items
+               for stmt, mine in summed.items())
     }
 
     # Primed names, which no size or loop of a kernel can have, since a
@@ -1524,8 +1576,11 @@ def _work_items(
                 position = layout.coords[stmt_id].index(loops[0])
                 constraints.append(f"h' = x{position}' - ({base})")
             elif after_sums and not loops and axis in summed[stmt_id]:
-                params = (results[axis],)
-                constraints.append(f"h' = {results[axis]}")
+                if (stmt_id, axis) in result_items:
+                    constraints.append(f"h' = {result_items[stmt_id, axis]}")
+                else:
+                    params = (results[axis],)
+                    constraints.append(f"h' = {results[axis]}")
             prefix = f"[{', '.join(params)}] -> " if params else ""
             piece = isl.Map(
                 f"{prefix}{{ [{source}] -> [h'] : {' and '.join(constraints)} }}"
@@ -1552,6 +1607,8 @@ def _work_items(
         start_parameters={name: start[0] for name, start in starts.items()
                           if name not in known},
         result_parameters=results,
+        endpoints=endpoints,
+        result_items=result_items,
     )
 
 
@@ -7990,6 +8047,7 @@ class Schedule:
             draft.kernel,
             set(self._params) | set(self._term.sizes),
             sums,
+            self._lowering.insn_ids,
         )
         unordered = frozenset().union(*draft.outside.values())
         record = Step(
@@ -8269,8 +8327,9 @@ class Schedule:
         a start loopy cannot say (:attr:`_WorkItems.hidden`), which the caller
         quantifies.
         """
-        first = reindex.apply_range(work.placed(dep.source_part, axis))
-        second = reindex.apply_range(work.placed(dep.sink_part, axis))
+        a, b = work.placements(dep, axis)
+        first = reindex.apply_range(a)
+        second = reindex.apply_range(b)
         return first.apply_range(second.reverse())
 
     @staticmethod
@@ -8342,8 +8401,9 @@ class Schedule:
         item of ``axis`` the read runs on and the store does not, for some
         start loopy cannot say, are those the read would not see.
         """
-        stores = reindex.apply_range(work.placed(dep.source_part, axis))
-        reads = reindex.apply_range(work.placed(dep.sink_part, axis))
+        a, b = work.placements(dep, axis)
+        stores = reindex.apply_range(a)
+        reads = reindex.apply_range(b)
         elsewhere = isl.Map.universe(stores.get_space()).subtract(stores)
         missed = elsewhere.apply_range(reads.reverse())
         return self._some_start(dep.relation.intersect(missed), work).coalesce()
@@ -8949,8 +9009,7 @@ class Schedule:
                     )
                 apart = _apart(
                     reindex,
-                    work.placed(dep.source_part, axis),
-                    work.placed(dep.sink_part, axis),
+                    *work.placements(dep, axis),
                 )
                 if dep.relation.intersect(apart).is_empty():
                     continue
@@ -9071,15 +9130,13 @@ class Schedule:
             axis,
             reindex,
             work,
-            work.placed(dep.source_part, axis),
-            work.placed(dep.sink_part, axis),
+            *work.placements(dep, axis),
         )
         refusal = _WorkItemRefusal(dep, witness, axis, (first, second), hidden)
         apart = dep.relation.intersect(
             _apart(
                 reindex,
-                work.placed(dep.source_part, axis),
-                work.placed(dep.sink_part, axis),
+                *work.placements(dep, axis),
             )
         )
         real = self._real_pair(dep, apart)
@@ -9103,9 +9160,10 @@ class Schedule:
             # the statements of those, for the zeros among them
             everywhere_ids: list[str] = []
             parts: list[str] = []
-            for stmt_id, loop, part, role in (
-                (source_id, source_loop, dep.source_part, roles[0]),
-                (sink_id, sink_loop, dep.sink_part, roles[1]),
+            body_a, body_b = work.body_items(dep, axis)
+            for stmt_id, loop, part, role, body in (
+                (source_id, source_loop, dep.source_part, roles[0], body_a),
+                (sink_id, sink_loop, dep.sink_part, roles[1], body_b),
             ):
                 if loop is not None:
                     continue
@@ -9115,9 +9173,15 @@ class Schedule:
                     everywhere.append(role)
                     everywhere_ids.append(stmt_id)
                 elif part == "":
+                    item = work.result_items.get((stmt_id, axis))
+                    where = "one work item" if item is None else f"work item {item}"
                     parts.append(
-                        f"{role} is on one work item of {axis}, once its sum on "
-                        f"{axis} is done"
+                        f"{role} is on {where} of {axis}, once its sum "
+                        f"on {axis} is done"
+                    )
+                elif body is not None:
+                    parts.append(
+                        f"{role} of the shared cell runs on work item {body} of {axis}"
                     )
                 elif part == "sum":
                     parts.append(f"{role} is in a sum, on every work item of {axis}")
