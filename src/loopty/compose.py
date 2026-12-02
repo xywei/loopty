@@ -85,8 +85,9 @@ of its own that sets a one-cell flag when a cell fails, with every later
 statement guarded by the flag, so the compiled program runs no further where
 the native one is refused, and the executor raises the requirement's message.
 The requirement stays ``assumed``, and its fact says why. A count an earlier
-call wrote is still refused: the rows of the ragged array it bounds are laid
-out in a buffer the program was given, which nothing in the term can state.
+call wrote is checked against the physical row length captured from the
+ragged argument. A separately declared offsets array may change before the
+call too. The physical row lengths stay available to check both.
 
 *The compiled program trusts no more than a run has borne out.* A decided
 requirement whose fact rests on something not at least ``tested`` (a
@@ -1263,6 +1264,9 @@ class _Composer:
         #: entry: a requirement does, where they are first read.
         self.read_through: set[str] = set()
         self.deferred: list[str] = []
+        self.seen_counts: set[str] = set()
+        self.deferred_counts: list[str] = []
+        self.stored_counts: dict[str, str] = {}
         self.taken: set[str] = set(recorder.taken)
         #: What each program name is, ``"array"`` or ``"scalar"``, and its
         #: type in program names, with the call that first gave it one.
@@ -1850,16 +1854,15 @@ class _Composer:
         Offsets of the ``Nat`` sort with a layout requirement owe no ``nat``
         one: the layout says that they start at 0 and grow by the counts,
         which are naturals where the call is made (the program's contract
-        checks them on entry, and a count an earlier call wrote is refused
-        below), so every cell the layout covers is a natural, by induction
-        over the rows, which isl cannot do; it covers every cell when the
+        checks them on entry or against stored row lengths below). Every
+        cell the layout covers is natural by induction over the rows.
+        The layout covers every cell when the
         offsets have one more than the rows (#119).
 
-        An array that is the row lengths of a ragged array the call reads is
-        refused instead, when an earlier call wrote it: the rows are laid out
-        in a buffer the program is given, and whether a count still says how
-        long its row is there is a question about that buffer, which no
-        hypothesis about the program's arrays can answer.
+        Where the call reads ragged rows after a writer of the counts, it
+        checks each count against the physical row length of the buffer the
+        program was given. The compiled path and interpreter get this from
+        the stored offsets independently of any offsets the program writes.
         """
         counts: dict[str, str] = {}
         offsets_of: dict[str, tuple[str, str]] = {}
@@ -1882,6 +1885,10 @@ class _Composer:
                 continue
             name = arrays[param]
             writer = self.last_writer.get(name)
+            if param in counts:
+                if name not in self.seen_counts and writer is not None:
+                    self.deferred_counts.append(name)
+                self.seen_counts.add(name)
             if isinstance(typ.dtype, Distinct):
                 layout = declared_layout(term.params, term.offsets).get(param, ())
                 origins = [name, *(arrays[item] for item in layout if item in arrays)]
@@ -1898,25 +1905,18 @@ class _Composer:
                 continue
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
             if param in counts:
-                owner = counts[param]
-                self.refuse(
-                    call,
-                    f"it is given {name}, which {writer} writes, and {param} is "
-                    f"the row lengths of {owner}. Natively the contract of "
-                    f"{term.name} checks them against the rows {owner} is "
-                    "stored in when it is called, and its facts rest on that "
-                    "check: an access inside a row is inside the buffer. The "
-                    "compiled program is one call, whose contract checks its "
-                    "arguments when it starts, and whether a count still says "
-                    "how long its row is stored is a question about the "
-                    "buffer, which nothing in the program's term can check "
-                    f"before {term.name} reads it. Call {term.name} on its "
-                    "own, outside the program, where its contract checks it",
-                )
+                owner = arrays[counts[param]]
+                if owner not in self.stored_counts:
+                    self.stored_counts[owner] = self.fresh(f"stored_{name}")
+                wants.append(_Want(
+                    "counts", param, name, writer, owner=owner,
+                    counts=self.stored_counts[owner],
+                ))
             if isinstance(element, FinType):
                 wants.append(_Want("element", param, name, writer))
-            elif getattr(element, "name", None) == "Nat" and not _laid_out(
-                term, typ, offsets_of.get(param)
+            elif (
+                getattr(element, "name", None) == "Nat" and param not in counts
+                and not _laid_out(term, typ, offsets_of.get(param))
             ):
                 wants.append(_Want("nat", param, name, writer))
             if param in offsets_of:
@@ -1941,7 +1941,8 @@ class _Composer:
             once.setdefault((want.kind, want.array, want.owner, want.counts), want)
         # A layout is checked before an element read through it, which the
         # check of the element reads its cells through.
-        return sorted(once.values(), key=lambda want: want.kind != "layout")
+        order = {"counts": 0, "layout": 1}
+        return sorted(once.values(), key=lambda want: order.get(want.kind, 2))
 
     def settle_type(self, name: str, typ: Any, call: _Call, param: str) -> None:
         """Give ``name`` its type, or check the type it already has."""
@@ -2584,6 +2585,10 @@ class _Composer:
             scopes=tuple(scopes),
             exit_hypotheses=exit_hypotheses,
             deferred_offsets=tuple(self.deferred),
+            stored_counts=tuple(
+                (name, owner) for owner, name in self.stored_counts.items()
+            ),
+            deferred_counts=tuple(self.deferred_counts),
             fibers=tuple(
                 dataclasses.replace(
                     fiber,
@@ -3114,7 +3119,7 @@ class _Composer:
         An element requirement is about every cell of the array: it is a
         point of the sort the callee declares, ``0 <= perm[i] < n``. So is a
         ``nat`` one, ``src[i] >= 0``. A layout
-        requirement is what the contract compares the offsets with, the
+        requirement compares the offsets with the
         offsets the counts give the rows: ``off[0] == 0``, and ``off[q] ==
         off[q - 1] + cnt[q - 1]`` for ``1 <= q <= n``. Its check is two
         statements, one for the start and one for the rows.
@@ -3183,6 +3188,22 @@ class _Composer:
             claimed = found.claim if found is not None else goal
             used = set(domain.get_var_names(isl.dim_type.param))
             reflected = {name: expr for name, expr in table.items() if name in used}
+        elif want.kind == "counts":
+            row = self.fresh("r")
+            rows = self.program_type(want.owner).axes[0]
+            domain = domain_set((row,), (rows,))
+            at = Var(row)
+            actual = Subscript(Var(array), at)
+            stored = Subscript(Var(want.counts), at)
+            goal = Comparison(actual, "==", stored)
+            claimed = Forall(((at, FinType(rows)),), goal)
+            checks.append((
+                f"{slot.label}.check.{want.param}.counts", (row,), domain,
+                Comparison(actual, "!=", stored),
+            ))
+            what = f"{array} gives the stored row lengths of {want.owner}"
+            failure = f"{array} disagrees with the stored row lengths of {want.owner}"
+            reflected = {}
         else:
             counts = want.counts
             owner = self.program_type(want.owner)

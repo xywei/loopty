@@ -2808,6 +2808,7 @@ class _Builder:
         candidate = f"off_{counts}"
         used = set(self.term.param_names) | set(self.term.sizes)
         used |= {temporary for temporary, _ in self.term.temporaries}
+        used |= {name for name, _ in self.term.stored_counts}
         used |= {name for name, _ in self.term.tables}
         used |= {symbol for symbol, _ in self.term.reflected}
         for stmt in self.term.stmts:
@@ -2939,6 +2940,7 @@ class _Builder:
     def fresh_argument(self, base: str) -> str:
         """``base``, suffixed while it is a name the kernel already uses."""
         taken = set(dict(self.term.params)) | set(self.term.sizes)
+        taken.update(name for name, _ in self.term.stored_counts)
         taken.update(name for name, _ in self.term.tables)
         taken.update(name for name, _ in self.term.temporaries)
         taken |= {iname for stmt in self.term.stmts for iname in stmt.inames}
@@ -3020,6 +3022,7 @@ class _Builder:
         shared object is planned twice, once in each, like two equal objects.
         """
         taken = set(self.term.sizes) | set(dict(self.term.params))
+        taken |= set(dict(self.term.stored_counts))
         taken |= set(dict(self.term.temporaries))
         taken |= set(dict(self.term.tables))
         taken |= {iname for stmt in self.term.stmts for iname in stmt.inames}
@@ -4797,7 +4800,7 @@ def _arguments(
             "(docs/loopy-notes.md, note 1)"
         )
     provided = {arg.name for arg in builder.extra_args} | set(builder.ragged.values())
-    provided |= set(builder.bases)
+    provided |= set(builder.bases) | set(dict(term.stored_counts))
     known_inames = {iname for stmt in term.stmts for iname in stmt.inames}
     for stmt in term.stmts:
         for reduction in reductions_of(stmt.expr):
@@ -4932,6 +4935,15 @@ def _arguments(
         if is_output:
             outputs.append(name)
 
+    for name, owner in term.stored_counts:
+        if name not in used:
+            continue
+        typ = builder.arr_types[owner]
+        args.append(lp.GlobalArg(
+            name, np.int64, shape=(_plain(typ.axes[0]),), is_input=True, is_output=False
+        ))
+        array_args.append(name)
+        declared.add(name)
     for extra in builder.extra_args:
         if extra.name in declared:
             continue

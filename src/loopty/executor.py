@@ -68,6 +68,7 @@ from loopty.contract import (
     check_arguments,
     checked_storage,
     inherited_storage,
+    stored_row_counts,
     writeable_outputs,
 )
 from loopty.isl_reading import declining
@@ -355,6 +356,11 @@ def _call_arguments(
         table = lowering.tables.get(name)
         if table is not None:
             out[table] = _as_numpy(layout.table(), dtypes.get(table))
+    for name, owner in term.stored_counts:
+        if name not in declared:
+            continue
+        physical = stored_row_counts(owner, supplied, lowering.results)
+        out[name] = _as_numpy(physical, dtypes.get(name))
     for flag in lowering.checks:
         # A checked point's flag starts clear; see loopty.compose.
         out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
@@ -584,6 +590,7 @@ class LoopyExecutor:
             supplied,
             _entry_offsets(term, lowering),
             written=lowering.results,
+            deferred_counts=term.deferred_counts,
         )
         # The differential runs on copies; this run writes in place.
         writeable_outputs(dict(term.params), supplied, lowering.results)
@@ -810,6 +817,7 @@ class LoopyExecutor:
             args,
             _entry_offsets(term, lowering),
             written=lowering.results,
+            deferred_counts=term.deferred_counts,
         )
         inherited_storage(term.array_types, term.temporaries_like, args)
         checked_storage(term, args)
