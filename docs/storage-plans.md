@@ -275,3 +275,27 @@ The candidate used an explicit constant three-slot allocation. Its warm
 medians fell on either side of the released implementation's medians. These
 trials measure execution after source generation and support keeping the
 current default.
+
+For an opt-in backend in a separate development environment,
+`loopty.development_window.compare_backend_window(schedule, lower)` passes
+the checked Burgers window request to `lower` on every call. The adapter
+translates that request with its own pinned backend and calls
+`describe_window(unit, storage_name, domain_of=...)` on the resulting typed,
+linearized unit. The observer file can be loaded by path in that environment.
+Its result crosses the version boundary as ordinary JSON. A backend with a
+different domain representation supplies a function that reads the guarded
+instruction domain from the actual kernel and its assumptions.
+
+The observer reads the actual sequential launch, including an optional
+extra producer loop bounded to one write per outer iteration. The comparator
+replays the released source checks and independently selects the last write
+for each physical read. It checks operand grouping and literal types,
+public argument modes and layouts, stored dtype, assumptions, output address,
+and both logical input coordinates. The receipt binds both kernels, the
+schedule, the observation, and the checker version. Its prerequisites retain
+the caller and typed-source obligations. Returned observations depend on
+running the observer on the actual transformed unit. A development adapter
+is an explicit trusted extraction boundary. The ordinary install and runtime
+do not discover or load a development backend. The supported comparison is
+a two-instruction sequential OpenCL window with contiguous one-dimensional
+arrays and standard compiler options.
