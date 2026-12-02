@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Any
 
+import islpy as isl
 import loopy as lp
 import pymbolic.primitives as p
 from loopy.symbolic import IdentityMapper
@@ -144,10 +145,49 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
     ]
     temps = dict(before.temporary_variables)
     old = temps.pop(request.array)
+    shape = request.extents
+    if (
+        request.target == "opencl"
+        and request.private
+        and any(not isinstance(x, int) for x in shape)
+    ):
+        fresh = output.default_entrypoint.temporary_variables.get(name)
+        bounds = before.assumptions.to_set()
+        if (
+            fresh is None
+            or not isinstance(fresh.shape, tuple)
+            or len(fresh.shape) != len(shape)
+        ):
+            raise InvalidStorageEvidence("private allocation rank differs")
+        for extent, capacity in zip(shape, fresh.shape, strict=True):
+            if isinstance(extent, int) and capacity == extent:
+                continue
+            if (
+                not isinstance(extent, p.Variable)
+                or type(capacity) is not int
+                or capacity < 1
+            ):
+                raise InvalidStorageEvidence("invalid constant private allocation")
+            axis = bounds.find_dim_by_name(isl.dim_type.param, extent.name)
+            if (
+                axis < 0
+                or not bounds.lower_bound_val(
+                    isl.dim_type.param, axis, capacity + 1
+                ).is_empty()
+            ):
+                raise InvalidStorageEvidence("private allocation can be too small")
+            if (
+                capacity > 1
+                and bounds.fix_val(isl.dim_type.param, axis, capacity).is_empty()
+            ):
+                raise InvalidStorageEvidence(
+                    "private allocation differs from the checked bound"
+                )
+        shape = fresh.shape
     temps[name] = lp.TemporaryVariable(
         name,
         old.dtype,
-        shape=request.extents,
+        shape=shape,
         address_space=space,
     )
     expected = source.with_kernel(

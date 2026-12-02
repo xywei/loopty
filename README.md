@@ -674,8 +674,13 @@ interface can change in a minor release; the CHANGELOG says when one does.
   that breaks the window is refused with its pair. A window of a number of
   cells is each work item's own, so the boxes of the L2P on `g.0` each keep
   their triangle, and a read on a work item its cell's store is not on is
-  refused; a window of a size, `f_window[n]`, is one for every work item
-  (in global memory on OpenCL). It lowers to `double f_window[3]` with
+  refused. A symbolic window uses shared global storage on OpenCL by default.
+  With `memory="private"`, each work item owns a separate row. For example,
+  `assume(k.n <= 8).contract(k.v, lambda e, a, b: b, memory="private")`
+  keeps the logical width `n` and allocates eight doubles per work item.
+  The executor enforces the size assumption on each call. The corresponding
+  C kernel can use a runtime-sized row. A fixed Burgers window lowers to
+  `double f_window[3]` with
   modulo addressing, or, with `registers=True` (the default on OpenCL), to
   a shift register whose every access has a constant index, `f_window[0] =
   f_window[1]` at each step. `examples/fusion.py` is the Burgers flux and divergence of
@@ -1616,8 +1621,8 @@ on the inputs it runs.
   tagged with no order before it; an update of another array may read a
   window, and `atomic` does not lift the order of its slots. A cell stored
   twice is asked about at both stores, not only at the last before the
-  read, so a window that is safe can be refused there. A window of a size, `f_window[n]`, is one
-  for every work item (in global memory on OpenCL), so a loop it drops
+  read, so a window that is safe can be refused there. A window of a size,
+  `f_window[n]`, is shared by default (in global memory on OpenCL), so a loop it drops
   cannot go on a hardware axis after it; a window of a number of cells is
   each work item's own. A dense one-axis `Real` modulo window can feed a
   pointwise substitution. If `g[j] = f[j] + 1` and a consumer reads

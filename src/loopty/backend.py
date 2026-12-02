@@ -12,7 +12,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import islpy as isl
 import loopy as lp
+import pymbolic.primitives as p
 
 from loopty import window as win
 
@@ -44,6 +46,28 @@ class StorageResult:
     evidence_limit: str | None = None
 
 
+def _private_shape(request: WindowRequest) -> tuple[int, ...] | None:
+    """An OpenCL private array needs a constant capacity on every work item."""
+    assumed = request.kernel.default_entrypoint.assumptions.to_set()
+    shape = []
+    for extent in request.extents:
+        if isinstance(extent, int):
+            shape.append(extent)
+            continue
+        if not isinstance(extent, p.Variable):
+            return None
+        axis = assumed.find_dim_by_name(isl.dim_type.param, extent.name)
+        if axis < 0:
+            return None
+        values = assumed.move_dims(isl.dim_type.set, 0, isl.dim_type.param, axis, 1)
+        largest = values.dim_max_val(0)
+        if not largest.is_int():
+            return None
+        # OpenCL C has no zero-sized array, including an always-empty row.
+        shape.append(max(1, int(largest.to_python())))
+    return tuple(shape)
+
+
 def lower_window(request: WindowRequest) -> StorageResult:
     """Realize a window using the existing released-loopy implementation.
 
@@ -57,6 +81,15 @@ def lower_window(request: WindowRequest) -> StorageResult:
         if request.target == "opencl" and not request.private
         else lp.AddressSpace.PRIVATE
     )
+    shape = request.extents
+    if request.target == "opencl" and request.private:
+        shape = _private_shape(request)
+        if shape is None:
+            return StorageResult(
+                None,
+                f"{request.description}: OpenCL private storage needs a finite "
+                "constant bound per symbolic extent; use a checked size assumption",
+            )
     register = None
     if request.registers or (request.registers is None and request.target == "opencl"):
         plan = win.register_plan(
@@ -87,7 +120,7 @@ def lower_window(request: WindowRequest) -> StorageResult:
         request.array,
         request.removed,
         request.placement,
-        request.extents,
+        shape,
         name,
         space,
         register,

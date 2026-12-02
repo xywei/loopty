@@ -2141,6 +2141,22 @@ def test_the_printed_predicates_hold_where_isl_says_in_lean(lean: Any) -> None:
 # }}}
 
 
+def test_lean_checks_symbolic_rows_owned_by_work_items(lean):
+    from test_window import private_symbolic_row
+
+    k, windowed = private_symbolic_row()
+    no_clobber = next(f for f in windowed.facts() if f.kind == "no-clobber")
+    assert lean.establish(no_clobber).status is Status.PROVED
+    tagged = windowed.tag(k.along_r.e, "g.0")
+    for fact in tagged.facts()[-2:]:
+        checked = lean.establish(fact)
+        assert checked.status is Status.PROVED, (fact.statement, checked.provenance)
+    with pytest.raises(IllegalCast) as caught:
+        windowed.tag(k.along_r.b, "g.0")
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+
+
+
 def test_private_window_slot_classes_only_require_order_when_owners_overlap():
     windows = load(KERNELS / "windows.py")
     device = windows.one_triangle.retarget("opencl").tag(

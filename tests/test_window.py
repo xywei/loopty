@@ -295,6 +295,80 @@ def test_a_tag_before_the_window_is_refused_and_one_after_is_checked() -> None:
     )
 
 
+def private_symbolic_row(target="opencl", bounded=True):
+    case = load(ROOT / "examples" / "sum_factorization.py")
+    prog = case.weak_derivative
+    fused = case.fused.retarget(target)
+    if bounded:
+        fused = fused.assume((prog.n >= 2) & (prog.n <= 8))
+    plan = fused.storage(prog.v)
+    plan.stage(
+        name="row", placement=lambda e, a, b: b, memory="private", registers=False
+    )
+    return prog, fused.materialize(plan)
+
+
+def test_symbolic_private_owner_uses_checked_capacity_and_rechecks_new_hardware():
+    from loopty.storage_evidence import StorageOracle
+
+    prog, windowed = private_symbolic_row()
+    window = windowed.windows["v"]
+    assert window.private and str(window.extents[0]) == "n"
+    temp = windowed.kernel.default_entrypoint.temporary_variables["v_window"]
+    assert temp.address_space == lp.AddressSpace.PRIVATE and temp.shape == (8,)
+    (rewrite,) = windowed.storage_facts()
+    assert rewrite.status.value == "decided"
+    assert set(windowed._assumption_ids) <= set(rewrite.rests_on)
+    tagged = windowed.tag(prog.along_r.e, "g.0")
+    assert tagged.windows["v"].private and tagged.buildable == (True, "")
+    assert "v_window[8]" in emit_code(tagged)
+    checkpoint = windowed._storage_checkpoints[-1]
+    assert StorageOracle().establish(checkpoint.fact(tagged)).provenance["stale"]
+    with pytest.raises(IllegalCast, match="another work item") as other:
+        windowed.tag(prog.along_r.b, "g.0")
+    writer, read, sizes = other.value.witness
+    assert writer[0] == "along_r.S0" and read[0] == "along_s.S0" and sizes["n"] >= 2
+    assert other.value.fact.term.lean_obligation().counterexample is not None
+
+
+def test_a_private_runtime_row_retargets_with_the_same_owner_policy():
+    from loopty.executor import LoopyExecutor
+
+    prog, host = private_symbolic_row("c", bounded=False)
+    assert host.buildable == (True, "") and "v_window[n]" in emit_code(host)
+    unbounded = host.retarget("opencl")
+    assert unbounded.windows["v"].private and not unbounded.buildable[0]
+    assert "finite constant bound" in unbounded.buildable[1]
+    assert unbounded.storage_facts()[0].status.value == "assumed"
+    assert any(
+        f.kind == "buildable" and f.status.value == "refuted" for f in unbounded.facts()
+    )
+    assert unbounded.retarget("c").buildable == (True, "")
+    rng = np.random.default_rng(305)
+    for n in (2, 5, 8):
+        u = rng.normal(size=(3, n, n))
+        d, m = (rng.normal(size=(n, n)) for _ in range(2))
+        expected = np.einsum("bm,emj->ebj", d, u)
+        expected = np.einsum("jm,ebm->ebj", m, expected)
+        got = LoopyExecutor().run(host, D=d, M=m, u=u, w=np.zeros_like(u))
+        np.testing.assert_allclose(got["w"], expected, rtol=2e-13, atol=2e-13)
+
+
+@pytest.mark.parametrize("capacity", [3, 9])
+def test_symbolic_private_evidence_rejects_wrong_physical_capacity(capacity):
+    from loopty.backend_evidence import InvalidStorageEvidence, check_modulo_window
+
+    _, windowed = private_symbolic_row()
+    checkpoint = windowed._storage_checkpoints[-1]
+    request, result = checkpoint.request, checkpoint.result
+    entry = result.kernel.default_entrypoint
+    temp = entry.temporary_variables["v_window"]
+    temps = dict(entry.temporary_variables, v_window=temp.copy(shape=(capacity,)))
+    bad = result.kernel.with_kernel(entry.copy(temporary_variables=temps))
+    with pytest.raises(InvalidStorageEvidence, match="private allocation"):
+        check_modulo_window(request, bad, "v_window", lp.AddressSpace.PRIVATE)
+
+
 def test_a_window_of_a_size_on_opencl_is_shared_and_a_group_axis_refused() -> None:
     # A row of n cells is kept in global memory on OpenCL, one for every work
     # item, so two elements on two work groups store into one slot of it.
