@@ -129,7 +129,15 @@ from lanky.terms import Extremum, init_args
 from loopty.description import Description, Disjunct, describe, description_of
 from loopty.idx import Reflections
 from loopty.names import check_names
-from loopty.term import Access, ArrType, Stmt, Term, commutes, count_param_names
+from loopty.term import (
+    Access,
+    ArrType,
+    FiberSelector,
+    Stmt,
+    Term,
+    commutes,
+    count_param_names,
+)
 
 __all__ = [
     "Footprint",
@@ -456,7 +464,14 @@ def domain_set(
                     tuple(name for name in dict.fromkeys(parameters) if name in nonneg),
                 ),
             ),
-            reflected=tuple(reflected.items()),
+            reflected=tuple(
+                (name, expr.then if isinstance(expr, FiberSelector) else expr)
+                for name, expr in table.items() if name in free
+            ),
+            fibers=tuple(sorted(
+                (name, inames.index(axis)) for name, axis in table.fibers
+                if name in free and axis in inames
+            )),
         ),
     )
 
@@ -1172,12 +1187,28 @@ def direct_bounds(stmt: Stmt, term: Term) -> list[DirectBound]:
                 k for k in range(first, len(names))
                 if bounds_dimension(domain, k, position)
             ]
+            described = description_of(domain)
+            axes = (
+                [axis for selector, axis in described.fibers
+                 if selector == name and first <= axis < len(names)]
+                if described is not None else []
+            )
+            bounded = sorted(set(bounded).union(axes))
             if not bounded:
                 continue
             start = bounded[0]
             inames = tuple(n for n in names[:start] if n is not None)
             guard = stmt.guard if start >= len(stmt.inames) else None
             outer = loops_outside(domain, start)
+            if axes:
+                # The selector is read before the conditions on its value are
+                # known, even when no iteration of this row will run.
+                before = description_of(outer)
+                outer = outer.drop_constraints_involving_dims(
+                    isl.dim_type.param, position, 1
+                )
+                if before is not None:
+                    describe(outer, before.without_selector(name))
             if guard is not None and len(inames) == len(stmt.inames):
                 outer = outer.intersect(stmt.domain.align_params(outer.get_space()))
             out.append(DirectBound(

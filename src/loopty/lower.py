@@ -118,6 +118,7 @@ from loopty.term import (
     COUNT_PARAM_REFLECTED,
     Access,
     ArrType,
+    FiberSelector,
     Reduction,
     Stmt,
     Term,
@@ -2869,6 +2870,16 @@ class _Builder:
         Python integer in every access (the tracer refuses anything else), so
         its base is a term of the sizes alone.
         """
+        # A logical uint64 cell is converted only after its access was proved
+        # or checked. Combining it with signed strides otherwise gives float64.
+        indices = tuple(
+            _converted(index, np.dtype(np.int64))
+            if isinstance(index, prim.Subscript)
+            and isinstance(index.aggregate, prim.Variable)
+            and (source := self.arr_types.get(index.aggregate.name)) is not None
+            and numpy_dtype(source.dtype) == np.dtype(np.uint64) else index
+            for index in indices
+        )
         domain = typ.domain
         if typ.layout is not None:
             return prim.Subscript(
@@ -3809,10 +3820,19 @@ def _count_inits(
                 f"the bound {site.value} is read in different loop nests. "
                 "Store the count once before the loops that share it"
             )
-        dtype = builder.promotion.types(site.value)[1]
-        if dtype is None or dtype.kind not in "iu":
-            raise LoweringError(f"the loop bound {site.value} must be a whole number")
-        value = builder.expr(site.value)
+        if isinstance(site.value, FiberSelector):
+            dtype = np.dtype(np.int64)
+            value = prim.If(
+                builder.expr(site.value.condition),
+                _converted(builder.expr(site.value.then), dtype), dtype.type(-1),
+            )
+        else:
+            dtype = builder.promotion.types(site.value)[1]
+            if dtype is None or dtype.kind not in "iu":
+                raise LoweringError(
+                    f"the loop bound {site.value} must be a whole number"
+                )
+            value = builder.expr(site.value)
         guards = tuple(s.guard for s in sites)
         if all(guard is not None for guard in guards):
             conditions = tuple(builder.expr(guard) for guard in guards)
