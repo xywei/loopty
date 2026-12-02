@@ -251,7 +251,9 @@ def _key(indices: Sequence[Any], array: Arr | None = None) -> Any:
     if array is not None and array.domain is not None and array.domain.union:
         rank = array._point_rank(indices)
         if any(indices[rank:]):
-            raise InterpretError(f"the union point {tuple(indices)} has nonzero padding")
+            raise InterpretError(
+                f"the union point {tuple(indices)} has nonzero padding"
+            )
         indices = indices[:rank]
     return indices[0] if len(indices) == 1 else tuple(indices)
 
