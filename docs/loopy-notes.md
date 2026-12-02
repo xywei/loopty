@@ -46,6 +46,11 @@ same way without also changing how the sizes it determines reach the kernel, so
 parameter that only exists to determine a size has to be read somewhere, or
 the size has to come from an array that is.
 
+An explicit scalar can likewise be used only during a contract check. The
+in-process C target declares each entry point with the argument order loopy's
+C executor passes through ctypes. This keeps subsequent scalars and pointers
+in their correct positions even when the generated instructions omit a scalar.
+
 ## 2. `pow` without `math.h` on the C target
 
 **Symptom.** `r2 ** -0.5` in a kernel body produces C that calls `pow` without
