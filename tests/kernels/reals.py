@@ -65,3 +65,12 @@ def filtered_rows(x: Arr[Fin[n], Fin[3], Real], y: Arr[Fin[n], Real]) -> all(
 ):
     for i in y.dom:
         y[i] = reduce_sum(W[q] * x[i, q] for q in W.dom if q < i)
+
+
+@kernel
+def bounded_thirds(x: Arr[Fin[3], Real], y: Arr[Fin[1], Real]) -> (
+    ~((abs(x[0]) <= 1) & (abs(x[1]) <= 1) & (abs(x[2]) <= 1))
+    | (y[0] == (x[0] + x[1] + x[2]) / 3)
+):
+    """A finite input box inside which every binary64 rounding can be bounded."""
+    y[0] = reduce_sum(W[q] * x[q] for q in W.dom)
