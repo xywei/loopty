@@ -6715,6 +6715,58 @@ class Schedule:
         finally:
             _REPLAYED_AT.reset(token)
 
+    def _align_window_zeros(self, handle: Any) -> Schedule:
+        """Align each retained dense zero with its update, as a checked cast."""
+        from loopty import idx
+        from loopty import window as win
+
+        text = f"initialize each cell of {handle!r} before its update"
+        array = self._array(handle, text)
+        sid = f"{array}.zeros"
+        update = win.point_update(self._term, array)
+        if update is None or sid not in self._layout.coords or sid in self._gone:
+            return self
+        if array in self._atomic:
+            raise win.WindowError(
+                f"{text}: atomic updates require a full array; keep {handle!r} whole"
+            )
+        refuse = f"{text}: the initialization and update need one dense translated axis"
+        if self._kernel is None:
+            raise win.WindowError(refuse)
+        entry = self._kernel.default_entrypoint
+        bindings = []
+        for statement in (sid, update.id):
+            coords = self._layout.coords[statement]
+            insn = entry.id_to_insn.get(self._lowering.insn_ids[statement])
+            lhs = getattr(insn, "assignee", None)
+            if (
+                len(coords) != 1 or not isinstance(lhs, prim.Subscript)
+                or lhs.aggregate != prim.Variable(array) or len(lhs.index_tuple) != 1
+            ):
+                raise win.WindowError(refuse)
+            (axis,) = coords
+            try:
+                offset = idx.translation_offset(lhs.index_tuple[0], axis)
+            except ValueError:
+                raise win.WindowError(refuse) from None
+            bindings.append((axis, offset))
+        (own, zero), (axis, updated) = bindings
+        if own == axis:
+            return self
+        shift = zero - updated
+        move = _reindexing((own,), (axis,), [f"b0 = a0 + ({shift})"])
+        keep = _reindexing((axis,), (axis,), ["b0 = a0"])
+        pieces = {sid: move}
+        for stmt_id, coords in self._layout.coords.items():
+            if axis in coords:
+                if coords != (axis,):
+                    raise win.WindowError(refuse)
+                pieces[stmt_id] = keep
+        return self._moved(
+            move, pieces, text, ("_align_window_zeros", (handle,), {}),
+            renamed={own: axis},
+        )
+
     def contract(
         self,
         handle: Any,
@@ -6759,10 +6811,11 @@ class Schedule:
           as it does a loop of theirs with a tag that runs its instances in no
           order (``g.0``, ``l.0``, ``ilp``): contract first, and the tag is
           then checked against the window;
-        * every cell any statement reads, a statement that stores the array
-          stored before the read, so no read sees the zeros, which a window
-          does not keep: the ``definedness`` fact, as :meth:`substitute`
-          asks it;
+        * every cell read has an earlier source store. An ordinary assignment
+          can drop unused initial zeros. A single dense pointwise FP64
+          addition keeps the source zero and moves it onto the updating
+          iteration before the addition. The checked cast orders the original
+          reads and writes, and definedness includes the initialization;
         * no read sees its slot overwritten. For a repeatedly written
           dense axis, each read selects the last source store at its cell.
           That store must run before the read, with no intervening write
@@ -6786,9 +6839,10 @@ class Schedule:
 
         The kernel keeps the array as a temporary of the window's shape,
         ``double f_window[3]`` on the C target, and drops the statement that
-        zeroed it. Two lowerings: modulo addressing, ``f_window[j % 3]``,
-        and, with ``registers=True``, a shift register, whose every access
-        has a constant index, ``f_window[2]`` and ``f_window[0]``, the window
+        zeroed it when no read observes that initialization. The two lowerings
+        use modulo addressing, ``f_window[j % 3]``, and, with ``registers=True``,
+        a shift register. Every access has a constant index, ``f_window[2]``
+        and ``f_window[0]``, the window
         shifted down by one at each step of its loop, which a device keeps in
         registers. ``registers`` is ``True`` by default on OpenCL where the
         window is one along a loop with every access at a fixed distance from
@@ -6872,6 +6926,10 @@ class Schedule:
             shown=self._shown_array,
             owner=self._handles.name,
         )
+        if any(p.id == f"{array}.zeros" for p in producers):
+            aligned = self._align_window_zeros(handle)
+            if aligned is not self:
+                return aligned.contract(handle, placement, **kwargs)
         statements = {
             *(producer.id for producer in producers),
             *(reader.id for reader in readers),
@@ -6970,7 +7028,8 @@ class Schedule:
         if domain is None:
             sizes = tuple(_plain(size) for size in arrtype.axes)
             names = _cell_names(
-                producers, rank, {*term.sizes, *term.param_names, *self._params}
+                [p for p in producers if p.id != f"{array}.zeros"],
+                rank, {*term.sizes, *term.param_names, *self._params},
             )
         else:
             # the box the domain's binders span, which the array is stored in
@@ -7068,7 +7127,11 @@ class Schedule:
             )
 
         zeros = f"{array}.zeros"
-        gone = {zeros} if zeros in layout.coords and zeros not in self._gone else set()
+        retains_zero = any(stmt.id == zeros for stmt in producers)
+        gone = (
+            {zeros} if not retains_zero and zeros in layout.coords
+            and zeros not in self._gone else set()
+        )
         staged = self._clone()
         staged._windows = {**self._windows, array: window}
         staged._gone = self._gone | gone
@@ -8386,6 +8449,12 @@ class Schedule:
         array = self._array(handle, text)
         if array in self._atomic:
             return self
+        if array in self._windows and any(
+            p.kind == "accumulate" for p in self._windows[array].producers
+        ):
+            raise ValueError(
+                f"{text}: atomic updates require a full array; keep {handle!r} whole"
+            )
         updates = [
             stmt
             for stmt in self._term.stmts

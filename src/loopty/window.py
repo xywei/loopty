@@ -55,12 +55,11 @@ For repeated stores over a translated dense axis, each read selects its
 last strictly earlier writer in the original program. A later schedule
 must still run that writer before the read, with no write to the same
 slot between them. Other affine placements use the original conservative
-check over all candidate stores. An update, ``f[j] += v`` or a
-scatter-add ``f[cell[c, k]] += v``, adds to the zeros the array was made
-with, which the window drops, and a slot holds another cell when the next
-cell's first update comes, so a window of an array that is updated is
-refused, naming the fix: store each cell once (a ``reduce_sum`` where the
-updates run over a loop), or keep the array whole. An update of another
+check over all candidate stores. A single dense FP64 update ``f[j] += v``
+keeps the program's zero fill. A checked fusion moves each zero onto its
+updating iteration; the same physical slot holds that zero until the actual
+addition and the accumulated value until each reader observes it. Scatter
+and unsupported numeric or reduction updates are refused. An update of another
 array may read a window, ``y[node[i]] += f[i + 1] - f[i - 1]``: its updates
 commute with each other as any update's do, and the window's slots keep
 their order all the same, which :meth:`~loopty.schedule.Schedule.atomic`
@@ -406,6 +405,42 @@ def window_accesses(term: Term, window: Any) -> list[Access]:
     ]
 
 
+def point_update(term: Term, array: str) -> Stmt | None:
+    """A single sequential FP64 addition at its own dense cell."""
+    producers = [
+        stmt for stmt in term.stmts
+        if stmt.assignee.array == array and stmt.id != f"{array}.zeros"
+    ]
+    if len(producers) != 1:
+        return None
+    (writer,) = producers
+    dtype = term.array_types[array].dtype
+    if (
+        writer.kind != "accumulate"
+        or writer.exactness != "approx"
+        or getattr(dtype, "name", None) != "Real"
+        or getattr(dtype, "exactness", None) != "approx"
+        or writer.guard is not None or writer.unnarrowed or writer.unrolled
+        or source_offsets(producers) != (0,)
+    ):
+        return None
+    # The trace spells += as the previous value plus its operand. Additional
+    # reads are treated as ordinary versioned reads by the lifetime check.
+    e = writer.expr
+    if not isinstance(e, prim.Sum) or len(e.children) != 2:
+        return None
+    old = e.children[0]
+    if not (
+        isinstance(old, prim.Subscript)
+        and isinstance(old.aggregate, prim.Variable)
+        and old.aggregate.name == array
+        and isinstance(old.index, prim.Variable)
+        and old.index.name == writer.inames[0]
+    ):
+        return None
+    return writer
+
+
 def preconditions(
     term: Term,
     array: str,
@@ -465,11 +500,13 @@ def preconditions(
             f"{text}: nothing in {term.name} stores {array} but its zeros, which a "
             "window does not keep"
         )
+    updating = point_update(term, array)
+    if updating is not None and zeros not in gone:
+        producers = writers  # The dense source initialization is a live value version.
     for producer in producers:
-        if producer.kind != "assign":
-            # An update, f[j] += v, starts from the zeros, which a window drops,
-            # and its slot holds another cell when the next cell's first update
-            # comes: the window would add to that cell's value (#213).
+        if producer.kind != "assign" and producer is not updating:
+            # A scatter or unsupported update has no checked per-cell
+            # initialization and value lifetime in this fragment.
             shown = ", ".join(str(index) for index in producer.assignee.indices)
             cell = f"{array}[{shown}]"
             fix = (
@@ -480,8 +517,8 @@ def preconditions(
             )
             raise WindowError(
                 f"{text}: {named(producer.id)} updates {cell} in place, starting "
-                f"from the zeros {array} was made with, and a window keeps a value "
-                f"stored once, without them; {fix}"
+                f"from the zeros {array} was made with. The window can retain "
+                f"initialization for one dense pointwise FP64 addition; {fix}"
             )
         if not affine_indices(producer.assignee.indices):
             shown = ", ".join(str(index) for index in producer.assignee.indices)

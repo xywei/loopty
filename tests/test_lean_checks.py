@@ -2202,3 +2202,24 @@ def test_selected_source_versions_and_physical_overwrite_are_checked_in_lean(lea
         Schedule(repeated, sizes={"n": 5}).contract(repeated.f, lambda k: 0)
     result = lean.establish(caught.value.fact)
     assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
+
+
+def test_lean_checks_initialized_update_alignment_and_selected_value_lifetimes(lean):
+    from test_window import added
+    from test_window_versions import initialized
+
+    schedule = initialized()
+    facts = [f for f in schedule.facts() if f.kind in {
+        "bijective", "monotone", "definedness", "no-clobber",
+    }]
+    assert {f.kind for f in facts} >= {"definedness", "no-clobber", "monotone"}
+    for fact in facts:
+        result = lean.establish(fact)
+        assert result.status is Status.PROVED, result.provenance
+    fused = Schedule(added, sizes={"n": 7}).fuse(
+        added.added_flux.j, added.divergence.i, shift=1,
+    )
+    with pytest.raises(IllegalCast) as caught:
+        fused.contract(added.f, lambda j: j % 2, registers=False)
+    refused = lean.establish(caught.value.fact)
+    assert refused.provenance["lean_counterexample"].startswith("Lean confirmed")

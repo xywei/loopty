@@ -115,9 +115,15 @@ def _source_fragment(source: Any, *, typed: bool = False) -> None:
             and (typed or _dense_float(array.dtype) == np.dtype("float64"))
         ):
             raise UnsupportedInput(f"{name} is outside dense one-axis Real storage")
+    from loopty.window import point_update
+
     for stmt in source.stmts:
         ordinary = stmt.kind == "assign" and not stmt.exactness
-        update = typed and stmt.kind == "accumulate" and stmt.exactness == "approx"
+        update = (
+            stmt.kind == "accumulate"
+            and ((typed and stmt.exactness == "approx")
+                 or point_update(source, stmt.assignee.array) is stmt)
+        )
         if (
             not (ordinary or update)
             or len(stmt.inames) != 1
@@ -230,7 +236,7 @@ class InputEvidence:
         )
         try:
             if schedule._rewrites or any(
-                kind not in {"fuse", "assume", "substitute"}
+                kind not in {"fuse", "assume", "substitute", "_align_window_zeros"}
                 for kind, _, _ in schedule._steps
             ):
                 raise UnsupportedInput(
@@ -548,15 +554,19 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
             request.array in dict(source.temporaries),
             "window does not name a source temporary",
         )
+        updating = any(
+            s.assignee.array == request.array and s.kind == "accumulate"
+            for s in source.stmts
+        )
+        retains_zero = updating and zeros not in record.gone
         producers = tuple(
             iid
             for stmt, (_, iid, _) in zip(source.stmts, record.rows, strict=True)
-            if stmt.assignee.array == request.array and stmt.id != zeros
+            if stmt.assignee.array == request.array and (stmt.id != zeros or retains_zero)
         )
         removed = tuple(
-            iid
-            for sid, iid, _ in record.rows
-            if sid == zeros and sid not in record.gone
+            iid for sid, iid, _ in record.rows
+            if sid == zeros and sid not in record.gone and not retains_zero
         )
         _require(
             request.producers == producers and request.removed == removed,
