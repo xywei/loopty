@@ -3488,7 +3488,7 @@ def structural_proof(
         key=lambda fact: fact.id,
     )
     renamed = {
-        fact.id: identifier(f"single-assignment:{fact.provenance.get('array', k)}")
+        fact.id: identifier(f"{fact.kind}:{fact.provenance.get('array', k)}")
         for k, fact in enumerate(stored)
     }
     facts = tuple(
@@ -3723,7 +3723,7 @@ def hoisted_facts(
             key=lambda fact: fact.id,
         )
         renamed = {
-            fact.id: identifier(f"single-assignment:{fact.provenance.get('array', k)}")
+            fact.id: identifier(f"{fact.kind}:{fact.provenance.get('array', k)}")
             for k, fact in enumerate(facts)
         }
         assignment = tuple(

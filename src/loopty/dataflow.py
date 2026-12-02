@@ -58,8 +58,11 @@ still refutes it: the term and the body would then disagree, which the
 For repeated ordinary stores at affine addresses, last-store facts select
 the instances whose source times are maximal among stores to the same cell.
 The value equations hold on those pieces. Each piece has a separate Lean
-obligation against every possible later source writer. Reads of arrays with
-multiple versions require their value at read time and are left out here.
+obligation against every later source writer. Direct reads of an earlier
+version may use a previously stored exact integer
+constant or a same-sort copy from an unchanged input. Their own obligations
+check the selected writer’s domain, address, time and absence of any
+intervening store.
 """
 
 from __future__ import annotations
@@ -292,9 +295,19 @@ def _stored(
             name for name, _, kind, _, _ in accesses
             if kind == "read" and name in written
         }
-        if reads & final_pieces.keys() or not reads <= set(facts):
-            # what it read may have been stored over since
+        if not reads <= set(facts):
             continue
+        versions = []
+        mutable = reads & final_pieces.keys()
+        if mutable:
+            from loopty.read_versions import read_versions
+
+            versioned = read_versions(
+                term, stmt, mutable, set(written), owner, module, line
+            )
+            if versioned is None:
+                continue
+            stmt, versions = versioned
         guard = True
         if array in final_pieces:
             if stmt.id not in final_pieces[array]:
@@ -303,15 +316,23 @@ def _stored(
         equation = _equation(stmt, guard)
         if equation is None:
             continue
-        needs = [array, *sorted(reads - {array})]
+        needs = [array, *sorted(reads - mutable - {array})]
+        for fact in versions:
+            facts[fact.id] = fact
         mentions = {array, *reads}
+        if versions:
+            # A later call can invalidate the earlier writer's inputs too.
+            from loopty.trace import accesses_in
+
+            mentions |= {access.array for access in accesses_in(stmt.expr)}
         if call is not None:
             mentions |= accessed
         equations.append(
             Hypothesis(
                 claim=equation,
                 source=f"what {named(stmt.id)} stores in {array}",
-                rests_on=tuple(facts[name].id for name in needs),
+                rests_on=tuple(facts[name].id for name in needs)
+                + tuple(f.id for f in versions),
                 mentions=frozenset(mentions),
             )
         )

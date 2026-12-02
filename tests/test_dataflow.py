@@ -1097,3 +1097,21 @@ def test_repeated_instances_select_the_last_iteration() -> None:
     (final,) = facts(kernels.last_iteration, "last-store")
     assert post.status is Status.DECIDED
     assert post.rests_on == (final.id,)
+
+
+def test_a_read_of_an_earlier_version_has_its_own_writer() -> None:
+    (post,) = facts(kernels.observe_versions, "postcondition")
+    (version,) = facts(kernels.observe_versions, "read-version")
+    assert post.status is Status.DECIDED
+    assert version.provenance["writer"] == "S0"
+    assert version.id in post.rests_on
+
+
+def test_each_read_selects_its_latest_predecessor() -> None:
+    (post,) = facts(kernels.read_both_versions, "postcondition")
+    versions = facts(kernels.read_both_versions, "read-version")
+    assert post.status is Status.DECIDED
+    assert [(v.provenance["reader"], v.provenance["writer"]) for v in versions] == [
+        ("S1", "S0"), ("S3", "S2"),
+    ]
+    assert all(v.id in post.rests_on for v in versions)
