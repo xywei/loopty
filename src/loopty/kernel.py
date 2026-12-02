@@ -216,7 +216,10 @@ class _Decorated:
         """
         from loopty.math import as_traced
 
-        evaluated = _annotations(self.fn)
+        # The finite proof-by-enumeration path instantiates literal conjuncts.
+        evaluated = (
+            evaluate_annotations(self.fn) if self.uses else _annotations(self.fn)
+        )
         for name, annotation in evaluated.items():
             if name == "return" or not isinstance(annotation, prim.Subscript):
                 continue
