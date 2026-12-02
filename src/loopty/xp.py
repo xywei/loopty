@@ -30,10 +30,20 @@ def _dtype(array):
 
 
 def _shape(array):
-    if not all(isinstance(n, int | np.integer) and n >= 0 for n in array.shape):
-        raise TypeError("array translation needs concrete nonnegative extents")
+    from pytato import SizeParam
+
+    extents = []
+    for size in array.shape:
+        if isinstance(size, SizeParam):
+            extents.append(_identifier(size.name))
+        elif isinstance(size, int | np.integer) and size >= 0:
+            extents.append(int(size))
+        else:
+            raise TypeError(
+                "array translation needs finite extents or named size parameters"
+            )
     # A rank-zero value occupies one cell in the generated program.
-    return tuple(int(n) for n in array.shape) or (1,)
+    return tuple(extents) or (1,)
 
 
 def _annotation(array):
@@ -100,6 +110,31 @@ def _expression(expr, bindings, indices):
     raise TypeError(f"unsupported array expression {type(expr).__name__}")
 
 
+def _maximum(expr, bindings, indices, output):
+    """Use the next maximum on equality, and keep the first observed NaN."""
+    first = dict(indices)
+    inner = dict(indices)
+    loops = []
+    for name, (lo, hi) in expr.bounds.items():
+        if lo != 0 or not isinstance(hi, int | np.integer) or hi <= 0:
+            raise ValueError("maximum requires a nonempty concrete reduction axis")
+        axis = f"reduce_axis_{len(inner)}"
+        first[name] = "0"
+        inner[name] = axis
+        loops.append(f"for {axis} in Fin[{int(hi)}]:")
+    indent = "        "
+    lines = [f"{indent}{output} = {_expression(expr.inner_expr, bindings, first)}"]
+    for loop in loops:
+        lines.append(indent + loop)
+        indent += "    "
+    value = _expression(expr.inner_expr, bindings, inner)
+    lines.append(f"{indent}value = {value}")
+    lines.append(
+        f"{indent}{output} = value if value >= {output} or value != value else {output}"
+    )
+    return lines
+
+
 def program_source(function, /, **examples):
     """Generate Python defining a checked program with one output named result.
 
@@ -109,6 +144,8 @@ def program_source(function, /, **examples):
     conversions. The source can be saved and used with the ordinary Loopty CLI.
     """
     import pytato as pt
+    from pytato.reductions import MaxReductionOperation
+    from pytato.scalar_expr import Reduce
     from pytato.transform.lower_to_index_lambda import to_index_lambda
 
     name = _identifier(function.__name__)
@@ -120,16 +157,39 @@ def program_source(function, /, **examples):
     ):
         raise ValueError("array program names collide with generated declarations")
     inputs = {
-        key: pt.make_placeholder(
+        key: value
+        if isinstance(value, pt.Placeholder)
+        else pt.make_placeholder(
             key, shape=np.shape(value), dtype=np.asarray(value).dtype
         )
         for key, value in examples.items()
     }
-    inspect.signature(function).bind(pt, **inputs)
-    root = function(pt, **inputs)
+    symbols = {
+        n for value in inputs.values() for n in _shape(value) if isinstance(n, str)
+    }
+    if symbols & (occupied | reserved) or any(
+        n.startswith("array_node_") for n in symbols
+    ):
+        raise ValueError("a size parameter collides with a program declaration")
+    extents = {
+        shape[0]: f"{key}.dom.size"
+        for key, value in inputs.items()
+        if (shape := _shape(value)) and isinstance(shape[0], str)
+    }
+
+    class Namespace:
+        max = staticmethod(pt.amax)
+
+        def __getattr__(self, key):
+            return getattr(pt, key)
+
+    namespace = Namespace()
+    inspect.signature(function).bind(namespace, **inputs)
+    root = function(namespace, **inputs)
     if not isinstance(root, pt.Array):
         raise TypeError("the array function must return one array")
     code = [
+        "from __future__ import annotations",
         "import numpy as np",
         "from loopty import Arr, Fin, kernel, program, reduce_sum",
         "from loopty import math as lm",
@@ -162,15 +222,18 @@ def program_source(function, /, **examples):
         keys = ", ".join(axes)
         code.append(f"    for {keys} in out.dom:")
         if node in values:
-            rhs = f"arg_0[{keys}]"
+            code.append(f"        out[{keys}] = arg_0[{keys}]")
         else:
             dep_names = {values[dep]: f"arg_{i}" for i, dep in enumerate(deps)}
-            rhs = _expression(
-                index_lambda.expr,
-                {key: dep_names[value] for key, value in bindings.items()},
-                indices,
-            )
-        code.extend([f"        out[{keys}] = {rhs}", ""])
+            arguments = {key: dep_names[value] for key, value in bindings.items()}
+            expr = index_lambda.expr
+            if isinstance(expr, Reduce) and isinstance(expr.op, MaxReductionOperation):
+                code.extend(_maximum(expr, arguments, indices, f"out[{keys}]"))
+            else:
+                code.append(
+                    f"        out[{keys}] = {_expression(expr, arguments, indices)}"
+                )
+        code.append("")
         steps.append((label, target, node, [values[dep] for dep in deps]))
         values[node] = target
         return target
@@ -185,8 +248,14 @@ def program_source(function, /, **examples):
     )
     for label, target, node, sources in steps:
         if target != "result":
-            code.append(
-                f"    {target} = Arr.zeros({_shape(node)!r}, dtype={_dtype(node)})"
-            )
+            dims = []
+            for axis in _shape(node):
+                if isinstance(axis, str) and axis not in extents:
+                    raise TypeError(
+                        f"temporary size {axis} needs an input with that leading extent"
+                    )
+                dims.append(extents.get(axis, str(axis)))
+            shape = "(" + ", ".join(dims) + ",)"
+            code.append(f"    {target} = Arr.zeros({shape}, dtype={_dtype(node)})")
         code.append(f"    {label}_kernel({', '.join([*sources, target])})")
     return "\n".join(code) + "\n"
