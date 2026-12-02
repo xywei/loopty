@@ -2045,7 +2045,7 @@ def _classes(origin: Any) -> list[tuple[Stmt, Stmt, tuple, tuple]]:
                     if first[0] == "read" and second[0] == "read":
                         continue
                     if (a.id, b.id) in updating and schedule._updating(
-                        a, b, first[1]
+                        a, b, first[1], term
                     ):
                         continue
                     out.append((a, b, first, second))
