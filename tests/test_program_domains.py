@@ -365,3 +365,53 @@ def test_a_body_may_read_sizes_and_not_loop_over_them() -> None:
 
     with pytest.raises(TraceError, match="iterates over the domain of its parameter x"):
         looping.term
+
+
+def test_failed_allocations_preserve_the_source_prefix() -> None:
+    @kernel
+    def prefix(x: Arr[Fin[n], Real], y: Arr[Fin[m], Real]):  # noqa: F821
+        for i in y.dom:
+            if i < x.dom.size:
+                y[i] = x[i] + 1.0
+
+    @program
+    def short(x, v, e):
+        prefix(x, v)
+        t = Arr.zeros((x.dom.size - 5,))
+        prefix(x, t)
+        prefix(t, e)
+
+    @program
+    def missing(x, v, a, e):
+        temp = Arr.zeros_like(x)
+        prefix(x, temp)
+        prefix(temp, v)
+        t = Arr.zeros((a.dom[0].size,))
+        column_sums(a, t)
+        doubled(t, e)
+
+    def inputs(prog):
+        args = dict(x=Arr.from_numpy(np.ones(3)), v=Arr.zeros(3), e=Arr.zeros(4))
+        if prog is missing:
+            args["a"] = Arr.from_numpy(np.zeros((0, 4)))
+        return args
+
+    for prog, error, message in (
+        (short, ValueError, "negative length"),
+        (missing, IndexError, "has no index 0"),
+    ):
+        expected = inputs(prog)
+        with pytest.raises(error):
+            prog(**expected)
+        assert np.all(expected["v"].numpy() > 1)
+        for obj in (prog, prog.term, Schedule(prog)):
+            args = inputs(prog)
+            # A strided ndarray is a public executor argument. Check the
+            # original storage as well as the value exposed through the view.
+            backing = np.full(6, -7.0)
+            args["v"] = backing[::2]
+            with pytest.raises(error, match=message):
+                LoopyExecutor().run(obj, **args)
+            np.testing.assert_array_equal(backing[::2], expected["v"].numpy())
+            np.testing.assert_array_equal(backing[1::2], -7)
+            np.testing.assert_array_equal(args["e"].numpy(), expected["e"].numpy())

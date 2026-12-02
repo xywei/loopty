@@ -507,7 +507,7 @@ def decide_postcondition(
     whose hypotheses the conjuncts decided before it, and the types of the
     arrays nothing writes (``entry``), match (:func:`theorem_instances`).
     """
-    from loopty.hypotheses import discharge
+    from loopty.hypotheses import discharge, structural_key
     from loopty.obligations import Stated
 
     if term.post is None:
@@ -536,7 +536,11 @@ def decide_postcondition(
     reasons: dict[int, str] = {}
     pending = list(range(len(parts)))
     offered = list(hypotheses)
-    for _round in range(2):
+    instances: dict[Any, Hypothesis] = {}
+    # A new instance may match another theorem even if it decides no
+    # postcondition conjunct by itself. Cap expanding chains of instances.
+    rounds = min(32, 1 + len(parts) + len(theorems))
+    for _round in range(rounds):
         for index in list(pending):
             stated = _claim(parts[index], term)
             if isinstance(stated, str):
@@ -582,13 +586,18 @@ def decide_postcondition(
             for index in sorted(decided)
             if exact(parts[index], reals)
         ]
-        found = theorem_instances(term, theorems, [*available, *entry], hypotheses)
+        found = theorem_instances(
+            term, theorems, [*available, *entry, *instances.values()], hypotheses
+        )
         # a theorem's conclusion is about the reals, and decides a conjunct
         # the floats are claimed of only where the two readings agree
-        found = [instance for instance in found if exact(instance.claim, reals)]
-        if not found:
+        previous = len(instances)
+        for instance in found:
+            if exact(instance.claim, reals):
+                instances.setdefault(structural_key(instance.claim), instance)
+        if len(instances) == previous:
             break
-        offered = [*hypotheses, *found]
+        offered = [*hypotheses, *instances.values()]
     if pending or len(decided) != len(parts):
         missing = [index for index in range(len(parts)) if index not in decided]
         shown = "; ".join(
@@ -1120,9 +1129,12 @@ def theorem_outcomes(
             # the conclusion is about the reals, and says what the floats
             # hold only where the two readings agree
             free = functions - set(sigma)
-            bound = {sigma[name] for name in functions if name in sigma}
+            bound_reals = {
+                sigma[name] for name in functions
+                if name in sigma and _real(_codomain(variables[name]))
+            }
             conclusion = _apply(goal, sigma, set(sigma) & functions)
-            if not exact(conclusion, reals_too | bound, free):
+            if not exact(conclusion, reals_too | bound_reals, free):
                 return 4, lambda: (
                     f"its conclusion there, {render(conclusion)}, holds of the "
                     f"reals and not of the floats {term.name} computes, which round"

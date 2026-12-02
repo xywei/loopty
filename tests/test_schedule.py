@@ -1042,6 +1042,36 @@ def test_the_diamond_is_accepted_and_the_stencil_still_computes() -> None:
         assert np.array_equal(out["u"], ht.jacobi_reference(u)), (nt, nx)
 
 
+@pytest.mark.parametrize(
+    ("equations", "factors"),
+    [
+        ("a=3t+2i-7 and b=t+2i", (2, 4)),
+        ("a=3t-i and b=t+3i+5", (3, 4)),
+    ],
+)
+def test_counted_high_index_tiles_generate_without_redundant_divs(equations, factors):
+    step = Schedule(ht.jacobi_term()).affine("{[t,i] -> [a,b]: " + equations + "}")
+    tiled = step.tile(step.loops.a, step.loops.b, *factors)
+    (domain,) = tiled.kernel.default_entrypoint.domains
+    assert tiled.strides and domain.dim(isl.dim_type.div) == 0
+    assert tiled.buildable == (True, "") and emit_code(tiled)
+    for nt, nx in ((5, 8), (6, 9)):
+        u = _jacobi_input(nt, nx)
+        assert np.array_equal(run(tiled, u=u.copy())["u"], ht.jacobi_reference(u))
+
+
+def test_counting_one_axis_preserves_the_other_axis_essential_congruence():
+    from pymbolic import var
+
+    from loopty.schedule import _counted
+
+    original = isl.BasicSet("{[x,y]: 0<=x,y<12 and x mod 2=0 and y mod 3=0}")
+    counted = _counted(original, "x", "counter", 2 * var("counter"))
+    expected = isl.BasicSet("{[counter,y]: 0<=counter<6 and 0<=y<12 and y mod 3=0}")
+    assert counted.is_equal(expected)
+    assert not counted.is_equal(counted.remove_divs())
+
+
 def test_loopy_itself_refuses_the_diamond() -> None:
     # Why the rewrite is loopty's: both of loopy's own affine transforms solve
     # for each old iname with a unit coefficient, and t = (a + b) / 2 has none.

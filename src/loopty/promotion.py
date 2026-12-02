@@ -91,7 +91,7 @@ from __future__ import annotations
 import dataclasses
 import operator
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -942,13 +942,15 @@ class Promotion:
             return self._variable(expr.name)
         if isinstance(expr, Reduction):
             return self._summed(expr, expr.body)
-        from lanky.terms import Abs
+        from lanky.terms import Abs, Extremum
         from lanky.terms import Sum as LankySum
 
         if isinstance(expr, LankySum):
             return self._summed(expr, expr.body)
         if isinstance(expr, Abs):
             return self._absolute(expr, expr.operand, abs)
+        if isinstance(expr, Extremum):
+            return self._choices(expr.arguments)
         for kind, function in _ARITHMETIC.items():
             if isinstance(expr, kind):
                 return self._arithmetic(expr, function)
@@ -967,15 +969,26 @@ class Promotion:
             native = _apply(operator.invert, self.types(expr.child)[0])
             return native, np.dtype(np.bool_)
         if isinstance(expr, prim.If):
-            then, other = self.types(expr.then), self.types(expr.else_)
-            if then[0] is None or other[0] is None:
-                return None, _c_result(then[1], other[1])
-            union = list(then[0])
-            union += [s for s in other[0] if _kind(s) not in map(_kind, union)]
-            return tuple(union), _c_result(then[1], other[1])
+            return self._choices((expr.then, expr.else_))
         if isinstance(expr, prim.Call):
             return self._call(expr)
         return None, None
+
+    def _choices(self, expressions: Sequence[Any]) -> tuple[Native, np.dtype | None]:
+        """Types a value selected from the given expressions can have."""
+        native, compiled = self.types(expressions[0])
+        for expression in expressions[1:]:
+            other, kind = self.types(expression)
+            compiled = _c_result(compiled, kind)
+            if native is None or other is None:
+                native = None
+            else:
+                union = list(native)
+                union += [
+                    sample for sample in other if _kind(sample) not in map(_kind, union)
+                ]
+                native = tuple(union)
+        return native, compiled
 
     def _summed(self, expr: Any, body: Any) -> tuple[Native, np.dtype | None]:
         """A sum of ``body``: natively ``reduce_sum`` adds the terms to ``0``.

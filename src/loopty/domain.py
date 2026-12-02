@@ -61,8 +61,10 @@ A union stores its pieces one after another, each in the array's layout.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+import inspect
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import FunctionType
 from typing import Any
 
 import islpy as isl
@@ -70,6 +72,7 @@ import numpy as np
 import pymbolic.primitives as prim
 from lanky.prelude import FinType, SumType
 from lanky.terms import Comparison, init_args, render, structurally_equal
+from lanky.terms import Scope as AnnotationScope
 
 from loopty.description import Description, Disjunct, describe
 from loopty.names import check_names
@@ -81,6 +84,7 @@ __all__ = [
     "Sigma",
     "Union",
     "Where",
+    "declare_domain",
     "dimension_names",
     "fixed_set",
     "index_domain",
@@ -754,6 +758,34 @@ def _assembled(
         constraints = " and ".join([*pieces, *nonneg])
         parts.append(f"[{dims}] : {constraints}")
     return f"{head}{{ {'; '.join(parts)} }}"
+
+
+def declare_domain(expression: Callable[[], Any]) -> Polyhedron | Union:
+    """Read a zero-argument Python function in Lanky's symbolic name scope.
+
+    For example, ``declare_domain(lambda: Where[i: Fin[n], j: Fin[n], j < i])``
+    defines the strict lower triangle. Free names such as ``i`` and ``n``
+    become symbols. Module globals and enclosing local values are available
+    as in the original function, and the symbolic names stay in this call.
+    """
+    if (
+        not isinstance(expression, FunctionType)
+        or inspect.signature(expression).parameters
+    ):
+        raise TypeError("declare_domain takes a zero-argument Python function")
+    symbolic = FunctionType(
+        expression.__code__,
+        AnnotationScope(expression.__globals__),
+        name=expression.__name__,
+        closure=expression.__closure__,
+    )
+    value = symbolic()
+    defined = index_domain(value)
+    if defined is None:
+        raise TypeError(
+            f"declare_domain expected Where[...], Sigma[...] or a union, got {value}"
+        )
+    return defined
 
 
 def is_domain(obj: Any) -> bool:

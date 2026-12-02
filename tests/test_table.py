@@ -232,17 +232,60 @@ def test_a_table_is_a_read_only_copy_of_its_values() -> None:
         (2.0, ValueError, "at least one axis"),
         ([], ValueError, "at least one value"),
         (["a", "b"], TypeError, "holds numbers"),
-        # The compiled code writes each value as a literal, and C has none
-        # for these: NAN and INFINITY are math.h's, which loopy does not
-        # include, and an infinite imaginary part makes a nan real one.
-        ([1.0, np.nan], ValueError, "finite numbers, and the value at 1 is nan"),
-        ([[1.0, 2.0], [np.inf, 0.0]], ValueError, r"the value at \[1, 0\] is inf"),
-        ([1 + 1j, complex(1.0, -np.inf)], ValueError, "the value at 1 is"),
     ],
 )
 def test_a_table_holds_numbers_along_an_axis(values, error: type, message: str) -> None:
     with pytest.raises(error, match=message):
         make_table(values)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_nonfinite_tables_keep_component_bits_and_nan_payloads(dtype, target) -> None:
+    from loopty.interpret import interpret
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    word = np.dtype(f"u{np.empty((), dtype).real.dtype.itemsize}")
+    real = np.float32 if word.itemsize == 4 else np.float64
+    for payload in (0x123, 0x321):
+        bits = np.array([np.inf, -np.inf, np.nan, -0.0, 1.0, np.nan], real).view(word)
+        bits[2] |= word.type(payload)
+        data = bits.view(real).reshape(3, 2)
+        if np.dtype(dtype).kind == "c":
+            data = np.stack((bits, bits[::-1]), axis=1).view(dtype).reshape(3, 2)
+        constants = make_table(data)
+
+        def copy_values(y):
+            for i in y.dom:
+                for j in y.dom[i]:
+                    y[i, j] = constants[i, j]
+
+        copy_values.__annotations__ = {"y": Arr[Fin[3], Fin[2], dtype]}
+        copy_kernel = kernel(copy_values)
+        native = np.zeros_like(data)
+        copy_kernel(native)
+        interpreted = np.zeros_like(data)
+        interpret(copy_kernel.term, {"y": interpreted})
+        compiled = LoopyExecutor(target=target).run(copy_kernel, y=np.zeros_like(data))
+        for result in (native, interpreted, compiled["y"]):
+            np.testing.assert_array_equal(result.view(word), data.view(word))
+
+
+def test_a_nonfinite_table_read_only_by_a_predicate() -> None:
+    constants = make_table([np.inf, -np.inf, np.nan])
+
+    @kernel
+    def mark(y: Arr[Fin[3], Int]):
+        for i in y.dom:
+            if constants[i] > 0:
+                y[i] = 1
+
+    assert LoopyExecutor().run(mark, y=np.zeros(3, np.int64))["y"].tolist() == [1, 0, 0]
 
 
 def test_the_term_reads_each_table_by_the_name_the_body_gives_it() -> None:
@@ -530,7 +573,6 @@ def test_a_table_is_named_apart_from_a_reflected_parameter() -> None:
     # The first loop's bound n * m is reflected as nl_n_m when its statement
     # is recorded; the table read after it took the same name, and the two
     # were one name in the term and in the generated code.
-    # (A loop over Fin[n * m] does not run compiled, table or none: #197.)
     tables = dict(flattened.term.tables)
     reflected = dict(flattened.term.reflected)
     assert "nl_n_m" in reflected
@@ -538,3 +580,9 @@ def test_a_table_is_named_apart_from_a_reflected_parameter() -> None:
     code = emit_code(Schedule(flattened))
     assert "static double nl_n_m_table[3] = { 10.0, 20.0, 30.0 };" in code
     assert "z[k] = nl_n_m_table[k];" in code
+    inputs = {"x": np.zeros((2, 3)), "y": np.zeros(6), "z": np.zeros(3)}
+    result = LoopyExecutor().run(flattened, **inputs)
+    np.testing.assert_array_equal(result["y"], np.ones(6))
+    np.testing.assert_array_equal(result["z"], [10, 20, 30])
+    with pytest.raises(ValueError, match="y has extent 5"):
+        LoopyExecutor().run(flattened, x=inputs["x"], y=np.zeros(5), z=inputs["z"])

@@ -831,6 +831,19 @@ class Term:
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
     set_aside: tuple[str, ...] = ()
+    #: Conditions Python evaluated whose branches left no use in a statement.
+    #: They read at their source position and write no cell.
+    evaluations: tuple[Stmt, ...] = ()
+
+    @property
+    def omittable_inputs(self) -> frozenset[str]:
+        """Source arguments that may disappear from the checked device signature."""
+        from loopty.flow import statement_accesses
+
+        return frozenset(self.set_aside).union(
+            access[0] for event in self.evaluations
+            for access in statement_accesses(event, self)
+        )
 
     @property
     def param_names(self) -> tuple[str, ...]:

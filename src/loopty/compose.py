@@ -1077,7 +1077,7 @@ def _own_names(term: Term) -> list[str]:
         return found
 
     sets: list[Any] = []
-    for stmt in term.stmts:
+    for stmt in (*term.stmts, *term.evaluations):
         for iname in stmt.inames:
             add(iname)
         sets.append(stmt.domain)
@@ -1653,7 +1653,7 @@ class _Composer:
         start = self.blocks
         stmts: list[Stmt] = []
         top = 0
-        for stmt in term.stmts:
+        for stmt in (*term.stmts, *term.evaluations):
             order = _order(stmt)
             top = max(top, order[0] + 1)
             stmts.append(
@@ -2514,7 +2514,10 @@ class _Composer:
             name=self.program,
             params=tuple((name, _rename_type(t, {}, resolved)) for name, t in params),
             sizes=tuple(sorted(self.sizes)),
-            stmts=tuple(self.resolved_stmt(stmt) for stmt in stmts),
+            stmts=tuple(self.resolved_stmt(s) for s in stmts if s.kind != "evaluate"),
+            evaluations=tuple(
+                self.resolved_stmt(s) for s in stmts if s.kind == "evaluate"
+            ),
             post=self.postcondition(),
             reflected=tuple(
                 (name, self.resolve(expr)) for name, expr in self.reflected
@@ -2651,7 +2654,8 @@ class _Composer:
                     stmt, order=(stmt.order[0] + shift, *stmt.order[1:])
                 )
                 stmts.append(self.guarded(moved, flags))
-                ids.append(stmt.id)
+                if stmt.kind != "evaluate":
+                    ids.append(stmt.id)
             # What held when the call started holds of the arrays it reads
             # throughout, and of those it writes only until it writes them.
             scopes.append(
@@ -2976,9 +2980,18 @@ class _Composer:
                 for name, coefficient in names.items()
             )
 
+        integers = set(self.sizes) | {
+            name for name, kind in self.kinds.items()
+            if kind == "scalar" and integral_sort(self.program_type(name))
+        }
+
+        def integer(expr: Any) -> bool:
+            form = linear(expr)
+            return form is not None and set(form[0]) <= integers
+
         for theorem in self.uses:
             instances, reasons = theorem_instances(
-                theorem, base, applicable, nonnegative
+                theorem, base, applicable, nonnegative, integer=integer
             )
             out.extend(instances)
             if not instances:

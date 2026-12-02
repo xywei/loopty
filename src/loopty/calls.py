@@ -239,6 +239,16 @@ class _Inlining:
         if term.result is not None:
             if value is None:
                 self.refuse(f"{self.callee} returned nothing where it was called")
+            from lanky.terms import Call as ScalarCall
+
+            from loopty.contract import conversion_name, native_storage
+
+            # A rule's caller observes the value after the same conversion
+            # as the rule's one-cell result. Skip a redundant conversion to
+            # keep a sum in its own dtype visible as a reduction.
+            dtype = native_storage(kernel.returns)
+            if dtype is not None and self.kinds(value) != {(dtype, False)}:
+                value = ScalarCall(Var(conversion_name(dtype)), (value,))
         elif value is not None:
             self.refuse(
                 f"{self.callee} returned {_shown(value)}, and declares no sort for "

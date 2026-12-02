@@ -257,6 +257,63 @@ def _insn_domain(insn: Any, kernel: Any) -> isl.Set:
     return domain & guards
 
 
+def _check_piecewise_shape(self: Any, expr: Any, domain: isl.Set, insn_id: str) -> None:
+    """Check the same access range against every affine region of a shape."""
+    from loopy.diagnostic import ExpressionNotAffineError, LoopyIndexError
+    from loopy.symbolic import guarded_pwaff_from_expr
+
+    try:
+        return _OWN["map_subscript"](self, expr, domain, insn_id)
+    except ExpressionNotAffineError:
+        if not active():
+            raise
+        name = expr.aggregate.name
+        variable = self.kernel.arg_dict.get(name)
+        if variable is None:
+            variable = self.kernel.temporary_variables.get(name)
+        indices = expr.index if isinstance(expr.index, tuple) else (expr.index,)
+        reached = self._get_access_range(domain, indices)
+        if variable is None or variable.shape is None or reached is None:
+            raise
+        # loopy already checked the rank and the variables and computed the
+        # access range. A single Aff could not express the array shape.
+        space = reached.get_space()
+        shape = isl.Set.universe(space)
+        piecewise = False
+        for axis, bound in enumerate(variable.shape):
+            if bound is None:
+                continue
+            upper = guarded_pwaff_from_expr(space, bound, ())
+            piecewise |= upper.n_piece() > 1
+            index = isl.Aff.zero_on_domain(space).add_coefficient_val(
+                isl.dim_type.in_, axis, 1
+            )
+            value = isl.PwAff.from_aff(index)
+            shape &= value.nonneg_set()
+            shape &= value.lt_set(upper)
+        if not piecewise:
+            raise
+        if not reached.is_subset(shape):
+            raise LoopyIndexError(
+                f"{expr} in {insn_id} reaches {reached} outside {shape}"
+            ) from None
+
+
+def _call_with_empty_buffers(self: Any, *args: Any) -> Any:
+    """Pass an empty shaped buffer to C after loopy has checked its actual shape."""
+    if active() and any(isinstance(arg, np.ndarray) and arg.size == 0 for arg in args):
+        # loopy 2025.2 builds pointer_type(0.0) for empty arrays. The ctypes
+        # null pointer of that exact type is pointer_type().
+        values = []
+        for arg, ctype in zip(args, self._fn.argtypes, strict=True):
+            if hasattr(arg, "ctypes"):
+                values.append(ctype() if arg.size == 0 else arg.ctypes.data_as(ctype))
+            else:
+                values.append(ctype(arg))
+        return self._fn(*values)
+    return _OWN["__call__"](self, *args)
+
+
 def _readings() -> tuple[tuple[Any, str, Any], ...]:
     """Each place a reading goes, as ``(owner, name, reading)``.
 
@@ -264,9 +321,13 @@ def _readings() -> tuple[tuple[Any, str, Any], ...]:
     module's attribute is the one it calls.
     """
     import loopy.kernel.instruction as instruction
+    from loopy.check import _AccessCheckMapper
     from loopy.symbolic import PwAffEvaluationMapper
+    from loopy.target.c.c_execution import CompiledCKernel
 
     return (
+        (_AccessCheckMapper, "map_subscript", _check_piecewise_shape),
+        (CompiledCKernel, "__call__", _call_with_empty_buffers),
         (PwAffEvaluationMapper, "map_constant", _map_constant),
         (PwAffEvaluationMapper, "map_type_cast", _map_type_cast),
         (instruction, "get_insn_domain", _get_insn_domain),
