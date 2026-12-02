@@ -53,6 +53,7 @@ piece after one starts at a value argument the executor computes
 from __future__ import annotations
 
 import atexit
+import copy
 import dataclasses
 import functools
 import os
@@ -404,22 +405,31 @@ class _ProcessCompiler(CCompiler):
     kernels of every target share the directory, and a kernel built twice in
     a process is compiled once (:meth:`_tempname`).
 
-    A process forked from this one has the compiler too. It builds in its
-    parent's directory while that is there, and after that in one of its own,
-    which it removes at its exit (``os._exit`` runs no exit handlers, so a
-    child that leaves that way keeps it). Only the process that made a
-    directory removes it.
+    A forked child allocates its own directory on its first build. Only its
+    owner removes a directory. A build in a later exit handler uses a fresh
+    temporary directory for that call.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self._owner = os.getpid()
+        self._removed = False
         atexit.register(self._remove)
 
     def build(self, *args: Any, **kwargs: Any) -> Any:
-        if self._owner != os.getpid() and not os.path.isdir(self.tempdir):
+        if self._owner != os.getpid():
             self.tempdir = tempfile.mkdtemp(prefix="tmp_loopy")
             self._owner = os.getpid()
+            self._removed = False
+        if self._removed:
+            # An earlier-registered application exit handler can still build.
+            # Its build must clean up here since our exit handler already ran.
+            with tempfile.TemporaryDirectory(
+                prefix="tmp_loopy", ignore_cleanup_errors=True
+            ) as directory:
+                late = copy.copy(self)
+                late.tempdir = directory
+                return CCompiler.build(late, *args, **kwargs)
         return super().build(*args, **kwargs)
 
     def _tempname(self, name: str) -> str:
@@ -437,6 +447,7 @@ class _ProcessCompiler(CCompiler):
 
     def _remove(self) -> None:
         if self._owner == os.getpid():
+            self._removed = True
             shutil.rmtree(self.tempdir, ignore_errors=True)
 
 
@@ -1257,7 +1268,17 @@ class ExpressionLowerer(Mapper):
         return TypeCast(dtype, operand)
 
     def map_sum(self, expr: Any) -> prim.Expression:
-        operands = _subtracted_zero(expr, self.lowering.promotion)
+        promotion = self.lowering.promotion
+        last = len(expr.children) - 1
+        if promotion is not None and promotion.subtracts_minimum_int64(expr, last):
+            # Add half the modulus by toggling the sign bit. ~INT64_MAX
+            # spells that bit in signed int64 on C and OpenCL without a
+            # literal past int64 or a signed addition that can overflow.
+            start = expr.children[:last]
+            left = start[0] if len(start) == 1 else prim.Sum(start)
+            sign_bit = prim.BitwiseNot(np.int64(2**63 - 1))
+            return prim.BitwiseXor((self.rec(left), sign_bit))
+        operands = _subtracted_zero(expr, promotion)
         return self._operation(expr, operands, lambda ops: prim.Sum(tuple(ops)))
 
     def map_product(self, expr: Any) -> prim.Expression:

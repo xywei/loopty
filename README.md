@@ -1560,15 +1560,11 @@ on the inputs it runs.
   repeats the statement's guard. In each case, widen the narrow value first,
   `a[i] * np.int64(1) + i * i`, which both runs compute alike, and store a
   `uint64` into an `np.uint64` array.
-- **A few spellings fail without naming the fix**
-  ([#172](https://github.com/xywei/loopty/issues/172),
-  [#175](https://github.com/xywei/loopty/issues/175)). A sum in a guard,
+- **A reduction in a branch predicate**
+  ([#172](https://github.com/xywei/loopty/issues/172)). A sum in a guard,
   `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
-  already used as iname`: compute the sum into an array in a statement of its
-  own and read that array in the condition. `k[i] - -(2**63)` of an `Int`
-  is refused as a literal
-  past 64 bits, though numpy computes it: write `k[i] + -(2**63)`, the same
-  value in `int64`.
+  already used as iname`. Compute the sum into an array in a preceding
+  statement and read that cell in the condition.
 - **A refused program has written its outputs**
   ([#176](https://github.com/xywei/loopty/issues/176)). When a compiled
   program raises `RefusedNatively` for a call that follows one of its checks

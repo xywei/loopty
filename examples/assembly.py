@@ -443,9 +443,13 @@ def main() -> int:
     rounded = bool(gap <= 1e-15)
     print(f"W3 and FE0 are the rule to {gap:.1e}: {rounded}")
     (post,) = [fact for fact in mass_ffc.facts() if fact.kind == "postcondition"]
+    checked = prove(post)
+    status = post.status.value
+    if checked.status.value == "proved":
+        status += " natively, proved over the reals by Lean"
     print(
         "mass_ffc's postcondition, its matrix |J| (1 + delta_jk) / 24 to the approx "
-        f"tolerance -> {post.status.value}"
+        f"tolerance -> {status}"
     )
 
     message, _witness = rejected_split()
