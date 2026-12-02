@@ -1249,8 +1249,18 @@ class Program(_Decorated):
             stored = program_stores(term, self.qualname, **key)
         except Exception as exc:  # noqa: BLE001 - the runs' verdict stands, with why
             return [tested.with_status(tested.status, undecided=f"{exc}")]
+        from loopty.dataflow import exact, real_names
+
+        # A callee equality compared at a rounding tolerance cannot be assumed
+        # as an exact equality of stored floats at the end of the program.
+        reals = real_names(term)
+        retained = tuple(h for h in term.exit_hypotheses if exact(h.claim, reals))
         try:
             decision = decide_postcondition(term, stored.equations, theorems=self.uses)
+            if isinstance(decision, str) and retained:
+                decision = decide_postcondition(
+                    term, (*stored.equations, *retained), theorems=self.uses
+                )
         except Exception as exc:  # noqa: BLE001 - stated for Lean instead, below
             decision = f"{type(exc).__name__}: {exc}"
         if not isinstance(decision, str):
@@ -1276,7 +1286,7 @@ class Program(_Decorated):
             )
             return [*needed, decided]
         try:
-            found = unfolded(term, stored.equations, self.uses)
+            found = unfolded(term, stored.equations, self.uses, retained)
         except Exception as exc:  # noqa: BLE001 - the runs' verdict stands, with why
             found = f"{type(exc).__name__}: {exc}"
         if isinstance(found, str):

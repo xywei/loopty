@@ -2505,7 +2505,10 @@ class _Composer:
                 "nothing anybody sees, and comparing it with the native one "
                 "would compare nothing; write the result into a parameter"
             )
-        stmts, requirements, scopes, flags = self.travel()
+        post = self.postcondition()
+        stmts, requirements, scopes, flags, exit_hypotheses = self.travel(
+            post is not None
+        )
         for requirement in requirements:
             if requirement.flag is not None and requirement.array in self.made:
                 self.stored_wide(requirement.array, self.made[requirement.array])
@@ -2518,7 +2521,7 @@ class _Composer:
             evaluations=tuple(
                 self.resolved_stmt(s) for s in stmts if s.kind == "evaluate"
             ),
-            post=self.postcondition(),
+            post=post,
             reflected=tuple(
                 (name, self.resolve(expr)) for name, expr in self.reflected
             ),
@@ -2531,6 +2534,7 @@ class _Composer:
             temporaries_like=tuple(self.inherits),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
+            exit_hypotheses=exit_hypotheses,
             deferred_offsets=tuple(self.deferred),
             fibers=tuple(
                 dataclasses.replace(
@@ -2572,8 +2576,11 @@ class _Composer:
     # {{{ facts that travel
 
     def travel(
-        self,
-    ) -> tuple[list[Stmt], list[Requirement], list[Scope], list[tuple[str, ArrType]]]:
+        self, keep_exit: bool,
+    ) -> tuple[
+        list[Stmt], list[Requirement], list[Scope], list[tuple[str, ArrType]],
+        tuple[Hypothesis, ...],
+    ]:
         """The statements in order, each call's requirements decided or checked.
 
         The events are walked in order, keeping the hypotheses that hold
@@ -2696,7 +2703,13 @@ class _Composer:
                         mentions=frozenset(self.arrays_in(claim)),
                     )
                 )
-        return stmts, requirements, scopes, flag_types
+        # A refuted or unchecked callee contract cannot establish an exit claim.
+        # Programs without a return claim never need this proof search.
+        exit_hypotheses = (
+            tuple(h for h in valid if not self.weakly_supported([h]))
+            if keep_exit else ()
+        )
+        return stmts, requirements, scopes, flag_types, exit_hypotheses
 
     def weakly_supported(self, used: Sequence[Hypothesis]) -> list[str]:
         """Why the facts ``used`` rest on are not all at least ``tested``.
