@@ -1119,6 +1119,28 @@ def test_a_loop_variable_given_for_an_integer_is_a_numpy_integer() -> None:
     assert _decided(read).status is Status.DECIDED
 
 
+def test_rule_returns_in_its_declared_sort_at_every_call_boundary() -> None:
+    @kernel
+    def single(s: Real) -> np.float32:
+        return s
+
+    @kernel
+    def difference(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = single(x[i]) - x[i]
+
+    x = np.array([0.1, 2.7, 1 / 3])
+    expected = x.astype(np.float32).astype(np.float64) - x
+    for got in _three_runs(difference, {"x": x, "y": np.zeros_like(x)}, "y"):
+        np.testing.assert_array_equal(got, expected)
+    (stmt,) = difference.term.stmts
+    assert "np.float32(x[i])" in render(stmt.expr)
+    direct = single(x[0])
+    assert isinstance(direct, np.float32) and direct == np.float32(x[0])
+    compiled = LoopyExecutor().run(single, s=x[0])
+    assert compiled["result"][0] == direct
+
+
 def test_a_scalar_the_contract_refuses_is_refused_where_it_is_passed() -> None:
     @kernel
     def counted(s: Int) -> Real:
