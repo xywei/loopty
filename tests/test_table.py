@@ -276,6 +276,19 @@ def test_nonfinite_tables_keep_component_bits_and_nan_payloads(dtype, target) ->
             np.testing.assert_array_equal(result.view(word), data.view(word))
 
 
+def test_a_multidimensional_opencl_table_has_a_constant_integer_extent() -> None:
+    values = make_table(np.arange(6, dtype=np.int32).reshape(2, 3))
+
+    @kernel
+    def copy_matrix(y: Arr[Fin[2], Fin[3], np.int32]):
+        for i, j in y.dom:
+            y[i, j] = values[i, j]
+
+    code = emit_code(Schedule(copy_matrix, target="opencl"))
+    declaration = next(line for line in code.splitlines() if "__constant " in line)
+    assert "values[6]" in declaration
+
+
 def test_a_nonfinite_table_read_only_by_a_predicate() -> None:
     constants = make_table([np.inf, -np.inf, np.nan])
 
