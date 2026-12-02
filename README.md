@@ -1358,8 +1358,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
   `Fin[m]` is, and its in-bounds fact is `assumed` (#182). A table is a
   kernel's or a program's own; a table the body reads through a container,
   which no frame names, is named `table`. A table holds finite numbers
-  (#193), and a loop bounded by a value read from one is refused when
-  traced (#194).
+  (#193). A statement loop or sum over `Fin[COUNTS[i % 3]]` reads the
+  table or array cell at the start of the loop. The ledger includes that
+  cell's bounds and the compiled kernel computes its count in the outer loop.
 - A kernel called inside another's loops (`loopty.calls`) is given whole
   arrays, rows of dense, ragged and table arrays, the cells an index row
   picks, scalars and functions; a row of an array over a domain is not

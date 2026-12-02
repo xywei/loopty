@@ -29,11 +29,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from numbers import Integral
 from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.prelude import Fin
+from lanky.prelude import Fin as LankyFin
+from lanky.prelude import FinType
 from pymbolic.mapper.dependency import DependencyMapper
 
 from loopty.names import check_names
@@ -69,6 +71,52 @@ class NonAffineLayout(ValueError):
 
 Expression = Any
 Axis = Any
+
+
+class _TracedFin(FinType):
+    def __iter__(self):
+        """Select the reduction binder or the statement loop at the first point."""
+        import sys
+
+        from lanky.terms import current_trace
+
+        from loopty.trace import _loop_targets, current_tracer
+
+        tracer = current_tracer()
+        if current_trace() is not None or tracer is None:
+            yield from LankyFin[self.bound]
+            return
+        frame = sys._getframe(1)
+        names = _loop_targets(frame)
+        owner = object()
+        bound = self.bound
+        guard = tracer.guard()
+        if guard is not None:
+            # Entering a loop in a skipped branch does not evaluate its count.
+            # The bound initializer retains the source evaluation point.
+            bound = prim.If(guard, bound, 0)
+        point = tracer.enter_loop(bound, names[0] if names else None, owner, frame)
+        try:
+            yield point
+        finally:
+            tracer.leave_loop(owner, frame)
+
+
+class _FiniteDomains:
+    def __getitem__(self, bound):
+        if isinstance(bound, Integral):
+            return LankyFin[int(bound)]
+        from loopty.trace import current_tracer
+
+        if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
+            return _TracedFin(bound)
+        return LankyFin[bound]
+
+    def __repr__(self) -> str:
+        return "Fin"
+
+
+Fin = _FiniteDomains()
 
 
 def axis_size(axis: Axis) -> Any:

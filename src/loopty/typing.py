@@ -909,6 +909,8 @@ def _layout_clause(how: str, part: str, row: str, users: Sequence[str]) -> str:
         if len(users) == 1
         else f"the loops over {_listed(users)}"
     )
+    if part == "extent":
+        return f"a value read to bound {loops}"
     if part == "length":
         return f"the length of row {row} that bounds {loops}"
     if part == "row":

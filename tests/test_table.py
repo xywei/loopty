@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from lanky.ledger import Status
-from lanky.prelude import Int, Real
+from lanky.prelude import Int, Nat, Real
 
 from loopty import (
     Arr,
@@ -156,7 +156,7 @@ def passes_the_weights(y):
     times(W, y)
 
 
-#: How many terms each cell sums, as a table: a bound no table can give.
+#: How many terms each cell sums.
 COUNTS = make_table([2, 3, 1])
 
 
@@ -165,6 +165,28 @@ def counted(y: Arr[Fin[n], Real]):  # noqa: F821
     """A sum bounded by a value read from a table."""
     for i in y.dom:
         y[i] = reduce_sum(1.0 for j in Fin[COUNTS[i % 3]])
+
+
+@kernel
+def counted_loop(counts: Arr[Fin[3], Nat], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        for j in Fin[counts[i % 3]]:
+            y[i] += 1
+
+
+@kernel
+def guarded_count(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
+    for i in y.dom:
+        if i > 0:
+            y[i] = reduce_sum(1 for j in Fin[counts[i - 1]])
+
+
+@kernel
+def guarded_count_loop(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
+    for i in y.dom:
+        if i > 0:
+            for j in Fin[counts[i - 1]]:
+                y[i] += 1
 
 
 # }}}
@@ -370,18 +392,45 @@ def test_a_table_is_no_argument() -> None:
     assert list(y.numpy()) == [1.0, 2.0, 3.0]
 
 
-def test_a_bound_read_from_a_table_is_refused_when_traced() -> None:
-    # It traced, and the compiled run failed with loopy's "value argument
-    # 'nl_COUNTS_i_3' was not given and could not be automatically determined".
-    with pytest.raises(TraceError) as caught:
-        counted.trace()
-    message = str(caught.value)
-    assert (
-        "is bounded by COUNTS[i % 3], a value of the constant table COUNTS"
-        in message
-    )
-    assert "test_table.py:" in message
-    assert "counts: Arr[Fin[k], Nat]" in message
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_table_and_argument_bounds_are_computed_inside_their_outer_loop(target) -> None:
+    from loopty.interpret import interpret
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    for kern, arguments, wanted, source in (
+        (counted, {}, [2, 3, 1, 2, 3, 1], "COUNTS"),
+        (counted_loop, {"counts": np.array([2, 0, 3])}, [2, 0, 3, 2, 0, 3], "counts"),
+        (guarded_count, {"counts": np.array([0, 4])}, [0, 0, 4], "counts"),
+        (guarded_count_loop, {"counts": np.array([0, 4])}, [0, 0, 4], "counts"),
+    ):
+        dtype = np.float64 if kern is counted else np.int64
+
+        def make():
+            return {**arguments, "y": np.zeros(len(wanted), dtype)}
+
+        native = make()
+        kern(**native)
+        np.testing.assert_array_equal(native["y"], wanted)
+        np.testing.assert_array_equal(interpret(kern.term, make())["y"], wanted)
+        schedule = Schedule(kern, target=target)
+        result = LoopyExecutor(target=target).run(schedule, **make())["y"]
+        np.testing.assert_array_equal(result, wanted)
+        inits = [
+            insn for insn in schedule.kernel.default_entrypoint.instructions
+            if insn.id.endswith("_init")
+        ]
+        assert len(inits) == 1
+        assert inits[0].within_inames == {"i"}
+        bounds = [
+            fact for fact in kern.facts()
+            if fact.kind == "in-bounds" and source + "[" in fact.statement
+        ]
+        assert bounds
 
 
 def test_a_compiled_run_writes_no_read_only_array() -> None:

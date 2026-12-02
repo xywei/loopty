@@ -1081,6 +1081,54 @@ def _bound_reads(stmt: Stmt, term: Term) -> list[LayoutRead]:
         out.extend(
             _row_length_reads(term, params, counts, row, (inames, domain), loops)
         )
+    from loopty.trace import accesses_in
+
+    for site in direct_bounds(stmt, term):
+        for access in accesses_in(site.value):
+            read = (access.array, access.indices, "read", site.inames, site.domain)
+            row = access.indices[0] if len(access.indices) == 1 else access.indices
+            out.append(LayoutRead(read, "extent", row, loops=site.loops))
+    return out
+
+
+@dataclass(frozen=True)
+class DirectBound:
+    """A data bound, its value, and the outer loops in which it is read."""
+
+    name: str
+    value: Any
+    inames: tuple[str, ...]
+    domain: isl.Set
+    loops: tuple[str, ...]
+    guard: Any
+
+
+def direct_bounds(stmt: Stmt, term: Term) -> list[DirectBound]:
+    """Reflected accesses in explicit Fin bounds, at the entry to their loop."""
+    expressions = term.explicit_data_bounds
+    if not expressions:
+        return []
+    out = []
+    for domain, names, first in _bounded_domains(stmt):
+        for position, name in enumerate(domain.get_var_names(isl.dim_type.param)):
+            if name not in expressions:
+                continue
+            bounded = [
+                k for k in range(first, len(names))
+                if bounds_dimension(domain, k, position)
+            ]
+            if not bounded:
+                continue
+            start = bounded[0]
+            inames = tuple(n for n in names[:start] if n is not None)
+            guard = stmt.guard if start >= len(stmt.inames) else None
+            outer = loops_outside(domain, start)
+            if guard is not None and len(inames) == len(stmt.inames):
+                outer = outer.intersect(stmt.domain.align_params(outer.get_space()))
+            out.append(DirectBound(
+                name, expressions[name], inames, outer,
+                tuple(n for k in bounded if (n := names[k]) is not None), guard,
+            ))
     return out
 
 

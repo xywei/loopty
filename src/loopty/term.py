@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import islpy as isl
@@ -884,6 +885,20 @@ class Term:
         out.update(self.temporaries)
         out.update((name, table_type(values)) for name, values in self.tables)
         return out
+
+    @cached_property
+    def explicit_data_bounds(self) -> dict[str, Any]:
+        """Reflected data-dependent expressions outside the declared ragged layout."""
+        from loopty.flow import _bound_rows
+        from loopty.trace import accesses_in
+
+        if not self.reflected:
+            return {}
+        layout = _bound_rows(self)
+        return {
+            name: value for name, value in self.reflected
+            if name not in layout and accesses_in(value)
+        }
 
     def offsets_of(self, counts: str) -> str | None:
         """The offsets array the rows over ``counts`` are indexed through.
