@@ -83,7 +83,7 @@ def _cited_terms(part: Any) -> dict[str, Any]:
 
 
 def test_an_application_cites_its_theorem() -> None:
-    (part,) = _applied().term.lean_obligation().parts
+    part = _applied().term.lean_obligation().parts[0]
     (citation,) = part.citations
     # lanky's one citation: the theorem, at the hypothesis that restates it
     assert isinstance(citation, Citation)
@@ -165,7 +165,7 @@ def _misrestated(part: Any) -> Any:
 
 
 def test_t4_lanky_restates_the_application_from_the_proved_text() -> None:
-    (part,) = _applied().term.lean_obligation().parts
+    part = _applied().term.lean_obligation().parts[0]
     texts = _proved(dataflow.offsets_increase)
     restated = restatements(part, texts)
     assert not restated.refused
@@ -224,7 +224,7 @@ def test_t4_against_lean(lean: Any) -> None:
     assert parameters.split(" : ", 1)[1].startswith(f"{text}) ("), first_line
     assert "lean_restated_by_printer" not in proved.provenance
 
-    (part,) = applied.term.lean_obligation().parts
+    part = applied.term.lean_obligation().parts[0]
     wrong = _misrestated(part)
     lanky = lanky_obligations
 

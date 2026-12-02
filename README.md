@@ -258,6 +258,15 @@ def spmv(
 `reduce_sum` is Loopty's reduction frontend: it binds `j` over the symbolic
 fiber and traces the operation as an ISL-backed `loopty.term.Reduction`.
 
+The iterator determines the generated loop. For a Python integer `Q`,
+`reduce_sum(w[q] * x[q] for q in Fin[Q])` traces one addition per point
+and generates straight-line code. This also applies to a literal bound such
+as `Fin[4]`. The ledger groups the accesses and exactness of a single such
+binder. For a reduction whose loop you can split or tag, write
+`reduce_sum(w[q] * x[q] for q in w.dom)`. An array or table domain retains
+its binder even when its declared extent is four. A dependent inner bound,
+such as `for b in Fin[Q - q]`, then stays a loop over the triangle.
+
 `val: Arr[Fin[n], Fin[cnt], Real]` is a ragged shape: for each of the `n` rows,
 `cnt[r]` entries. The second axis names the counts array, which is what makes it
 a dependent sum rather than a rectangle, and `val.dom[r]` is the fiber over that
@@ -443,7 +452,9 @@ table of row starts. Both compiled runs agree with the native one.
   tolerance is per element and local: `exact` is bitwise, and `reassoc` and
   `approx` ask that `|got - want| <= eps_class * (|want| + 1)` at every cell, so
   it is the accuracy claimed for that cell and does not grow with the size of
-  the output. Over an `exact` accumulation the same cast is refused, and a
+  the output. Fixed-width integer addition is associative modulo the storage
+  width, so a tree or a parallel reduction tag preserves its exact comparison.
+  Over an `exact` floating-point accumulation the same cast is refused, and a
   kernel with an `exact` output is compiled with floating-point contraction
   off, so a fused multiply-add cannot change its last bit.
 - **An assembly's race is named by the mesh.** PyOP2 adds each cell's values
@@ -1128,7 +1139,8 @@ interface can change in a minor release; the CHANGELOG says when one does.
   approx`, and no distinct writes; one that updates a cell of its own at
   every instance, `y[i] += a * x[i]`, owes its distinct writes. Two updates
   of one cell are no dependence, so a schedule may reorder them, which it
-  records as a reassociation. A step that runs two of them at the same time,
+  records as a reassociation for a floating-point sum. Integer updates retain
+  their bitwise comparison. A step that runs two of them at the same time,
   on two work items or in no order (`ilp`, `vec`), is refused with the pair
   and the fix until `Schedule.atomic(mass_action.y)`. Then each update is loopy's
   `AtomicUpdate` on OpenCL, a compare-and-swap, and the C target, which runs
@@ -1272,9 +1284,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
   through the same offsets; a loop in the body whose trip count is an
   argument (a host loop) is refused, and so are an array made like a ragged
   one, an array made over a union of pieces, which is stored as one box
-  (#208), and an array over a domain of a `Fin[m]` or `Nat` element sort
-  that an earlier call wrote and a later one is given, whose cells no
-  checked point reads yet (#209). A
+  (#208). When a later call consumes a domain array of `Fin[m]` or `Nat`,
+  its check visits each declared point, including those in every union piece.
+  A
   temporary made like a parameter, `Arr.zeros_like(u)`, has `u`'s dtype
   natively, so the compiled program refuses a `u` whose dtype does not hold
   what the compiled temporary holds: `float64` for `Real`, the dtype itself
@@ -1360,6 +1372,13 @@ interface can change in a minor release; the CHANGELOG says when one does.
   accumulates into the output, or keeping each row's sum in a cell indexed by
   the row, lowers and runs. An affine inner bound (`Fin[i + 1]`) lowers as it
   is.
+- A permutation input can declare `p: Arr[Fin[n], Distinct[Fin[n]]]`.
+  Calls check that all entries are in range and that no two cells hold the
+  same index. For a read-only `p`, the writes `y[p[i]] = x[i]` are distinct
+  by type, and `y[p[i]] += x[i]` can put `i` on a hardware axis without
+  atomics. The same rule applies to an index tuple such as `p[row, column]`.
+  Ragged indices use `Arr.ragged` so the contract also checks the row layout.
+  A write to the indices or their layout invalidates the input proof.
 - An index expression isl cannot express widens the footprint to the whole
   array. That is sound, but it can reject a legal schedule.
 - A constant table's values are read in its dtype and have no sort beyond
@@ -1459,10 +1478,7 @@ interface can change in a minor release; the CHANGELOG says when one does.
   two updates through it at the same time is refused even where no input can
   make them collide (`y[perm[i]] += x[i]` of a permutation `perm`), with a pair
   from the example inputs where they have one and isl's otherwise, which the
-  message says: make the updates atomic (#202). An `exact` update,
-  `m[cell[c, k]] += 1` of integers, keeps the order of its updates and is
-  refused `atomic`, as an `exact` sum is refused a tree, although integer
-  addition gives the same bits in any order (#200).
+  message says: make the updates atomic (#202).
 - The target-capability check knows the limits of loopy 2025.2 listed in notes
   6, 11 and 14 of `docs/loopy-notes.md` and no others, so it is a list rather
   than a model of what the backend can do. A schedule it passes can still fail
@@ -1611,8 +1627,8 @@ on the inputs it runs.
   is computed from arrays nothing in the program writes (grudge's `v.n`
   from the normals, in `examples/advection.py`): substitute one of them.
 - **Some facts are isl's alone** ([docs/lean-checks.md](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md#what-stays-isls)).
-  Where Lean is installed, a cast through the part of a tile isl computes
-  stays `decided isl`: loopty states it for isl only, and `lanky check
+  A cast through an affine projection whose original constraints loopty
+  cannot recover stays `decided isl`, and `lanky check
   --verbose` or `loopty run --verbose` says so. A cast refused through a substitution's carried read,
   or a window refused at a read in a sum, is refuted by isl with no
   counterexample stated for Lean

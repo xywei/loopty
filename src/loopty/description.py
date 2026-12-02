@@ -268,6 +268,49 @@ class MapText:
     constraints: tuple[str, ...]
     stems: tuple[str, str] = ("a", "b")
 
+    def part(self, inputs: Sequence[str], outputs: Sequence[str]) -> MapText | None:
+        """The original conjuncts on these coordinates, if they describe the projection.
+
+        Discard a conjunct on the other coordinates only when their common
+        zero assignment satisfies it for every parameter. That supplies an
+        extension of every point of the retained text to a point of the full
+        map. In particular, both coordinates of an unused split can be zero.
+        A mixed constraint or a parameter-dependent discarded condition needs
+        an existential projection, and has no independent description here.
+        """
+        from pymbolic.mapper.evaluator import EvaluationMapper
+
+        evaluate = EvaluationMapper({})
+        renaming: dict[str, str] = {}
+        discarded: set[str] = set()
+        for stem, full, kept in zip(
+            self.stems, (self.inputs, self.outputs), (inputs, outputs), strict=True
+        ):
+            for index, name in enumerate(full):
+                token = f"{stem}{index}"
+                if name in kept:
+                    renaming[token] = f"{stem}{kept.index(name)}"
+                else:
+                    discarded.add(token)
+        constraints: list[str] = []
+        try:
+            for constraint in self.constraints:
+                names = _names(constraint)
+                if names & discarded:
+                    if names - discarded or not evaluate(
+                        parse(constraint, lambda _: 0)
+                    ):
+                        return None
+                else:
+                    constraints.append(
+                        " ".join(
+                            renaming.get(token, token) for token in _tokens(constraint)
+                        )
+                    )
+        except Unstatable:
+            return None
+        return MapText(tuple(inputs), tuple(outputs), tuple(constraints), self.stems)
+
     def relation(self, before: Mapping[str, Any], after: Mapping[str, Any]) -> Any:
         """The map as a proposition: the loops ``before`` go to the loops ``after``.
 
