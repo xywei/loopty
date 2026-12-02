@@ -1641,6 +1641,18 @@ def test_a_sort_that_is_a_free_name_is_refused_with_the_sort_to_write() -> None:
     assert np.array_equal(y, [2.0, 4.0, 6.0])
 
 
+def test_an_attribute_error_in_the_body_is_reported_without_tracing_again():
+    @kernel
+    def broken(x: Arr[Fin[4], Real]):
+        for i in x.unknown_axis:
+            x[i] = 0.0
+
+    (fact,) = broken.facts()
+    assert fact.status.value == "refuted"
+    assert "unknown_axis" in fact.provenance["error"]
+    assert "RecursionError" not in fact.provenance["error"]
+
+
 # }}}
 
 

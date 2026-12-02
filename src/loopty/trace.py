@@ -1345,7 +1345,10 @@ class Tracer:
         self._asked_at.add(asking)
         self._asks += 1
         if self._asks > MAX_ASKS:
-            raise TraceError(_unending_message(condition, where))
+            refusal = TraceError(_unending_message(condition, where))
+            # The message already gives the count and the last condition.
+            refusal.branch = ""
+            raise refusal
         known = self._asked_values.get(id(held))
         if known is not None and known[0] is held:
             # The value Python holds, flag = x[i] > 0.0, asked again: what it
@@ -5557,6 +5560,8 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
         return None
 
     def converted(node: Any, position: int) -> bool:
+        if promotion.subtracts_minimum_int64(node, position):
+            return True
         steps = promotion.steps(node)
         if not steps:
             return False
@@ -6782,6 +6787,16 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
 _DIFFERENCE_OPERATORS = {name: _difference_operator(name) for name in _SUBTRACTIONS}
 
 
+@property
+def _array_priority(self: Any) -> float:
+    """Let numpy scalars defer to a traced term's reflected operator (#167)."""
+    if getattr(_SUBTRACTING, "depth", 0):
+        # An ndarray has priority 0 and a numpy scalar has a lower priority.
+        # Its object loop would unbox the scalar before calling our operator.
+        return 0.0
+    raise AttributeError("__array_priority__")
+
+
 @contextlib.contextmanager
 def _writing_differences() -> Iterator[None]:
     """Build every ``-`` a body writes as a :class:`~loopty.term.Difference`.
@@ -6795,12 +6810,17 @@ def _writing_differences() -> Iterator[None]:
     :func:`loopty.isl_reading.declining` installs loopty's readings in loopy.
     A ``-`` lanky evaluates anywhere else, an annotation or a theorem
     included, is lanky's own.
+
+    Inside the body a term also takes precedence over a numpy scalar on its
+    left, so its reflected operator receives the scalar with its dtype.
     """
     global _SUBTRACTING_BODIES
     from lanky.terms import SymbolicMixin
 
     with _SUBTRACTION_LOCK:
         if _SUBTRACTING_BODIES == 0:
+            if not hasattr(SymbolicMixin, "__array_priority__"):
+                SymbolicMixin.__array_priority__ = _array_priority
             for name, wrapped in _DIFFERENCE_OPERATORS.items():
                 _SUBTRACTION_SAVED[name] = vars(SymbolicMixin).get(name)
                 own = getattr(SymbolicMixin, name)
@@ -6816,6 +6836,8 @@ def _writing_differences() -> Iterator[None]:
         with _SUBTRACTION_LOCK:
             _SUBTRACTING_BODIES -= 1
             if _SUBTRACTING_BODIES == 0:
+                if vars(SymbolicMixin).get("__array_priority__") is _array_priority:
+                    del SymbolicMixin.__array_priority__
                 for name, wrapped in _DIFFERENCE_OPERATORS.items():
                     saved = _SUBTRACTION_SAVED.pop(name, None)
                     if vars(SymbolicMixin).get(name) is not wrapped:
@@ -7267,8 +7289,10 @@ def _run_every_path(
         except _EmptyPath:
             pass
         except TraceError as exc:
+            if getattr(exc, "branch", None) is not None:
+                raise
             path = tracer.path_text()
-            if not path or getattr(exc, "branch", None) is not None:
+            if not path:
                 raise
             refusal = TraceError(f"{exc} (on the branch where {path})")
             refusal.branch = path

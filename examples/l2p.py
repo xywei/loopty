@@ -495,6 +495,7 @@ def main() -> int:
     is ``loopty run``'s, where pyopencl is installed.
     """
     from loopty.executor import LoopyExecutor, differences
+    from loopty.obligations import prove, verdict_summary
     from loopty.schedule import IllegalCast
 
     data = example_inputs()["l2p"]
@@ -526,24 +527,24 @@ def main() -> int:
     # its own facts, the tag's, but whether C can build it: it cannot
     before = {fact.id for fact in contracted.facts()}
     added = [
-        fact
+        prove(fact)
         for fact in windowed.facts()
         if fact.id not in before and fact.kind != "buildable"
     ]
-    kept = all(fact.status.value == "decided" for fact in added)
+    settled = ("decided", "proved")
+    kept = all(fact.status.value in settled for fact in added)
     print(
         f"on a device, each box a work group keeping its windows: "
-        f"{windowed.history[-1]}: {len(added)} facts, all "
-        f"{'decided by isl' if kept else 'not decided'}"
+        f"{windowed.history[-1]}: {len(added)} facts, {verdict_summary(added)}"
     )
     print()
     # the fusions' facts are fused's, above; these are the tag's
     shown = {fact.id for fact in fused.facts()}
-    device = [fact for fact in on_a_gpu.facts() if fact.id not in shown]
+    device = [prove(fact) for fact in on_a_gpu.facts() if fact.id not in shown]
     print(f"on a GPU, each box a work group, as sumpy's: {on_a_gpu!r}")
     for fact in device:
         print(f"  {fact.status.value:8} {fact.decided_by or '-':4} {fact.statement}")
-    legal = all(fact.status.value == "decided" for fact in device)
+    legal = all(fact.status.value in settled for fact in device)
     tested = run.status.value == "tested"
     return 0 if error < 1e-8 and tested and kept and legal else 1
 

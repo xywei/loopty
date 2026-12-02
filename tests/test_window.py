@@ -374,7 +374,6 @@ def test_a_window_is_replayed_with_its_schedule() -> None:
 
 
 def test_a_window_on_opencl_is_a_shift_register_unless_asked_otherwise() -> None:
-    pytest.importorskip("pyopencl")
     on_device = WINDOWS.windowed.retarget("opencl")
     code = emit_code(on_device)
     assert "f_window[0] = f_window[1];" in code
@@ -750,8 +749,6 @@ def test_the_loop_of_a_window_on_a_parallel_axis_is_refused(target, tag) -> None
     # On a hardware axis the window is each work item's own, and the read of
     # f[j - 2] is on another work item than its store; ilp and vec run the
     # loop in one work item, in no order.
-    if target == "opencl":
-        pytest.importorskip("pyopencl")
     on_device = Schedule(WINDOWS.burgers, target=target, sizes={"n": 16}).fuse(
         WINDOWS.burgers.flux.j, WINDOWS.burgers.divergence.i, shift=1
     )

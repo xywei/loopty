@@ -345,7 +345,6 @@ def test_a_complex_power_by_a_natural_number_is_numpys_products(exponent) -> Non
 def test_opencl_code_writes_a_complex_power_as_products() -> None:
     # loopy writes a complex power by 1, 5 or 7 as cdouble_powr, exp(n log z),
     # and only 2 to 4 as products; loopty writes every natural one as products.
-    pytest.importorskip("pyopencl")
     import loopy as lp
 
     from loopty.isl_reading import declining
