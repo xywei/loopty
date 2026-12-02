@@ -158,14 +158,13 @@ def test_a_statement_without_loops_is_stated_for_lean_as_storing_once() -> None:
 # {{{ not decided, and why
 
 
-def test_a_cell_stored_twice_leaves_the_postcondition_tested() -> None:
+def test_only_the_last_store_is_used_at_program_exit() -> None:
     (post,) = facts(kernels.twice, "postcondition")
-    assert post.status is Status.TESTED
-    term = kernels.twice.term
-    assert (
-        f"{named(term, 'S0')} and {named(term, 'S1')} store into one cell of y"
-        in post.provenance["undecided"]
-    )
+    (final,) = facts(kernels.twice, "last-store")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (final.id,)
+    assert final.provenance["writers"] == ["S1"]
+    assert len(final.term.lean_obligation().parts) == 2
     assert not facts(kernels.twice, KIND)
 
 
@@ -1099,3 +1098,26 @@ def test_a_cited_hypothesis_can_restrict_the_proved_domain():
 
         assert facts(enough, APPLIED)
         assert not facts(missing, APPLIED)
+
+def test_each_statement_supplies_only_the_cells_it_leaves() -> None:
+    from lanky.obligations import part_statement, theorem_name
+
+    (post,) = facts(kernels.partial_last, "postcondition")
+    (final,) = facts(kernels.partial_last, "last-store")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (final.id,)
+    assert final.provenance["writers"] == ["S0", "S1"]
+    for part in final.term.lean_obligation().parts:
+        assert part_statement(part, theorem_name("partial", part)).goal
+
+
+def test_an_earlier_observation_does_not_receive_the_exit_value() -> None:
+    (post,) = facts(kernels.observed_before_overwrite, "postcondition")
+    assert post.status is Status.REFUTED
+
+
+def test_repeated_instances_select_the_last_iteration() -> None:
+    (post,) = facts(kernels.last_iteration, "postcondition")
+    (final,) = facts(kernels.last_iteration, "last-store")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (final.id,)
