@@ -1607,8 +1607,8 @@ on the inputs it runs.
   is computed from arrays nothing in the program writes (grudge's `v.n`
   from the normals, in `examples/advection.py`): substitute one of them.
 - **Some facts are isl's alone** ([docs/lean-checks.md](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md#what-stays-isls)).
-  Where Lean is installed, a cast through the part of a tile isl computes
-  stays `decided isl`: loopty states it for isl only, and `lanky check
+  A cast through an affine projection whose original constraints loopty
+  cannot recover stays `decided isl`, and `lanky check
   --verbose` or `loopty run --verbose` says so. A cast refused through a substitution's carried read,
   or a window refused at a read in a sum, is refuted by isl with no
   counterexample stated for Lean

@@ -92,13 +92,15 @@ from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
 from loopty.contract import CONVERSIONS, array_storage, compiled_storage
 from loopty.domain import STORAGES, Union
 from loopty.flow import (
+    NonAffine,
     access_relation,
     bounds_dimension,
     counts_families,
+    expr_text,
     ragged_bound_params,
     statement_accesses,
 )
-from loopty.idx import is_affine, linearize
+from loopty.idx import linearize
 from loopty.isl_reading import affine_form, declining, require_active
 from loopty.names import check_names, rename
 from loopty.operations import (
@@ -4714,18 +4716,20 @@ def _arguments(
             shape = tuple(_plain(extent) for extent in typ.domain.box())
         else:
             shape = tuple(_plain(size) for size in typ.axes)
-        # loopy checks declared extents in isl, whose constraints cannot
-        # contain a product of named sizes. Reuse the loop's reflected
-        # integer if it actually appears in the device signature.
+        # Retain every extent the source bounds reader can express, including
+        # min/max and arithmetic on their affine regions. A product of named
+        # sizes still needs a reflected integer in the device signature.
         dimensions = []
         for size in shape:
-            if is_affine(size):
-                dimensions.append(size)
-            else:
+            try:
+                expr_text(size)
+            except NonAffine:
                 bound = term.reflections.symbol(size)
                 if bound not in declared or bound not in dict(term.reflected):
                     return None
                 dimensions.append(prim.Variable(bound))
+            else:
+                dimensions.append(size)
         shape = tuple(dimensions)
         free: set[str] = set()
         for size in shape:
