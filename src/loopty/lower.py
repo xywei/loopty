@@ -3729,7 +3729,22 @@ def lower_generic(
         insn_ids[stmt.id] = insn_id
         predicates = frozenset()
         if stmt.guard is not None:
-            predicates = frozenset([expr.condition(stmt.guard)])
+            condition = expr.condition(stmt.guard)
+            if written in _names_in(condition):
+                from lanky.terms import render
+
+                cell = render(
+                    prim.Subscript(prim.Variable(written), stmt.assignee.indices)
+                )
+                text = stmt.text or f"{cell} = {render(stmt.expr)}"
+                raise LoweringError(
+                    f"{text} at {stmt.where}: its guard {render(stmt.guard)} "
+                    f"reads {written}, the array this statement writes. "
+                    f"For an in-bounds cell, write {cell} = "
+                    f"({render(stmt.expr)} if {render(stmt.guard)} else {cell}). "
+                    "For a conditional address, save the guard in a separate array"
+                )
+            predicates = frozenset([condition])
         insns.append(
             lp.Assignment(
                 assignee=assignee,
