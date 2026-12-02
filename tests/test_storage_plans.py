@@ -65,3 +65,27 @@ def test_owner_and_reuse_cannot_name_the_same_coordinate():
     with pytest.raises(ValueError, match="both distinguish owners"):
         plan.stage(name="window", at=(loop,), per=(loop,), reuse_over=(loop,))
     assert plan.stages == ()
+
+
+def test_routed_window_proves_every_read_has_its_selected_supplier():
+    schedule = WINDOWS.fused
+    plan = schedule.storage(WINDOWS.burgers.f)
+    consumer = WINDOWS.burgers.divergence
+    stage = plan.stage(
+        name="flux_window", uses=consumer, placement=lambda j: j % 3, registers=False
+    )
+    with pytest.raises(UnsupportedStoragePlan, match="explicit route"):
+        schedule.materialize(plan)
+    plan.serve(consumer, from_=stage)
+    assert plan.inspect()["lowering_limit"] is None
+    assert (
+        schedule.materialize(plan).kernel
+        == schedule.contract(WINDOWS.burgers.f, lambda j: j % 3, registers=False).kernel
+    )
+
+    invalid = schedule.storage(WINDOWS.burgers.f)
+    stage = invalid.stage(name="wrong")
+    invalid.serve(WINDOWS.burgers.flux, from_=stage)
+    with pytest.raises(UnsupportedStoragePlan, match="reads no f"):
+        schedule.materialize(invalid)
+    assert schedule.windows == {}
