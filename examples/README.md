@@ -735,14 +735,20 @@ postcondition. In `through`, `scan` computes the offsets `rowsums` reads its
 rows through, and the layout requirement is `scan`'s postcondition verbatim;
 the program cites `scan_monotone` with `uses=`, and the fact does not rest on
 it, because the requirement does not need it. In `checked`, `number_quiet`
-writes the same permutation and says nothing, so the compiled program checks
-`perm` between the calls, and stores it in 64 bits, as the native run does,
-so that the check reads what was written and not what a 32-bit store would
-have narrowed it to. In `flat`, `weigh` reads a flat buffer,
+has no postcondition. Its store fact establishes that `n - 1 - i` belongs
+to `Fin[n]` at every iteration. The compiled program keeps `perm` in 64
+bits and reads it directly in `gather`, skipping the second pass. In `flat`, `weigh` reads a flat buffer,
 `val[off[r] + j]`, after a scan: alone its in-bounds fact is `assumed`, and in
 the program it is decided under the scan's postcondition and the element type
 of `off`, which the program checks, since nothing says the scan's offsets stay
 below `nnz`.
+
+A `Nat` producer can supply the same evidence when its writes preserve
+nonnegative signed 64-bit values. A theorem over a written natural-valued
+family then cites those store facts. Adding two nonnegative signed
+64-bit cells can overflow. For example, storing `(2**63 - 1) + 1` with
+NumPy signed 64-bit arithmetic leaves a negative cell, so an ordinary
+prefix sum retains its check unless another fact establishes the range.
 
 The compiled program skips a decided requirement's check only on the strength
 of what a run has borne out: the postconditions here are decided from what
@@ -755,8 +761,7 @@ checked when the program runs all the same.
 ### python examples/travel.py
 
 Each program natively, how each of its requirements was met, and its compiled
-run against its native one; then the code of `checked`, whose check sets a
-flag that guards the call after it.
+run against its native one, followed by the two loops of compiled `checked`.
 
 ```console
 $ uv run python examples/travel.py
@@ -772,7 +777,7 @@ through:
   y: difference 0 within 1e-06 of each value (approx) -> tested
 checked:
   the elements of perm are points of Fin(n) where gather is called at travel.py:106, after number_quiet at travel.py:105 wrote perm
-    checked when it runs
+    decided under the established element-sort facts of number_quiet for every write into perm
   perm: difference 0 within 0 (exact) -> tested
   y: difference 0 within 1e-06 of each value (approx) -> tested
 flat:
@@ -794,16 +799,12 @@ number's postcondition, forall i in Fin(n). perm[i] == n - 1 - i: decided
 #include <stdint.h>
 #include <stdbool.h>
 
-void checked(int32_t const n, int64_t *__restrict__ perm, double const *__restrict__ x, double *__restrict__ y, int64_t *__restrict__ gather_perm_ok)
+void checked(int32_t const n, int64_t *__restrict__ perm, double const *__restrict__ x, double *__restrict__ y)
 {
   for (int32_t i = 0; i <= -1 + n; ++i)
     perm[i] = (int64_t) (n + -1 + -1 * i);
-  for (int32_t i_1 = 0; i_1 <= -1 + n; ++i_1)
-    if ((perm[i_1] < 0 || perm[i_1] >= n))
-      gather_perm_ok[0] = (int64_t) (1);
-  if (gather_perm_ok[0] == 0)
-    for (int32_t i_0 = 0; i_0 <= -1 + n; ++i_0)
-      y[i_0] = x[perm[i_0]];
+  for (int32_t i_0 = 0; i_0 <= -1 + n; ++i_0)
+    y[i_0] = x[perm[i_0]];
 }
 ```
 
@@ -812,8 +813,7 @@ void checked(int32_t const n, int64_t *__restrict__ perm, double const *__restri
 The postconditions are `decided` by `isl`, from what each kernel stores, each
 after the `single-assignment` fact it rests on, and each requirement the
 hypotheses decide is `decided` by `isl` and worth `tested`, what the
-`trace-faithful` fact of the kernel whose postcondition it used is worth. The two the compiled programs check are
-`assumed`, and say why in their provenance. The flat access of `flat` is
+`trace-faithful` fact of the kernel whose postcondition it used is worth. The remaining element check in `flat` is `assumed` and records the missing upper bound. The flat access of `flat` is
 `decided`, under the element requirement it used, which the `STATUS` column
 names, so it is worth an assumption checked when the program runs.
 
@@ -826,8 +826,8 @@ decided                                decided    type           travel.py:92   
 decided                                decided    call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
 decided                                tested     isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
                                                                                                  after number at travel.py:98 wrote perm
-assumed                                assumed    -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
-                                                                                                 after number_quiet at travel.py:105 wrote perm (checked when it runs)
+decided                                tested     isl            travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
+                                                                                                 after number_quiet at travel.py:105 wrote perm
 decided                                decided    isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
 decided                                decided    call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
 decided                                tested     isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
@@ -843,7 +843,7 @@ assumed                                assumed    -              travel.py:193  
 decided under flat.weigh: element off  assumed    isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
                                                                                                  where weigh is called at travel.py:193
 ...
-76 facts: 4 assumed, 59 decided, 13 tested
+76 facts: 3 assumed, 60 decided, 13 tested
 ```
 
 ### loopty run examples/travel.py
