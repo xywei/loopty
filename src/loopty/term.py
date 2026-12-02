@@ -917,6 +917,20 @@ class Term:
         return access_check_sizes(self)
 
     @cached_property
+    def explicit_data_bounds(self) -> dict[str, Any]:
+        """Reflected data-dependent expressions outside the declared ragged layout."""
+        from loopty.flow import _bound_rows
+        from loopty.trace import accesses_in
+
+        if not self.reflected:
+            return {}
+        layout = _bound_rows(self)
+        return {
+            name: value for name, value in self.reflected
+            if name not in layout and accesses_in(value)
+        }
+
+    @cached_property
     def integer_accumulations(self) -> frozenset[str]:
         """Updates and sums for which reordering addition preserves every bit.
 
