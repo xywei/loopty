@@ -1402,8 +1402,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   the callee writes have to be two rows of it, decided at every call; a
   whole array and a part of it are refused, and so is an argument that
   reads an array the callee writes, since natively it is read once, when
-  the call is made, a value a function given captured included. A rule's claim about its value (`-> Real & (...)`)
-  is refused: state it as a claim about the rule (#206). Calls inside sums over `Fin[x.dom.size]` carry their
+  the call is made, a value a function given captured included. A rule can state a claim about its
+  returned scalar as `-> Real & (result >= 0)`. The native postcondition checks
+  the converted result. The caller receives the same claim about the expression
+  at the call site. When an input or size is named `result`, use the first free
+  name in `result_0`, `result_1`, and so on. Calls inside sums over `Fin[x.dom.size]` carry their
   binder bounds and generator guards into the caller's argument facts. A rule that
   takes a function is compiled where it is called, not on its own. A real
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
