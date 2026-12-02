@@ -68,13 +68,14 @@ from loopty.arr import Arr
 from loopty.contract import (
     CONVERSIONS,
     convert_scalar,
+    counts_family,
     native_copy,
     native_scalar,
     native_storage,
     read_storage,
     resolve_sizes,
 )
-from loopty.flow import bounds_dimension
+from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.math import integer_power
 from loopty.names import check_names, rename
 from loopty.term import (
@@ -333,11 +334,10 @@ class _Run:
                         self.read_as[name] = want
             else:
                 self.scalars[name] = native_scalar(typ, value)
-        for name, (counts, offsets) in declared_layout(
-            term.params, term.offsets
-        ).items():
+        layouts = declared_layout(term.params, term.offsets)
+        for name, (counts, offsets) in layouts.items():
             array = self.arrays[name]
-            if array.is_ragged:
+            if array.is_ragged or offsets is not None:
                 self.arrays[name] = array.through(
                     self.arrays.get(counts) if counts else None,
                     self.arrays.get(offsets) if offsets else None,
@@ -348,6 +348,33 @@ class _Run:
         for name, values in term.tables:
             self.arrays[name] = Arr(values.values)
         self.reflected = dict(term.reflected)
+        # Hand-written terms spell a ragged length as cnt_r without recording
+        # the reflection. Read it from the same live layout as the lowering.
+        families = {
+            counts_family(typ): name for name, typ in term.params
+            if isinstance(typ, ArrType) and any(typ.ragged)
+        }
+        bounds = ragged_bound_params(term) if families else {}
+        for symbol, (counts, iname) in bounds.items():
+            row = prim.Variable(iname)
+            entry = prim.Variable(counts)[row]
+            if symbol in self.reflected and (
+                counts in self.arrays or self.reflected[symbol] != entry
+            ):
+                continue
+            array = families[counts]
+            _count_arg, offsets = layouts.get(array, (None, None))
+            if counts in self.arrays:
+                length = entry
+            elif offsets is not None:
+                starts = prim.Variable(offsets)
+                length = starts[row + 1] - starts[row]
+            elif self.arrays[array].is_ragged:
+                self.arrays[counts] = Arr(self.arrays[array].counts)
+                length = entry
+            else:
+                continue
+            self.reflected[symbol] = length
         #: The arrays the term writes, which a bound can read.
         self.written = written
         #: The work allowed (see :func:`interpret`) and the work done so far.

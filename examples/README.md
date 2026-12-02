@@ -366,12 +366,12 @@ native pressure, 16 levels by 32 points (first five levels around the impulse):
  [0.    0.018 0.301 0.362 0.301 0.018 0.   ]
  [0.002 0.049 0.415 0.068 0.415 0.049 0.002]]
 the statements, as a map per statement names them:
-  S0: velocity[t + 1, i] = ... (wavefront_acoustic.py:111)
-  S1: pressure[t + 1, i] = ... (wavefront_acoustic.py:114)
+  S0: velocity[t + 1, i] = ... (wavefront_acoustic.py:110)
+  S1: pressure[t + 1, i] = ... (wavefront_acoustic.py:113)
 
 Schedule(acoustic).tile(acoustic.t, acoustic.i, 4, 8) ->
-  IllegalCast: tile(acoustic.t, acoustic.i, 4, 8) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=0, i=8 writes pressure[1, 8], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=1, i=7, scheduled earlier (at nt=16, nx=32, as hinted)
-  witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=0, i=8 runs before velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=1, i=7, where nt=16, nx=32
+  IllegalCast: tile(acoustic.t, acoustic.i, 4, 8) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 writes pressure[1, 8], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7, scheduled earlier (at nt=16, nx=32, as hinted)
+  witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 runs before velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7, where nt=16, nx=32
 
 accepted: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(acoustic.t, acoustic.i, 4, 8)
   loop nest: acoustic.t.outer acoustic.i.outer acoustic.t.inner acoustic.i.inner
@@ -385,7 +385,7 @@ accepted: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(ac
   the native run matches the hand-written recurrence: True
 
 Schedule(acoustic).affine('{ [t, i] -> [a, b] : a = i + t and b = i - t }') ->
-  IllegalCast: affine({ [t, i] -> [a = t + i, b = -t + i] }) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=0, i=2 writes pressure[1, 2], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=1, i=1, scheduled earlier (at nt=16, nx=32, as hinted)
+  IllegalCast: affine({ [t, i] -> [a = t + i, b = -t + i] }) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=2 writes pressure[1, 2], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=1, scheduled earlier (at nt=16, nx=32, as hinted)
 
 accepted: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] })
   loop nest: acoustic.loops.a acoustic.loops.b
@@ -397,7 +397,7 @@ accepted: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - 
   velocity: difference 0 within 1e-06 of each value (approx) -> tested
 
 Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4) ->
-  IllegalCast: tile(acoustic.loops.a, acoustic.loops.b, 4, 4) illegal: velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=7, i=15 writes velocity[8, 15], read by pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=7, i=16, scheduled earlier (at nt=16, nx=32, as hinted)
+  IllegalCast: tile(acoustic.loops.a, acoustic.loops.b, 4, 4) illegal: velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=7, i=15 writes velocity[8, 15], read by pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=7, i=16, scheduled earlier (at nt=16, nx=32, as hinted)
 
 accepted: Schedule(acoustic, target='c').affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4)
   loop nest: acoustic.loops.a.outer acoustic.loops.b.outer acoustic.loops.a.inner acoustic.loops.b.inner
@@ -420,41 +420,41 @@ and both writes at `t + 1` because it keeps `t + 1 < nt`.
 $ uv run lanky check examples/wavefront_acoustic.py
 STATUS   BY           WHERE                      OWNER     STATEMENT
 -------  -----------  -------------------------  --------  ---------------------------------------------------------------------------------------------------
-decided  isl          wavefront_acoustic.py:111  acoustic  velocity[t + 1, i] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:111  acoustic  velocity[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:111  acoustic  pressure[t, i + 1] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:111  acoustic  pressure[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:114  acoustic  pressure[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:114  acoustic  pressure[t, i] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:114  acoustic  velocity[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:114  acoustic  velocity[t + 1, i - 1] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:111  acoustic  distinct instances of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111) write distinct cells of velocity
-decided  isl          wavefront_acoustic.py:114  acoustic  distinct instances of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114) write distinct cells of pressure
-decided  isl          wavefront_acoustic.py:99   acoustic  the source order runs every dependence forward in time
-tested   interpreter  wavefront_acoustic.py:99   acoustic  the traced term computes what the body computes
-decided  isl          wavefront_acoustic.py:165  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:165  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
-decided  isl          wavefront_acoustic.py:166  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:166  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
-decided  isl          wavefront_acoustic.py:191  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:191  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
+decided  isl          wavefront_acoustic.py:110  acoustic  velocity[t + 1, i] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:110  acoustic  velocity[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:110  acoustic  pressure[t, i + 1] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:110  acoustic  pressure[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:113  acoustic  pressure[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:113  acoustic  pressure[t, i] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:113  acoustic  velocity[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:113  acoustic  velocity[t + 1, i - 1] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:110  acoustic  distinct instances of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110) write distinct cells of velocity
+decided  isl          wavefront_acoustic.py:113  acoustic  distinct instances of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113) write distinct cells of pressure
+decided  isl          wavefront_acoustic.py:98   acoustic  the source order runs every dependence forward in time
+tested   interpreter  wavefront_acoustic.py:98   acoustic  the traced term computes what the body computes
+decided  isl          wavefront_acoustic.py:164  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:164  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
+decided  isl          wavefront_acoustic.py:165  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:165  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
+decided  isl          wavefront_acoustic.py:190  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:190  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
                                                              acoustic forward
-decided  isl          wavefront_acoustic.py:224  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
+decided  isl          wavefront_acoustic.py:225  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
                                                              instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:224  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
+decided  isl          wavefront_acoustic.py:225  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
                                                                  }) runs every dependence of acoustic forward
-decided  isl          wavefront_acoustic.py:227  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:227  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
+decided  isl          wavefront_acoustic.py:228  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:228  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
                                                              acoustic forward
 
 22 facts: 21 decided, 1 tested
@@ -483,23 +483,23 @@ acoustic: Schedule(acoustic, target='c').affine({ S0[t, i] -> [a = t + i, b = t 
 
 STATUS   BY     WHERE                      OWNER     STATEMENT
 -------  -----  -------------------------  --------  ---------------------------------------------------------------------------------------------------
-decided  isl    wavefront_acoustic.py:165  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:165  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
-decided  isl    wavefront_acoustic.py:166  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:166  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
-tested   loopy  wavefront_acoustic.py:166  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
-decided  isl    wavefront_acoustic.py:191  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:191  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
+decided  isl    wavefront_acoustic.py:164  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:164  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
+decided  isl    wavefront_acoustic.py:165  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:165  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
+tested   loopy  wavefront_acoustic.py:165  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
+decided  isl    wavefront_acoustic.py:190  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:190  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
                                                        acoustic forward
-tested   loopy  wavefront_acoustic.py:191  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
-decided  isl    wavefront_acoustic.py:224  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
+tested   loopy  wavefront_acoustic.py:190  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
+decided  isl    wavefront_acoustic.py:225  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
                                                        instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:224  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
+decided  isl    wavefront_acoustic.py:225  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
                                                            }) runs every dependence of acoustic forward
-decided  isl    wavefront_acoustic.py:227  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:227  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
+decided  isl    wavefront_acoustic.py:228  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:228  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
                                                        acoustic forward
-tested   loopy  wavefront_acoustic.py:227  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
+tested   loopy  wavefront_acoustic.py:228  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
 
 13 facts: 10 decided, 3 tested
 
@@ -812,36 +812,36 @@ void checked(int32_t const n, int64_t *__restrict__ perm, double const *__restri
 The postconditions are `decided` by `isl`, from what each kernel stores, each
 after the `single-assignment` fact it rests on, and each requirement the
 hypotheses decide is `decided` by `isl` and worth `tested`, what the
-`trace-faithful` fact of the kernel whose postcondition it used is worth. The two the compiled programs check are
-`assumed`, and say why in their provenance. The flat access of `flat` is
-`decided`, under the element requirement it used, which the `STATUS` column
-names, so it is worth an assumption checked when the program runs.
+`trace-faithful` fact of the kernel whose postcondition it used is worth. The two requirements checked by the compiled programs have
+status `assumed` and effective status `runtime-checked`. The access in `flat`
+is decided using the checked element requirement and the tested scan
+postcondition, giving it effective status `tested`.
 
 ```console
 $ uv run lanky check examples/travel.py
-STATUS                                 EFFECTIVE  BY             WHERE          OWNER          STATEMENT
--------------------------------------  ---------  -------------  -------------  -------------  -------------------------------------------------------------------------------------------------
-decided                                decided    isl            travel.py:72   number         forall i in Fin(n). perm[i] == n - 1 - i
-decided                                decided    type           travel.py:92   gather         x[perm[i]] is in bounds by type (perm[i] : Fin(n))
-decided                                decided    call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
-decided                                tested     isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
-                                                                                                 after number at travel.py:98 wrote perm
-assumed                                assumed    -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
-                                                                                                 after number_quiet at travel.py:105 wrote perm (checked when it runs)
-decided                                decided    isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                decided    call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                tested     isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
-                                                                                                 (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152,
-                                                                                                 after scan at travel.py:151 wrote off
-assumed                                assumed    -              travel.py:186  weigh          val[off[r] + j] is in bounds
-decided                                decided    call           travel.py:189  flat           after scan_flat(...) in flat: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                tested     isl            travel.py:193  flat           off holds the offsets the counts in cnt give the rows of wt
-                                                                                                 (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193,
-                                                                                                 after scan_flat at travel.py:192 wrote off
-assumed                                assumed    -              travel.py:193  flat           the elements of off are points of Fin(nnz + 1) where weigh is called at travel.py:193,
-                                                                                                 after scan_flat at travel.py:192 wrote off (checked when it runs)
-decided under flat.weigh: element off  assumed    isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
-                                                                                                 where weigh is called at travel.py:193
+STATUS   EFFECTIVE        BY             WHERE          OWNER          STATEMENT
+-------  ---------------  -------------  -------------  -------------  -------------------------------------------------------------------------------------------------
+decided  decided          isl            travel.py:72   number         forall i in Fin(n). perm[i] == n - 1 - i
+decided  decided          type           travel.py:92   gather         x[perm[i]] is in bounds by type (perm[i] : Fin(n))
+decided  decided          call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
+decided  tested           isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
+                                                                         after number at travel.py:98 wrote perm
+assumed  runtime-checked  -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
+                                                                         after number_quiet at travel.py:105 wrote perm (checked when it runs)
+decided  decided          isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided  decided          call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided  tested           isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
+                                                                         (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152,
+                                                                         after scan at travel.py:151 wrote off
+assumed  assumed          -              travel.py:186  weigh          val[off[r] + j] is in bounds
+decided  decided          call           travel.py:189  flat           after scan_flat(...) in flat: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided  tested           isl            travel.py:193  flat           off holds the offsets the counts in cnt give the rows of wt
+                                                                         (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193,
+                                                                         after scan_flat at travel.py:192 wrote off
+assumed  runtime-checked  -              travel.py:193  flat           the elements of off are points of Fin(nnz + 1) where weigh is called at travel.py:193,
+                                                                         after scan_flat at travel.py:192 wrote off (checked when it runs)
+decided  tested           isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
+                                                                         where weigh is called at travel.py:193
 ...
 76 facts: 4 assumed, 59 decided, 13 tested
 ```
@@ -2901,32 +2901,36 @@ decided  decided    isl          calls.py:129  element_mass   distinct instances
                                                                 write distinct cells of Me
 decided  decided    isl          calls.py:122  element_mass   the source order runs every dependence forward in time
 decided  decided    type         calls.py:129  element_mass   the accumulation into Me[j, k] over q is approx
-tested   tested     native       calls.py:122  element_mass   Me[0, 0] == Me[0, 0] and Me[0, 1] == Me[1, 0] and Me[0, 2] == Me[2, 0] and Me[1, 0] == Me[0, 1]
-                                                                and Me[1, 1] == Me[1, 1] and Me[1, 2] == Me[2, 1] and Me[2, 0] == Me[0, 2]
-                                                                and Me[2, 1] == Me[1, 2] and Me[2, 2] == Me[2, 2]
+tested   tested     native       calls.py:122  element_mass   forall j in Fin(3), k in Fin(3). Me[j, k] == Me[k, j]
 tested   tested     interpreter  calls.py:122  element_mass   the traced term computes what the body computes
 decided  decided    isl          calls.py:129  mass_matrices  M[c, j, k] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 1]] is in bounds by type (cell[c, 1] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 1] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 0]] is in bounds by type (cell[c, 0] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 0] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 2]] is in bounds by type (cell[c, 2] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 2] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 0]] is in bounds by type (cell[c, 0] : Fin(nv))
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 2]] is in bounds by type (cell[c, 2] : Fin(nv))
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 1]] is in bounds by type (cell[c, 1] : Fin(nv))
-decided  decided    isl          calls.py:129  mass_matrices  W[q] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+decided  decided    isl          calls.py:129  mass_matrices  W[q] is in bounds for every instance of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    isl          calls.py:129  mass_matrices  PHI[q, j] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    isl          calls.py:129  mass_matrices  PHI[q, k] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
-decided  decided    isl          calls.py:129  mass_matrices  distinct instances of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
-                                                                write distinct cells of M
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
+decided  decided    isl          calls.py:129  mass_matrices  distinct instances of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141) write distinct cells of M
 decided  decided    isl          calls.py:132  mass_matrices  the source order runs every dependence forward in time
 decided  decided    type         calls.py:129  mass_matrices  the accumulation into M[c, j, k] over q is approx
 decided  decided    isl          calls.py:141  mass_matrices  cell[c], the indices of the cells passed as X
@@ -2935,10 +2939,8 @@ decided  decided    type         calls.py:141  mass_matrices  the cells X[cell[c
 decided  decided    type         calls.py:141  mass_matrices  the cells Y[cell[c]] picks, passed as Y, are in bounds by type (the entries of cell : Fin(nv))
 decided  decided    isl          calls.py:141  mass_matrices  M[c], the row passed to element_mass as Me,
                                                                 is in bounds wherever element_mass is called at calls.py:141
-decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141: M[c, 0, 0] == M[c, 0, 0]
-                                                                and M[c, 0, 1] == M[c, 1, 0] and M[c, 0, 2] == M[c, 2, 0] and M[c, 1, 0] == M[c, 0, 1]
-                                                                and M[c, 1, 1] == M[c, 1, 1] and M[c, 1, 2] == M[c, 2, 1] and M[c, 2, 0] == M[c, 0, 2]
-                                                                and M[c, 2, 1] == M[c, 1, 2] and M[c, 2, 2] == M[c, 2, 2]
+decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141:
+                                                                forall j_0 in Fin(3), k_0 in Fin(3). M[c, j_0, k_0] == M[c, k_0, j_0]
 tested   tested     interpreter  calls.py:132  mass_matrices  the traced term computes what the body computes
 
 68 facts: 61 decided, 7 tested
@@ -3138,33 +3140,48 @@ tested                                         tested     native         assembl
                                                                                                                    and A[2, 1] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) -
                                                                                                                      (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) / 24), by element_mass
 tested                                         tested     interpreter    assembly.py:249  mass_ffc             the traced term computes what the body computes
-decided                                        decided    isl            assembly.py:265  mass_action          Ae[c, j, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
-decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
-decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
-decided                                        decided    isl            assembly.py:265  mass_action          W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_action          Ae[c, j, k] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 1], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 1] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 1] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 1] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 0], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 0] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 0] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 0] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 2], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 2] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 2] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 2] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 2] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 0], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 0] : Fin(nv), by type)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 0] : Fin(nv), by type)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 2], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 2] : Fin(nv), by type)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 2] : Fin(nv), by type)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 1], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 1] : Fin(nv), by type)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 1] : Fin(nv), by type)
 decided                                        decided    type           assembly.py:282  mass_action          y[cell[c, a]] is in bounds by type (cell[c, a] : Fin(nv))
 decided                                        decided    isl            assembly.py:282  mass_action          cell[c, a] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
 decided                                        decided    isl            assembly.py:282  mass_action          Ae[c, a, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
 decided                                        decided    type           assembly.py:282  mass_action          u[cell[c, b]] is in bounds by type (cell[c, b] : Fin(nv))
 decided                                        decided    isl            assembly.py:282  mass_action          cell[c, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
-decided                                        decided    isl            assembly.py:265  mass_action          distinct instances of A[j, k] = reduce_sum(...) (assembly.py:265) write distinct cells of Ae
+decided                                        decided    isl            assembly.py:265  mass_action          distinct instances of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) write distinct cells of Ae
 decided                                        decided    isl            assembly.py:282  mass_action          every cell of Ae that y[cell[c, a]] += reduce_sum(...) (assembly.py:282) reads was written before
-                                                                                                                 the read, by A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 the read, by A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:270  mass_action          the source order runs every dependence forward in time
 decided                                        decided    type           assembly.py:265  mass_action          the accumulation into Ae[c, j, k] over ip is approx
 decided                                        decided    type           assembly.py:282  mass_action          the accumulation into y[cell[c, a]] over c, a is approx

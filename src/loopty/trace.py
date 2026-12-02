@@ -129,6 +129,7 @@ from lanky.terms import (
 
 from loopty.arr import Arr, ArrSpec
 from loopty.bytecode import for_targets, loops_back
+from loopty.description import describe, description_of
 from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
     ISL_KEYWORDS,
@@ -147,6 +148,7 @@ from loopty.term import (
     Binder,
     Callsite,
     Difference,
+    ExplicitProduct,
     Reduction,
     Stmt,
     Term,
@@ -335,55 +337,6 @@ def _through_float(exc: BaseException) -> bool:
             return True
         tb = tb.tb_next
     return False
-
-
-def _refuse_table_bounds(tracer: Tracer) -> None:
-    """Refuse a loop or a sum bounded by a value read from a constant table.
-
-    ``Fin[SIZES[i]]`` traced, with its bound a parameter isl reads the table
-    cell as, and the lowering took that parameter for a size the caller
-    passes: the compiled run failed with loopy's "value argument
-    'nl_SIZES_i' was not given". A bound read from an array is a ragged
-    family's count, which a parameter of the kernel holds.
-    """
-    if not tracer.tables:
-        return
-    for symbol, expr in tracer.reflections.items():
-        read = sorted(
-            {access.array for access in accesses_in(expr)} & set(tracer.tables)
-        )
-        if not read:
-            continue
-        where = next(
-            (
-                stmt.where
-                for stmt in tracer.stmts
-                if symbol in _statement_parameters(stmt)
-            ),
-            "",
-        )
-        at = f" at {where}" if where else ""
-        raise TraceError(
-            f"a loop{at} is bounded by {_shown(expr)}, a value of the constant "
-            f"table {read[0]}, and a bound is read from an array the kernel is "
-            "given, not from a table: the compiled kernel computes each bound "
-            "before the loop it bounds, from its arguments. Pass the bounds as "
-            "an array of whole numbers (counts: Arr[Fin[k], Nat]), as a ragged "
-            "family's counts are, or write the loop over the largest bound with "
-            "an if on the table's value inside it"
-        )
-
-
-def _statement_parameters(stmt: Stmt) -> set[str]:
-    """The isl parameters of a statement's domain and of its sums' domains."""
-    from loopty.lower import reductions_of
-
-    domains = [stmt.domain, *(sum_.domain for sum_ in reductions_of(stmt.expr))]
-    names: set[str] = set()
-    for domain in domains:
-        if domain is not None:
-            names.update(domain.get_var_names(isl.dim_type.param))
-    return names
 
 
 #: The two ways to give loop-carried state an index, which is what both
@@ -930,7 +883,7 @@ class Tracer:
 
     # {{{ constant tables
 
-    def table(self, values: Any, frame: Any) -> SymArr:
+    def table(self, values: Any, frame: Any, *, stem: str | None = None) -> SymArr:
         """The proxy a constant table is read through, recorded on first use.
 
         The table is named as it is declared, by the global of the module
@@ -948,7 +901,7 @@ class Tracer:
                 return self._table_proxies[name]
         from loopty.table import table_type
 
-        stem = _table_name(values, frame) or "table"
+        stem = stem or _table_name(values, frame) or "table"
         taken = set(self.params) | self.integers | set(self.tables)
 
         def clashes(name: str) -> bool:
@@ -2231,9 +2184,9 @@ class Tracer:
         """Every run's calls, one per label, made where its joined path holds.
 
         A call made on paths that do not join into one, the ``else`` of ``if
-        a and b:``, is made where the answers all its paths share hold, which
-        is wider than where it is made, as a guard isl cannot state leaves a
-        statement's domain. The points of each path are kept besides
+        a and b:``, is made on their union. Each path's source constraints
+        form one disjunct of the independent description for Lean. The points
+        of each path are kept besides
         (:attr:`loopty.term.Call.paths`), where isl states them, so that what
         is checked before the run is checked where the call is made
         (:func:`loopty.refusal.refuse_where_native_does`); where it does not,
@@ -2290,6 +2243,25 @@ class Tracer:
                 )
             )
             paths = tuple(piece[0] for piece in pieces) if not unstated else ()
+            if paths:
+                # All pieces came from first.points with the same names, bounds
+                # and reflections. Their guards differ. Keep exactly that source
+                # disjunction when isl simplifies the union for its decision.
+                domain = paths[0]
+                for points in paths[1:]:
+                    domain = domain.union(points)
+                descriptions = [description_of(points) for points in paths]
+                if all(part is not None for part in descriptions):
+                    domain = describe(
+                        domain,
+                        dataclasses.replace(
+                            descriptions[0],
+                            disjuncts=tuple(
+                                d for part in descriptions for d in part.disjuncts
+                            ),
+                        ),
+                    )
+                loop_domain = pieces[0][1]
             finals = {
                 final_of[(number, int(stmt_id[1:]))]
                 for number, record in records
@@ -4575,10 +4547,10 @@ class SymArr:
 
     def _view_of(self, key: Any, where: str) -> SymArr | None:
         """The view ``key`` names, or ``None`` when it names one cell or is refused."""
-        if self.type.domain is not None:
-            return None
         parts = _index_tuple(key)
         if len(parts) == 1 and isinstance(parts[0], SymArr):
+            if self.type.domain is not None:
+                return None
             return _GatherView(self, parts[0], where)
         if _whole_key(key) or not 0 < len(parts) < self.ndim:
             return None
@@ -4884,13 +4856,21 @@ class _RowView(SymArr):
             # a row of a row is a row of the array: T[e][a] is T[e, a]
             prefix = (*base.prefix, *prefix)
             base = base.base
-        rest = base.ndim - len(prefix)
-        axes = tuple(base.axis_bound(len(prefix) + k, prefix) for k in range(rest))
-        super().__init__(
-            f"{base.name}[{_key_text(_key_of(prefix))}]",
-            ArrType(axes=axes, dtype=base.type.dtype, ragged=(False,) * rest),
-            base.tracer,
-        )
+        name = f"{base.name}[{_key_text(_key_of(prefix))}]"
+        domain = base.type.domain
+        if domain is None:
+            rest = base.ndim - len(prefix)
+            axes = tuple(base.axis_bound(len(prefix) + k, prefix) for k in range(rest))
+            typ = ArrType(axes=axes, dtype=base.type.dtype, ragged=(False,) * rest)
+        else:
+            for axis, index in enumerate(prefix):
+                base.check_domain_index(axis, index, f"{name} at {where}")
+            if isinstance(domain, Union):
+                fiber = domain.pieces[prefix[0]].fiber_domain(prefix[1:])
+            else:
+                fiber = domain.fiber_domain(prefix)
+            typ = ArrType(axes=(), dtype=base.type.dtype, ragged=(), domain=fiber)
+        super().__init__(name, typ, base.tracer)
         self.base = base
         self.prefix = tuple(prefix)
         self.where = where
@@ -5469,7 +5449,11 @@ def _a(dtype: Any) -> str:
 
 def _negated(expr: Any) -> Any:
     """``t`` of ``-1 * t``, which pymbolic builds ``-t`` as; ``None`` otherwise."""
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if (
+        isinstance(expr, prim.Product)
+        and not isinstance(expr, ExplicitProduct)
+        and len(expr.children) == 2
+    ):
         sign, operand = expr.children
         if isinstance(sign, int) and not isinstance(sign, bool) and sign == -1:
             return operand
@@ -5564,8 +5548,7 @@ def _refuse_truth_negation(node: prim.Product, promotion: Any, where: str) -> No
         "a bool, and numpy refuses '-' of a bool ('The numpy boolean negative, "
         "the `-` operator, is not supported'), while the compiled kernel "
         "negates it as the integer 0 or 1, so the compiled run would compute a "
-        f"value where the native one has none. pymbolic builds '-{shown}' as "
-        f"'-1 * {shown}', so that is refused too. Write '~{shown}' for 'not', "
+        f"value where the native one has none. Write '~{shown}' for 'not', "
         f"or '-(1 * {shown})' for the integer"
     )
 
@@ -6652,6 +6635,11 @@ class _MaskedArr(Arr):
                 value.flags.writeable = False
             return _MaskedArr(value)
         read_in = self.__dict__.get("_read_in")
+        if isinstance(value, Arr):
+            view = mask_writes(value)
+            if read_in is not None:
+                read_elements_as(view, read_in)
+            return view
         if read_in is not None and isinstance(value, np.generic):
             return read_in.type(value)
         return value
@@ -6978,6 +6966,8 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
             from lanky.terms import Product
 
             return Difference((self, Product((-1, other))))
+        if inside and isinstance(other, bool | np.bool_):
+            _refuse_bool_operand(name, self, other, sys._getframe(1))
         result = _SUBTRACTION_OWN[name](self, other)
         if (
             inside
@@ -6992,7 +6982,50 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
     return operation
 
 
-_DIFFERENCE_OPERATORS = {name: _difference_operator(name) for name in _SUBTRACTIONS}
+def _refuse_bool_operand(name: str, term: Any, truth: Any, frame: Any) -> None:
+    """Name the integer spelling when pymbolic refuses a literal bool."""
+    symbol = "+" if "add" in name else "-" if "sub" in name else "*"
+    first = name.startswith("__r")
+    value = str(bool(truth))
+    operand = _shown(term)
+    source = f"{value} {symbol} {operand}" if first else f"{operand} {symbol} {value}"
+    fixed = (
+        f"{int(truth)} {symbol} {operand}"
+        if first else f"{operand} {symbol} {int(truth)}"
+    )
+    raise TraceError(
+        f"{source} at {_location(frame)} uses the truth value {value} in arithmetic. "
+        f"Write '{fixed}' to use the integer {int(truth)}"
+    )
+
+
+def _written_operator(name: str) -> Callable[..., Any]:
+    """Retain a written product by -1 and diagnose literal bool operands."""
+    from lanky.terms import Product
+
+    def operation(self: Any, *operands: Any) -> Any:
+        if getattr(_SUBTRACTING, "depth", 0):
+            if name == "__neg__":
+                # Pymbolic implements unary minus by calling __rmul__(-1).
+                return Product((-1, self))
+            (other,) = operands
+            if isinstance(other, bool | np.bool_):
+                _refuse_bool_operand(name, self, other, sys._getframe(1))
+            if "mul" in name and isinstance(other, int | np.integer) and other == -1:
+                children = (other, self) if name == "__rmul__" else (self, other)
+                return ExplicitProduct(children)
+        return _SUBTRACTION_OWN[name](self, *operands)
+
+    return operation
+
+
+_DIFFERENCE_OPERATORS = {
+    **{name: _difference_operator(name) for name in _SUBTRACTIONS},
+    **{
+        name: _written_operator(name)
+        for name in ("__add__", "__radd__", "__mul__", "__rmul__", "__neg__")
+    },
+}
 
 
 @property
@@ -7266,7 +7299,7 @@ def returned_sort(annotation: Any) -> Any:
     from lanky.prelude import Sort
 
     if isinstance(annotation, Refined) and _is_sort(annotation.base):
-        return annotation
+        return annotation.base
     if isinstance(annotation, Sort | FinType):
         return annotation
     if isinstance(annotation, type) and issubclass(annotation, np.generic):
@@ -7283,11 +7316,17 @@ def _is_sort(value: Any) -> bool:
     )
 
 
-def result_name(names: Collection[str]) -> str:
+def result_name(parameters: Mapping[str, Any]) -> str:
     """The name of the one-cell array a rule's value is written into: ``result``.
 
-    ``result_0``, ``result_1``, ... when a parameter of the rule has the name.
+    ``result_0``, ``result_1``, ... when an input or one of its sizes has the name.
     """
+    names = set(parameters)
+    for typ in parameters.values():
+        if isinstance(typ, ArrType):
+            names.update(_free_size_names((*typ.shape_terms, _fin_bound_of(typ.dtype))))
+        else:
+            names.update(_free_size_names([_fin_bound_of(typ)]))
     name = "result"
     suffix = 0
     while name in names:
@@ -7366,14 +7405,6 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     types = dict(arg_types)
     post_annotation = types.pop("return", None)
     returns = returned_sort(post_annotation)
-    if isinstance(returns, Refined):
-        raise TraceError(
-            f"{name} returns {returns}, a refined sort: a claim about the value "
-            "a rule returns has no name to say it by. State it as a claim about "
-            "the rule, or have the kernel write the value into a parameter and "
-            "claim it after the ->"
-        )
-
     tracer = Tracer(name, types)
     tracer.own = _own_of(function)
     outside = _outside(function, tracer._owned(), tracer.own)
@@ -7396,13 +7427,28 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     if keywords:
         raise TraceError(_isl_keyword_message(name, keywords))
     result: SymArr | None = None
+    post = _proposition_of(post_annotation)
     if returns is not None:
-        written = result_name(types)
+        written = result_name(dict(params))
+        if post is not None:
+            from loopty.hypotheses import substitute
+            from loopty.math import as_traced
+
+            post = substitute(as_traced(post), {written: Var(written)[0]})
         rtype = ArrType(axes=(1,), dtype=returns, ragged=(False,))
         result = SymArr(written, rtype, tracer)
         tracer.array_types[written] = rtype
         tracer.reflections.reserve([written])
 
+    annotation_tables = getattr(kernel, "_annotation_tables", {})
+    if annotation_tables and post_annotation is not None:
+        from loopty.hypotheses import substitute
+
+        renames = {
+            name: Var(tracer.table(values, None, stem=name).name)
+            for name, values in annotation_tables.items()
+        }
+        post_annotation = substitute(post_annotation, renames)
     _TRACERS.append(tracer)
     watching = _CallWatch.start()
     try:
@@ -7437,7 +7483,6 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     changes = _outside_changes(outside, tracer)
     if changes:
         raise TraceError(_outside_message(name, changes))
-    _refuse_table_bounds(tracer)
 
     sizes: set[str] = set()
     for _, arrtype in params:
@@ -7452,7 +7497,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         params=tuple(params),
         sizes=tuple(sorted(sizes - set(types))),
         stmts=tuple(tracer.stmts),
-        post=None if returns is not None else _proposition_of(post_annotation),
+        post=post,
         reflected=tracer.reflections.items(),
         tables=tuple(tracer.tables.items()),
         calls=tuple(tracer.calls),

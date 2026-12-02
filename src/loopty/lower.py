@@ -56,11 +56,12 @@ import atexit
 import copy
 import dataclasses
 import functools
+import math
 import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -71,8 +72,8 @@ import pymbolic.primitives as prim
 from constantdict import constantdict
 from loopy.kernel.function_interface import CallableKernel, ScalarCallable
 from loopy.kernel.tools import CallablesIDCollector
+from loopy.symbolic import IdentityMapper, TypeCast, set_to_cond_expr
 from loopy.symbolic import Reduction as LoopyReduction
-from loopy.symbolic import TypeCast, set_to_cond_expr
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
 from loopy.target.c.c_execution import CCompiler
 from loopy.target.c.codegen.expression import (
@@ -91,19 +92,24 @@ from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
 from loopty.contract import CONVERSIONS, array_storage, compiled_storage
 from loopty.domain import STORAGES, Union
 from loopty.flow import (
+    DirectBound,
+    NonAffine,
     access_relation,
     bounds_dimension,
     counts_families,
+    direct_bounds,
+    expr_text,
     ragged_bound_params,
     statement_accesses,
 )
-from loopty.idx import is_affine, linearize
+from loopty.idx import linearize
 from loopty.isl_reading import affine_form, declining, require_active
 from loopty.names import check_names, rename
 from loopty.operations import (
     CODE_DIGEST,
     OPERATIONS,
     NumpyArithmetic,
+    ScalarLiteral,
     numpy_arithmetic_preambles,
 )
 from loopty.promotion import MATH_FUNCTIONS, Promotion
@@ -376,6 +382,41 @@ class _CCode(CASTBuilder):
         return _CText()
 
 
+class _ExecutableCCode(_CCode):
+    """Match the argument list the in-process C executor passes through ctypes."""
+
+    def get_function_declaration(self, codegen_state, codegen_result, schedule_index):
+        from cgen import FunctionDeclaration
+        from loopy.schedule.tools import get_kernel_arg_info, get_subkernel_arg_info
+        from loopy.target.c import FunctionDeclarationWrapper
+
+        preambles, declaration = super().get_function_declaration(
+            codegen_state, codegen_result, schedule_index
+        )
+        if not codegen_state.is_entrypoint:
+            return preambles, declaration
+        kernel = codegen_state.kernel
+        host = get_kernel_arg_info(kernel)
+        name = kernel.linearization[schedule_index].kernel_name
+        device = get_subkernel_arg_info(kernel, name)
+        if host.passed_names == device.passed_names:
+            return preambles, declaration
+        missing = set(device.passed_names) - set(host.passed_names)
+        if missing:
+            raise LoweringError(
+                f"the C executor cannot pass {', '.join(sorted(missing))} to {name}"
+            )
+        args = [
+            self.arg_to_cgen_declarator(
+                kernel, arg, is_written=arg in device.written_names
+            )
+            for arg in host.passed_names
+        ]
+        return preambles, FunctionDeclarationWrapper(
+            FunctionDeclaration(declaration.subdecl.subdecl, args)
+        )
+
+
 class _ReadDeclining:
     """A target of loopty's, whose kernels loopy checks only with loopty's readings.
 
@@ -520,7 +561,7 @@ class InProcessCTarget(_ReadDeclining, lp.ExecutableCTarget):
         return _HostCodeWithoutConditionals(self)
 
     def get_device_ast_builder(self) -> Any:
-        return _CCode(self)
+        return _ExecutableCCode(self)
 
 
 class SourceCTarget(_ReadDeclining, lp.CTarget):
@@ -575,6 +616,15 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
             return identity
         if len(children) == 1 and self.infer_type(children[0]).numpy_dtype == dtype:
             return self.rec(children[0], type_context)
+        if all(isinstance(child, int | np.integer) for child in children):
+            # OpenCL array dimensions at file scope must be integer constant
+            # expressions. Builtins such as as_int do not qualify, even when
+            # every operand is a literal. Fold in the same signed width.
+            combine = sum if isinstance(expr, prim.Sum) else math.prod
+            value = combine(int(child) for child in children)
+            half = 1 << (8 * dtype.itemsize - 1)
+            signed = (value + half) % (2 * half) - half
+            return self.rec(dtype.type(signed), type_context)
         # uint avoids the promotion of ushort * ushort to signed int.
         name = self.kernel.target.dtype_to_typename(self.infer_type(expr))
         work = "ulong" if dtype.itemsize == 8 else "uint"
@@ -595,55 +645,27 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         wrapped = self._signed_operation(expr, type_context)
         return super().map_product(expr, type_context) if wrapped is None else wrapped
 
-    def map_comparison(self, expr: Any, type_context: Any) -> Any:
-        """``==`` and ``!=`` of complex operands, part by part (#158).
+    compare_complex_equality_by_parts = True
 
-        ``cdouble_real(z[i]) == cdouble_real(w[i]) && cdouble_imag(z[i]) ==
-        cdouble_imag(w[i])``, with ``||`` and ``!=`` for ``!=``, which is
-        what numpy computes, NaNs included: a NaN part makes ``==`` false and
-        ``!=`` true. Each operand is first converted into the complex type
-        numpy compares in, the type loopy infers for their difference, as a
-        sum of the two converts it; a real operand is compared with the real
-        part, in that type's precision, and ``0`` with the imaginary part,
-        and a complex literal by its two parts.
-        Any other comparison is :class:`NumpyArithmetic`'s, and the C targets
-        compare C99's complex types with C's own operators.
-        """
-        from loopy.expression import dtype_to_type_context
-        from loopy.types import NumpyType
-
-        if expr.operator not in ("==", "!="):
-            return super().map_comparison(expr, type_context)
-        common = self.infer_type(expr.left - expr.right)
-        if not common.is_complex():
-            return super().map_comparison(expr, type_context)
+    def _complex_projection_names(self, common: Any) -> tuple[str, str]:
         name = self.complex_type_name(common)
-        context = dtype_to_type_context(self.kernel.target, common)
-        real = NumpyType(np.dtype(common.numpy_dtype.type(0).real.dtype))
+        return f"{name}_real", f"{name}_imag"
 
-        def parts(operand: Any) -> tuple[Any, Any]:
-            if isinstance(operand, complex | np.complexfloating):
-                kind = real.numpy_dtype.type
-                return (
-                    self.rec(kind(operand.real), context),
-                    self.rec(kind(operand.imag), context),
-                )
-            if self.infer_type(operand).is_complex():
-                value = self.rec(operand, context, common)
-                return (
-                    prim.Variable(f"{name}_real")(value),
-                    prim.Variable(f"{name}_imag")(value),
-                )
-            return self.rec(operand, context, real), 0
+    def map_call(self, expr: Any, type_context: Any) -> Any:
+        """Retain the side of the complex sqrt cut indicated by signed zero."""
+        from loopy.codegen import SeenFunction
 
-        left, right = parts(expr.left), parts(expr.right)
-        compared = tuple(
-            prim.Comparison(mine, expr.operator, theirs)
-            for mine, theirs in zip(left, right, strict=True)
-        )
-        if expr.operator == "==":
-            return prim.LogicalAnd(compared)
-        return prim.LogicalOr(compared)
+        result = super().map_call(expr, type_context)
+        if isinstance(result, prim.Call) and isinstance(result.function, prim.Variable):
+            function = result.function.name
+            if function in ("cfloat_sqrt", "cdouble_sqrt"):
+                typ = self.infer_type(expr)
+                name = f"loopty_{function}"
+                self.codegen_state.seen_functions.add(
+                    SeenFunction("loopty_complex_sqrt", name, (typ,), (typ,))
+                )
+                return prim.Call(prim.Variable(name), result.parameters)
+        return result
 
     def map_power(self, expr: Any, type_context: Any) -> Any:
         """A complex number to a small natural power, as numpy multiplies it.
@@ -670,6 +692,8 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
             return prim.Variable(name)(
                 self.rec(expr.base, type_context), self.rec(exponent, type_context)
             )
+        if isinstance(exponent, ScalarLiteral):
+            exponent = exponent.value
         if (
             isinstance(exponent, int | np.integer)
             and not isinstance(exponent, bool)
@@ -894,6 +918,55 @@ def walk(expr: Any) -> Iterator[Any]:
     yield expr
     for child in _children(expr):
         yield from walk(child)
+
+
+def _distinguish_scalars(insns: list[Any]) -> list[Any]:
+    """Protect equal subexpressions whose immediate literals have different types.
+
+    Loopy caches rebuilt expressions by ordinary pymbolic equality, which
+    equates numpy constants across dtypes. Keep the usual literal IR wherever
+    that cache would agree with the intended dtype (#170).
+    """
+    def scalars(items: tuple[Any, ...]) -> Iterator[Any]:
+        for item in items:
+            if _is_literal(item):
+                yield item
+            elif isinstance(item, tuple):
+                yield from scalars(item)
+
+    seen: dict[Any, tuple[Any, ...]] = {}
+    protect: set[int] = set()
+    for insn in insns:
+        exprs = (insn.assignee, insn.expression, tuple(insn.predicates))
+        for node in walk(exprs):
+            if not isinstance(node, prim.ExpressionNode):
+                continue
+            values = tuple(scalars(_children(node)))
+            if not values:
+                continue
+            before = seen.setdefault(node, values)
+            if before is values:
+                continue
+            for left, right in zip(before, values, strict=True):
+                if type(left) is not type(right) or (
+                    isinstance(left, np.generic) and left.tobytes() != right.tobytes()
+                ):
+                    protect.update(
+                        id(v) for v in (left, right) if isinstance(v, np.generic)
+                    )
+    if not protect:
+        return insns
+
+    class ProtectScalars(IdentityMapper):
+        def get_cache_key(self, expr: Any) -> int:
+            # The old expression's equality is precisely what this pass repairs.
+            return id(expr)
+
+        def map_constant(self, expr: Any) -> Any:
+            return ScalarLiteral.of(expr) if id(expr) in protect else expr
+
+    mapper = ProtectScalars()
+    return [insn.with_transformed_expressions(mapper) for insn in insns]
 
 
 # ``arrays_of`` used to live here, walking one expression for the array names in
@@ -1936,6 +2009,7 @@ class Lowering:
     tables: dict[str, str] = field(default_factory=dict)
     bases: dict[str, tuple[str, int]] = field(default_factory=dict)
     checks: dict[str, str] = field(default_factory=dict)
+    row_length_inits: dict[str, str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -2590,6 +2664,17 @@ class _Builder:
     ) -> None:
         self.term = term
         self.target = target
+        self.direct_bounds: dict[str, list[DirectBound]] = {}
+        for stmt in term.stmts:
+            for site in direct_bounds(stmt, term):
+                if any(loop not in stmt.inames for loop in site.inames):
+                    raise LoweringError(
+                        f"the bound {site.value} at {stmt.where} depends on a "
+                        "reduction binder. Write the outer sum as a statement loop "
+                        "so its body "
+                        "can compute the bound"
+                    )
+                self.direct_bounds.setdefault(site.name, []).append(site)
         self.bit_tables = {
             name: values.dtype
             for name, values in term.tables if values.words is not None
@@ -3439,7 +3524,8 @@ def _depth_cuts(
 
     A statement bounded by a ragged row length is cut after the row loop as
     well, because the length is assigned inside it (``ragged_bounds``, see
-    :func:`_statement_domains`). Every cut is then passed on to each statement
+    :func:`_statement_domains`). Dense loops before the first loop the length
+    bounds get their own stretch. Every cut is then passed on to each statement
     that has the loops up to it and more loops beyond: two statements that
     share the loops ``r`` and ``i``, one of which goes on into a fiber of row
     ``r``, have to be cut alike after ``r``, or the one cut there defines ``r``
@@ -3462,6 +3548,24 @@ def _depth_cuts(
         rows = _ragged_rows(stmt, ragged_bounds or {})
         if rows and max(rows.values()) < len(stmt.inames) - 1:
             cuts[stmt.id].add(max(rows.values()))
+        if rows:
+            full = _domain_over(stmt.domain, stmt.inames)
+            for param, row in rows.items():
+                if row + 2 >= len(stmt.inames):
+                    continue
+                position = full.find_dim_by_name(isl.dim_type.param, param)
+                first_bound = next(
+                    (
+                        axis
+                        for axis in range(row + 1, len(stmt.inames))
+                        if bounds_dimension(full, axis, position)
+                    ),
+                    None,
+                )
+                if first_bound is not None and first_bound > row + 1:
+                    # The intervening dense axes can launch from their own
+                    # range. Only the fiber needs the per-row scalar.
+                    cuts[stmt.id].update((row, first_bound - 1))
     changed = True
     while changed:
         changed = False
@@ -3554,7 +3658,10 @@ def _statement_domains(
         # A row length whose row is not one of these loops at all is forgotten
         # too: no loop around this statement assigns it.
         stretch = _forget_params(
-            stretch, [param for param in present if rows.get(param, start) >= start]
+            stretch, [
+                param for param in present
+                if rows.get(param, start) >= start or not _names_param(stretch, param)
+            ],
         )
         out.append(_domain_over(stretch, inames[start : end + 1]))
         start = end + 1
@@ -3613,7 +3720,7 @@ def _refuse_redefined_inames(domains: Sequence[isl.Set], term: Term) -> None:
 
 def _count_inits(
     term: Term, builder: _Builder, domains: Sequence[isl.Set]
-) -> tuple[list[Any], dict[str, str], dict[str, str]]:
+) -> tuple[list[Any], dict[str, str], dict[str, frozenset[str]]]:
     """Instructions assigning the ragged bound parameters, their ids, and reads.
 
     A domain parameter named ``cnt_r`` (see :data:`COUNT_PARAM`) is a ragged
@@ -3634,7 +3741,7 @@ def _count_inits(
     params = dict(term.params)
     insns: list[Any] = []
     ids: dict[str, str] = {}
-    reads: dict[str, str] = {}
+    reads: dict[str, frozenset[str]] = {}
     for name in builder.arr_types:
         axis = builder.ragged_axis(name)
         if axis is None:
@@ -3654,13 +3761,13 @@ def _count_inits(
                 insn_id = f"{param}_init"
                 if counts in params:
                     value: Any = prim.Subscript(prim.Variable(counts), (row,))
-                    reads[insn_id] = counts
+                    reads[insn_id] = frozenset({counts})
                 else:
                     offsets = builder.offsets_for(name)
                     value = prim.Subscript(
                         prim.Variable(offsets), (row + 1,)
                     ) - prim.Subscript(prim.Variable(offsets), (row,))
-                    reads[insn_id] = offsets
+                    reads[insn_id] = frozenset({offsets})
                 enclosing = stmt.inames[: stmt.inames.index(iname) + 1]
                 insns.append(
                     lp.Assignment(
@@ -3676,6 +3783,33 @@ def _count_inits(
                     )
                 )
                 ids[param] = insn_id
+    from loopty.trace import accesses_in
+
+    for name, sites in builder.direct_bounds.items():
+        site = sites[0]
+        if any(other.inames != site.inames for other in sites[1:]):
+            raise LoweringError(
+                f"the bound {site.value} is read in different loop nests. "
+                "Store the count once before the loops that share it"
+            )
+        dtype = builder.promotion.types(site.value)[1]
+        if dtype is None or dtype.kind not in "iu":
+            raise LoweringError(f"the loop bound {site.value} must be a whole number")
+        value = builder.expr(site.value)
+        guards = tuple(s.guard for s in sites)
+        if all(guard is not None for guard in guards):
+            conditions = tuple(builder.expr(guard) for guard in guards)
+            value = prim.If(prim.LogicalOr(conditions), value, 0)
+        insn_id = f"{name}_init"
+        insns.append(lp.Assignment(
+            assignee=prim.Variable(name), expression=value, id=insn_id,
+            within_inames=frozenset(site.inames), within_inames_is_final=True,
+            temp_var_type=lp.Optional(dtype),
+        ))
+        ids[name] = insn_id
+        reads[insn_id] = frozenset(
+            access.array for access in accesses_in((site.value, *guards))
+        )
     return insns, ids, reads
 
 
@@ -3710,8 +3844,9 @@ def _refuse_bounds_rewritten_in_a_loop(
     term: Term,
     count_insns: Sequence[Any],
     count_params: Mapping[str, str],
-    count_reads: Mapping[str, str],
+    count_reads: Mapping[str, frozenset[str]],
     uses: Mapping[str, Sequence[tuple[Stmt, int]]],
+    direct: Collection[str],
 ) -> None:
     """Refuse a row length that a loop inside its row would read stale.
 
@@ -3745,14 +3880,14 @@ def _refuse_bounds_rewritten_in_a_loop(
     rows = {insn.id: len(insn.within_inames) for insn in count_insns}
     families = set(counts_families(term))
     for count_id, users in uses.items():
-        source = count_reads[count_id]
         row = rows[count_id]
         # ``cnt[r]``, or ``off[r]`` and ``off[r + 1]`` when the counts are not
         # a parameter (see _count_inits).
-        shifts = (0,) if source in families else (0, 1)
         for writer in term.stmts:
-            if writer.assignee.array != source:
+            source = writer.assignee.array
+            if source not in count_reads[count_id]:
                 continue
+            shifts = (0,) if source in families else (0, 1)
             for user, fiber in users:
                 shared = 0
                 for mine, theirs in zip(user.inames, writer.inames, strict=False):
@@ -3761,7 +3896,9 @@ def _refuse_bounds_rewritten_in_a_loop(
                     shared += 1
                 if min(shared, fiber) <= row:
                     continue
-                if not _writes_its_row(writer, row, shifts):
+                if count_params[count_id] not in direct and not _writes_its_row(
+                    writer, row, shifts
+                ):
                     continue
                 loop = user.inames[row]
                 raise LoweringError(
@@ -3842,7 +3979,11 @@ def lower_generic(
     _refuse_bounds_over_reduction_binders(term, builder)
     builder.plan_reductions()
     expr = builder.expr
-    ragged_bounds = builder.ragged_bound_params
+    ragged_bounds = {
+        **builder.ragged_bound_params,
+        **{name: ("", sites[0].inames[-1])
+           for name, sites in builder.direct_bounds.items() if sites[0].inames},
+    }
 
     domains: list[isl.Set] = []
     insns: list[Any] = []
@@ -4022,7 +4163,10 @@ def lower_generic(
             stale = sorted(needed & rewritten.keys())
             if stale:
                 count_id = stale[0]
-                source = count_reads[count_id]
+                source = next(
+                    stmt.assignee.array for stmt in term.stmts
+                    if stmt.id == rewritten[count_id]
+                )
                 raise LoweringError(
                     f"the statement {_said(term, stmt.id)} is bounded by the row "
                     f"length {count_params[count_id]}, which is computed from "
@@ -4034,14 +4178,15 @@ def lower_generic(
                 )
             for count_id in needed - count_depends.keys():
                 count_depends[count_id] = frozenset(
-                    writers.get(count_reads[count_id], ())
+                    writer for name in count_reads[count_id]
+                    for writer in writers.get(name, ())
                 )
                 first_use[count_id] = stmt.id
             written = stmt.assignee.array
             overwrites = {
                 count_id
                 for count_id in count_depends
-                if count_reads[count_id] == written
+                if written in count_reads[count_id]
             }
             for count_id in overwrites:
                 rewritten.setdefault(count_id, stmt.id)
@@ -4050,7 +4195,7 @@ def lower_generic(
                 by_id[insn.id] = insn.copy(depends_on=insn.depends_on | needed)
             writers.setdefault(written, []).append(insn.id)
         _refuse_bounds_rewritten_in_a_loop(
-            term, count_insns, count_params, count_reads, uses
+            term, count_insns, count_params, count_reads, uses, builder.direct_bounds
         )
         insns = [by_id[insn.id] for insn in insns]
         # A bound no statement needs keeps the heuristic, as before.
@@ -4074,7 +4219,7 @@ def lower_generic(
     preambles = () if contraction else _no_contraction_preambles(target)
     kernel = lp.make_kernel(
         merged,
-        insns,
+        _distinguish_scalars(insns),
         args,
         target=target_for(target),
         lang_version=_LANG_VERSION,
@@ -4128,6 +4273,7 @@ def lower_generic(
         tables=dict(builder.tables),
         bases=dict(builder.bases),
         checks=dict(term.checks),
+        row_length_inits=count_ids,
     )
 
 
@@ -4652,18 +4798,20 @@ def _arguments(
             shape = tuple(_plain(extent) for extent in typ.domain.box())
         else:
             shape = tuple(_plain(size) for size in typ.axes)
-        # loopy checks declared extents in isl, whose constraints cannot
-        # contain a product of named sizes. Reuse the loop's reflected
-        # integer if it actually appears in the device signature.
+        # Retain every extent the source bounds reader can express, including
+        # min/max and arithmetic on their affine regions. A product of named
+        # sizes still needs a reflected integer in the device signature.
         dimensions = []
         for size in shape:
-            if is_affine(size):
-                dimensions.append(size)
-            else:
+            try:
+                expr_text(size)
+            except NonAffine:
                 bound = term.reflections.symbol(size)
                 if bound not in declared or bound not in dict(term.reflected):
                     return None
                 dimensions.append(prim.Variable(bound))
+            else:
+                dimensions.append(size)
         shape = tuple(dimensions)
         free: set[str] = set()
         for size in shape:

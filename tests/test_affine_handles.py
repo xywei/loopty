@@ -141,3 +141,54 @@ def test_a_refused_handwritten_map_retains_the_source_dependence_witness():
     assert scoped.fact.kind == text.fact.kind == "monotone"
     assert scoped.witness == text.witness
     assert scoped.fact.term.lean_obligation().counterexample is not None
+
+
+def test_image_tiles_keep_the_source_nest_and_replay_after_input_edits():
+    k = example("wavefront_acoustic").acoustic
+    p, q = k.loops.p, k.loops.q
+    coordinates = {
+        k.velocity: {p: k.t + k.i, q: k.t - k.i},
+        k.pressure: {p: k.t + k.i, q: k.t - k.i + 1},
+    }
+    sizes = {p: 4, q: 3}
+    source = Schedule(k)
+    tiled = source.tile_image(coordinates, sizes, within=(k.t, k.i))
+    expected = source.affine(
+        "{ S0[t,i] -> [p,q,t2,i2] : "
+        "p=floor((t+i)/4) and q=floor((t-i)/3) and t2=t and i2=i; "
+        "S1[t,i] -> [p,q,t2,i2] : "
+        "p=floor((t+i)/4) and q=floor((t-i+1)/3) and t2=t and i2=i }"
+    )
+    assert tiled.order == ("p", "q", "t", "i")
+    assert tiled._reindex.is_equal(expected._reindex)
+    assert [fact.status.value for fact in tiled.facts()] == ["decided", "decided"]
+    coordinates[k.pressure].clear()
+    sizes.clear()
+    assert tiled.retarget("opencl")._reindex.is_equal(expected._reindex)
+
+
+def test_image_tiles_require_matching_positive_sizes_and_a_distinct_inner_nest():
+    k = copy_twice
+    sched = Schedule(k)
+    p, i = k.loops.p, k.i
+    assert sched.tile_image({p: i}, {p: 2}, within=(i,)).order == ("p", "i")
+    for factors in ({p: 0}, {p: 1.5}, {p: True}, {k.loops.q: 4}):
+        with pytest.raises((TypeError, ValueError), match="positive|matching"):
+            sched.tile_image({p: i}, factors, within=(i,))
+    for inside in ((), (i, i)):
+        with pytest.raises(ValueError, match="within"):
+            sched.tile_image({p: i}, {p: 2}, within=inside)
+    with pytest.raises(ValueError, match="share a name"):
+        sched.tile_image({i: i}, {i: 2}, within=(i,))
+    with pytest.raises(TypeError, match="coordinate needs an index"):
+        sched.tile_image({p: True}, {p: 2}, within=(i,))
+    wave = example("wavefront_acoustic").acoustic
+    with pytest.raises(ValueError, match="nest order"):
+        Schedule(wave).tile_image(
+            {wave.loops.p: wave.t}, {wave.loops.p: 2}, within=(wave.i, wave.t)
+        )
+    with pytest.raises(IllegalCast) as refused:
+        Schedule(wave).tile_image(
+            {wave.loops.p: -wave.t}, {wave.loops.p: 2}, within=(wave.t, wave.i)
+        )
+    assert refused.value.fact.term.lean_obligation().counterexample is not None

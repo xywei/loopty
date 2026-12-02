@@ -383,6 +383,7 @@ def postcondition_fact(
             inputs.append({"input": label, "outcome": f"not run: {arguments.reason}"})
             continue
         context: dict[str, Any] = dict(arguments)
+        context.update(term.tables)
         arg_types = getattr(kernel, "arg_types", None)
         try:
             sizes = (
@@ -472,6 +473,32 @@ def _classes_of(post: Any, term: Term) -> dict[str, str]:
     }
 
 
+def _pointwise_claim(term: Term, prop: Any, context: Mapping[str, Any]) -> bool:
+    """Evaluate numerical equalities at their class, including within a guard."""
+    from lanky.terms import Call, LogicalNot, Var, truth_value
+
+    from loopty.hypotheses import _names
+    from loopty.math import _mapped
+    from loopty.reals import _numbers, comparison_class
+
+    numbers = _numbers(term)
+    local = dict(context)
+
+    def comparison(node):
+        if not isinstance(node, prim.Comparison) or node.operator not in {"==", "!="}:
+            return None
+        if not (_names(node) & numbers):
+            return None
+        exactness = comparison_class(term, node) if node.operator == "==" else "exact"
+        name = _NEAR + exactness
+        local[name] = lambda left, right, kind=exactness: _near(left, right, kind)
+        equal = Call(Var(name), (node.left, node.right))
+        return equal if node.operator == "==" else LogicalNot(equal)
+
+    judged = _mapped(prop, comparison)
+    return truth_value(evaluate(judged, local), judged)
+
+
 def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
     """Where ``post`` is false, each equation compared at its class; ``None`` where not.
 
@@ -486,9 +513,9 @@ def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
     equation a comparison at its class. Every other conjunct is evaluated
     exactly, as a kernel's postcondition is.
     """
-    from lanky.terms import Call, Forall, Var, conjuncts, render, truth_value
+    from lanky.terms import Forall, conjuncts, render
 
-    from loopty.reals import at_the_class, comparison_class
+    from loopty.reals import comparison_class
 
     for part in conjuncts(post):
         binders, body, guard = (
@@ -499,21 +526,19 @@ def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
         equality = isinstance(body, prim.Comparison) and body.operator == "=="
         exactness = comparison_class(term, body) if equality else "exact"
         if exactness == "exact":
-            judged = at_the_class(term, part)
-            if not truth_value(evaluate(judged, dict(context)), judged):
+            if not _pointwise_claim(term, part, context):
                 return f"{render(part)} is false"
             continue
-        guard = at_the_class(term, guard)
         try:
+            if guard is not None:
+                from loopty.hypotheses import _names
+                from loopty.reals import _numbers
+
+                if _names(guard) & _numbers(term):
+                    raise _NotABox("a numerical guard is read point by point")
             failure = _in_a_box(binders, body, guard, context, exactness)
         except _NotABox:
-            near = Call(Var(_NEAR), (body.left, body.right))
-            pointwise = Forall(binders, near, guard) if binders else near
-            local = dict(context)
-            local[_NEAR] = lambda got, want, exactness=exactness: _near(
-                got, want, exactness
-            )
-            if not truth_value(evaluate(pointwise, local), pointwise):
+            if not _pointwise_claim(term, part, context):
                 return f"{render(body)} fails at a point, beyond the {exactness} class"
             continue
         if failure is not None:
@@ -529,6 +554,16 @@ def _near(got: Any, want: Any, exactness: str) -> bool:
     """Whether two values agree at ``exactness``, as two runs' cells do."""
     got, want = np.asarray(got), np.asarray(want)
     dtype = np.result_type(got, want)
+    if exactness == "exact":
+        # Mathematical equality identifies the two signed zeros. A named
+        # real cell also equals its own NaN; complex cells compare by part.
+        left, right = got.astype(dtype), want.astype(dtype)
+        parts = [(left.real, right.real)]
+        if dtype.kind == "c":
+            parts.append((left.imag, right.imag))
+        return all(
+            bool(np.all((a == b) | (np.isnan(a) & np.isnan(b)))) for a, b in parts
+        )
     differ = disagreement(got.astype(dtype), want.astype(dtype), exactness)
     return not bool(differ.any())
 

@@ -23,7 +23,7 @@ from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import Add
+from lanky.terms import Add, Product
 
 __all__ = [
     "COUNT_PARAM",
@@ -37,6 +37,7 @@ __all__ = [
     "Callsite",
     "Difference",
     "Expression",
+    "ExplicitProduct",
     "Fiber",
     "Hypothesis",
     "Reduction",
@@ -154,6 +155,10 @@ def declared_layout(
             continue
         out[name] = (counts, offsets)
     return out
+
+
+class ExplicitProduct(Product):
+    """A written multiplication by -1, distinct from a symbolic negation."""
 
 
 class Difference(Add):
@@ -694,8 +699,9 @@ class Call:
     outermost first, empty for a call the body makes itself. ``paths`` are
     the points of each path the call is made on, where its paths do not
     join into one (the ``else`` of ``if a and b:``) and isl states each:
-    ``domain`` is then where the answers they share hold, which is wider
-    than their union, where the call is made. Empty otherwise.
+    ``domain`` then holds their union, with a source description of each
+    disjunct. If a guard cannot be stated, the shared constraints still
+    bound the call and ``unnarrowed`` names the missing conditions.
     """
 
     callee: str
@@ -835,6 +841,7 @@ class Term:
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
     set_aside: tuple[str, ...] = ()
+    exit_hypotheses: tuple[Hypothesis, ...] = ()
     #: Conditions Python evaluated whose branches left no use in a statement.
     #: They read at their source position and write no cell.
     evaluations: tuple[Stmt, ...] = ()
@@ -902,6 +909,27 @@ class Term:
         out.update(self.temporaries)
         out.update((name, table_type(values)) for name, values in self.tables)
         return out
+
+    @cached_property
+    def access_check_sizes(self) -> tuple[isl.Set, ...] | None:
+        """Sizes at which an access may leave its array, or None when data decides."""
+        from loopty.refusal import access_check_sizes
+
+        return access_check_sizes(self)
+
+    @cached_property
+    def explicit_data_bounds(self) -> dict[str, Any]:
+        """Reflected data-dependent expressions outside the declared ragged layout."""
+        from loopty.flow import _bound_rows
+        from loopty.trace import accesses_in
+
+        if not self.reflected:
+            return {}
+        layout = _bound_rows(self)
+        return {
+            name: value for name, value in self.reflected
+            if name not in layout and accesses_in(value)
+        }
 
     @cached_property
     def integer_accumulations(self) -> frozenset[str]:

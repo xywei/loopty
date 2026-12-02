@@ -308,7 +308,8 @@ def _justified_by_type(
 
 
 def in_bounds_facts(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term, owner: str, *, module: str | None = None, line: int | None = None,
+    include_temporaries: bool = False,
 ) -> list[Fact]:
     """One fact per array access: the cells it reaches are cells the array has.
 
@@ -358,7 +359,11 @@ def in_bounds_facts(
     from loopty.table import table_type
 
     types = dict(term.params)
-    types.update((name, table_type(values)) for name, values in term.tables)
+    if include_temporaries:
+        types.update(term.temporaries)
+    types.update(
+        (name, table_type(values, for_indices=True)) for name, values in term.tables
+    )
     sizes = flow.size_names(term)
     sorts = _element_sort_ids(term, owner, module=module, line=line)
     layouts = layout_fact_ids(term, owner, module=module, line=line)
@@ -909,6 +914,8 @@ def _layout_clause(how: str, part: str, row: str, users: Sequence[str]) -> str:
         if len(users) == 1
         else f"the loops over {_listed(users)}"
     )
+    if part == "extent":
+        return f"a value read to bound {loops}"
     if part == "length":
         return f"the length of row {row} that bounds {loops}"
     if part == "row":
@@ -3260,7 +3267,7 @@ def _call_facts(
     def row_fact(argument: Any, what: str) -> Fact | None:
         array = argument.array
         arrtype = types.get(array)
-        if not isinstance(arrtype, ArrType) or arrtype.domain is not None:
+        if not isinstance(arrtype, ArrType):
             return None
         prefix = tuple(argument.prefix)
         text = _access_text(array, prefix)
@@ -3274,6 +3281,10 @@ def _call_facts(
             axes=tuple(arrtype.axes[: len(prefix)]),
             dtype=arrtype.dtype,
             ragged=tuple(arrtype.ragged[: len(prefix)]),
+            domain=(
+                arrtype.domain.leading(len(prefix))
+                if arrtype.domain is not None else None
+            ),
         )
         reason = _justified_by_type(prefix, virtual, types)
         if reason is not None:

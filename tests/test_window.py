@@ -295,6 +295,80 @@ def test_a_tag_before_the_window_is_refused_and_one_after_is_checked() -> None:
     )
 
 
+def private_symbolic_row(target="opencl", bounded=True):
+    case = load(ROOT / "examples" / "sum_factorization.py")
+    prog = case.weak_derivative
+    fused = case.fused.retarget(target)
+    if bounded:
+        fused = fused.assume((prog.n >= 2) & (prog.n <= 8))
+    plan = fused.storage(prog.v)
+    plan.stage(
+        name="row", placement=lambda e, a, b: b, memory="private", registers=False
+    )
+    return prog, fused.materialize(plan)
+
+
+def test_symbolic_private_owner_uses_checked_capacity_and_rechecks_new_hardware():
+    from loopty.storage_evidence import StorageOracle
+
+    prog, windowed = private_symbolic_row()
+    window = windowed.windows["v"]
+    assert window.private and str(window.extents[0]) == "n"
+    temp = windowed.kernel.default_entrypoint.temporary_variables["v_window"]
+    assert temp.address_space == lp.AddressSpace.PRIVATE and temp.shape == (8,)
+    (rewrite,) = windowed.storage_facts()
+    assert rewrite.status.value == "decided"
+    assert set(windowed._assumption_ids) <= set(rewrite.rests_on)
+    tagged = windowed.tag(prog.along_r.e, "g.0")
+    assert tagged.windows["v"].private and tagged.buildable == (True, "")
+    assert "v_window[8]" in emit_code(tagged)
+    checkpoint = windowed._storage_checkpoints[-1]
+    assert StorageOracle().establish(checkpoint.fact(tagged)).provenance["stale"]
+    with pytest.raises(IllegalCast, match="another work item") as other:
+        windowed.tag(prog.along_r.b, "g.0")
+    writer, read, sizes = other.value.witness
+    assert writer[0] == "along_r.S0" and read[0] == "along_s.S0" and sizes["n"] >= 2
+    assert other.value.fact.term.lean_obligation().counterexample is not None
+
+
+def test_a_private_runtime_row_retargets_with_the_same_owner_policy():
+    from loopty.executor import LoopyExecutor
+
+    prog, host = private_symbolic_row("c", bounded=False)
+    assert host.buildable == (True, "") and "v_window[n]" in emit_code(host)
+    unbounded = host.retarget("opencl")
+    assert unbounded.windows["v"].private and not unbounded.buildable[0]
+    assert "finite constant bound" in unbounded.buildable[1]
+    assert unbounded.storage_facts()[0].status.value == "assumed"
+    assert any(
+        f.kind == "buildable" and f.status.value == "refuted" for f in unbounded.facts()
+    )
+    assert unbounded.retarget("c").buildable == (True, "")
+    rng = np.random.default_rng(305)
+    for n in (2, 5, 8):
+        u = rng.normal(size=(3, n, n))
+        d, m = (rng.normal(size=(n, n)) for _ in range(2))
+        expected = np.einsum("bm,emj->ebj", d, u)
+        expected = np.einsum("jm,ebm->ebj", m, expected)
+        got = LoopyExecutor().run(host, D=d, M=m, u=u, w=np.zeros_like(u))
+        np.testing.assert_allclose(got["w"], expected, rtol=2e-13, atol=2e-13)
+
+
+@pytest.mark.parametrize("capacity", [3, 9])
+def test_symbolic_private_evidence_rejects_wrong_physical_capacity(capacity):
+    from loopty.backend_evidence import InvalidStorageEvidence, check_modulo_window
+
+    _, windowed = private_symbolic_row()
+    checkpoint = windowed._storage_checkpoints[-1]
+    request, result = checkpoint.request, checkpoint.result
+    entry = result.kernel.default_entrypoint
+    temp = entry.temporary_variables["v_window"]
+    temps = dict(entry.temporary_variables, v_window=temp.copy(shape=(capacity,)))
+    bad = result.kernel.with_kernel(entry.copy(temporary_variables=temps))
+    with pytest.raises(InvalidStorageEvidence, match="private allocation"):
+        check_modulo_window(request, bad, "v_window", lp.AddressSpace.PRIVATE)
+
+
 def test_a_window_of_a_size_on_opencl_is_shared_and_a_group_axis_refused() -> None:
     # A row of n cells is kept in global memory on OpenCL, one for every work
     # item, so two elements on two work groups store into one slot of it.
@@ -827,32 +901,69 @@ def through_g(u, h, y):
     lagged(g, y)
 
 
-def test_a_window_and_a_substitution_through_it_are_refused_together() -> None:
-    # g computed where it is read reads f three steps after f is stored,
-    # which a window of one cell, taken over the reads in the term, has
-    # overwritten (#229): either order is refused
-    fused = Schedule(through_g, sizes={"n": 16}).fuse(
+def fused_through_g(target="c"):
+    return Schedule(through_g, target=target, sizes={"n": 16}).fuse(
         through_g.stored_and_shifted.j, through_g.lagged.k
     )
-    windowed = fused.contract(through_g.f)
-    assert repr(windowed.windows["f"].placement) == "lambda j: 0"
-    with pytest.raises(ValueError) as caught:
-        windowed.substitute(through_g.g)
-    assert str(caught.value) == (
-        "substitute(through_g.g): through_g.stored_and_shifted computes "
-        "through_g.g from through_g.f, which is kept in a window, lambda j: 0, so "
-        "computing through_g.g where it is read would read through_g.f where its "
-        "slot may hold another cell; keep through_g.f in a window or compute "
-        "through_g.g where it is read, not both"
-    )
-    with pytest.raises(ValueError) as caught:
-        fused.substitute(through_g.g).contract(through_g.f)
-    assert str(caught.value) == (
-        "contract(through_g.f): substitute(through_g.g) computes through_g.g "
-        "from through_g.f where it is read, so through_g.f is read there too, "
-        "which a window is not taken over; keep through_g.f in a window or "
-        "compute through_g.g where it is read, not both"
-    )
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_a_window_counts_the_actual_moved_read_in_either_order(target):
+    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.storage_evidence import StorageOracle
+
+    fused = fused_through_g(target)
+    f, g = through_g.f, through_g.g
+    prior = fused.contract(f, lambda j: j % 4, registers=False)
+    moved_first = fused.substitute(g).contract(f)
+    kept_first = prior.substitute(g)
+    assert moved_first.kernel == kept_first.kernel
+    for built in (moved_first, kept_first):
+        assert built.windows["f"].extents == (4,)
+        rewrite, inputs, caller = built.storage_facts(include_inputs=True)
+        assert (rewrite.status.value, inputs.status.value) == ("decided", "decided")
+        assert caller.status.value == "assumed"
+        assert inputs.id in rewrite.rests_on
+        assert "f_window[4]" in emit_code(built)
+        assert not built.kernel.default_entrypoint.substitutions
+        assert any(
+            dep.window and dep.source == "lagged.S0" and dep.kind == "war"
+            for dep in built._deps
+        )
+    checkpoint = prior._storage_checkpoints[-1]
+    stale = StorageOracle().establish(checkpoint.fact(kept_first))
+    assert stale.status.value == "assumed" and stale.provenance["stale"]
+    if target == "c":
+        later = moved_first.split(through_g.stored_and_shifted.j, 3)
+        for n in (1, 3, 4, 7, 16):
+            u = np.arange(n, dtype=np.float64) - 1.5
+            flux = 0.5 * u * u
+            expected = np.full(n, -2.25)
+            expected[3:] = flux[:-3] + 1.0
+            for built in (moved_first, kept_first, later):
+                out = LoopyExecutor().run(
+                    built, u=u.copy(), h=np.zeros(n), y=np.full(n, -2.25)
+                )
+                np.testing.assert_array_equal(out["h"], 2.0 * flux)
+                np.testing.assert_array_equal(out["y"], expected)
+
+
+@pytest.mark.parametrize("window_first", [False, True])
+def test_an_undersized_window_names_the_moved_read_and_overwriter(window_first):
+    fused = fused_through_g()
+    f, g = through_g.f, through_g.g
+    with pytest.raises(IllegalCast) as caught:
+        if window_first:
+            fused.contract(f).substitute(g)
+        else:
+            fused.substitute(g).contract(f, lambda j: j % 3)
+    error = caught.value
+    reader, writer, overwriter, sizes = error.witness
+    assert reader[0] == "lagged.S0"
+    assert writer[0] == overwriter[0] == "stored_and_shifted.S0"
+    assert sizes == {"n": 16}
+    assert "reads f[" in str(error) and "stored f[" in str(error)
+    assert error.fact.term.lean_obligation().counterexample is not None
 
 
 # }}}
@@ -993,31 +1104,24 @@ def scattered(u, node, rhs):
     WINDOWS.divergence(f, rhs)
 
 
-def test_a_window_of_an_array_that_is_updated_is_refused_with_the_fix() -> None:
-    # An update adds to the zeros, which a window drops, and the slot of
-    # f[j] holds f[j - 3] when f[j] is first updated: the window would add
-    # to it. So it is refused, found or given, with the two fixes.
+def test_a_point_update_keeps_its_zero_and_scatter_still_needs_the_full_array():
     fused = Schedule(added, sizes={"n": 16}).fuse(
         added.added_flux.j, added.divergence.i, shift=1
     )
     for placement in (None, lambda j: j % 3):
-        with pytest.raises(WindowError) as caught:
-            fused.contract(added.f, placement)
-        assert str(caught.value).endswith(
-            f"f[j] += 0.5 * u[j] * u[j] ({where(added_flux, 'f[j] +=')}) updates "
-            "f[j] in place, starting from the zeros f was "
-            "made with, and a window keeps a value stored once, without them; "
-            "store each cell once, f[j] = ... (a reduce_sum where the updates run "
-            "over a loop), or keep f whole"
-        )
+        schedule = fused.contract(added.f, placement, registers=False)
+        assert schedule.windows["f"].extents == (3,)
+        assert schedule.windows["f"].producers[0].id == "f.zeros"
+        assert "f.zeros" not in schedule._gone
+        agrees(added, schedule, burgers_inputs())
     # through a map, which cell an update adds into is read from an array
     with pytest.raises(WindowError) as caught:
         Schedule(scattered, sizes={"n": 16}).contract(scattered.f)
     assert str(caught.value) == (
         "contract(scattered.f): f[node[j]] += 0.5 * u[j] * u[j] "
         f"({where(scattered_flux, 'f[node[j]] +=')}) updates f[node[j]] in "
-        "place, starting from the zeros f was made with, and a window keeps a "
-        "value stored once, without them; keep f whole"
+        "place, starting from the zeros f was made with. The window can retain "
+        "initialization for one dense pointwise FP64 addition; keep f whole"
     )
 
 

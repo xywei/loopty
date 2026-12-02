@@ -39,10 +39,13 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 import numpy as np
+import pymbolic.primitives as prim
 from loopy.codegen import SeenFunction
 from loopy.expression import dtype_to_type_context
+from loopy.symbolic import TypeCast
 from loopy.types import NumpyType
 from pymbolic import var
+from pymbolic.primitives import Power, expr_dataclass
 
 __all__ = [
     "CODE_DIGEST",
@@ -269,6 +272,24 @@ def numpy_arithmetic_preambles(preamble_info: Any) -> Iterator[tuple[str, str]]:
     """
     target = preamble_info.kernel.target
     for function in sorted(preamble_info.seen_functions, key=lambda f: f.c_name):
+        if function.name == "loopty_complex_sqrt":
+            dtype = function.result_dtypes[0].numpy_dtype
+            part = "float" if dtype == np.dtype(np.complex64) else "double"
+            prefix = f"c{part}"
+            name = function.c_name
+            yield f"{_TAG}_{name}", f"""
+inline {prefix}_t {name}({prefix}_t z)
+{{
+  if (z.imag == 0 && !isnan(z.real)) {{
+    {part} magnitude = sqrt(fabs(z.real));
+    if (z.real < 0)
+      return {prefix}_new(0, copysign(magnitude, z.imag));
+    return {prefix}_new(magnitude, z.imag);
+  }}
+  return {prefix}_sqrt(z);
+}}
+"""
+            continue
         if function.name == "loopty_signed_pow":
             base, exp = function.arg_dtypes
             signed = target.dtype_to_typename(base)
@@ -308,6 +329,29 @@ inline {signed} {function.c_name}({signed} value, {exponent} power)
         )
 
 
+@expr_dataclass(init=False)
+class ScalarLiteral(TypeCast):
+    """A Loopy constant distinguished by numpy dtype and exact bit pattern.
+
+    The type-cast interface gives ordinary loopy mappers its result type
+    and a child with no dependencies. Loopty's target and affine readers
+    recover the scalar from its bits.
+    """
+
+    mapper_method = "map_type_cast"
+
+    @classmethod
+    def of(cls, value: np.generic) -> ScalarLiteral:
+        bits = np.asarray(value, dtype=value.dtype.newbyteorder("<")).tobytes()
+        return cls(value.dtype, int.from_bytes(bits, "little"))
+
+    @property
+    def value(self) -> Any:
+        dtype = self.type.numpy_dtype
+        bits = int(self.child).to_bytes(dtype.itemsize, "little")
+        return np.frombuffer(bits, dtype=dtype.newbyteorder("<"))[0]
+
+
 class NumpyArithmetic:
     """loopy's C expression code generator, with ``//``, ``%``, ``<<``, ``>>`` numpy's.
 
@@ -329,6 +373,7 @@ class NumpyArithmetic:
     #: Whether the target's signed arithmetic wraps round, as C's does under
     #: ``-fwrapv`` (``lower.WRAP_FLAG``); OpenCL C has no such option.
     wraps = True
+    compare_complex_equality_by_parts = False
 
     def map_sum(self, expr: Any, type_context: Any) -> Any:
         return super().map_sum(expr, self._literal_context(expr, type_context))
@@ -350,12 +395,52 @@ class NumpyArithmetic:
         9007199254740992.0``, true at ``2**53``, where numpy compares exactly
         and the compiled run compares the integers so too (#122).
         """
+        if self.compare_complex_equality_by_parts or expr.operator not in ("==", "!="):
+            # Adding has the same promotion as subtracting. Constructing the
+            # difference first would negate a literal -2**63 into +2**63.
+            common = self.infer_type(expr.left + expr.right)
+            if common.is_complex():
+                return self._complex_comparison(expr, common)
         context = self._literal_context(
             expr, type_context, (expr.left, expr.right), expr.left - expr.right
         )
         return type(expr)(
             self.rec(expr.left, context), expr.operator, self.rec(expr.right, context)
         )
+
+    def _complex_projection_names(self, common: Any) -> tuple[str, str]:
+        suffix = "f" if common.numpy_dtype == np.dtype(np.complex64) else ""
+        return f"creal{suffix}", f"cimag{suffix}"
+
+    def _complex_comparison(self, expr: Any, common: Any) -> Any:
+        """Compare the scalar real parts first and use the imaginary parts on ties."""
+        context = dtype_to_type_context(self.kernel.target, common)
+        real = NumpyType(np.dtype(common.numpy_dtype.type(0).real.dtype))
+        re_name, im_name = self._complex_projection_names(common)
+
+        def parts(operand: Any) -> tuple[Any, Any]:
+            if isinstance(operand, complex | np.complexfloating):
+                kind = real.numpy_dtype.type
+                return self.rec(kind(operand.real), context), self.rec(
+                    kind(operand.imag), context
+                )
+            if self.infer_type(operand).is_complex():
+                value = self.rec(operand, context, common)
+                return var(re_name)(value), var(im_name)(value)
+            return self.rec(operand, context, real), 0
+
+        a, b = parts(expr.left)
+        c, d = parts(expr.right)
+        op = expr.operator
+        if op in ("==", "!="):
+            combine = prim.LogicalAnd if op == "==" else prim.LogicalOr
+            return combine((prim.Comparison(a, op, c), prim.Comparison(b, op, d)))
+        # NumPy's scalar comparison consults the imaginary parts on real
+        # ties alone. A NaN in the compared part makes the relation false.
+        return prim.LogicalOr((
+            prim.Comparison(a, op[0], c),
+            prim.LogicalAnd((prim.Comparison(a, "==", c), prim.Comparison(b, op, d))),
+        ))
 
     def _literal_context(
         self,
@@ -468,12 +553,19 @@ class NumpyArithmetic:
         left out. A conversion into an integer narrower than ``int`` is
         always written.
         """
+        if isinstance(expr, ScalarLiteral):
+            return self.map_constant(expr.value, type_context)
         dtype = expr.type.numpy_dtype
         if dtype.kind in "iu" and dtype.itemsize < 4:
             registry = self.codegen_state.ast_builder.target.get_dtype_registry()
             cast = var(f"({registry.dtype_to_ctype(expr.type)}) ")
             return cast(self.rec(expr.child, type_context))
         return super().map_type_cast(expr, type_context)
+
+    def map_power(self, expr: Any, type_context: Any) -> Any:
+        if isinstance(expr.exponent, ScalarLiteral):
+            expr = Power(expr.base, expr.exponent.value)
+        return super().map_power(expr, type_context)
 
     def map_floor_div(self, expr: Any, type_context: Any) -> Any:
         return self._numpy_operation(
