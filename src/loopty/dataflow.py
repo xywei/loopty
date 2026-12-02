@@ -1049,10 +1049,6 @@ def applicable(term: Term, written: set[str], array: str, codomain: Any) -> str 
 #: The kind of a fact a cited theorem gives a kernel, applied to its postcondition.
 APPLIED = "by-theorem"
 
-#: How many ways of matching a theorem's hypotheses are looked at, at most.
-_SEARCH = 4096
-
-
 @dataclass(frozen=True)
 class Application:
     """A cited theorem applied to a kernel's postcondition.
@@ -1137,6 +1133,99 @@ def theorem_applications(
 _STAGES = ("shared", "unwritten", "unmatched", "misfit", "rounds", "unstated", "names")
 
 
+def _match_on_subdomain(term, matcher, hypothesis, given, bindings):
+    """Infer family bindings, then check the universal instance on its domain."""
+    from loopty.hypotheses import _apply, _bind, _names, discharge, free_in, substitute
+
+    trial = dict(bindings)
+    if matcher.match(hypothesis, given, trial, {}):
+        bindings.update(trial)
+        return True
+    if not isinstance(hypothesis, Forall) or not isinstance(given, Forall):
+        return False
+    if any(
+        len({v.name for v, _ in prop.binders}) != len(prop.binders)
+        for prop in (hypothesis, given)
+    ):
+        return False
+    if len(hypothesis.binders) != len(given.binders):
+        return False
+    trial = dict(bindings)
+    bound = {}
+    for (hvar, hsort), (gvar, gsort) in zip(
+        hypothesis.binders, given.binders, strict=True
+    ):
+        # Even when the domains differ, a common extent may bind a theorem size.
+        proposal = dict(trial)
+        if matcher._match_sort(hsort, gsort, proposal, bound):
+            trial = proposal
+        bound[hvar.name] = gvar.name
+    body_trial = dict(trial)
+    same_body = matcher.match(hypothesis.body, given.body, body_trial, bound)
+    if not same_body:
+        if not isinstance(hypothesis.body, prim.Comparison) or not isinstance(
+            given.body, prim.Comparison
+        ):
+            return False
+        # Infer the operands first. The discharge below must establish the
+        # actual comparison, including the direction and strictness.
+        body_trial = dict(trial)
+        template = Comparison(
+            hypothesis.body.left, given.body.operator, hypothesis.body.right
+        )
+        if not matcher.match(template, given.body, body_trial, bound):
+            return False
+    trial = body_trial
+    if (free_in(hypothesis) & (matcher.scalars | matcher.functions)) - trial.keys():
+        return False
+    wanted = _apply(hypothesis, trial, matcher.functions & trial.keys())
+    names = _names(wanted) | _names(given) | set(flow.size_names(term))
+    points = []
+    for index in range(len(bound)):
+        name = f"match_index_{index}"
+        while name in names:
+            name += "_"
+        points.append(Var(name))
+    sides = []
+    bodies = []
+    for prop in (wanted, given):
+        instance = _bind(prop.binders, points)
+        if instance is None:
+            return False
+        mapping, conditions = instance
+        if prop.guard is not None:
+            conditions.append(substitute(prop.guard, mapping))
+        sides.append(prim.LogicalAnd(tuple(conditions)))
+        bodies.append(substitute(prop.body, mapping))
+    domain = isl.Set("{ [" + ", ".join(p.name for p in points) + "] }")
+    sizes = set(flow.size_names(term))
+    known = sizes | {
+        name
+        for name, typ in term.params
+        if not isinstance(typ, ArrType) and _integral(typ)
+    }
+    inclusion = LogicalOr((LogicalNot(sides[0]), sides[1]))
+    if not discharge(
+        domain, inclusion, [], integral=(), known=known, nonneg=sizes
+    ).decided:
+        return False
+    if not same_body:
+        integral = {
+            name
+            for name, typ in term.params
+            if isinstance(typ, ArrType) and _integral(typ.dtype)
+        }
+        implication = LogicalOr(
+            (LogicalNot(sides[0]), LogicalNot(bodies[1]), bodies[0])
+        )
+        if not discharge(
+            domain, implication, [], integral=integral, known=known, nonneg=sizes
+        ).decided:
+            return False
+    bindings.update(trial)
+    return True
+
+
 def theorem_outcomes(
     term: Term, theorems: Sequence[Any], given: Sequence[Any]
 ) -> list[tuple[Any, Application | str]]:
@@ -1204,7 +1293,6 @@ def theorem_outcomes(
         }
         best: list[Any] = [None]
         nearest: list[Any] = [None]
-        tried = [0]
 
         def refused(sigma: dict[str, Any], matched: tuple) -> Any:
             """``None`` for a match that applies, else its stage and its words."""
@@ -1281,8 +1369,9 @@ def theorem_outcomes(
         def search(
             k: int, sigma: dict[str, Any], matched: tuple[tuple[int, int], ...]
         ) -> None:
-            tried[0] += 1
-            if tried[0] > _SEARCH:
+            if best[0] is not None and len(matched) + len(hypotheses) - k <= len(
+                best[0][1]
+            ):
                 return
             if k == len(hypotheses):
                 if not matched or (
@@ -1297,12 +1386,19 @@ def theorem_outcomes(
                 if nearest[0] is None or rank > nearest[0][0]:
                     nearest[0] = (rank, why[1])
                 return
+            seen = set()
             for position, conjunct in enumerate(given):
                 if not usable[position]:
                     continue
                 trial = dict(sigma)
-                if matcher.match(hypotheses[k], conjunct, trial, {}):
-                    search(k + 1, trial, (*matched, (k, position)))
+                if _match_on_subdomain(term, matcher, hypotheses[k], conjunct, trial):
+                    key = tuple(
+                        (name, structural_key(value))
+                        for name, value in sorted(trial.items())
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        search(k + 1, trial, (*matched, (k, position)))
             search(k + 1, sigma, matched)
 
         search(0, {}, ())
@@ -1313,9 +1409,7 @@ def theorem_outcomes(
             out.append(
                 (
                     theorem,
-                    _nothing_matched(
-                        named, given, usable, matcher, tried[0] > _SEARCH
-                    ),
+                    _nothing_matched(named, given, usable, matcher),
                 )
             )
             continue
@@ -1396,7 +1490,6 @@ def _nothing_matched(
     given: Sequence[Any],
     usable: Sequence[bool],
     matcher: Any,
-    stopped: bool,
 ) -> str:
     """Why no hypothesis of a theorem matched a conjunct of the postcondition.
 
@@ -1413,11 +1506,6 @@ def _nothing_matched(
                     f"{name}, and it is about reals and rounds in floating point, "
                     "so a claim about the reals is not given it"
                 )
-    if stopped:
-        return (
-            f"no match of its hypotheses was found in the {_SEARCH} ways of "
-            "matching them that were tried"
-        )
     if len(named) == 1:
         ((name, prop),) = named
         return (

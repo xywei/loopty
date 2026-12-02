@@ -1076,3 +1076,26 @@ def test_the_example_reads_top_to_bottom_and_refuses_the_interchange() -> None:
         "by on_the_triangle, for every D with pde and stored: forall a in "
         "Fin(p + 1), b in Fin(p + 1) where a + b <= p. R[a, b] == D(a)(b)"
     )
+
+
+def test_a_cited_hypothesis_can_restrict_the_proved_domain():
+    with registry.collecting():
+
+        @claim
+        def interior(
+            n: Nat, f: Fn[Nat, Int], positive: all(f(j) >= 0 for j in Fin[n] if j > 0)  # noqa: F821
+        ) -> all(f(j) >= -1 for j in Fin[n] if j > 0):  # noqa: F821
+            pass
+
+        @kernel(uses=[interior])
+        def enough(a: Arr[Fin[p], Int]) -> all(a[i] > 0 for i in Fin[p]):  # noqa: F821
+            for i in a.dom:
+                a[i] = 2
+
+        @kernel(uses=[interior])
+        def missing(a: Arr[Fin[p], Int]) -> all(a[i] > 0 for i in Fin[p] if i > 1):  # noqa: F821
+            for i in a.dom:
+                a[i] = 2
+
+        assert facts(enough, APPLIED)
+        assert not facts(missing, APPLIED)
