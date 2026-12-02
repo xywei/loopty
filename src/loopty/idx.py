@@ -41,6 +41,7 @@ from pymbolic.mapper.dependency import DependencyMapper
 from loopty.names import check_names
 
 __all__ = [
+    "Distinct",
     "Fin",
     "Layout",
     "NonAffineLayout",
@@ -56,6 +57,24 @@ __all__ = [
     "strides_of",
     "to_set",
 ]
+
+
+class Distinct(FinType):
+    """Finite index entries that occur at most once in their array."""
+
+    def __class_getitem__(cls, sort: Any) -> Distinct:
+        if not isinstance(sort, FinType):
+            raise TypeError("Distinct takes a finite index sort, such as Fin[n]")
+        return cls(sort.bound)
+
+    def __str__(self) -> str:
+        return f"Distinct[{super().__str__()}]"
+
+    def __eq__(self, other: Any) -> bool:
+        return isinstance(other, Distinct) and super().__eq__(other)
+
+    def __hash__(self) -> int:
+        return hash((Distinct, self.bound))
 
 
 class NonAffineLayout(ValueError):

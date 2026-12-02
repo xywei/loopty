@@ -1066,6 +1066,25 @@ def test_the_storage_layouts_demo_refutes_the_wrong_nesting() -> None:
 # {{{ hexahedra
 
 
+def test_deeper_hexahedra_fusion_after_metric_reports_the_reversed_access() -> None:
+    from loopty import IllegalCast, Schedule
+
+    passes = _module("hexahedra").passes
+    first = Schedule(passes).fuse(passes.metric.j, passes.along_r.j)
+    with pytest.raises(IllegalCast) as caught:
+        first.fuse(passes.along_r.i, passes.along_s.i)
+    refusal = caught.value
+    assert refusal.fact.kind == "monotone"
+    (producer, _), (consumer, _), _sizes = refusal.witness
+    assert (producer, consumer) == ("along_r.S0", "along_s.S0")
+    message = str(refusal)
+    assert "v[" in message
+    # metric.k and along_r.k now name the same fused loop.
+    accepted = f"fuse({passes.metric.k!r}, {passes.along_s.k!r})"
+    assert accepted in message
+    assert first.fuse(passes.metric.k, passes.along_s.k).buildable[0]
+
+
 def test_the_hexahedra_demo_decides_its_layouts_and_its_programs() -> None:
     result, facts = _invoke("hexahedra", "check")
     assert result.returncode == 0, result.stdout + result.stderr
