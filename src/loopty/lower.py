@@ -1936,6 +1936,7 @@ class Lowering:
     tables: dict[str, str] = field(default_factory=dict)
     bases: dict[str, tuple[str, int]] = field(default_factory=dict)
     checks: dict[str, str] = field(default_factory=dict)
+    temporary_sizes: dict[str, str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -2606,6 +2607,7 @@ class _Builder:
         #: the table of row starts of each packed one; see Lowering.
         self.storage = _storage_plan(term, layouts)
         self.tables: dict[str, str] = {}
+        self.temporary_sizes: dict[str, str] = {}
         #: The value arguments holding where a piece of a union starts, where
         #: that is not a term of the sizes; see :meth:`piece_base`.
         self.bases: dict[str, tuple[str, int]] = {}
@@ -2849,7 +2851,7 @@ class _Builder:
         taken |= {iname for stmt in self.term.stmts for iname in stmt.inames}
         taken |= {symbol for symbol, _ in self.term.reflected}
         taken |= {arg.name for arg in self.extra_args}
-        taken |= set(self.bases)
+        taken |= set(self.bases) | set(self.temporary_sizes.values())
         candidate = base
         while candidate in taken:
             candidate = f"{candidate}_"
@@ -3097,17 +3099,10 @@ def _storage_plan(
     """
     arrays = {name: typ for name, typ in term.params if isinstance(typ, ArrType)}
     plan = {name: "box" for name, typ in arrays.items() if typ.domain is not None}
-    # A program's own array over a domain is a temporary, stored boxed: its
-    # box is its shape, and nothing would give a packed one its table.
-    made = {name for name, typ in term.temporaries if typ.domain is not None}
-    plan.update((name, "box") for name in made)
-    for name, storage in (layouts or {}).items():
-        if name in made:
-            raise LoweringError(
-                f"{name} is an array {term.name} makes for itself over a domain, "
-                "and it is stored boxed: a packed one would need its table of "
-                "row starts, which nothing computes for a temporary"
-            )
+    plan.update(
+        (name, "box") for name, typ in term.temporaries if typ.domain is not None
+    )
+    for name, storage in (*term.temporary_storage, *(layouts or {}).items()):
         if name not in plan:
             raise LoweringError(
                 f"{name} is not an array over a Where, Sigma or union domain of "
@@ -3880,7 +3875,29 @@ def lower_generic(
         # A reduction's plan is looked up by the statement it is lowered in;
         # see _Builder.plan_reductions.
         builder.statement = stmt.id
-        assignee = expr(stmt.assignee)
+        target_name = stmt.assignee.array
+        target_type = builder.arr_types.get(target_name)
+        if (
+            stmt.id == f"{target_name}.zeros" and target_type is not None
+            and isinstance(target_type.domain, Union)
+        ):
+            # The compiler-generated initialization visits all pieces in one
+            # logical statement. Each piece has its own base and row table.
+            piece, *rest = (expr(index) for index in stmt.assignee.indices)
+            addresses = [
+                builder.domain_access(
+                    target_name, target_type, (p, *rest)
+                ).index_tuple[0]
+                for p in range(len(target_type.domain.pieces))
+            ]
+            address = addresses[-1]
+            for p in reversed(range(len(addresses) - 1)):
+                address = prim.If(
+                    prim.Comparison(piece, "==", p), addresses[p], address
+                )
+            assignee = prim.Subscript(prim.Variable(target_name), address)
+        else:
+            assignee = expr(stmt.assignee)
         body = expr(stmt.expr)
 
         # What this statement reads, from the one collector every rule uses:
@@ -4127,6 +4144,7 @@ def lower_generic(
         storage=dict(builder.storage),
         tables=dict(builder.tables),
         bases=dict(builder.bases),
+        temporary_sizes=dict(builder.temporary_sizes),
         checks=dict(term.checks),
     )
 
@@ -4747,7 +4765,16 @@ def _arguments(
             outputs.append(name)
             declared.add(name)
             continue
-        args.append(_temporary(term, name, typ, builder.target, declared | scalars))
+        length = None
+        if typ.domain is not None and (
+            builder.storage[name] == "packed" or not box_is_shape(typ.domain)
+        ):
+            length = builder.fresh_argument(f"size_{name}")
+            builder.temporary_sizes[name] = length
+            declare_value(length, np.dtype(np.int64))
+        args.append(_temporary(
+            term, name, typ, builder.target, declared | scalars, length
+        ))
         declared.add(name)
     for name, values in term.tables:
         args.append(_table(name, values, builder.target))
@@ -4860,7 +4887,8 @@ def _table(name: str, values: Any, target: str | None) -> Any:
 
 
 def _temporary(
-    term: Term, name: str, typ: ArrType, target: str | None, declared: set[str]
+    term: Term, name: str, typ: ArrType, target: str | None, declared: set[str],
+    flat_length: str | None = None,
 ) -> Any:
     """The loopy temporary for one of a program's own arrays.
 
@@ -4886,14 +4914,10 @@ def _temporary(
             "a temporary has no offsets for its rows to be found by, so make "
             "it a parameter of the program instead"
         )
-    if typ.domain is not None and not box_is_shape(typ.domain):
-        raise LoweringError(
-            f"{name} is an array {term.name} makes for itself over {typ.domain}, "
-            "whose box has an extent that is negative at some size, or which is "
-            "a union of pieces, so it has no box of its shape to be stored in; "
-            "make it a parameter of the program instead"
-        )
-    axes = typ.axes if typ.domain is None else typ.domain.box()
+    if flat_length is not None:
+        axes = (prim.Variable(flat_length),)
+    else:
+        axes = typ.axes if typ.domain is None else typ.domain.box()
     shape = tuple(_plain(size) for size in axes)
     missing = sorted(
         {found for size in shape for found in _names_in(size)} - declared

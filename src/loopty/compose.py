@@ -778,6 +778,7 @@ class _Made:
     dtype: Any = None
     declared: Any = None
     sizes: dict[str, Any] | None = None
+    storage: str = "box"
 
 
 @dataclass
@@ -870,20 +871,16 @@ class _Recorder:
 
         ``shape`` is a domain (``Where[...]``) with a value for each of its
         sizes, or a tuple of axes; a size is a number, or a size of an array
-        of the program, ``x.dom.size``. It is stored boxed.
+        of the program, ``x.dom.size``. A domain can use boxed or packed storage.
         """
         from loopty.domain import index_domain
 
         where = _where(frame)
-        if storage != "box":
-            raise TraceError(
-                f"the program {self.name} makes an array at {where} stored "
-                f"{storage!r}, and an array a program makes is stored boxed: a "
-                "packed one would need its table of row starts, which nothing "
-                "computes for it. Leave storage out"
-            )
         domain = index_domain(shape)
         if domain is not None:
+            from loopty.arr import _storage
+
+            _storage(storage)
             declared: Any = domain
             missing = sorted(domain.size_names() - set(sizes))
             if missing:
@@ -907,6 +904,7 @@ class _Recorder:
         made = self.events[-1]
         assert isinstance(made, _Made) and made.value is value
         made.declared = declared
+        made.storage = storage if domain is not None else "box"
         made.sizes = dict(sizes)
         return value
 
@@ -2529,6 +2527,11 @@ class _Composer:
             offsets=tuple(self.layout.items()),
             where=self.recorder.where,
             temporaries_like=tuple(self.inherits),
+            temporary_storage=tuple(
+                (name, made.storage)
+                for name, made in self.made.items()
+                if name in self.types and made.storage != "box"
+            ),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
             deferred_offsets=tuple(self.deferred),
@@ -3333,19 +3336,8 @@ class _Composer:
     def domain_zeros(self, name: str, typ: ArrType, made: _Made, block: int) -> Stmt:
         """The statement that zeroes an array the program made over a domain.
 
-        Over the points of the domain, which is the array's every cell. A
-        union of pieces is refused: a temporary is stored boxed, as one array
-        of the box's shape, which a union's pieces are not.
+        Over every logical point, including the piece dimension of a union.
         """
-        from loopty.domain import Union
-
-        if isinstance(typ.domain, Union):
-            raise TraceError(
-                f"{self.program} makes {name} at {made.where} over {typ.domain}, "
-                "a union of pieces, and an array a program makes over a domain "
-                "is stored as one box; make it a parameter of the program, or "
-                "make one array for each piece"
-            )
         inames = tuple(self.fresh("i") for _ in range(typ.domain.ndim))
         domain = typ.domain.isl_set(inames)
         return Stmt(

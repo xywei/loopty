@@ -135,7 +135,8 @@ def _resolve(
 
 
 def _off_the_stack(
-    kernel: Any, term: Term, supplied: Mapping[str, Any] | None = None
+    kernel: Any, term: Term, supplied: Mapping[str, Any] | None = None,
+    temporary_sizes: Mapping[str, int] | None = None,
 ) -> tuple[Any, dict[str, tuple[tuple[int, ...], np.dtype]]]:
     """``kernel`` on a C target with a program's arrays as arguments (#62).
 
@@ -153,6 +154,7 @@ def _off_the_stack(
     sizes = None
     if supplied is not None:
         sizes = resolve_sizes(dict(term.params), supplied)
+        sizes.update(temporary_sizes or {})
     return heap_temporaries(kernel, term, sizes)
 
 
@@ -261,10 +263,13 @@ def _declared_layouts(
     sizes = resolve_sizes(types, supplied)
     out: dict[str, Fixed] = {}
     for name in lowering.storage:
-        value = supplied.get(name)
-        if not (isinstance(value, Arr) and value.domain is not None):
-            continue
-        domain = types[name].domain
+        if name in lowering.temporary_sizes:
+            domain = term.array_types[name].domain
+        else:
+            value = supplied.get(name)
+            if not (isinstance(value, Arr) and value.domain is not None):
+                continue
+            domain = types[name].domain
         out[name] = domain.fixed({size: sizes[size] for size in domain.size_names()})
     return out
 
@@ -339,6 +344,13 @@ def _call_arguments(
             out[name] = _as_numpy(value, dtypes.get(name))
         else:
             out[name] = _as_scalar(value, dtypes.get(name))
+    for name, length in lowering.temporary_sizes.items():
+        layout = layouts[name]
+        shape = layout.storage_shape(lowering.storage[name])
+        out[length] = int(np.prod(shape, dtype=np.int64))
+        table = lowering.tables.get(name)
+        if table is not None:
+            out[table] = _as_numpy(layout.table(), dtypes.get(table))
     for flag in lowering.checks:
         # A checked point's flag starts clear; see loopty.compose.
         out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
@@ -594,7 +606,8 @@ class LoopyExecutor:
         call = _call_arguments(term, lowering, args, kwargs, layouts)
         call, empty = _pad_empty_arrays(call, lowering)
         if target_name != "opencl":
-            kernel, heap = _off_the_stack(kernel, term, supplied)
+            lengths = {arg: call[arg] for arg in lowering.temporary_sizes.values()}
+            kernel, heap = _off_the_stack(kernel, term, supplied, lengths)
             for name, (shape, dtype) in heap.items():
                 call[name] = np.zeros(shape, dtype=dtype)
         with naming_the_fix(lowering), _quiet_parameter_finder():

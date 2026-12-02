@@ -328,6 +328,46 @@ def test_a_union_of_other_sizes_names_them_natively_too() -> None:
         both_halves(other, Arr.zeros(1))
 
 
+@pytest.mark.parametrize("storage", ["box", "packed"])
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_program_allocates_and_zeros_union_temporaries(storage, target) -> None:
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    pieces = two_halves.arg_types["u"].domain
+
+    @program
+    def fill_and_sum(x, e):
+        tmp = Arr.zeros(pieces, n=x.dom.size, storage=storage)
+        two_halves(x, tmp)
+        both_halves(tmp, e)
+
+    @program
+    def sum_zeros_like(x, u, e):
+        two_halves(x, u)
+        tmp = Arr.zeros_like(u)
+        both_halves(tmp, e)
+
+    for n in (0, 3):
+        def arguments():
+            return {"x": Arr.from_numpy(np.arange(1.0, n + 1)), "e": Arr.zeros(1)}
+        for obj in (fill_and_sum, sum_zeros_like):
+            args = arguments()
+            if obj is sum_zeros_like:
+                args["u"] = Arr.zeros(pieces, n=n, storage=storage)
+            expected = 3 * n * (n + 1) / 2 if obj is fill_and_sum else 0
+            obj(**args)
+            assert args["e"][0] == expected
+            assert interpret(obj.term, args)["e"][0] == expected
+            args["e"][0] = -1
+            plan = Schedule(obj, target=target)
+            LoopyExecutor(target=target).run(plan, **args)
+            assert args["e"][0] == expected
+
+
 def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:
     @program
     def unsized(x, e):
@@ -344,8 +384,10 @@ def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:
         fill(x, f)
         rowsum(f, e)
 
-    with pytest.raises(TraceError, match="stored boxed"):
-        packed.term
+    assert packed.term.temporary_storage == (("f", "packed"),)
+    inputs = _inputs()
+    LoopyExecutor().run(packed, **inputs)
+    np.testing.assert_allclose(inputs["e"].numpy(), _expected())
 
     @program
     def wrong_size(x, e):

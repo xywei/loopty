@@ -370,8 +370,7 @@ class _Run:
             raise InterpretError(f"the temporary {name} is ragged")
         dtype = native_storage(typ.dtype) or np.dtype(np.float64)
         if typ.domain is not None:
-            # Over the domain at the arguments' sizes, boxed, as the lowering
-            # stores it; its cells are read and written at its points.
+            # The interpreter reads the same logical points in either layout.
             needed = typ.domain.size_names()
             missing = sorted(needed - set(self.sizes))
             if missing:
@@ -380,7 +379,8 @@ class _Run:
                     f"fix no {', '.join(missing)}"
                 )
             sizes = {size: int(self.sizes[size]) for size in needed}
-            return Arr.zeros(typ.domain, dtype=dtype, **sizes)
+            storage = dict(self.term.temporary_storage).get(name, "box")
+            return Arr.zeros(typ.domain, dtype=dtype, storage=storage, **sizes)
         try:
             shape = tuple(int(evaluate(axis, dict(self.sizes))) for axis in typ.axes)
         except Exception as exc:  # noqa: BLE001 - said as the reason
