@@ -551,12 +551,21 @@ def test_a_theorem_on_a_written_natural_family_names_the_store_proof() -> None:
             y[i] = a[i]
 
     @program(uses=[ones_are_positive])
-    def composed(a, y):
-        ones(a)
+    def inner(a, y):
         read(a, y)
 
+    @program
+    def composed(a, y):
+        ones(a)
+        inner(a, y)
+        read(a, y)
+
+    cited, outside = composed.term.scopes[-2:]
+    assert not any(
+        h.source.startswith("ones_are_positive at") for h in outside.hypotheses
+    )
     evidence, = [
-        h for h in composed.term.scopes[-1].hypotheses
+        h for h in cited.hypotheses
         if h.source.startswith("ones_are_positive at")
     ]
     store, = [f for f in ones.facts() if f.kind == "element-sort"]
