@@ -6268,6 +6268,7 @@ class Schedule:
         placement: Any = None,
         *,
         registers: bool | None = None,
+        memory: str = "auto",
     ) -> Schedule:
         """Keep an array the program makes in the cells live at once: a window.
 
@@ -6339,9 +6340,16 @@ class Schedule:
         it, and ``False`` otherwise; asked for where it cannot be, it is a
         ``ValueError`` with the reason. A window whose shape is a size, not a
         number, is a global temporary on OpenCL, and a private one on C.
+        With ``memory="private"``, every work item owns its symbolic row.
+        C uses the row's runtime extent. OpenCL needs a fixed physical array
+        and derives its capacity from checked size assumptions, for example
+        ``assume(program.n <= 8)``. A size supplied only as a diagnostic
+        hint gives no such bound.
         """
         from loopty import window as win
 
+        if memory not in ("auto", "private"):
+            raise ValueError("contract memory must be 'auto' or 'private'")
         array = self._array(handle, f"contract({handle!r})")
         term = self._term
         arrtype = term.array_types.get(array)
@@ -6364,6 +6372,8 @@ class Schedule:
         kwargs: dict[str, Any] = {}
         if registers is not None:
             kwargs["registers"] = registers
+        if memory != "auto":
+            kwargs["memory"] = memory
         recipe = (
             "contract", (handle,) if given is None else (handle, given), kwargs
         )
@@ -6538,7 +6548,7 @@ class Schedule:
             readers=tuple(readers),
             schedule=self._first(),
             steps=self._records,
-            private=literal,
+            private=literal or memory == "private",
         )
         clobbered = self._clobbered(window, found, reads, writes, before, shown)
         if clobbered is not None and given is not None:
