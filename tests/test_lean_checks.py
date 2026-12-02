@@ -1869,6 +1869,14 @@ def test_scoped_affine_coordinates_are_independently_proved(lean: Any) -> None:
             assert lean.establish(fact).status is Status.PROVED, fact.statement
 
 
+def test_source_order_diamond_tile_equations_are_independently_proved(lean):
+    from test_work_items import example
+
+    tiled = example("wavefront_acoustic").source_order_diamond_schedule(7, 16, 4)
+    for fact in tiled.facts():
+        assert lean.establish(fact).status is Status.PROVED, fact.statement
+
+
 def test_a_piecewise_map_is_proved_piece_by_piece(lean: Any) -> None:
     # Every piece of the map is in the statement, and isl's functional form
     # of it, in two pieces, is the witness that the step is total.

@@ -303,6 +303,8 @@ from loopty.handles import (
     Handle,
     Kept,
     Loop,
+    LoopExpression,
+    SizeExpression,
     _Index,
     _Several,
     binders_of,
@@ -5306,6 +5308,59 @@ class Schedule:
         for position, iname in zip(positions, wanted, strict=True):
             draft.order[position] = iname
         return self._commit(draft, text, recipe)
+
+    def tile_image(
+        self, coordinates: Mapping, factors: Mapping, *, within: Sequence[Loop]
+    ) -> Schedule:
+        """Tile transformed coordinates and visit each tile in source coordinates.
+
+        The keys of each coordinate map name the new tile loops. Give a
+        positive integer size for each in ``factors``. ``within`` gives the
+        current loops to run inside the tiles, in their existing order. The
+        same source handles, per-call and per-write selectors, legality checks
+        and independent equations are available as for :meth:`affine`.
+        """
+        from loopty.affine_handles import scoped_map
+
+        if not isinstance(coordinates, Mapping) or not isinstance(factors, Mapping):
+            raise TypeError("tile_image takes coordinate and tile-size mappings")
+        inner = tuple(within)
+        coords = {
+            k: dict(v) if isinstance(v, Mapping) else v for k, v in coordinates.items()
+        }
+        sizes = dict(factors)
+        text = f"tile_image({coords!r}, {sizes!r}, within={inner!r})"
+        names = [self._loop(loop, text) for loop in inner]
+        if not names or names != [name for name in self.order if name in names]:
+            raise ValueError(f"{text}: within needs distinct loops in nest order")
+        if not sizes or any(not isinstance(key, Loop) for key in sizes):
+            raise ValueError(f"{text}: tile sizes must name the new tile loops")
+        for size in sizes.values():
+            if not isinstance(size, int) or isinstance(size, bool):
+                raise TypeError(f"{text}: a tile size must be a positive integer")
+            _check_factor(size)
+
+        def tiled(axes: Mapping) -> dict:
+            if not isinstance(axes, Mapping) or axes.keys() != sizes.keys():
+                raise ValueError(f"{text}: each coordinate needs a matching tile size")
+            if axes.keys() & set(inner):
+                raise ValueError(f"{text}: tile and within coordinates share a name")
+            for value in axes.values():
+                if isinstance(value, bool) or not isinstance(
+                    value, (int, Loop, LoopExpression, SizeExpression)
+                ):
+                    raise TypeError(f"{text}: a tile coordinate needs an index")
+            return {k: axes[k] // size for k, size in sizes.items()} | {
+                k: k for k in inner
+            }
+
+        if any(isinstance(v, Mapping) for v in coords.values()):
+            combined = {key: tiled(axes) for key, axes in coords.items()}
+        else:
+            combined = tiled(coords)
+        recorded, pieces, _, _ = scoped_map(self, combined)
+        recipe = ("tile_image", (coords, sizes), {"within": inner})
+        return self._moved(recorded, pieces, text, recipe)
 
     def skew(self, loop: Any, by: Any, factor: int = 1) -> Schedule:
         """Skew a loop by ``factor`` times another, making tiling legal.

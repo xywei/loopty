@@ -969,6 +969,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   To move individual statements, give a mapping from their written arrays or
   their calls to coordinate maps. A multiply written array exposes its writes
   in source order, each with its source line, as `array.writes[0]` and so on.
+  To tile those coordinates and visit each tile in the original loops, use
+  `tile_image(coordinates, {p: 32, q: 32}, within=(t, i))`. The size map
+  orders the tile loops. The acoustic example uses an offset for the pressure
+  statement and runs along contiguous space inside each tile.
   The cast checks for missing, merged, and reordered instances and rewrites
   the kernel over the map's image. Its isl map and text forms are also
   available. A union map whose tuples name statements,
