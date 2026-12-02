@@ -2900,9 +2900,7 @@ decided  decided    isl          calls.py:129  element_mass   distinct instances
                                                                 write distinct cells of Me
 decided  decided    isl          calls.py:122  element_mass   the source order runs every dependence forward in time
 decided  decided    type         calls.py:129  element_mass   the accumulation into Me[j, k] over q is approx
-tested   tested     native       calls.py:122  element_mass   Me[0, 0] == Me[0, 0] and Me[0, 1] == Me[1, 0] and Me[0, 2] == Me[2, 0] and Me[1, 0] == Me[0, 1]
-                                                                and Me[1, 1] == Me[1, 1] and Me[1, 2] == Me[2, 1] and Me[2, 0] == Me[0, 2]
-                                                                and Me[2, 1] == Me[1, 2] and Me[2, 2] == Me[2, 2]
+tested   tested     native       calls.py:122  element_mass   forall j in Fin(3), k in Fin(3). Me[j, k] == Me[k, j]
 tested   tested     interpreter  calls.py:122  element_mass   the traced term computes what the body computes
 decided  decided    isl          calls.py:129  mass_matrices  M[c, j, k] is in bounds for every instance of Me[j, k] = area *
                                                                 integrate(lambda q: PHI[q, j] * PHI[q, k])
@@ -2940,10 +2938,8 @@ decided  decided    type         calls.py:141  mass_matrices  the cells X[cell[c
 decided  decided    type         calls.py:141  mass_matrices  the cells Y[cell[c]] picks, passed as Y, are in bounds by type (the entries of cell : Fin(nv))
 decided  decided    isl          calls.py:141  mass_matrices  M[c], the row passed to element_mass as Me,
                                                                 is in bounds wherever element_mass is called at calls.py:141
-decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141: M[c, 0, 0] == M[c, 0, 0]
-                                                                and M[c, 0, 1] == M[c, 1, 0] and M[c, 0, 2] == M[c, 2, 0] and M[c, 1, 0] == M[c, 0, 1]
-                                                                and M[c, 1, 1] == M[c, 1, 1] and M[c, 1, 2] == M[c, 2, 1] and M[c, 2, 0] == M[c, 0, 2]
-                                                                and M[c, 2, 1] == M[c, 1, 2] and M[c, 2, 2] == M[c, 2, 2]
+decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141: forall j_0 in Fin(3), k_0 in Fin(3).
+                                                                M[c, j_0, k_0] == M[c, k_0, j_0]
 tested   tested     interpreter  calls.py:132  mass_matrices  the traced term computes what the body computes
 
 68 facts: 61 decided, 7 tested
