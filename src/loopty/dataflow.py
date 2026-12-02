@@ -55,10 +55,12 @@ the native runs found, in its provenance, and a native run that refutes it
 still refutes it: the term and the body would then disagree, which the
 ``trace-faithful`` fact is about, and a counterexample is the stronger word.
 
-What is not done: a cell stored twice, as a loop that overwrites a running
-value does, needs the last store before each read, which is isl's ``lexmax``
-of the stores before it; an array with such a cell has no equations here,
-and its postcondition stays tested.
+For distinct source writes to the same cells, the final writer is the
+lexicographic maximum of the actual source times for each cell. Its value
+equation holds on the piece where that instance is final. Lean checks
+membership, the cell address, completeness, and source maximality from the
+original statements. A read of a mutable array before its final write needs
+a separate witness of the value at the reading instance.
 """
 
 from __future__ import annotations
@@ -286,7 +288,11 @@ def _stored(
     as the array, and an equation mentions every array it names, since a
     later call that writes one it only reads retires it as surely.
     """
-    from loopty.obligations import Stated, single_assignment_obligation
+    from loopty.obligations import (
+        Stated,
+        last_write_obligation,
+        single_assignment_obligation,
+    )
 
     written = list(dict.fromkeys(stmt.assignee.array for stmt in term.stmts))
     facts: dict[str, Fact] = {}
@@ -342,42 +348,206 @@ def _stored(
             where=writers[0].where,
             owner=owner,
         )
+    single = set(facts)
+    final: dict[str, tuple[LastWriterPiece, ...]] = {}
+    for array in tuple(why):
+        writers = tuple(stmt for stmt in term.stmts if stmt.assignee.array == array)
+        selected = _last_writes(term, writers)
+        if selected is None:
+            continue
+        regions, conflicts = selected
+        pieces = tuple(
+            piece
+            for writer in writers
+            if writer.id in regions
+            for piece in _final_pieces(term, writer, regions[writer.id])
+        )
+        detail = array if call is None else f"{call}:{array}"
+        identifier = fact_id(
+            "last-writer", owner, module=module, line=line, detail=detail
+        )
+        facts[array] = Fact(
+            id=identifier,
+            kind="last-writer",
+            owner=owner,
+            where=writers[0].where,
+            statement=f"each selected final store of {array} is its cell's last writer",
+            term=Empty(
+                conflicts,
+                f"a selected {array} store followed by another",
+                lean=Stated(partial(last_write_obligation, term, writers, pieces)),
+            ),
+            status=Status.DECIDED,
+            decided_by="isl",
+            provenance={
+                "array": array,
+                "writers": [w.id for w in writers],
+                "selected": {k: str(v) for k, v in regions.items()},
+                **({"call": call} if call else {}),
+            },
+        )
+        for writer in writers:
+            final[writer.id] = tuple(p for p in pieces if p.writer == writer.id)
     equations: list[Hypothesis] = []
     named = statement_names(term)
     for stmt in term.stmts:
         array = stmt.assignee.array
         if array not in facts:
             continue
-        accessed = {
-            name: kind
-            for name, _indices, kind, _inames, _domain in flow.statement_accesses(
-                stmt, term
-            )
-        }
+        accesses = list(flow.statement_accesses(stmt, term))
+        accessed = {name for name, *_ in accesses}
         reads = {
             name
-            for name, kind in accessed.items()
+            for name, _, kind, _, _ in accesses
             if kind == "read" and name in written
         }
-        if not reads <= set(facts):
-            # what it read may have been stored over since
+        if not reads <= single:
+            # A final-writer fact alone says nothing about the value this
+            # instance read before the kernel returned.
             continue
-        equation = _equation(stmt)
-        if equation is None:
-            continue
+        claims = (
+            tuple(piece.equation(stmt) for piece in final[stmt.id])
+            if stmt.id in final
+            else (_equation(stmt),)
+        )
         needs = [array, *sorted(reads - {array})]
         mentions = {array, *reads}
         if call is not None:
             mentions |= set(accessed)
-        equations.append(
+        equations.extend(
             Hypothesis(
-                claim=equation,
+                claim=claim,
                 source=f"what {named(stmt.id)} stores in {array}",
                 rests_on=tuple(facts[name].id for name in needs),
                 mentions=frozenset(mentions),
             )
+            for claim in claims
+            if claim is not None
         )
     return Stores(facts, tuple(equations), why)
+
+
+@dataclass(frozen=True)
+class LastWriterPiece:
+    """A source writer instance as a function of a logical output cell."""
+
+    writer: str
+    cell: tuple[Any, ...]
+    guard: Any
+    instance: tuple[Any, ...]
+
+    def equation(self, stmt: Stmt) -> Any:
+        from loopty.hypotheses import substitute
+
+        into = self.cell[0] if len(self.cell) == 1 else self.cell
+        stored = Subscript(Var(stmt.assignee.array), into)
+        value = substitute(
+            stmt.expr, dict(zip(stmt.inames, self.instance, strict=True))
+        )
+        body = Comparison(stored, "==", value)
+        return Forall(tuple((x, Int) for x in self.cell), body, self.guard)
+
+
+def _final_pieces(
+    term: Term, stmt: Stmt, region: isl.Set
+) -> tuple[LastWriterPiece, ...]:
+    from loopty.domain import dimension_names
+    from loopty.hypotheses import _names
+    from loopty.obligations import _aff_term, _set_term
+
+    access = flow.access_relation(stmt.inames, region, stmt.assignee.indices)
+    inverse = isl.PwMultiAff.from_map(access.reverse())
+    pieces = []
+    inverse.foreach_piece(lambda where, at: pieces.append((where, at)))
+    names = dimension_names(
+        len(stmt.assignee.indices),
+        set(term.sizes) | set(stmt.inames) | set(term.array_types) | _names(stmt.expr),
+    )
+    cells = tuple(Var(name) for name in names)
+    params = {name: Var(name) for name in region.get_var_names(isl.dim_type.param)}
+    return tuple(
+        LastWriterPiece(
+            stmt.id,
+            cells,
+            _set_term(where, cells, params),
+            tuple(
+                _aff_term(at.get_at(k), cells, params) for k in range(len(stmt.inames))
+            ),
+        )
+        for where, at in pieces
+    )
+
+
+def _last_writes(
+    term: Term, writers: Sequence[Stmt]
+) -> tuple[dict[str, isl.Set], isl.UnionSet] | None:
+    """Final writer instances, keyed on the *cell* and ordered in source time."""
+    from loopty.obligations import _affine, _both, _time_map, stated_writers
+
+    if not writers or len(stated_writers(term, writers)) != len(writers):
+        return None
+    if any(
+        w.kind != "assign"
+        or not all(_affine(i) for i in w.assignee.indices)
+        or description_of(w.domain) is None
+        for w in writers
+    ):
+        return None
+    depth = flow.instance_space_depth(term)
+    cells = {}
+    times = {}
+    by_cell = None
+    for writer in writers:
+        cells[writer.id] = flow.access_relation(
+            writer.inames, writer.domain, writer.assignee.indices
+        )
+        times[writer.id] = _time_map(writer, writer.inames, depth)
+        candidates = cells[writer.id].reverse().apply_range(times[writer.id])
+        if by_cell is None:
+            by_cell = candidates
+        else:
+            total, candidates = _both(by_cell, candidates)
+            by_cell = total.union(candidates)
+    if by_cell.is_single_valued():
+        # The existing rule already handles this case when its reads are final.
+        return None
+    latest = by_cell.lexmax()
+    regions = {}
+    covered = None
+    for writer in writers:
+        access = cells[writer.id]
+        at = access.apply_range(latest).intersect(times[writer.id]).domain().coalesce()
+        if at.is_empty():
+            continue
+        regions[writer.id] = at
+        written = access.intersect_domain(at).range()
+        covered = written if covered is None else covered.union(written)
+    if covered is None or not by_cell.domain().is_equal(covered):
+        return None
+    # Recheck the selections directly against actual same-cell stores, including
+    # ties in a corrupted schedule. Completeness above and maximality below do
+    # not rely on how lexmax produced the proposed regions.
+    conflicts = isl.UnionSet("{ }")
+    for k, last in enumerate(writers):
+        if last.id not in regions:
+            continue
+        for j, other in enumerate(writers):
+            same = (
+                cells[last.id]
+                .intersect_domain(regions[last.id])
+                .apply_range(cells[other.id].reverse())
+            )
+            if other is last:
+                same = same.subtract(isl.Map.identity(same.get_space()))
+            order = isl.Map.lex_le(times[last.id].get_space().range())
+            after = (
+                times[last.id].apply_range(order).apply_range(times[other.id].reverse())
+            )
+            conflict = same.intersect(after).domain().set_tuple_name(f"last_{k}_{j}")
+            conflicts = conflicts.union(isl.UnionSet.from_set(conflict))
+    if not conflicts.is_empty():
+        return None
+    return regions, conflicts
 
 
 def _single_assignment(term: Term, array: str) -> tuple[Any, list[Stmt], list] | str:

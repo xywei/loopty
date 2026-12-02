@@ -158,14 +158,12 @@ def test_a_statement_without_loops_is_stated_for_lean_as_storing_once() -> None:
 # {{{ not decided, and why
 
 
-def test_a_cell_stored_twice_leaves_the_postcondition_tested() -> None:
+def test_a_cell_stored_twice_uses_the_last_source_equation() -> None:
     (post,) = facts(kernels.twice, "postcondition")
-    assert post.status is Status.TESTED
-    term = kernels.twice.term
-    assert (
-        f"{named(term, 'S0')} and {named(term, 'S1')} store into one cell of y"
-        in post.provenance["undecided"]
-    )
+    (last,) = facts(kernels.twice, "last-writer")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (last.id,)
+    assert set(last.provenance["selected"]) == {"S1"}
     assert not facts(kernels.twice, KIND)
 
 

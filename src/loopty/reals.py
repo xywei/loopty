@@ -451,7 +451,10 @@ def proved_over_the_reals(
     arrays = list(
         dict.fromkeys(cell.aggregate.name for cell in _cells(claim, written))
     )
-    if not arrays or not all(array in stored.facts for array in arrays):
+    if not arrays or not all(
+        array in stored.facts and stored.facts[array].kind == "single-assignment"
+        for array in arrays
+    ):
         return None
     needed = [stored.facts[array] for array in arrays]
     fact = Fact(
@@ -889,7 +892,10 @@ def cited_over_the_reals(
     arrays = list(
         dict.fromkeys(cell.aggregate.name for cell in _cells(claim, written))
     )
-    if not arrays or not all(array in stored.facts for array in arrays):
+    if not arrays or not all(
+        array in stored.facts and stored.facts[array].kind == "single-assignment"
+        for array in arrays
+    ):
         return None
     for theorem in theorems:
         try:

@@ -928,7 +928,9 @@ class Kernel(_Decorated):
                 "native": post.status.value,
                 "used": [hypothesis.source for hypothesis in decision.used],
                 "rule": (
-                    "decided under what the statements store: no cell of "
+                    "decided from the final source value stored in each selected cell"
+                    if any(f.kind == "last-writer" for f in needed)
+                    else "decided under what the statements store: no cell of "
                     + ", ".join(fact.provenance["array"] for fact in needed)
                     + " is stored twice, or read before its store"
                     if needed
