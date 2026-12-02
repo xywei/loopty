@@ -499,7 +499,9 @@ def test_a_theorems_real_is_taken_at_a_kernels_real_scalar() -> None:
         "by constant_table: forall i in Fin(n), j in Fin(n). R[i] == R[j]"
     )
     assert applied.provenance["bindings"] == "n = n, k = s, R = R"
-    (post,) = facts(kernels.fill_agrees, "postcondition")
+    (native,) = facts(kernels.fill_agrees, "postcondition")
+    assert native.status is Status.TESTED
+    (post,) = facts(kernels.fill_agrees, "real-postcondition")
     assert (post.status, post.decided_by) == (Status.DECIDED, "isl")
     assert kernels.constant_table.fact_id in post.rests_on
     assert not facts(kernels.fill_shifted, APPLIED)

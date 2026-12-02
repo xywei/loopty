@@ -491,6 +491,41 @@ class Decision:
         )
 
 
+def scoped_real_postcondition(
+    term: Term, tested: Fact, decided: Fact, theorems: Sequence[Any]
+) -> list[Fact]:
+    """Keep an ordered or theorem-derived real claim distinct from the IEEE claim."""
+    from dataclasses import replace
+
+    from loopty.hypotheses import _names
+    from loopty.reals import _walk
+
+    reals = real_names(term)
+    if not reals.intersection(_names(term.post)):
+        return [decided]
+    uses_theorem = any(
+        getattr(t, "fact_id", None) in decided.rests_on for t in theorems
+    )
+    orders = any(
+        isinstance(node, prim.Comparison)
+        and node.operator not in {"==", "!="}
+        and reals.intersection(_names(node))
+        for node in _walk(term.post)
+    )
+    if not orders and not uses_theorem:
+        return [decided]
+    # No real number represents NaN or infinity. A proof that used the order
+    # or a theorem of the reals does not settle this claim on such input.
+    return [
+        tested,
+        replace(
+            decided, id="over-reals:" + decided.id, kind="real-postcondition",
+            statement="Over finite real values, " + render(term.post),
+            provenance={**decided.provenance, "numeric_domain": "real numbers"},
+        ),
+    ]
+
+
 def decide_postcondition(
     term: Term,
     hypotheses: Sequence[Hypothesis],
@@ -1581,6 +1616,8 @@ def application_facts(
     arrays, resting on the theorem's fact and the postcondition's. Lean
     checks the application (:class:`Applied`).
     """
+    from loopty.hypotheses import free_in
+
     if term.post is None:
         return []
     given = list(conjuncts(term.post))
@@ -1593,6 +1630,10 @@ def application_facts(
             f"{var} = {value if isinstance(value, str) else render(value)}"
             for var, value in application.bindings
         )
+        numeric = (
+            {"numeric_domain": "real numbers"}
+            if real_names(term).intersection(free_in(application.claim)) else {}
+        )
         out.append(
             Fact(
                 id=fact_id(APPLIED, owner, module=module, line=line, detail=identifier),
@@ -1603,6 +1644,7 @@ def application_facts(
                 decided_by="claim",
                 provenance={
                     "theorem": identifier,
+                    **numeric,
                     "bindings": bindings,
                     "matched": [
                         render(given[position]) for _k, position in application.matched
