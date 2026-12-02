@@ -1618,7 +1618,7 @@ on the inputs it runs.
   after it have written their outputs, where natively the program stopped
   inside that call. After the error, do not trust the arrays, and pass copies
   if you need them as they were.
-- **A window keeps values stored, not updated**
+- **Window composition and initialization**
   ([#213](https://github.com/xywei/loopty/issues/213),
   [#214](https://github.com/xywei/loopty/issues/214),
   [#229](https://github.com/xywei/loopty/issues/229),
