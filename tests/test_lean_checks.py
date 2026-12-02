@@ -1122,6 +1122,25 @@ def _isl_facts(path: Path) -> list[Any]:
 NOT_STATED: tuple[str, ...] = ()
 
 
+def test_lean_tracks_input_versions_across_two_intermediates(lean):
+    from test_fusion import bump_between_intermediates_and_consumer, chained_then_bump
+
+    safe = chained_then_bump
+    for f, g in ((safe.f, safe.g), (safe.g, safe.f)):
+        removed = Schedule(safe).substitute(f).substitute(g)
+        accepted = removed.fuse(safe.divergence.i, safe.bump.k, shift=1)
+        for fact in (*removed.facts()[-3:], *accepted.facts()[-2:]):
+            checked = lean.establish(fact)
+            assert checked.status is Status.PROVED, (fact.statement, checked.provenance)
+        with pytest.raises(IllegalCast) as caught:
+            removed.fuse(safe.divergence.i, safe.bump.k)
+        assert lean.establish(caught.value.fact).status is Status.REFUTED
+    early = bump_between_intermediates_and_consumer
+    with pytest.raises(IllegalCast) as caught:
+        Schedule(early).substitute(early.g).substitute(early.f)
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+
+
 def test_lean_checks_the_window_of_a_moved_lagged_read(lean):
     from test_window import fused_through_g, through_g
 

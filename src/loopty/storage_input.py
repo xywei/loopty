@@ -26,6 +26,26 @@ class UnsupportedInput(ValueError):
     """The checker has no correspondence rule for this source fragment."""
 
 
+def check_substituted_kernel(schedule: Any) -> None:
+    """Bind a composed substitution's expanded instructions to the original source."""
+    from types import SimpleNamespace
+
+    from lanky.ledger import fact_id
+
+    if schedule._kernel is None:
+        raise UnsupportedInput("composed substitutions require an actual kernel")
+    request = SimpleNamespace(
+        kernel=lp.expand_subst(schedule._kernel),
+        target=schedule.target,
+        array=None,
+        producers=(),
+        removed=(),
+    )
+    reading = fact_id("trace-faithful", **schedule._definition)
+    record = InputEvidence.capture(schedule, request, reading)
+    record.verify(schedule.term, request, schedule)
+
+
 def _input_versions() -> tuple[str, ...]:
     return (*_versions(), version("numpy"), version("lanky"), version("loopty"))
 
@@ -33,6 +53,7 @@ def _input_versions() -> tuple[str, ...]:
 class _SourceKey(LoopyKeyBuilder):
     # Source statement domains can be unions, not just Loopy BasicSets.
     update_for_Set = LoopyKeyBuilder.update_for_BasicSet
+    update_for__Names = LoopyKeyBuilder.update_for_frozenset
 
 
 def _require(valid: bool, message: str) -> None:
@@ -40,7 +61,34 @@ def _require(valid: bool, message: str) -> None:
         raise InvalidStorageEvidence(message)
 
 
-def _source_fragment(source: Any) -> None:
+def _dense_float(sort: Any) -> Any:
+    if getattr(sort, "name", None) == "Real" and sort.exactness == "approx":
+        return np.dtype("float64")
+    if isinstance(sort, type) and sort in (np.float32, np.float64):
+        return np.dtype(sort)
+    return None
+
+
+def _source_fragment(source: Any, *, typed: bool = False) -> None:
+    from loopty.flow import statement_accesses
+
+    for scope in source.scopes:
+        if not scope.hypotheses:
+            continue
+        touched = {
+            name
+            for sid in scope.statements
+            for name, *_ in statement_accesses(source.stmt(sid), source)
+        }
+        # Composition records earlier zero fills even on a call that never
+        # touches those temporaries. Check that call for *all* inputs, without
+        # using the assumption about their contents.
+        temporaries = dict(source.temporaries).keys()
+        if not typed or any(
+            not h.mentions or not h.mentions <= temporaries or h.mentions & touched
+            for h in scope.hypotheses
+        ):
+            raise UnsupportedInput("input correspondence requires unconditioned calls")
     if (
         len(source.sizes) != 1
         or source.reflected
@@ -51,7 +99,6 @@ def _source_fragment(source: Any) -> None:
         or source.calls
         or source.requirements
         or source.set_aside
-        or any(scope.hypotheses for scope in source.scopes)
     ):
         raise UnsupportedInput("requires a single dense size and straight assignments")
     (size,) = source.sizes
@@ -63,16 +110,17 @@ def _source_fragment(source: Any) -> None:
             and array.axes[0].name == size
             and not any(array.ragged)
             and array.domain is None
-            and getattr(array.dtype, "name", None) == "Real"
-            and getattr(array.dtype, "exactness", None) == "approx"
+            and _dense_float(array.dtype) is not None
+            and (typed or _dense_float(array.dtype) == np.dtype("float64"))
         ):
             raise UnsupportedInput(f"{name} is outside dense one-axis Real storage")
     for stmt in source.stmts:
+        ordinary = stmt.kind == "assign" and not stmt.exactness
+        update = typed and stmt.kind == "accumulate" and stmt.exactness == "approx"
         if (
-            stmt.kind != "assign"
+            not (ordinary or update)
             or len(stmt.inames) != 1
             or stmt.unnarrowed
-            or stmt.exactness
             or stmt.unrolled
         ):
             raise UnsupportedInput(f"{stmt.id} is outside scalar assignment coverage")
@@ -80,24 +128,35 @@ def _source_fragment(source: Any) -> None:
 
 def composed_source(source: Any, arrays: tuple[str, ...]) -> Any:
     """Expand pointwise source reads at their logical consumers for a storage check."""
+    _source_fragment(source, typed=True)
+    if not 1 <= len(arrays) <= 2 or len(set(arrays)) != len(arrays):
+        raise UnsupportedInput("requires one or two distinct pointwise producers")
+    effective = source
+    for array in arrays:
+        effective = _expand_source_array(source, effective, array)
+    return effective
+
+
+def _expand_source_array(source: Any, effective: Any, array: str) -> Any:
+    from loopy.symbolic import TypeCast
+    from loopy.types import NumpyType
     from pymbolic.mapper import IdentityMapper
 
     from loopty.compose import rename_expr
     from loopty.schedule import _computed_in, _not_pointwise
     from loopty.trace import accesses_in
 
-    _source_fragment(source)
-    if len(arrays) != 1:
-        raise UnsupportedInput("storage composition requires one pointwise producer")
-    (array,) = arrays
     writers = [
-        stmt for stmt in source.stmts
+        stmt
+        for stmt in effective.stmts
         if stmt.assignee.array == array and stmt.id != f"{array}.zeros"
     ]
     if len(writers) != 1 or _not_pointwise(writers[0], array, source):
         raise UnsupportedInput(f"{array} requires one pointwise producer")
     (producer,) = writers
-    if _computed_in(source, producer) != np.dtype("float64"):
+    stored = _dense_float(source.array_types[array].dtype)
+    computed = _computed_in(source, source.stmt(producer.id))
+    if computed not in (np.dtype("float32"), np.dtype("float64")):
         raise UnsupportedInput(f"the stored conversion of {array} needs a rule")
     (axis,) = producer.inames
 
@@ -105,19 +164,25 @@ def composed_source(source: Any, arrays: tuple[str, ...]) -> Any:
         def map_subscript(self, expr):
             if isinstance(expr.aggregate, p.Variable) and expr.aggregate.name == array:
                 index = _one_index(expr.index, UnsupportedInput)
-                return rename_expr(producer.expr, {}, {axis: index})
+                value = rename_expr(producer.expr, {}, {axis: index})
+                if stored != computed:
+                    value = TypeCast(NumpyType(stored), value)
+                return value
             return super().map_subscript(expr)
+
+        def map_type_cast(self, expr):
+            return TypeCast(expr.type, self.rec(expr.child))
 
     expand = Reads()
     stmts = []
-    for stmt in source.stmts:
+    for stmt in effective.stmts:
         elsewhere = (stmt.guard, *stmt.assignee.indices)
         if any(a.array == array for e in elsewhere for a in accesses_in(e)):
             raise UnsupportedInput(f"{stmt.id} uses {array} in a guard or write index")
         if any(a.array == array for a in accesses_in(stmt.expr)):
             stmt = replace(stmt, expr=expand(stmt.expr))
         stmts.append(stmt)
-    return replace(source, stmts=tuple(stmts))
+    return replace(effective, stmts=tuple(stmts))
 
 
 @dataclass(frozen=True)
@@ -171,7 +236,7 @@ class InputEvidence:
                     "input schedule uses a transformation beyond loop fusion "
                     "and pointwise substitution"
                 )
-            _source_fragment(schedule.term)
+            _source_fragment(schedule.term, typed=bool(record.substituted))
             if record.substituted:
                 if request.kernel.default_entrypoint.substitutions:
                     raise UnsupportedInput("storage input retains substitution rules")
@@ -215,7 +280,7 @@ class InputEvidence:
             )
         if self.limit is not None:
             raise UnsupportedInput(self.limit)
-        _source_fragment(source)
+        _source_fragment(source, typed=bool(self.substituted))
         reading = fact_id("trace-faithful", **origin._definition)
         caller = origin._fact_id("storage-call-contract", ())
         _require(
@@ -344,10 +409,20 @@ def _value(
     error: type[ValueError],
 ) -> tuple:
     """A type-sensitive comparison of the limited arithmetic tree, in source axes."""
+    from loopy.symbolic import TypeCast
+
+    if isinstance(expr, TypeCast):
+        return (
+            "cast",
+            str(expr.type.numpy_dtype),
+            _value(expr.child, axis, shift, arrays, legal, error),
+        )
     if type(expr) is int and -(2**31) <= expr < 2**31:
         return ("integer", expr)
     if type(expr) in (float, np.float64):
         return ("float64", np.float64(expr).tobytes())
+    if type(expr) is np.float32:
+        return ("float32", expr.tobytes())
     if isinstance(expr, p.Subscript):
         if (
             not isinstance(expr.aggregate, p.Variable)
@@ -419,13 +494,13 @@ def _abi(source: Any, request: Any, substituted: tuple[str, ...]) -> Any:
     expected.extend(
         lp.GlobalArg(
             name,
-            np.float64,
+            _dense_float(array.dtype),
             shape=shape,
             order="C",
             is_input=True,
             is_output=name in written,
         )
-        for name, _ in source.params
+        for name, array in source.params
     )
     _require(
         entry.args == expected, "input arguments differ in name, shape, dtype or layout"
@@ -438,13 +513,13 @@ def _abi(source: Any, request: Any, substituted: tuple[str, ...]) -> Any:
     temps = {
         name: lp.TemporaryVariable(
             name,
-            np.float64,
+            _dense_float(array.dtype),
             shape=shape,
             order="C",
             base_indices=(0,),
             address_space=space,
         )
-        for name, _ in source.temporaries
+        for name, array in source.temporaries
         if name not in substituted
     }
     _require(entry.temporary_variables == temps, "input temporary declarations differ")
@@ -479,28 +554,32 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
     )
     zeros = f"{request.array}.zeros"
     omitted = {f"{name}.zeros" for name, _ in source.temporaries}
-    omitted.update(stmt.id for stmt in source.stmts
-                   if stmt.assignee.array in record.substituted)
+    omitted.update(
+        stmt.id for stmt in source.stmts if stmt.assignee.array in record.substituted
+    )
     _require(
         record.gone <= omitted,
         "input omits a source statement other than initialization or substitution",
     )
-    _require(
-        request.array in dict(source.temporaries),
-        "window does not name a source temporary",
-    )
-    producers = tuple(
-        iid
-        for stmt, (_, iid, _) in zip(source.stmts, record.rows, strict=True)
-        if stmt.assignee.array == request.array and stmt.id != zeros
-    )
-    removed = tuple(
-        iid for sid, iid, _ in record.rows if sid == zeros and sid not in record.gone
-    )
-    _require(
-        request.producers == producers and request.removed == removed,
-        "selected producer or removed initialization differs from the source",
-    )
+    if request.array is not None:
+        _require(
+            request.array in dict(source.temporaries),
+            "window does not name a source temporary",
+        )
+        producers = tuple(
+            iid
+            for stmt, (_, iid, _) in zip(source.stmts, record.rows, strict=True)
+            if stmt.assignee.array == request.array and stmt.id != zeros
+        )
+        removed = tuple(
+            iid
+            for sid, iid, _ in record.rows
+            if sid == zeros and sid not in record.gone
+        )
+        _require(
+            request.producers == producers and request.removed == removed,
+            "selected producer or removed initialization differs from the source",
+        )
 
     axes = {
         axis
