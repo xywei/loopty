@@ -215,8 +215,8 @@ def test_a_theorem_is_instantiated_at_the_arrays_its_hypotheses_match() -> None:
     post = Hypothesis(_scan_post(), "scan", ("postcondition:x",), frozenset({"off"}))
     seen = []
 
-    def applicable(array, domain, codomain):
-        seen.append((array, str(domain), str(codomain)))
+    def applicable(array, domains, codomain):
+        seen.append((array, tuple(map(str, domains)), str(codomain)))
         return None
 
     found, reasons = theorem_instances(
@@ -228,7 +228,8 @@ def test_a_theorem_is_instantiated_at_the_arrays_its_hypotheses_match() -> None:
         "forall a in Fin(n + 1), b in Fin(n + 1) where a <= b. off[a] <= off[b]"
     )
     assert instance.rests_on == (travel.scan_monotone.fact_id, "postcondition:x")
-    assert ("off", "Fin(n + 1)", "Nat") in seen and ("cnt", "Fin(n)", "Nat") in seen
+    assert ("off", ("Fin(n + 1)",), "Nat") in seen
+    assert ("cnt", ("Fin(n)",), "Nat") in seen
 
     # A binding the families' sorts refuse is no instance, and says why.
     found, reasons = theorem_instances(
@@ -264,13 +265,13 @@ def test_a_theorems_family_is_checked_against_its_sorts_in_the_programs_names() 
     )
     seen = []
 
-    def applicable(array, domain, codomain):
-        seen.append((array, str(domain), str(codomain)))
+    def applicable(array, domains, codomain):
+        seen.append((array, tuple(map(str, domains)), str(codomain)))
         return None
 
     found, reasons = theorem_instances(bounded, [entry], applicable, lambda e: True)
     assert reasons == []
-    assert seen == [("perm", "Fin(n)", "Fin(k)")]
+    assert seen == [("perm", ("Fin(n)",), "Fin(k)")]
     (instance,) = found
     assert render(instance.claim) == "forall i in Fin(n). perm[i] <= k"
 
