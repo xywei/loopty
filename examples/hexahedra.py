@@ -772,6 +772,14 @@ def main() -> int:
     return 0 if native and derived and ok and legal else 1
 
 
+@program
+def rs_pair(Fr, w, Fs, vs):
+    """The two dense reference-axis passes with their intermediate explicit."""
+    v = Arr.zeros_like(w)
+    along_r(Fr, w, v)
+    along_s(Fs, v, vs)
+
+
 def local_rs(*, n: int, ne: int, nq: int):
     """The opt-in OpenCL r/s passes, one local plane per (field, element, k)."""
     from loopty.hexahedra_workgroup import workgroup_passes
