@@ -141,6 +141,27 @@ class Fin:
         return LankyFin[bound]
 
 
+def translation_offset(
+    expr: Any, axis: str, error: type[ValueError] = ValueError
+) -> int:
+    """Accept only x + integer constants; no modular or scaled index is a shift."""
+
+    def parts(node: Any) -> tuple[int, int]:
+        if isinstance(node, prim.Variable) and node.name == axis:
+            return 1, 0
+        if type(node) is int and -(2**31) <= node < 2**31:
+            return 0, node
+        if isinstance(node, prim.Sum):
+            children = [parts(child) for child in node.children]
+            return sum(x for x, _ in children), sum(k for _, k in children)
+        raise error(f"index {expr} is outside translation of {axis}")
+
+    count, delta = parts(expr)
+    if count != 1:
+        raise error(f"index {expr} does not translate the loop coordinate {axis}")
+    return delta
+
+
 def axis_size(axis: Axis) -> Any:
     """Return the size of one axis, given ``Fin[n]``, an int, or a term.
 

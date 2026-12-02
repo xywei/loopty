@@ -51,7 +51,11 @@ store of its cell is on another work item. A window of a size, ``f_window[n]``, 
 one in global memory on OpenCL, for every work item, and a step that puts
 two accesses of one slot of it on two work items is refused with the pair.
 
-A window keeps a value stored once per cell. An update, ``f[j] += v`` or a
+For repeated stores over a translated dense axis, each read selects its
+last strictly earlier writer in the original program. A later schedule
+must still run that writer before the read, with no write to the same
+slot between them. Other affine placements use the original conservative
+check over all candidate stores. An update, ``f[j] += v`` or a
 scatter-add ``f[cell[c, k]] += v``, adds to the zeros the array was made
 with, which the window drops, and a slot holds another cell when the next
 cell's first update comes, so a window of an array that is updated is
@@ -548,8 +552,38 @@ def same_slot(first: isl.Map, second: isl.Map, placement: isl.Map) -> isl.Map:
     )
 
 
+def source_offsets(producers: Sequence[Stmt]) -> tuple[int, ...] | None:
+    """One source loop per producer, writing its coordinate plus a constant."""
+    if any(len(p.inames) != 1 or len(p.assignee.indices) != 1 for p in producers):
+        return None
+    try:
+        return tuple(
+            idx.translation_offset(p.assignee.indices[0], p.inames[0])
+            for p in producers
+        )
+    except ValueError:
+        return None
+
+
+def last_writers(reads: isl.Map, writes: isl.Map, source: isl.Map) -> isl.Map:
+    """The last source write before each (read, cell), including reads in sums."""
+    reads, writes, source = _aligned(reads, writes, source)
+    # Group by the cell as well as the reading instance. A reduction can
+    # observe several cells at the same instance, each with its own writer.
+    cell = reads.range_map()
+    reader = reads.domain_map()
+    same = cell.apply_range(writes.reverse())
+    earlier_time = isl.Map.lex_gt(source.get_space().range())
+    candidates = same.apply_range(source).intersect(
+        reader.apply_range(source).apply_range(earlier_time)
+    )
+    selected = candidates.lexmax().apply_range(source.reverse()).intersect(same)
+    return reader.reverse().apply_range(selected).coalesce()
+
+
 def clobbers(
-    reads: isl.Map, writes: isl.Map, placement: isl.Map, before: isl.Map
+    reads: isl.Map, writes: isl.Map, placement: isl.Map, before: isl.Map,
+    *, selected: isl.Map | None = None,
 ) -> isl.Map:
     """``{ r -> [w -> w'] }``: a read whose slot is overwritten before it.
 
@@ -560,24 +594,34 @@ def clobbers(
     reads, writes, placement, before = _aligned(reads, writes, placement, before)
     stored = reads.apply_range(writes.reverse())
     shared = same_slot(writes, writes, placement)
-    one_cell = writes.apply_range(writes.reverse())
-    shared, one_cell, stored = _aligned(shared, one_cell, stored)
-    other = shared.subtract(one_cell).intersect(before)
+    if selected is None:
+        one_cell = writes.apply_range(writes.reverse())
+        shared = shared.subtract(one_cell)
+    else:
+        # Any intervening writer, even another version of the same cell,
+        # replaces the value selected in the source program.
+        stored = selected
+    other = shared.intersect(before)
     late = before.reverse()
     stored, late, other = _aligned(stored, late, other)
-    return stored.range_product(late).intersect_range(other.wrap())
+    bad = stored.range_product(late).intersect_range(other.wrap())
+    if selected is not None:
+        # Report a producer moved past its reader as (reader, writer, writer).
+        misplaced = stored.subtract(late)
+        identical = isl.Map.identity(writes.get_space().domain().map_from_set())
+        bad = bad.union(misplaced.range_product(misplaced).intersect_range(
+            identical.wrap()
+        ))
+    return bad
 
 
-def live_pairs(reads: isl.Map, writes: isl.Map, before: isl.Map) -> isl.Map:
-    """``{ c -> c' }``: a cell read, and a cell stored after it and before the read.
-
-    The pairs of cells that are live at once: ``c`` was stored by ``w``, is
-    read by ``r``, and ``c'`` is stored by ``w'`` between the two. A
-    placement is safe for these reads exactly when it puts no two different
-    cells of a pair in one slot, which :func:`infer` reads a window off.
-    """
+def live_pairs(
+    reads: isl.Map, writes: isl.Map, before: isl.Map,
+    *, selected: isl.Map | None = None,
+) -> isl.Map:
+    """The cell read and cells written during the selected value's lifetime."""
     reads, writes, before = _aligned(reads, writes, before)
-    stored = reads.apply_range(writes.reverse())
+    stored = reads.apply_range(writes.reverse()) if selected is None else selected
     late = before.reverse()
     writers = writes.domain()
     between = before.intersect_domain(writers).intersect_range(writers)
@@ -585,6 +629,7 @@ def live_pairs(reads: isl.Map, writes: isl.Map, before: isl.Map) -> isl.Map:
     # w -> [r -> w'] with r reading what w stored and w' between them
     triples = stored.reverse().range_product(between).intersect_range(late.wrap())
     return triples.range_factor_range().apply_domain(writes).apply_range(writes)
+
 
 
 def _without_params(obj: isl.Set) -> isl.Set:

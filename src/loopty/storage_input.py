@@ -19,6 +19,7 @@ import pymbolic.primitives as p
 from loopy.tools import LoopyKeyBuilder
 
 from loopty.backend_evidence import InvalidStorageEvidence, _versions
+from loopty.idx import translation_offset as _offset
 from loopty.term import ArrType
 
 
@@ -320,25 +321,6 @@ def _one_index(indices: Any, error: type[ValueError]) -> Any:
     if len(indices) != 1:
         raise error("expected one dense array axis")
     return indices[0]
-
-
-def _offset(expr: Any, axis: str, error: type[ValueError]) -> int:
-    """Accept only x + integer constants; no modular or scaled index is a shift."""
-
-    def parts(node: Any) -> tuple[int, int]:
-        if isinstance(node, p.Variable) and node.name == axis:
-            return 1, 0
-        if type(node) is int and -(2**31) <= node < 2**31:
-            return 0, node
-        if isinstance(node, p.Sum):
-            children = [parts(child) for child in node.children]
-            return sum(x for x, _ in children), sum(k for _, k in children)
-        raise error(f"index {expr} is outside translation of {axis}")
-
-    count, delta = parts(expr)
-    if count != 1:
-        raise error(f"index {expr} does not translate the loop coordinate {axis}")
-    return delta
 
 
 def _integer(expr: Any, legal: isl.Set, error: type[ValueError]) -> isl.Aff:

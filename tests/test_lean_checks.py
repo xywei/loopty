@@ -2186,3 +2186,19 @@ def test_lean_proves_the_private_triangle_device_cast(lean: Any, example: bool):
     fact = [f for f in device.facts() if f.kind == "monotone"][-1]
     result = lean.establish(fact)
     assert result.status is Status.PROVED, result.provenance
+
+
+
+def test_selected_source_versions_and_physical_overwrite_are_checked_in_lean(lean):
+    from test_window_versions import intermediate_versions, repeated
+
+    schedule = intermediate_versions()
+    facts = [f for f in schedule.facts() if f.kind in ("definedness", "no-clobber")]
+    assert {f.kind for f in facts} == {"definedness", "no-clobber"}
+    for fact in facts:
+        result = lean.establish(fact)
+        assert result.status is Status.PROVED, result.provenance
+    with pytest.raises(IllegalCast) as caught:
+        Schedule(repeated, sizes={"n": 5}).contract(repeated.f, lambda k: 0)
+    result = lean.establish(caught.value.fact)
+    assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
