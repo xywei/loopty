@@ -1069,9 +1069,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   `imag` and `conj` of a real are the number, `0` and the number. One numpy
   computes in half precision, `sqrt` of an `int8`, is a `TraceError` naming
   `sqrt(1.0 * k[i])`. A value of one compares as any value does,
-  `if sqrt(x[i]) > 1.5:`, and numpy's own `np.sqrt`, Python's
-  `math.sqrt` and `z[i].real` are refused when traced, naming the function
-  of `loopty.math` to write. `examples/layer_potential.py` is pytential's QBX
+  `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt` and the other supported scalar
+  functions trace to the same calls, as do `z[i].real`, `z[i].imag` and
+  `z[i].conjugate()`. Python's `math.sqrt` still requires a concrete float.
+  `examples/layer_potential.py` is pytential's QBX
   single and double layer over complex points. `ipow(x, n)` is `x` to an
   integer power multiplied out as loopy multiplies one, by squaring, in both
   runs, so they agree bit for bit and the compiled kernel calls loopy's own
