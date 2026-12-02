@@ -117,6 +117,23 @@ def test_typed_layout_rejects_a_different_domain_collisions_and_coordinate_overr
             Arr.zeros(domain, storage=mapping, **({"ne": 2} if domain is DOFS else {}))
 
 
+def test_equal_logical_points_can_move_in_a_size_dependent_physical_buffer():
+    # Both specializations have cells 0 and 1. The layout still moves them
+    # when its size parameter changes, even though the logical box is fixed.
+    domain = Where[a : Fin[2], a < Var("padding")]
+
+    @layout
+    def shifted(cell: Where[a : Fin[2], a < padding]) -> Fin[padding + 2]:  # noqa: F821
+        (i,) = cell
+        return padding + i  # noqa: F821
+
+    values = Arr.from_cells(domain, [7.0, 8.0], storage=shifted, padding=2)
+    larger = domain.fixed({"padding": 3})
+    dest = values.stored(shifted, larger)
+    np.testing.assert_array_equal(dest, [0, 0, 0, 7, 8])
+    assert not np.shares_memory(dest, values.numpy())
+
+
 def test_borrowed_physical_buffers_keep_axis_order_and_padding():
     @layout
     def padded(cell: STORED) -> (Fin[5], Fin[3]):
