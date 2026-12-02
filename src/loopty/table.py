@@ -34,8 +34,9 @@ A table is copied when it is declared and cannot be written afterwards, by
 the kernel or by anyone: its values are part of the kernel's code, and a
 change after the kernel was compiled would make the native run read numbers
 the compiled one does not. For the same reason it is not an argument: a
-kernel reads it by name, and an array of its values is what is passed. Its
-values are finite, since the compiled code writes each one as a literal.
+kernel reads it by name, and an array of its values is what is passed.
+Tables containing a NaN or infinity store their IEEE bit patterns in the
+compiled kernel, including both components of a complex number.
 
 Natively a table is read as an array is, one value at a time: an index is a
 point of its axis, never counted from the end.
@@ -53,7 +54,7 @@ __all__ = ["Table", "table", "table_type"]
 class Table:
     """A constant table a kernel reads; see :func:`table` and the module."""
 
-    __slots__ = ("_array", "_values")
+    __slots__ = ("_array", "_values", "_words")
 
     def __init__(self, values: Any, dtype: Any = None) -> None:
         from loopty.arr import Arr
@@ -77,9 +78,13 @@ class Table:
                 "float64, and complex64 and complex128. Pass dtype=np.float32 "
                 "or dtype=np.float64"
             )
-        _refuse_non_finite(array)
         self._values = _frozen(array)
         self._array = Arr(self._values)
+        self._words: np.ndarray | None = None
+        if array.dtype.kind in "fc" and not np.isfinite(array).all():
+            word = np.dtype(f"u{array.real.dtype.itemsize}")
+            shape = (*array.shape, 2) if array.dtype.kind == "c" else array.shape
+            self._words = self._values.view(word).reshape(shape)
 
     # {{{ what it holds
 
@@ -87,6 +92,11 @@ class Table:
     def values(self) -> np.ndarray:
         """The values, a numpy array that cannot be made writeable."""
         return self._values
+
+    @property
+    def words(self) -> np.ndarray | None:
+        """The immutable IEEE words of a table with non-finite values."""
+        return self._words
 
     def numpy(self) -> np.ndarray:
         """The values, read-only, as :meth:`loopty.Arr.numpy` gives an array's."""
@@ -181,7 +191,7 @@ class Table:
 def table(values: Any, dtype: Any = None) -> Table:
     """A constant table of ``values``, a kernel reads; see :mod:`loopty.table`.
 
-    ``values`` is anything ``numpy.array`` takes, of finite numbers, with at
+    ``values`` is anything ``numpy.array`` takes, of numbers, with at
     least one axis; ``dtype`` is the dtype to hold them in, ``float64`` for
     floats by default, as numpy chooses. The values are copied, and cannot be
     changed afterwards.
@@ -209,33 +219,6 @@ def _frozen(array: np.ndarray) -> np.ndarray:
     contiguous = np.ascontiguousarray(array)
     return np.frombuffer(contiguous.tobytes(), dtype=contiguous.dtype).reshape(
         contiguous.shape
-    )
-
-
-def _refuse_non_finite(array: np.ndarray) -> None:
-    """Refuse a table holding a ``nan`` or an infinity, naming the first.
-
-    The lowering writes each value into the kernel's code, and C has no
-    literal for either: loopy writes the macros ``NAN`` and ``INFINITY``,
-    which ``math.h`` defines and loopy does not include, and a complex
-    number as ``re + im * I``, which is ``nan`` in the real part when ``im``
-    is infinite. A ``nan`` also defeats loopy's caches, which compare
-    kernels by their values. Quadrature weights, basis tables and
-    differentiation matrices are finite; a value that is not is passed in an
-    array.
-    """
-    if array.dtype.kind not in "fc":
-        return
-    finite = np.isfinite(array)
-    if finite.all():
-        return
-    index = tuple(int(i) for i in np.argwhere(~finite)[0])
-    at = index[0] if len(index) == 1 else list(index)
-    raise ValueError(
-        f"a table holds finite numbers, and the value at {at} is "
-        f"{array[index].item()!r}: the compiled kernel holds each value of a "
-        "table in its code, where a nan or an infinity is not written as numpy "
-        "holds it. Pass an array holding such values to the kernel instead"
     )
 
 
