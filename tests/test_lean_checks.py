@@ -1480,9 +1480,9 @@ def test_the_last_pieces_are_checked_against_independent_source_order(lean):
 
     from loopty.obligations import Stated, last_write_obligation
     from test_dataflow import kernels
-    from test_last_postconditions import parity, repeated_instances
+    from test_last_postconditions import copy_to_even_cells, parity, repeated_instances
 
-    for k in (kernels.twice, parity, repeated_instances):
+    for k in (kernels.twice, parity, repeated_instances, copy_to_even_cells):
         for f in k.facts():
             if f.kind in ("last-writer", "postcondition"):
                 proved = lean.establish(f)

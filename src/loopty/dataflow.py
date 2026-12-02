@@ -457,7 +457,7 @@ class LastWriterPiece:
 
     def equations(self, stmt: Stmt) -> tuple[Any, ...]:
         from loopty.description import conjunction
-        from loopty.hypotheses import _names, substitute
+        from loopty.hypotheses import substitute
 
         into = self.cell[0] if len(self.cell) == 1 else self.cell
         stored = Subscript(Var(stmt.assignee.array), into)
@@ -466,11 +466,14 @@ class LastWriterPiece:
         )
         body = Comparison(stored, "==", value)
         by_cell = Forall(tuple((x, Int) for x in self.cell), body, self.guard)
-        if set(stmt.inames) <= _names(stmt.assignee.indices):
+        direct = {
+            index.name for index in stmt.assignee.indices
+            if isinstance(index, prim.Variable)
+        }
+        if set(stmt.inames) <= direct:
             return (by_cell,)
-        # A claim about an input may name the original loop index. Keep the
-        # same proven source instance in that spelling as well, e.g. y[0] =
-        # x[i] where i == n-1; matching x[i] need not infer x[n-1].
+        # A claim may read x[i] through y[2*i] or name the i of a store to
+        # y[0]. Keep the checked source instance in those coordinates too.
         address = stmt.assignee.indices
         actual = dict(zip((x.name for x in self.cell), address, strict=True))
         guard = conjunction([
@@ -523,13 +526,18 @@ def _last_writes(
 
     if not writers or len(stated_writers(term, writers)) != len(writers):
         return None
-    if any(
-        w.kind != "assign"
-        or not all(_affine(i) for i in w.assignee.indices)
-        or description_of(w.domain) is None
-        for w in writers
-    ):
-        return None
+    for writer in writers:
+        domain = description_of(writer.domain)
+        # A reflected bound such as counts[i] can differ at each source
+        # instance. In a relation between two instances, a single isl
+        # parameter would give both rows the same count.
+        if (
+            writer.kind != "assign"
+            or domain is None
+            or domain.reflected
+            or not all(_affine(i) for i in writer.assignee.indices)
+        ):
+            return None
     depth = flow.instance_space_depth(term)
     cells = {}
     times = {}
