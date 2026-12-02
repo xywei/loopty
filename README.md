@@ -1366,9 +1366,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   constraint is a conjunction of comparisons: `!=` and `|` are refused rather
   than widened (write a union instead), and the packed layout refuses a domain
   whose rows skip columns (a remainder in a constraint). An array over a
-  domain is indexed, and its fibers taken, at quasi-affine expressions of loop
-  variables and sizes; an indirect index such as `L[p[k], j]` is refused when
-  traced. A size a binder's bound runs up to is never negative, so a scalar
+  domain accepts quasi-affine coordinates and cells of integer arrays. A
+  selector `p[k]` chooses the row in `L[p[k], j]` and in `L.dom[p[k]]`.
+  The fiber is empty when the selector is outside its domain. Loopty proves
+  accesses into the same read-only selected row and checks other indirect
+  accesses against the logical domain. A write that changes the selector
+  between statements sharing its computed row can prevent lowering. A size a binder's bound runs up to is never negative, so a scalar
   that makes one negative is refused. Natively, an array over a domain
   enumerates its points with isl when it is built and checks each access
   against them in Python. A run, native or compiled, is over the declared

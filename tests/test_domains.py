@@ -502,9 +502,9 @@ def test_a_fiber_taken_at_the_variable_of_a_closed_loop_is_refused() -> None:
         trace(escaped, evaluate_annotations(escaped))
 
 
-def test_a_fiber_at_a_point_isl_cannot_state_is_refused() -> None:
+def test_a_fiber_selected_by_a_nonintegral_array_is_refused() -> None:
     def indirect(
-        p: Arr[Fin[n], Fin[n]],  # noqa: F821
+        p: Arr[Fin[n], Real],  # noqa: F821
         f: Arr[Where[i : Fin[n], j : Fin[n], j < i], Real],  # noqa: F821
     ):
         for r in p.dom:

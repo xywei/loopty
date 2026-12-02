@@ -149,6 +149,7 @@ from loopty.term import (
     Callsite,
     Difference,
     ExplicitProduct,
+    FiberSelector,
     Reduction,
     Stmt,
     Term,
@@ -2837,6 +2838,8 @@ def _loop_variables(
 
     def walk(node: Any, bound: frozenset[str]) -> None:
         if isinstance(node, prim.Variable):
+            if reflections is not None and node.name in reflections:
+                walk(reflections.get(node.name), bound)
             if node.name in names and node.name not in bound:
                 out.add(node.name)
         elif isinstance(node, Reduction):
@@ -2851,6 +2854,8 @@ def _loop_variables(
             inner = bound
             for var, domain in node.binders:
                 walk(getattr(domain, "bound", None), inner)
+                if isinstance(domain, SymDom):
+                    walk(domain.prefix, inner)
                 inner = inner | {var.name}
             walk(node.body, inner)
             walk(node.guard, inner)
@@ -4001,14 +4006,15 @@ def _domain_texts(
 
     A domain's constraints are exact where it is written (see
     :mod:`loopty.domain`); at the prefix a fiber is taken at they need not be,
-    since the prefix is substituted for the binders: an array read in
-    ``L.dom[p[k]]``, or a name isl would read as an integer that is not one.
-    Dropping such a conjunct, as a guard's is dropped, would widen the loop
-    past the points the native run visits, so the fiber is refused. ``bound``
+    since the prefix is substituted for the binders. A typed array selector
+    has already been reflected at this loop's entry. A remaining non-affine
+    or nonintegral conjunct would widen the loop past its native points if
+    dropped, so it is refused. ``bound``
     names the reduction binders that count as integers, as in
     :func:`constraints_of`, and ``spelled`` is how a message names the fiber.
     """
     texts: list[str] = []
+    bound = set(bound).union(tracer.reflections.names)
     for prop in props:
         for part, text, why in _conjuncts(prop, tracer, bound):
             if text is None:
@@ -4104,10 +4110,24 @@ class SymDom:
         domain = self.array.type.domain
         if domain is None:
             return ()
+        prefix = self._selected_prefix(var)
         if isinstance(domain, Union):
-            piece = domain.pieces[self.prefix[0]]
-            return piece.prefix_constraints(self.prefix[1:], var)
-        return domain.prefix_constraints(self.prefix, var)
+            return domain.pieces[prefix[0]].prefix_constraints(prefix[1:], var)
+        return domain.prefix_constraints(prefix, var)
+
+    def _selected_prefix(self, binder: Any = None) -> tuple[Any, ...]:
+        """The same fiber, with every outside row represented by -1."""
+        prefix = []
+        for axis, index in enumerate(self.prefix):
+            if isinstance(index, prim.Subscript):
+                table = self.array.tracer.reflections
+                extent = self.array.axis_bound(axis, self.prefix)
+                name = table.symbol(FiberSelector.at(index, extent))
+                if binder is not None:
+                    table.fibers.add((name, binder.name))
+                index = Var(name)
+            prefix.append(index)
+        return tuple(prefix)
 
     @property
     def axis(self) -> int:
@@ -4117,7 +4137,10 @@ class SymDom:
     @property
     def bound(self) -> Any:
         """The exclusive upper bound of this axis, as a term."""
-        return self.array.axis_bound(self.axis, self.prefix)
+        prefix = self.prefix
+        if self.array.type.domain is not None:
+            prefix = self._selected_prefix()
+        return self.array.axis_bound(self.axis, prefix)
 
     @property
     def size(self) -> Any:
@@ -4127,7 +4150,7 @@ class SymDom:
         of a stencil, say) asks the domain rather than naming a type parameter,
         and the same source works in both modes.
         """
-        return self.bound
+        return self.array.axis_bound(self.axis, self.prefix)
 
     def __getitem__(self, index: Any) -> SymDom:
         """The fiber over ``index``: the domain of the next axis.
@@ -4478,9 +4501,9 @@ class SymArr:
 
         The piece of a union is chosen by a Python integer, one of its pieces,
         since each piece is a domain of its own and a statement is over one.
-        Any other axis's index has to be quasi-affine, since it is put into the
-        domain's constraints at a fiber and into the access an in-bounds
-        obligation compares with the domain.
+        Other axes take quasi-affine coordinates or a typed integer cell.
+        A selected fiber records the cell it reads at entry, and its exact
+        constraints are expressed at that value.
         """
         domain = self.type.domain
         if isinstance(domain, Union) and axis == 0:
@@ -4499,6 +4522,16 @@ class SymArr:
                     f"the union {domain} has {len(domain.pieces)} pieces"
                 )
             return
+        if isinstance(index, prim.Subscript) and isinstance(
+            index.aggregate, prim.Variable
+        ):
+            from loopty.contract import compiled_storage, truth_sort
+
+            source = self.tracer.array_types.get(index.aggregate.name)
+            if source is not None and not truth_sort(source.dtype):
+                dtype = compiled_storage(source.dtype)
+                if dtype is not None and dtype.kind in "iu":
+                    return
         try:
             expr_text(index, None, None)
         except (NonAffine, TypeError):
@@ -4506,7 +4539,8 @@ class SymArr:
                 f"{spelled} indexes the domain of {self.name} by {_shown(index)}, "
                 "which is not quasi-affine, so the point it names is not one isl "
                 f"can compare with {domain}. Index an array over a domain by "
-                "loop variables, or by affine expressions of them and the sizes"
+                "loop variables, affine expressions of them and the sizes, or "
+                "a cell of an integer array"
             ) from None
 
     def _check_domain_key(self, key: Any, where: str, write: bool) -> None:
