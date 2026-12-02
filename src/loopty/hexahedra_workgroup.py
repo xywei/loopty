@@ -32,7 +32,7 @@ from pymbolic import var
 from pymbolic.primitives import Subscript
 
 from loopty.isl_reading import declining
-from loopty.named import as_isl
+from loopty.named import as_isl, to_named_set
 
 _GROUP = {"e": GroupInameTag(0), "q": GroupInameTag(1), "k": GroupInameTag(2)}
 _LANES = {"i": LocalInameTag(0), "j": LocalInameTag(1)}
@@ -226,12 +226,15 @@ def _reduction_dependencies(sources, kernel, phases):
             "missing endpoint coordinate",
         )
         axes = frozenset(v.name for v in coordinates)
-        domain = entry.get_inames_domain(axes).to_set()
-        domain = domain.intersect_params(entry.assumptions.to_set())
+        domain = as_isl(entry.get_inames_domain(axes))
+        domain = domain.intersect_params(as_isl(entry.assumptions))
         domain = domain.project_out_except(axes, [isl.dim_type.set])
         # Domains may list their inames in different orders in the two kernels.
-        instances = get_access_map(domain, coordinates)
-        return instances.reverse().apply_range(get_access_map(domain, address))
+        named_domain = to_named_set(domain)
+        instances = as_isl(get_access_map(named_domain, coordinates))
+        return instances.reverse().apply_range(
+            as_isl(get_access_map(named_domain, address))
+        )
 
     def index(insn, name):
         accesses = [
