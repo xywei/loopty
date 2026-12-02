@@ -1078,6 +1078,30 @@ def _isl_facts(path: Path) -> list[Any]:
 NOT_STATED: tuple[str, ...] = ()
 
 
+def test_lean_checks_the_window_of_a_moved_lagged_read(lean):
+    from test_window import fused_through_g, through_g
+
+    fused = fused_through_g()
+    f, g = through_g.f, through_g.g
+    moved = fused.substitute(g)
+    kept = moved.contract(f)
+    latest = kept.split(through_g.stored_and_shifted.j, 3)
+    for fact in [*kept.facts()[-2:], *latest.facts()[-2:]]:
+        checked = lean.establish(fact)
+        assert checked.status is Status.PROVED, (fact.statement, checked.provenance)
+    with pytest.raises(IllegalCast) as caught:
+        fused.contract(f).substitute(g)
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+    on_device = fused_through_g("opencl").substitute(g).contract(f)
+    with pytest.raises(IllegalCast) as apart:
+        on_device.tag(through_g.stored_and_shifted.j, "g.0")
+    first, last, _ = apart.value.witness
+    assert first[0] == "stored_and_shifted.S0" and last[0] == "lagged.S0"
+    assert last[1]["k"] - first[1]["j"] == 3
+    assert lean.establish(apart.value.fact).status is Status.REFUTED
+
+
+
 def test_lean_proves_the_windows_and_the_substitution_of_the_test_kernels(
     lean: Any,
 ) -> None:

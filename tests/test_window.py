@@ -821,32 +821,69 @@ def through_g(u, h, y):
     lagged(g, y)
 
 
-def test_a_window_and_a_substitution_through_it_are_refused_together() -> None:
-    # g computed where it is read reads f three steps after f is stored,
-    # which a window of one cell, taken over the reads in the term, has
-    # overwritten (#229): either order is refused
-    fused = Schedule(through_g, sizes={"n": 16}).fuse(
+def fused_through_g(target="c"):
+    return Schedule(through_g, target=target, sizes={"n": 16}).fuse(
         through_g.stored_and_shifted.j, through_g.lagged.k
     )
-    windowed = fused.contract(through_g.f)
-    assert repr(windowed.windows["f"].placement) == "lambda j: 0"
-    with pytest.raises(ValueError) as caught:
-        windowed.substitute(through_g.g)
-    assert str(caught.value) == (
-        "substitute(through_g.g): through_g.stored_and_shifted computes "
-        "through_g.g from through_g.f, which is kept in a window, lambda j: 0, so "
-        "computing through_g.g where it is read would read through_g.f where its "
-        "slot may hold another cell; keep through_g.f in a window or compute "
-        "through_g.g where it is read, not both"
-    )
-    with pytest.raises(ValueError) as caught:
-        fused.substitute(through_g.g).contract(through_g.f)
-    assert str(caught.value) == (
-        "contract(through_g.f): substitute(through_g.g) computes through_g.g "
-        "from through_g.f where it is read, so through_g.f is read there too, "
-        "which a window is not taken over; keep through_g.f in a window or "
-        "compute through_g.g where it is read, not both"
-    )
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_a_window_counts_the_actual_moved_read_in_either_order(target):
+    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.storage_evidence import StorageOracle
+
+    fused = fused_through_g(target)
+    f, g = through_g.f, through_g.g
+    prior = fused.contract(f, lambda j: j % 4, registers=False)
+    moved_first = fused.substitute(g).contract(f)
+    kept_first = prior.substitute(g)
+    assert moved_first.kernel == kept_first.kernel
+    for built in (moved_first, kept_first):
+        assert built.windows["f"].extents == (4,)
+        rewrite, inputs, caller = built.storage_facts(include_inputs=True)
+        assert (rewrite.status.value, inputs.status.value) == ("decided", "decided")
+        assert caller.status.value == "assumed"
+        assert inputs.id in rewrite.rests_on
+        assert "f_window[4]" in emit_code(built)
+        assert not built.kernel.default_entrypoint.substitutions
+        assert any(
+            dep.window and dep.source == "lagged.S0" and dep.kind == "war"
+            for dep in built._deps
+        )
+    checkpoint = prior._storage_checkpoints[-1]
+    stale = StorageOracle().establish(checkpoint.fact(kept_first))
+    assert stale.status.value == "assumed" and stale.provenance["stale"]
+    if target == "c":
+        later = moved_first.split(through_g.stored_and_shifted.j, 3)
+        for n in (1, 3, 4, 7, 16):
+            u = np.arange(n, dtype=np.float64) - 1.5
+            flux = 0.5 * u * u
+            expected = np.full(n, -2.25)
+            expected[3:] = flux[:-3] + 1.0
+            for built in (moved_first, kept_first, later):
+                out = LoopyExecutor().run(
+                    built, u=u.copy(), h=np.zeros(n), y=np.full(n, -2.25)
+                )
+                np.testing.assert_array_equal(out["h"], 2.0 * flux)
+                np.testing.assert_array_equal(out["y"], expected)
+
+
+@pytest.mark.parametrize("window_first", [False, True])
+def test_an_undersized_window_names_the_moved_read_and_overwriter(window_first):
+    fused = fused_through_g()
+    f, g = through_g.f, through_g.g
+    with pytest.raises(IllegalCast) as caught:
+        if window_first:
+            fused.contract(f).substitute(g)
+        else:
+            fused.substitute(g).contract(f, lambda j: j % 3)
+    error = caught.value
+    reader, writer, overwriter, sizes = error.witness
+    assert reader[0] == "lagged.S0"
+    assert writer[0] == overwriter[0] == "stored_and_shifted.S0"
+    assert sizes == {"n": 16}
+    assert "reads f[" in str(error) and "stored f[" in str(error)
+    assert error.fact.term.lean_obligation().counterexample is not None
 
 
 # }}}

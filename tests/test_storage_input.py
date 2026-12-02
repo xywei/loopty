@@ -150,6 +150,30 @@ def test_changed_actual_input_with_rebound_identity_fails_correspondence(change)
     assert "belongs to a different" not in source_input.provenance["reason"]
 
 
+@pytest.mark.parametrize("damage", ["displacement", "value", "guard"])
+def test_composed_storage_checks_the_actual_substitution_rule_and_consumer(damage):
+    from loopty.backend_evidence import InvalidStorageEvidence
+    from test_window import fused_through_g, through_g
+
+    logical = fused_through_g().substitute(through_g.g)
+    kernel = logical._kernel
+    entry = kernel.default_entrypoint
+    if damage == "guard":
+        # Remove both pieces that guard k - 3 in the actual instruction.
+        entry = _insn(entry, "lagged_S0", predicates=frozenset())
+    else:
+        rule, = entry.substitutions.values()
+        (arg,) = rule.arguments
+        displacement = int(damage == "displacement")
+        load = p.Subscript(p.Variable("f"), p.Variable(arg) + displacement)
+        value = p.Sum((load, np.float64(2.0 if damage == "value" else 1.0)))
+        entry = entry.copy(substitutions={rule.name: rule.copy(expression=value)})
+    logical._kernel = kernel.with_kernel(entry)
+    with pytest.raises(InvalidStorageEvidence, match="access|guard|value"):
+        logical.contract(through_g.f)
+
+
+
 def test_locally_matching_corrupted_input_and_output_refute_the_full_chain():
     schedule = windowed()
     (checkpoint,) = schedule._storage_checkpoints
