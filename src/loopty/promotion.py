@@ -838,6 +838,16 @@ class Promotion:
         self.types(expr)
         return self._steps.get(id(expr), ())
 
+    def subtracts_minimum_int64(self, expr: Any, position: int) -> bool:
+        """Whether pymbolic folded a signed int64 subtraction into +2**63."""
+        if not subtracted(expr, position):
+            return False
+        literal = expr.children[position]
+        if type(literal) is not int or literal != 2**63:
+            return False
+        native, _compiled = self.types(expr)
+        return bool(native) and all(isinstance(sample, np.int64) for sample in native)
+
     def index_sum(self, expr: Any) -> bool:
         """Whether ``expr`` is a sum the plan leaves in 32 bits as index arithmetic.
 

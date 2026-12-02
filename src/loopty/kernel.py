@@ -39,6 +39,7 @@ import sys
 from typing import Any
 
 import numpy as np
+import pymbolic.primitives as prim
 from lanky.check import module_name
 from lanky.ledger import Fact, Status, fact_id
 from lanky.plugins import registry
@@ -187,9 +188,37 @@ class _Decorated:
         from loopty.math import as_traced
 
         evaluated = evaluate_annotations(self.fn)
+        for name, annotation in evaluated.items():
+            if name == "return" or not isinstance(annotation, prim.Subscript):
+                continue
+            constructor = annotation.aggregate
+            if (
+                isinstance(constructor, prim.Variable)
+                and constructor.name not in evaluated
+                and constructor.name not in self.fn.__globals__
+            ):
+                raise TraceError(
+                    f"the annotation of {name} in {self.qualname} uses "
+                    f"{constructor.name}, which is undefined in the module. "
+                    f"Import {constructor.name} at module level"
+                )
         if "return" in evaluated:
             evaluated["return"] = as_traced(evaluated["return"])
         return evaluated
+
+    @property
+    def term(self) -> Term:
+        """The traced term, built once and kept. A trace error names its source."""
+        if self._term is None:
+            try:
+                self.trace()
+            except AttributeError as exc:
+                # An AttributeError escaping a property invokes handle lookup,
+                # which needs this very term. Keep the original body error.
+                message = f"{self.qualname}: {type(exc).__name__}: {exc}"
+                raise TraceError(message) from exc
+        assert self._term is not None
+        return self._term
 
 
 class Kernel(_Decorated):
@@ -579,14 +608,6 @@ class Kernel(_Decorated):
         finally:
             self._tracing = False
         self._facts = None
-        return self._term
-
-    @property
-    def term(self) -> Term:
-        """The traced term, built once and kept."""
-        if self._term is None:
-            self.trace()
-        assert self._term is not None
         return self._term
 
     # }}}
@@ -991,14 +1012,6 @@ class Program(_Decorated):
         self._facts = None
         return self._term
 
-    @property
-    def term(self) -> Term:
-        """The program's term, built once and kept."""
-        if self._term is None:
-            self.trace()
-        assert self._term is not None
-        return self._term
-
     def callees(self) -> tuple[Kernel, ...]:
         """The kernels this program's body names, and those of the programs it names.
 
@@ -1094,7 +1107,7 @@ class Program(_Decorated):
                         f"after {callee.__name__}(...) in {self.__name__}: "
                         f"{rules.postcondition_statement(callee.term, post)}"
                     ),
-                    term=rules.AfterCall(callee.__name__, post),
+                    term=rules.RestatedPostcondition(callee.__name__, post),
                     status=Status.DECIDED,
                     decided_by="call",
                     provenance={

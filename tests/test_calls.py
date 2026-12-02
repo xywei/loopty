@@ -216,6 +216,7 @@ def test_a_kernel_that_writes_is_called_as_a_statement_and_writes_through_the_ro
 def test_the_postcondition_of_a_callee_is_restated_at_every_call() -> None:
     (fact,) = _facts(calls.outer, "postcondition-in-scope")
     assert fact.status is Status.DECIDED and fact.decided_by == "call"
+    assert "postcondition row of symmetric" in fact.term.lean_obligation().declined
     (post,) = _facts(calls.symmetric, "postcondition")
     assert fact.rests_on == (post.id,)
     assert "M[c, 0, 1] == M[c, 1, 0]" in fact.statement

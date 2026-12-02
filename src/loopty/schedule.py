@@ -906,6 +906,15 @@ def _as_maps(mapping: Any) -> tuple[Any, dict[str, isl.Map] | None]:
 
 
 @dataclass(frozen=True)
+class _CarriedRead:
+    """The two original read sites that supply a read moved by substitution."""
+
+    producer: str
+    producer_indices: tuple[Any, ...]
+    reader_indices: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
 class _Dep:
     """One dependence: which instances, through which cell of which array.
 
@@ -925,6 +934,7 @@ class _Dep:
     relation: isl.Map
     source_part: str = ""
     sink_part: str = ""
+    carried_read: _CarriedRead | None = None
     #: The placement of a window the two accesses share a slot of, for a
     #: dependence a contraction added (see :meth:`Schedule.contract`): they
     #: touch one slot, not one cell.
@@ -2726,8 +2736,9 @@ def _privatized_reason(draft: _Draft) -> str | None:
 
     Both were measured on loops over ``Fin[8]``; over ``Fin[n]`` the loop has
     no length to unroll or vectorize by, which :func:`_unroll_reason` says
-    first. A sequential sum in a ``vec`` loop builds on OpenCL; on C it is
-    :func:`_target_reason`'s.
+    first. In an OpenCL sequential sum loopy emits an undeclared vector loop
+    variable if the summand uses it. A lane-independent sum can broadcast.
+    On C the vector accumulator itself is :func:`_target_reason`'s.
     """
     if draft.kernel is None:
         return None
@@ -2793,6 +2804,24 @@ def _privatized_reason(draft: _Draft) -> str | None:
                 f"along it. Leave {draft.show(vectorized[0])} sequential, or "
                 "unroll it (unr) instead"
             )
+        if vectorized and draft.target == "opencl" and insn.reduction_inames():
+            from loopy.symbolic import Reduction as LoopyReduction
+            from loopy.symbolic import get_dependencies
+
+            from loopty.lower import walk
+
+            for node in walk(insn.expression):
+                if not isinstance(node, LoopyReduction):
+                    continue
+                for name in vectorized:
+                    if name in get_dependencies(node.expr):
+                        return (
+                            f"the sum in {_instruction_text(draft, insn.id)} "
+                            f"reads the vec loop {draft.show(name)} in its summand. "
+                            "loopy emits the update with that loop variable "
+                            "undeclared in OpenCL. Leave the loop sequential, "
+                            "or unroll it (unr)"
+                        )
     return None
 
 
@@ -2961,8 +2990,7 @@ def _target_reason(draft: _Draft) -> str | None:
             f"the loop {draft.show(loops[0])} is tagged vec, and loopy keeps a "
             f"temporary written inside it, the accumulator of the sum in {what}, "
             "as a vector along it; the C target has no vector types to declare "
-            f"it with. Leave {draft.show(loops[0])} sequential, unroll it (unr), "
-            "or retarget to opencl"
+            f"it with. Leave {draft.show(loops[0])} sequential, or unroll it (unr)"
         )
     return None
 
@@ -6661,6 +6689,7 @@ class Schedule:
         if draft.kernel is not None:
             from loopty.backend import WindowRequest, lower_window
             from loopty.storage_evidence import StorageCheckpoint
+            from loopty.storage_input import InputEvidence
 
             ids = self._lowering.insn_ids
             request = WindowRequest(
@@ -6685,20 +6714,25 @@ class Schedule:
             from loopy.tools import LoopyKeyBuilder
 
             input_key = LoopyKeyBuilder()(request.kernel)
+            reading = fact_id("trace-faithful", **self._definition)
+            input_record = InputEvidence.capture(self, request, reading)
+            input_id = self._fact_id(
+                "storage-input", self._steps, input_record.key or input_key
+            )
             checkpoint = StorageCheckpoint(
                 request=request,
                 result=result,
                 source=self._term,
                 prerequisites=(
                     fact.id, no_clobber.id,
-                    fact_id("trace-faithful", **self._definition),
-                    self._fact_id("storage-input", self._steps, input_key),
+                    reading, input_id,
                     *self._assumption_ids,
                 ),
+                input_record=input_record, input_schedule=self, input_id=input_id,
                 identifier=self._fact_id(
                     "storage-correspondence", (*self._steps, recipe),
                     LoopyKeyBuilder()((
-                        input_key, result.kernel,
+                        input_key, input_id, result.kernel,
                         None if result.evidence is None else (
                             result.evidence.request_key,
                             result.evidence.schema,
@@ -6722,20 +6756,30 @@ class Schedule:
             )
         return out
 
-    def storage_facts(self) -> tuple[Any, ...]:
+    def storage_facts(self, *, include_inputs: bool = False) -> tuple[Any, ...]:
         """Opt-in facts about retained storage phases, rechecked when requested.
 
         These complement :meth:`facts`; they do not establish final scheduling
-        or code generation. Source reading and input-lowering correspondence
-        remain prerequisites. Changed snapshots explicitly decline inherited
+        or code generation. With ``include_inputs=True``, also check the
+        source-to-input links and expose the caller's argument contracts.
+        Changed snapshots explicitly decline inherited
         checkpoints; retargeting replays transformations and captures new ones.
         """
         from lanky.check import establish
+        from lanky.plugins import registry
 
-        return tuple(
-            establish(checkpoint.fact(self))
-            for checkpoint in self._storage_checkpoints
-        )
+        registry.load_entry_points()
+        facts = [
+            establish(checkpoint.fact(self)) for checkpoint in self._storage_checkpoints
+        ]
+        if include_inputs:
+            contracts = {}
+            for checkpoint in self._storage_checkpoints:
+                facts.append(establish(checkpoint.input_fact(self)))
+                caller = checkpoint.caller_fact()
+                contracts[caller.id] = caller
+            facts.extend(contracts.values())
+        return tuple(facts)
 
     @property
     def windows(self) -> dict[str, Any]:
@@ -7432,6 +7476,7 @@ class Schedule:
                 later = to_producer.apply_range(self._before)
                 earlier = to_producer.apply_range(self._before.reverse())
                 for read, indices, _producer_part in reads:
+                    carried_read = _CarriedRead(producer.id, tuple(indices), tuple(at))
                     moved = tuple(
                         substitute(_plain(index), renaming) for index in indices
                     )
@@ -7456,6 +7501,7 @@ class Schedule:
                                     relation=after,
                                     source_part=part,
                                     sink_part=writer_part,
+                                    carried_read=carried_read,
                                     through=array,
                                 )
                             )
@@ -7472,6 +7518,7 @@ class Schedule:
                                     relation=before.reverse(),
                                     source_part=writer_part,
                                     sink_part=part,
+                                    carried_read=carried_read,
                                     through=array,
                                 )
                             )
@@ -7489,6 +7536,7 @@ class Schedule:
                                         relation=mine.coalesce(),
                                         source_part="sum",
                                         sink_part="",
+                                        carried_read=carried_read,
                                         through=array,
                                         within_read=moved,
                                     )
@@ -8556,19 +8604,18 @@ class Schedule:
         (:func:`_widened`), whose relation pairs every two instances: the
         pair isl picks out of it need not touch one cell, and one that
         does, on an input, is the collision the refusal is about,
-        ``cell[0, 1] = cell[1, 2] = 1``. Not for one a substitution carried
-        over (:attr:`_Dep.through`): its read is the producer's, made again
-        at the reader, which no run of the term makes, and a pair of the
-        reader's own reads would not be one of its pairs. The inputs are
+        ``cell[0, 1] = cell[1, 2] = 1``. For a carried read, follow the
+        consumer's read of the intermediate to the producer that stored that
+        version and compare the producer's original read with the write. The inputs are
         the schedule's example inputs, then the module's
         ``example_inputs()``, then the drawn ones (:meth:`_example_logs`);
         ``drawn`` asks the drawn ones alone (``True``) or the others alone
         (``False``). Returns the witness, as :meth:`_pair_in` gives one, and
         the :class:`~loopty.faithful.Collision`, or ``None``.
         """
-        if not _widened(dep) or dep.through:
+        if not _widened(dep):
             return None
-        from loopty.faithful import collisions
+        from loopty.faithful import carried_collisions, collisions
 
         kinds = {
             "raw": ("write", "read"),
@@ -8585,7 +8632,10 @@ class Schedule:
 
         for logged in self._example_logs(drawn):
             fixed = [_at_sizes(relation, logged.sizes) for relation in violating]
-            found_pairs = collisions(self._term, logged, dep.array, wanted)
+            found_pairs = (
+                carried_collisions(self._term, logged, dep)
+                if dep.through else collisions(self._term, logged, dep.array, wanted)
+            )
             for found in itertools.islice(found_pairs, _PAIRS_ASKED):
                 for position, relation in enumerate(fixed):
                     if self._holds(relation, found.first, found.second):
@@ -8827,8 +8877,8 @@ class Schedule:
         note = ""
         if _widened(dep):
             why = (
-                f"substitute({self._shown_array(dep.through)}) reads {dep.array} "
-                f"where {dep.through} was read, which no run of an input shows"
+                f"no example input connects that read of {dep.through} to a "
+                f"producer read and a conflicting write of {dep.array}"
                 if dep.through
                 else "no example input has two such instances on one cell"
             )

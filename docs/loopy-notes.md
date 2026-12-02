@@ -591,7 +591,7 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 | a sum on `l.0` beside a sequential sum in one statement | "instruction 'S0_j_init' does not use all local hw axes" | refused, the same |
 | `l.auto` | "kernel with automatically-assigned local axes passed to preprocessing" | refused |
 | `vec` on a loop whose statement sums sequentially, target `"c"` | "CFamilyASTBuilder does not understand axis tag" | refused: C has no vector types |
-| the same on OpenCL | builds | buildable |
+| the same on OpenCL | the accumulator update uses an undeclared loop variable if the summand reads the vector lane | refused in that case. A lane-independent sum broadcasts |
 | `vec` on a row loop that reads a ragged row's length, or around a sum on `l.0` | `TypeError` from inside loopy (an `AssertionError`, or OpenCL that does not compile, for some kernels) | refused |
 | `ilp` or `ilp.seq` on a row loop that reads a ragged row's length | builds, and the fiber's loop compares its variable with an array: the C run crashes | refused: the code is wrong |
 | `vec` or `ilp` on a ragged fiber | "Domain number 1 has a data-dependent parameter" | refused |
@@ -946,11 +946,13 @@ numpy scalar of its sort natively however the caller passed it
 (`contract.native_scalar`, #102), so beside a `float32` it is strong, and the
 operation is planned as numpy computes it.
 
-**What it does not cover.** A result outside 64 bits wraps round compiled,
-and natively wraps or is refused, as numpy does, but for arithmetic of loop
-variables, sizes and literals alone, which is Python's natively and exact:
-`1.0 * i ** 5` past `i = 6208` is a wider number natively, which the
-differential fact reports (#139). numpy converts a Python int beside a numpy
+Loop variables, sizes and Python integer literals compute exactly natively.
+The call checks their growing arithmetic over the concrete loop domain
+before running compiled code. `1.0 * i ** 5` first exceeds int64 at
+`i = 6209`. A call reaching that index raises with its coordinates (#139).
+An array-dependent loop bound still needs differential evidence.
+
+**What it does not cover.** numpy converts a Python int beside a numpy
 integer into the integer's type and refuses one the type does not hold:
 `u[i] + (i - 3)` of a `uint32` `u` at `i = 0`. The compiled run is refused
 too where the call's sizes reach such a point, which isl finds before it
@@ -1796,8 +1798,9 @@ removes when it exits (`atexit`).
   and every kernel's source went to one file. A kernel built again after
   another then failed codepy's check of the source it kept, warned "hash
   collision in compiler cache" and was compiled again.
-- Only the process that made a directory removes it. A forked process builds
-  in its parent's directory while that is there, and in one of its own after.
+- A forked process makes its own directory on its first build. A build in an
+  application exit handler that runs after cleanup uses a temporary directory
+  for that call.
 - loopy's persistent caches (`preprocess_program`'s, the typed-and-scheduled
   one) pickle kernels with their targets, and a target with its compiler, so a
   target read back in a later process would build in the directory of the
