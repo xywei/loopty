@@ -1480,10 +1480,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   lattice, the shared loop respects their common stride. When `S0` uses
   `2t` and `S1` uses `2t + 1` along the diamond, `b` advances by two and
   every iteration runs a statement. General unions can still include guarded
-  holes inside their lattice. A map the rewrite cannot write for
-  loopy, such as one over a row and the ragged fiber inside it, or maps that
-  move two statements of one ragged fiber, or of two fibers of one row,
-  differently, is a `refuted` `buildable` fact. See note 13 in `docs/loopy-notes.md`.
+  holes inside their lattice. A total triangular map over a row and its
+  ragged fiber, such as `(r, j) -> (r + 3, j + r)`, rewrites both nested
+  domains and the row-length lookup. A map whose new row depends on its
+  fiber, or maps that move two statements of one fiber or two fibers of one
+  row differently, can still leave a `refuted` `buildable` fact. See note 13 in `docs/loopy-notes.md`.
 - `realize(var, tree=True)` checks and marks the reassociation; the reduction
   tree itself comes from splitting and tagging the reduction iname, which is
   checked separately and not verified on the C target.
@@ -1505,9 +1506,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   realized kernel. For a direct sum of an indexed array load, it can also
   place a shared cell on the exact body work item when the other instruction
   writes a constant along that axis. Other body reads keep the conservative
-  placement on every work item. Without a kernel to
-  read a loop's start off (after an `affine` step the kernel rewrite could
-  not write), only two instances of one loop are taken to share a work item.
+  placement on every work item. For a rewritten row and ragged fiber, two
+  distinct loops on an axis can share a work item when their coordinates
+  relative to their actual hardware origins agree. When the rewrite leaves
+  no kernel, only equal coordinates of the same loop establish ownership.
 - Visible zero padding follows its dense writer coordinates on OpenCL. For
   `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, initialization
   and the later store of the same cell share the group and local IDs.

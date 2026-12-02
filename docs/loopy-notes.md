@@ -597,8 +597,7 @@ same loops to the same new ones, and two statements of one ragged fiber cannot
 move by different maps, since the fiber is one domain; nor can two fibers of
 one row, since one instruction computes the row's length for both. isl decides
 the casts of any map whatever the kernel looks like; when the rewrite cannot
-write one for loopy (loops that no one domain defines, such as a row and the
-ragged fiber inside it, an image that is not one basic set, a piecewise
+write one for loopy (a new row coordinate that depends on its fiber index, an image that is not one basic set, a piecewise
 inverse, or the fibers just named), the schedule carries a `refuted`
 `buildable` fact with the reason, and no kernel, rather than an error from
 loopy.
@@ -754,8 +753,16 @@ this recurrence. Writing cell 7 instead leaves a crossing from work item
 0 to work item 7. Lean's check states the source index equation and
 confirms the crossing at `k = 7`. A direct read of a local sum's result
 by a loop guarded to work item 0 also builds. Other transfer shapes keep
-the conservative body placement. A schedule with no backend kernel still
-has no hardware origins to compare between distinct loops.
+the conservative body placement.
+
+For a row `r` and its ragged fiber `j`, the map `(r, j) -> (q, k) =
+(r + 3, j + r)` rewrites the fiber domain at fixed `r`, then rewrites the row,
+its length lookup and the fiber's row parameter. On `g.0`, loopy reports a
+hardware origin of 3 for `q` and 0 for a separate producer loop `i`. A write
+at `i = r` and a read at `q = r + 3` then share a group. Starting the producer
+at 1 changes its group to `i - 1`; the cast refuses and loopy requests a
+global barrier. A schedule with no backend kernel still has independent
+unknown origins for different loops.
 
 
 ## 15. A flat buffer gives loopy no size to read

@@ -1634,6 +1634,29 @@ def test_lean_checks_the_body_index_and_writer_of_the_realized_local_sum(lean):
         assert "Lean confirmed" in answer
 
 
+@pytest.mark.parametrize("first", [0, 1])
+def test_lean_checks_the_two_origins_of_a_rewritten_ragged_schedule(lean, first):
+    from lanky.obligations import Counterexample
+
+    from test_work_items import mapped_fiber_sums
+
+    moved, tags = mapped_fiber_sums(first)
+    if first == 0:
+        tagged = moved.tag(tags)
+        assert lean.establish(tagged.facts()[-1]).status is Status.PROVED
+    else:
+        if "tables" not in Counterexample.__dataclass_fields__:
+            pytest.skip("this lanky does not accept array-valued counterexamples")
+        with pytest.raises(IllegalCast) as refused:
+            moved.tag(tags)
+        fact = refused.value.fact
+        counter = fact.term.lean_obligation().counterexample
+        row = counter.point
+        assert counter.tables["cnt"][(row["r_b"],)] > row["j_b"]
+        assert f"on work items {row['i_a'] - 1} and {row['r_b']} of g.0" in counter.text
+        assert lean.establish(fact).provenance["lean_refuted_by"] == "decide"
+
+
 def test_crossing_supplies_the_actual_hidden_starts_and_sum_result(lean, monkeypatch):
     from loopty import schedule as scheduling
     from test_work_items import total_into_its_own_array

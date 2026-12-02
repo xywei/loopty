@@ -10525,6 +10525,51 @@ class _Inexpressible(ValueError):
     """A reindexing the kernel rewrite cannot write for loopy, and why."""
 
 
+def _nested_domain_maps(
+    entry: Any, mapping: isl.Map
+) -> tuple[isl.Map, isl.Map] | None:
+    """Factor a total two-coordinate map along an actual loopy domain nest.
+
+    The new row must depend on the old row alone. At a fixed old row, the
+    new fiber coordinate can depend on both; the old row is a parameter of
+    that map. Separate bijectivity makes each inverse available to loopy.
+    Coverage of the backend row domain keeps its length lookup even when
+    the fiber is empty.
+    """
+    source = _dim_names(mapping, isl.dim_type.in_)
+    target = _dim_names(mapping, isl.dim_type.out)
+    if len(source) != 2 or len(target) != 2 or not set(source) <= entry.all_inames():
+        return None
+    # An intermediate rewrite must not capture the other source coordinate.
+    if target[1] == source[0] or target[0] == source[1]:
+        return None
+    row_home, fiber_home = (entry.get_home_domain_index(name) for name in source)
+    if row_home == fiber_home:
+        return None
+    if row_home not in entry.all_parents_per_domain()[fiber_home]:
+        return None
+    row = mapping.project_out(isl.dim_type.in_, 1, 1).project_out(
+        isl.dim_type.out, 1, 1
+    )
+    fiber = mapping.project_out(isl.dim_type.out, 0, 1).move_dims(
+        isl.dim_type.param, mapping.dim(isl.dim_type.param), isl.dim_type.in_, 0, 1
+    )
+    if not row.is_bijective() or not fiber.is_bijective():
+        return None
+
+    def covers(names: Sequence[str], domain: isl.Set) -> bool:
+        if domain.plain_is_universe():
+            return True
+        actual = _as_set(entry.get_inames_domain(frozenset(names)))
+        dims = actual.get_var_names(isl.dim_type.set)
+        axes = _picking(len(dims), [dims.index(name) for name in names])
+        return actual.apply(axes).is_subset(domain)
+
+    if not covers(source, mapping.domain()) or not covers(source[:1], row.domain()):
+        return None
+    return fiber, row
+
+
 def _affine_kernel(
     kernel: Any,
     mapping: isl.Map,
@@ -10564,6 +10609,11 @@ def _affine_kernel(
     have one, and so does the instruction that computes a ragged row's length
     for the fiber of those instructions (see :func:`_with_bound_maps`).
 
+    A total two-coordinate map over a row and a nested fiber may factor
+    into one bijection on the row and one on each fiber, parameterized by
+    its row. Both steps then rewrite actual loopy domains, including the
+    instruction that reads the fiber length (see :func:`_nested_domain_maps`).
+
     Maps per statement that take different loops to the same new ones fuse
     those loops (see :meth:`Schedule.fuse`), and each statement's loops are
     then a domain of their own: two loops in sequence. The new loops get one
@@ -10590,6 +10640,16 @@ def _affine_kernel(
     from pymbolic.mapper.substitutor import make_subst_func
 
     entry = kernel.default_entrypoint
+    nested = _nested_domain_maps(entry, mapping) if pieces is None else None
+    if nested is not None:
+        # Move the fiber while its row still has the source name. Then move
+        # the row, including the fiber domain's parameter and length lookup.
+        moved = kernel
+        for part in nested:
+            moved, reason = _affine_kernel(moved, part, sizes=sizes)
+            if reason is not None:
+                return kernel, reason
+        return moved, None
     taken = (
         set()
         if pieces is None
@@ -10676,8 +10736,8 @@ def _shared_plan(
     ):
         raise _Inexpressible(
             f"the loops {loops} are not all defined by one loopy domain, and "
-            "the kernel is rewritten along a map only in the domain that "
-            "defines every loop the map replaces"
+            "the map does not factor into separate bijections covering a row "
+            "and its nested fiber"
         )
     home = homes[0]
     before = entry.domains[home]
