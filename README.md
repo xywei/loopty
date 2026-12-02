@@ -1500,14 +1500,15 @@ interface can change in a minor release; the CHANGELOG says when one does.
   placement on every work item. Without a kernel to
   read a loop's start off (after an `affine` step the kernel rewrite could
   not write), only two instances of one loop are taken to share a work item.
-- Zeros a read sees follow a loop that stores the array, and not a split
-  of one ([#289](https://github.com/xywei/loopty/issues/289)): after
-  `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, a statement
-  stores `f[4*k.i.outer + k.i.inner]`, along no loop of its own, so zeros
-  a later read sees (padding at a boundary) stay on every work item and
-  the tag is refused, saying which read sees them. Zeros no read sees are
-  not run at all ([#290](https://github.com/xywei/loopty/issues/290)), so
-  the split is legal for every array a program stores before it reads.
+- Visible zero padding follows its dense writer coordinates on OpenCL. For
+  `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, initialization
+  and the later store of the same cell share the group and local IDs.
+  Tiles and uniform affine maps also move the zeros when all writers agree
+  on the coordinate axes and every original dependence remains ordered.
+  Writers with indirect or incompatible coordinates retain the conservative
+  device check. A zero fill that no read observes can be removed entirely.
+  [Boundary ownership](https://github.com/xywei/loopty/issues/289) and
+  [unobserved zero fills](https://github.com/xywei/loopty/issues/290).
 - A kernel called with a zero-length *shape-bearing* argument (a matrix with no
   rows at all) cannot run on the C target: loopy cannot pass an empty array, and
   the workaround that rescues the empty flat buffer of a ragged axis cannot be

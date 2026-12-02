@@ -1164,6 +1164,24 @@ def test_lean_checks_the_window_of_a_moved_lagged_read(lean):
     assert lean.establish(apart.value.fact).status is Status.REFUTED
 
 
+def test_lean_checks_visible_initializers_after_owner_coordinates_change(lean):
+    from test_work_items import padded_plus_one, reads_neighbor
+
+    k = padded_plus_one
+    i = k.doubled_inside.i
+    split = Schedule(k, target="opencl").fuse(i, k.plus_one.i).split(i, 4)
+    tagged = split.tag({i.outer: "g.0", i.inner: "l.0"})
+    for fact in (*split.facts()[-2:], *tagged.facts()[-2:]):
+        found = lean.establish(fact)
+        assert found.status is Status.PROVED, (fact.statement, found.provenance)
+    k = reads_neighbor
+    i = k.doubled_inside.i
+    split = Schedule(k, target="opencl").fuse(i, k.padded_neighbor.i).split(i, 4)
+    with pytest.raises(IllegalCast) as caught:
+        split.tag({i.outer: "g.0", i.inner: "l.0"})
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+
+
 
 def test_lean_proves_the_windows_and_the_substitution_of_the_test_kernels(
     lean: Any,
