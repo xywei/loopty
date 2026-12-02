@@ -952,10 +952,15 @@ interface can change in a minor release; the CHANGELOG says when one does.
   C with an `ilp` loop for its work items). A split sum adds
   its terms in order, outer loop first. A tag belongs to a loop, so
   `split`, `tile` and `affine` refuse a loop that carries one, and the loops
-  they make are tagged after them. `affine(map)` takes an isl map from loops to the loops that
-  replace them, refuses one that misses or merges an instance or runs a
-  dependence backwards, and rewrites the kernel over the map's image; `skew` is
-  that method with a particular map. A union map whose tuples name statements,
+  they make are tagged after them. `affine` accepts coordinate expressions
+  written with the kernel's handles. For the acoustic diamond, write
+  `affine({acoustic.loops.a: acoustic.t + acoustic.i, acoustic.loops.b: acoustic.t - acoustic.i})`.
+  To move individual statements, give a mapping from their written arrays or
+  their calls to coordinate maps. A multiply written array exposes its writes
+  in source order, each with its source line, as `array.writes[0]` and so on.
+  The cast checks for missing, merged, and reordered instances and rewrites
+  the kernel over the map's image. Its isl map and text forms are also
+  available. A union map whose tuples name statements,
   `{ S0[t, i] -> [a, b] : ...; S1[t, i] -> [a, b] : ... }`, moves each
   statement by its own map, checked on the dependences between the statements
   as well as within each, which is the time offset a diamond tiling of two
@@ -1062,16 +1067,21 @@ interface can change in a minor release; the CHANGELOG says when one does.
   storage=...)` and `Arr.from_cells` build such an array, and `Arr.cells()`
   reads it in one order whatever its layout. `examples/pairs.py` is the demo.
 - Elementary functions and complex parts, `loopty.math`: `sqrt`, `exp`,
-  `log`, `sin`, `cos`, `real`, `imag` and `conj`, numpy's natively and the
+  `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`,
+  `arcsin`, `arccos`, `arctan`, `arctan2`, `floor`, `ceil`, `fmin`, `fmax`,
+  `pow`, `real`, `imag` and `conj`, numpy's natively and the
   target library's compiled (`csqrt`, `clog`, `creal` on the C target,
   pyopencl's `cdouble_log` on OpenCL), each computed in the type numpy
   computes it in: `sqrt(k[i])` of an integer is a double, and `real`,
   `imag` and `conj` of a real are the number, `0` and the number. One numpy
   computes in half precision, `sqrt` of an `int8`, is a `TraceError` naming
-  `sqrt(1.0 * k[i])`. A value of one compares as any value does,
-  `if sqrt(x[i]) > 1.5:`, and numpy's own `np.sqrt`, Python's
-  `math.sqrt` and `z[i].real` are refused when traced, naming the function
-  of `loopty.math` to write. `examples/layer_potential.py` is pytential's QBX
+  `sqrt(1.0 * k[i])`. Complex inverse trigonometric functions use the C
+  target. OpenCL suggests selecting C or passing the operand's real part.
+  `floor`, `ceil` and `arctan2` take real operands. A result can be used
+  directly in a condition such as `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt`
+  and supported scalar ufuncs trace to the same calls, as do `z[i].real`,
+  `z[i].imag` and `z[i].conjugate()`. Python's `math.sqrt` requires a concrete
+  float. `examples/layer_potential.py` is pytential's QBX
   single and double layer over complex points. `ipow(x, n)` is `x` to an
   integer power multiplied out as loopy multiplies one, by squaring, in both
   runs, so they agree bit for bit and the compiled kernel calls loopy's own
@@ -1356,9 +1366,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   is.
 - An index expression isl cannot express widens the footprint to the whole
   array. That is sound, but it can reject a legal schedule.
-- A table is a kernel's or a program's own. A table the body reads through a container,
-  which no frame names, is named `table`. A table holds finite numbers
-  (#193), and a loop bounded by a value read from one is refused when
+- A constant table keeps its declared storage dtype. An integer table can carry a
+  checked fixed index sort, for example `table([2, 0, 1], sort=Fin[3])`. Its
+  gathers are in bounds by type (#182). A table the body reads through a
+  container, which no frame names, is named `table`. A table containing NaNs or
+  infinities stores their IEEE bits, including each complex component. A loop
+  bounded by a value read from a table is refused when
   traced (#194).
 - A kernel called inside another's loops (`loopty.calls`) is given whole
   arrays, rows of dense, ragged and table arrays, the cells an index row
@@ -1376,9 +1389,7 @@ interface can change in a minor release; the CHANGELOG says when one does.
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
   `uint64` value given for `Fin[m]`, `Nat` or `Int` is refused, since the
-  contract refuses one past `int64` (#232). A call that reads one cell of a
-  row, `first(A[i])`, leaves `A`'s second size in no loop, which fails to
-  compile (#220). A domain
+  contract refuses one past `int64` (#232). A domain
   declared outside an annotation, for `Arr.zeros(TRIANGLE, ...)` in a
   program, names its binders and sizes as lanky variables, `i, j, n =
   Var("i"), Var("j"), Var("n")` (#210). A program's array over a domain
@@ -1434,9 +1445,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   their own keep sharing their loops, because loopy gives the statements of a
   loop one domain: the loops run over the union of the images, and each
   statement tests that a point is its own. For the acoustic pair every point
-  is one statement's; for maps whose images leave holes between them, such as
-  `S0` at `2t` and `S1` at `2t + 1` along the diamond, the loops run over the
-  hull of the union and visit the holes. A map the rewrite cannot write for
+  is one statement's. If several images lie on different residues of one
+  lattice, the shared loop respects their common stride. When `S0` uses
+  `2t` and `S1` uses `2t + 1` along the diamond, `b` advances by two and
+  every iteration runs a statement. General unions can still include guarded
+  holes inside their lattice. A map the rewrite cannot write for
   loopy, such as one over a row and the ragged fiber inside it, or maps that
   move two statements of one ragged fiber, or of two fibers of one row,
   differently, is a `refuted` `buildable` fact. See note 13 in `docs/loopy-notes.md`.
@@ -1459,12 +1472,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   statement is on runs on every work item of it, so every dependence to or
   from it is refused, even where each work item reads back only what it
   wrote itself (every work item storing one value into one cell, say; loopy
-  refuses such a statement for the axis it lacks in any case). The body of a
-  sum on such an axis is taken to read on every work item of it, though each
-  read happens on the work item of the sum's loop, and the work item a sum's
-  statement stores its result from is taken to be one unknown work item, the
-  same for every such statement, though loopy always uses the first. Both
-  are coarser than the check could be, and refuse more. Without a kernel to
+  refuses such a statement for the axis it lacks in any case). On OpenCL, Loopty
+  reads a local sum's result-writer iname and its singleton domain from the
+  realized kernel. For a direct sum of an indexed array load, it can also
+  place a shared cell on the exact body work item when the other instruction
+  writes a constant along that axis. Other body reads keep the conservative
+  placement on every work item. Without a kernel to
   read a loop's start off (after an `affine` step the kernel rewrite could
   not write), only two instances of one loop are taken to share a work item.
 - Zeros a read sees follow a loop that stores the array, and not a split
@@ -1566,9 +1579,9 @@ on the inputs it runs.
 - **A few spellings fail without naming the fix**
   ([#172](https://github.com/xywei/loopty/issues/172),
   [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
-  `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
-  already used as iname`: compute the sum into an array in a statement of its
-  own and read that array in the condition. A truth value first in arithmetic,
+  `if reduce_sum(x[j] for j in x.dom) > 1:`, raises a source-located
+  `TraceError`. Compute the sum into an array in a statement of its own and
+  read that array in the condition. A truth value first in arithmetic,
   `True - k[i]`, fails while tracing with Python's `TypeError`: write the
   integer, `1 - k[i]`.
 - **A refused program has written its outputs**
@@ -1620,10 +1633,10 @@ on the inputs it runs.
   (`examples/l2p.py`'s `on_a_gpu`). The demos were run on two device classes
   by hand, and
   [docs/device-runs.md](https://github.com/xywei/loopty/blob/main/docs/device-runs.md)
-  has the commands and the transcripts. Signed integer overflow is undefined
-  in OpenCL C, which has no `-fwrapv`, so a signed integer sum that
-  overflows, which numpy wraps round, can come out otherwise there: run such
-  a kernel on the C target.
+  has the commands and the transcripts. The OpenCL target computes signed
+  sums, products and integer powers in unsigned arithmetic, then converts
+  the bits back to the planned signed width. An `int32` sum consequently
+  wraps in `int32` before a store widens it to `Int`.
 - **A claim's or a postcondition's statement is lanky's reading of it.**
   loopty traces a kernel's body itself and checks that trace, the
   `trace-faithful` fact. A claim, and the postcondition after a kernel's

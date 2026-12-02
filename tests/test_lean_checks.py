@@ -38,11 +38,12 @@ pytestmark = pytest.mark.lean
 from lanky import obligations as lanky_obligations  # noqa: E402
 from lanky.lean import statement_of  # noqa: E402
 from lanky.ledger import Status  # noqa: E402
-from lanky.prelude import Int, Real  # noqa: E402
+from lanky.prelude import Real  # noqa: E402
 from lanky.terms import Var, evaluate, render  # noqa: E402
 
 from lines import named, said, where  # noqa: E402
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum  # noqa: E402
+from loopty.array_witness import sample_tables  # noqa: E402
 from loopty.description import (  # noqa: E402
     Unstatable,
     description_of,
@@ -736,6 +737,49 @@ def test_a_mixed_subscript_is_in_bounds_by_type_and_isl() -> None:
 
 
 @kernel
+def shifted_gather(
+    cell: Arr[Fin[nc], Fin[3], Fin[nv]],  # noqa: F821
+    X: Arr[Fin[nv], Fin[2], Real],  # noqa: F821
+    g: Arr[Fin[nc], Fin[3], Fin[2], Real],  # noqa: F821
+):
+    for c in g.dom:
+        for k in g.dom[c]:
+            for d in g.dom[c, k]:
+                g[c, k, d] = X[cell[c, k], d + 1]
+
+
+def test_lean_confirms_isls_counterexample_to_a_mixed_gather(lean: Any) -> None:
+    from lanky.obligations import Counterexample
+
+    from loopty.oracle import IslOracle
+
+    if "tables" not in Counterexample.__dataclass_fields__:
+        pytest.skip("this lanky does not accept array-valued counterexamples")
+    fact = next(f for f in shifted_gather.facts() if f.statement.startswith("X[cell["))
+    refuted = IslOracle().establish(fact)
+    assert refuted.status is Status.REFUTED
+    counter = fact.term.lean_obligation().counterexample
+    assert counter is not None
+    row = counter.point
+    assert row["d"] == 1 and 0 <= counter.tables["cell"][row["c"], row["k"]] < row["nv"]
+    checked = lean.establish(refuted)
+    assert checked.provenance.get("lean_refuted_by") == "decide", checked.provenance
+
+
+def test_a_sampled_array_keeps_one_value_at_equal_indices() -> None:
+    from lanky.prelude import Fn, Int
+    from lanky.terms import Forall
+
+    table, nested, i, j = (Var(name) for name in ("table", "nested", "__cell0", "j"))
+    variables = ((table, Fn[Int, Int]), (nested, Fn[Int, Int]), (i, Int), (j, Int))
+    part = lanky_obligations.Part("cell", "two reads", Forall(variables, True, i == j))
+    assert sample_tables(part, [table[i] != table[j]]) is None
+    point, tables = sample_tables(part, [i == -1, table[i] == 3, nested[table[j]] == 9])
+    assert point["__cell0"] == point["j"] == -1
+    assert tables == {"table": {(-1,): 3}, "nested": {(3,): 9}}
+
+
+@kernel
 def gather_twice(
     face: Arr[Fin[nf], Fin[3], Fin[n]],  # noqa: F821
     u: Arr[Fin[ne], Fin[n], Real],  # noqa: F821
@@ -1285,6 +1329,53 @@ def test_run_names_a_cast_lean_was_not_asked_about_when_verbose(
     ) in out
 
 
+@kernel
+def mirrored_updates(a: Arr[Fin[4], Real], y: Arr[Fin[4], Real]):
+    for i in a.dom:
+        y[i] += a[i]
+    for j in a.dom:
+        y[3 - j] += a[j]
+
+
+def test_lean_confirms_affine_update_collisions_in_time_and_on_work_items(lean) -> None:
+    from loopty import IllegalCast, Schedule
+    from test_scatter import rowsum
+
+    for tag in ("ilp", "vec"):
+        split = Schedule(rowsum).split(rowsum.j, 2)
+        with pytest.raises(IllegalCast) as caught:
+            split.tag(rowsum.j.inner, tag)
+        fact = caught.value.fact
+        assert fact.kind == "disjoint-writes"
+        assert fact.decided_by == "isl"
+        ob = fact.term.lean_obligation()
+        point = ob.counterexample.point
+        assert point["r_a"] == point["r_b"]
+        assert point["j_inner_a2"] != point["j_inner_b2"]
+        answer = lean.establish(fact).provenance["lean_counterexample"]
+        assert "Lean confirmed" in answer
+
+    # A planted pair of one instance twice violates the original-order
+    # hypothesis. Lean must not confirm it as a real race.
+    from dataclasses import replace
+
+    source, sink, params = caught.value.witness
+    bad = replace(fact.term, refusal=(fact.term.refusal[0], (source, source, params)))
+    assert source != sink
+    planted = lean.establish(replace(fact, term=bad))
+    assert "Lean confirmed" not in planted.provenance["lean_counterexample"]
+
+    first = Schedule(mirrored_updates, target="opencl")
+    with pytest.raises(IllegalCast) as caught:
+        first.tag({mirrored_updates.i: "g.0", mirrored_updates.j: "g.0"})
+    fact = caught.value.fact
+    (one, source), (two, sink), _sizes = caught.value.witness
+    assert one != two
+    assert source["i"] == 3 - sink["j"]
+    assert source["i"] != sink["j"]
+    assert "Lean confirmed" in lean.establish(fact).provenance["lean_counterexample"]
+
+
 def test_every_refused_cast_is_proved_false_at_isls_pair(lean: Any) -> None:
     for label, exc in _refused_casts():
         fact = lean.establish(exc.fact)
@@ -1449,6 +1540,37 @@ def copies_a_local_sum(
     y[0] = reduce_sum(x[j] for j in x.dom)
     for i in z.dom:
         z[i] = y[0]
+
+
+def test_lean_checks_the_body_index_and_writer_of_the_realized_local_sum(lean):
+    from loopty import IllegalCast, Schedule
+    from test_work_items import (
+        read_local_result_at_zero,
+        running_sums,
+        sum_the_previous_row,
+        total_into_its_own_array,
+    )
+
+    for src in (read_local_result_at_zero, sum_the_previous_row):
+        s = Schedule(src, target="opencl")
+        tags = (
+            {src.j: "l.0", src.i: "l.0"}
+            if src is read_local_result_at_zero else {src.k: "l.0"}
+        )
+        scheduled = s.tag(tags)
+        (fact,) = [f for f in scheduled.facts() if f.kind == "monotone"]
+        assert lean.establish(fact).status is Status.PROVED
+    for src in (total_into_its_own_array, running_sums):
+        sizes = {"nt": 4} if src is running_sums else {}
+        s = Schedule(src, target="opencl", sizes=sizes)
+        with pytest.raises(IllegalCast) as caught:
+            s.tag(src.k, "l.0")
+        fact = caught.value.fact
+        ob = fact.term.lean_obligation()
+        assert ob.counterexample.point["k_read"] == 7
+        assert set(fact.term.refusal.items) == {0, 7}
+        answer = lean.establish(fact).provenance["lean_counterexample"]
+        assert "Lean confirmed" in answer
 
 
 def test_crossing_supplies_the_actual_hidden_starts_and_sum_result(lean, monkeypatch):
@@ -1734,6 +1856,19 @@ def test_lean_fails_on_exactly_the_classes_isl_finds_reversed(
     assert outcomes["legal"] >= 10 and outcomes["refused"] >= 10, outcomes
 
 
+def test_scoped_affine_coordinates_are_independently_proved(lean: Any) -> None:
+    from test_affine_handles import copy_twice
+
+    k = copy_twice
+    coordinates = {k.loops.block: k.i // 4, k.loops.lane: k.i % 4}
+    first, second = k.y.writes
+    divided = Schedule(k).affine({first: coordinates, second: coordinates})
+    shifted = Schedule(k).affine({k.loops.j: k.a0 + k.i})
+    for schedule in (divided, shifted):
+        for fact in schedule.facts():
+            assert lean.establish(fact).status is Status.PROVED, fact.statement
+
+
 def test_a_piecewise_map_is_proved_piece_by_piece(lean: Any) -> None:
     # Every piece of the map is in the statement, and isl's functional form
     # of it, in two pieces, is the witness that the step is total.
@@ -1832,87 +1967,6 @@ def test_isls_split_closes_what_omega_cannot(lean: Any) -> None:
     assert fact.provenance["lean_parts"][0]["how"] == "omega, with a case split"
 
 
-def _atomized(expr: Any, atoms: dict[str, Any]) -> Any:
-    """``expr`` with each application of an array an integer of its own.
-
-    The same application, by its text, is the same integer; ``atoms`` maps
-    each integer's name to the application, its arguments atomized too.
-    """
-    import pymbolic.primitives as prim
-    from lanky.terms import init_args
-
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
-        index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-        inner = prim.Subscript(
-            expr.aggregate, tuple(_atomized(item, atoms) for item in index)
-        )
-        for name, cell in atoms.items():
-            if render(cell) == render(inner):
-                return Var(name)
-        name = f"__cell{len(atoms)}"
-        atoms[name] = inner
-        return Var(name)
-    if isinstance(expr, tuple | list):
-        return type(expr)(_atomized(item, atoms) for item in expr)
-    if isinstance(expr, prim.ExpressionNode):
-        return type(expr)(*(_atomized(arg, atoms) for arg in init_args(expr)))
-    return expr
-
-
-def _sample(part: Any) -> tuple[dict[str, int], dict[str, dict]] | None:
-    """A point where every hypothesis of a part holds, from isl: a non-vacuity witness.
-
-    The hypotheses are stated to isl as text again, each application of an
-    array an integer of its own, with one value for one array at equal
-    arguments (two applications of ``cnt`` at equal arguments are equal), and
-    isl's sample gives every variable a value, and every array a table of
-    the values it takes there. ``None`` for a part whose hypotheses isl
-    finds empty, which a dependence class two statements never form is, or
-    cannot read.
-    """
-    import pymbolic.primitives as prim
-    from lanky.terms import conjuncts
-
-    term = part.term
-    scalars = [var.name for var, sort in term.binders if sort is Int]
-    atoms: dict[str, Any] = {}
-    pieces = []
-    for hypothesis in conjuncts(term.guard):
-        text = _isl_text(_atomized(hypothesis, atoms))
-        if text is None:
-            return None
-        pieces.append(text)
-    cells = list(atoms.items())
-    for (one, first), (other, second) in itertools.combinations(cells, 2):
-        if first.aggregate.name != second.aggregate.name:
-            continue
-        apart = [
-            _isl_text(prim.Comparison(a, "!=", b))
-            for a, b in zip(first.index, second.index, strict=True)
-        ]
-        if None in apart:
-            return None
-        pieces.append("(" + " or ".join([*apart, f"{one} = {other}"]) + ")")
-    names = [*scalars, *atoms]
-    body = " and ".join(pieces) or "1 = 1"
-    try:
-        points = isl.Set(f"{{ [{', '.join(names)}] : {body} }}")
-    except isl.Error:
-        return None
-    if points.is_empty():
-        return None
-    point = points.sample_point()
-    values = {
-        name: point.get_coordinate_val(isl.dim_type.set, k).to_python()
-        for k, name in enumerate(names)
-    }
-    tables: dict[str, dict] = {}
-    for name, cell in cells:
-        at = tuple(int(evaluate(item, values)) for item in cell.index)
-        tables.setdefault(cell.aggregate.name, {})[at] = values[name]
-    return {name: values[name] for name in scalars}, tables
-
-
 def _lean_value(name: str, kind: str, scalars: dict, tables: dict) -> str:
     """A binder's value as Lean source: a number, or an array as a finite table."""
     if kind == "Int":
@@ -1929,38 +1983,6 @@ def _lean_value(name: str, kind: str, scalars: dict, tables: dict) -> str:
         shown = str(value) if value >= 0 else f"({value})"
         out = f"if {test} then {shown} else {out}"
     return f"(fun {params} => {out} : {kind})"
-
-
-def _isl_text(prop: Any) -> str | None:
-    """A lanky proposition over integers, as isl text; ``None`` for one it is not."""
-    import pymbolic.primitives as prim
-
-    from loopty.flow import NonAffine, expr_text
-
-    if prop is True:
-        return "1 = 1"
-    if prop is False:
-        return "1 = 0"
-    if isinstance(prop, prim.LogicalAnd | prim.LogicalOr):
-        parts = [_isl_text(child) for child in prop.children]
-        if None in parts:
-            return None
-        joiner = " and " if isinstance(prop, prim.LogicalAnd) else " or "
-        return "(" + joiner.join(parts) + ")"
-    if isinstance(prop, prim.LogicalNot):
-        inner = _isl_text(prop.child)
-        return None if inner is None else f"(not {inner})"
-    if isinstance(prop, prim.Comparison):
-        try:
-            left = expr_text(prop.left, None, None)
-            right = expr_text(prop.right, None, None)
-        except (NonAffine, ValueError):
-            return None
-        operator = {"==": "=", "!=": "!="}.get(prop.operator, prop.operator)
-        if operator == "!=":
-            return f"({left} < {right} or {left} > {right})"
-        return f"{left} {operator} {right}"
-    return None
 
 
 def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -> None:
@@ -1984,7 +2006,7 @@ def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -
         for fact in _isl_facts(path):
             obligation = fact.term.lean_obligation()
             for part in obligation.parts:
-                found = _sample(part)
+                found = sample_tables(part)
                 if found is None:
                     continue
                 scalars, tables = found

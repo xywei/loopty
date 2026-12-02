@@ -62,7 +62,7 @@ from typing import Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
-from lanky.terms import Abs, evaluate, init_args, render
+from lanky.terms import Abs, Extremum, evaluate, init_args, render
 
 from loopty.arr import Arr
 from loopty.contract import (
@@ -431,7 +431,7 @@ class _Run:
         known = self._known()
         members = [
             self.member(index, stmt, known)
-            for index, stmt in enumerate(self.term.stmts)
+            for index, stmt in enumerate((*self.term.stmts, *self.term.evaluations))
         ]
         if limit is not None:
             # The domains no array bounds have their points fixed by the sizes,
@@ -805,6 +805,8 @@ class _Run:
             if stmt.guard is not None and not self.truth(stmt.guard, point):
                 return
             value = self.value(stmt.expr, point)
+            if stmt.kind == "evaluate":
+                return
             indices = [self.index(i, point) for i in stmt.assignee.indices]
             self.arrays[stmt.assignee.array][_key(indices)] = value
             if self.current is not None:
@@ -1136,6 +1138,9 @@ class _Run:
         if isinstance(node, prim.If):
             branch = node.then if self.truth(node.condition, env) else node.else_
             return self.value(branch, env)
+        if isinstance(node, Extremum):
+            pick = builtins.min if node.function == "min" else builtins.max
+            return pick(self.value(child, env) for child in node.arguments)
         if isinstance(node, prim.Min | prim.Max):
             pick = builtins.min if isinstance(node, prim.Min) else builtins.max
             return pick(self.value(child, env) for child in node.children)

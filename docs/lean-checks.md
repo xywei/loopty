@@ -378,8 +378,12 @@ before.
 
 `scripts/lean_coverage.py` offers every fact isl decides about every example
 and test kernel to Lean, the casts each file's `rejected*` functions refuse
-included, from an empty proof cache. Its report, with Lean v4.29.1 (a
-file's time is Lean's on all its facts, a part's on one declaration):
+included, from an empty proof cache. The tool also offers Lean program
+postconditions stated from what the calls store. Their table gives the
+program's incoming evidence, the result with the available Lean project
+and the time. The following recorded run on Lean v4.29.1 measured the isl
+facts. Each file's time covers all its facts and each part's time covers
+one declaration.
 
 Of 1710 facts isl decides in 34 files (12 of them a claim a kernel cites, applied to what isl decided), Lean proved 1644; 28 stay decided; 37 refuted facts have their negation proved at isl's counterexample; 1 refuted facts are stated for isl only. 573 more facts are not isl's to decide (by type, tested, assumed).
 
@@ -526,13 +530,15 @@ asked about, and claims core Lean has no words for; each says so with
   without Mathlib they stay `decided`, saying why, and with it Lean proves
   them. Issue [#227](https://github.com/xywei/loopty/issues/227) is what an
   equation of floats means at a `NaN`.
-- **Two updates of one cell at the same time:** a step that runs two updates
-  of one cell of `y` on two work items or in no order, without
-  `atomic(k.y)`, is refused with a `disjoint-writes` fact of the step, which
-  is read off the step's order and its work items, as a crossing is, and is
-  stated for isl only; where the cell is read from an array the pair is read
-  off an example input, and the fact is the native run's, not isl's; issue
-  [#201](https://github.com/xywei/loopty/issues/201). The casts of a schedule
+- **Updates through an input index.** When two simultaneous updates select
+  the same cell through an array such as `node[i]`, the native trace records
+  the input, cell, and source instances. Lean checks the affine case separately.
+  For two distinct updating instances that select the same affine cell, their
+  ordered time coordinates must differ and each hardware axis must give them
+  the same work item. The theorem follows the original assignments through the
+  recorded step maps, including preceding splits. An `ilp` or `vec` refusal
+  can therefore be independently confirmed at the two instances isl reported.
+  The casts of a schedule
   with updates are stated for Lean without the classes of two updates of one
   cell, which need no order; `examples/assembly.py` has them all proved, and
   so has `tests/kernels/windows.py` a split after a window whose reader is a

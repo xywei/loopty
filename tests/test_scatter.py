@@ -435,6 +435,7 @@ def test_the_cells_split_onto_work_items_are_refused_with_a_shared_node() -> Non
     fact = caught.value.fact
     assert fact.kind == "disjoint-writes" and fact.status is Status.REFUTED
     assert fact.decided_by == "native"
+    assert "native trace" in fact.term.lean_obligation().declined
     (first, _), (second, _), sizes = caught.value.witness
     assert first == second == "S0" and sizes == {"nc": 2, "nv": 4}
 

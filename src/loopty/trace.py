@@ -133,6 +133,7 @@ from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
     ISL_KEYWORDS,
     NonAffine,
+    access_relation,
     domain_set,
     expr_text,
     free_names,
@@ -196,6 +197,15 @@ _NUMPY_NAMES = {
     "log": "log",
     "sin": "sin",
     "cos": "cos",
+    "tan": "tan",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "arcsin": "arcsin",
+    "arccos": "arccos",
+    "arctan": "arctan",
+    "log2": "log2",
+    "log10": "log10",
     "real": "real",
     "imag": "imag",
     "conjugate": "conj",
@@ -210,7 +220,10 @@ _UFUNC_OF_AN_OBJECT = re.compile(
 )
 
 #: What loopty.math has, for a message about a function it has not.
-_MATH_HAS = "sqrt, exp, log, sin, cos, real, imag and conj"
+_MATH_HAS = (
+    "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
+    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag and conj"
+)
 
 
 def _numbers_message(exc: BaseException) -> str | None:
@@ -1226,6 +1239,7 @@ class Tracer:
         self._asks = 0
         self._asked_at = set()
         self._asked_values = {}
+        self._reads: dict[int, _HeldRead] = {}
         self.loops = []
         self.open_binders = []
         self.inlining = []
@@ -1236,6 +1250,23 @@ class Tracer:
         self.binder_records = []
         self._reached = {}
         self._run = _Run()
+
+    def read_cell(self, cell: Subscript, where: str) -> Subscript:
+        """Keep the identity of this evaluation, distinct from a fresh reread."""
+        self._reads[id(cell)] = _HeldRead(cell, where, len(self.stmts), self.inames)
+        return cell
+
+    def _note_held_reads(self, value: Any, where: str) -> None:
+        """Keep delayed uses for the write check after impossible paths are gone."""
+        for node in _nodes(value):
+            read = self._reads.get(id(node))
+            if read is None:
+                continue
+            if read.position == len(self.stmts) and read.inames == self.inames:
+                continue
+            self._run.held_uses.append(
+                _ReadUse(read, where, len(self.stmts), self.inames, self.domain())
+            )
 
     def end_run(self, finished: bool) -> None:
         """Keep what the run recorded, unless it stopped at a path isl shows empty."""
@@ -1322,8 +1353,16 @@ class Tracer:
         no point takes it, natively or compiled.
         """
         where = _location(frame)
+        if any(isinstance(node, Sum | Reduction) for node in _nodes(condition)):
+            raise TraceError(
+                f"the condition {_shown(condition)!r} at {where} contains a reduction. "
+                "A reduction in a branch predicate has no separate compiled "
+                "instruction to compute its sum. Store the sum in an array in "
+                "a preceding statement and test that cell in the condition"
+            )
         sorts = {**self.params, **self.array_types}
         held = condition
+        self._note_held_reads(held, where)
         condition = _exact_guard(condition, self)
         # Python's own if: nothing refuses the integer ~ makes of a Python
         # bool natively, so the trace refuses it wherever it is.
@@ -1382,14 +1421,21 @@ class Tracer:
             raise _EmptyPath
         if self._empty_with(self._said(index, not value)):
             return
-        self._literals.append(
-            (index, value, tuple(id(loop) for loop in self.loops), where, term)
-        )
         if _arrays_read(self.conditions[index][0]):
             # Where it went on the path among the statements, for what a
             # write after it does to those under it (_refuse_stale_conditions).
             parent = self.loops[-1].key if self.loops else None
             self._run.children.setdefault(parent, []).append(("cond", index))
+            before = self.path()
+            place = self.site("evaluation")
+            key = (place, index, tuple(answer[:2] for answer in before))
+            self._run.evaluations[key] = _Evaluated(
+                index, before, tuple(self.loops), where
+            )
+            self._run.children[parent].append(("evaluation", key))
+        self._literals.append(
+            (index, value, tuple(id(loop) for loop in self.loops), where, term)
+        )
 
     def _said(self, index: int, value: bool) -> Any:
         """Condition ``index``, or its negation, as a guard says it here.
@@ -1599,6 +1645,9 @@ class Tracer:
         and the sums over a ``Fin`` of a number it adds up term by term are
         read off ``source`` (:meth:`unrolled_in`).
         """
+        self._note_held_reads(
+            (assignee.indices, expr if source is None else source), where
+        )
         escaped = self._escaped(assignee, expr, source)
         if escaped:
             cell = (
@@ -1781,7 +1830,10 @@ class Tracer:
                 finals.append((runs[number].records[index], entry))
         self._refuse_closed_choices(finals)
         self._refuse_stale_conditions(final_of, finals)
-        orders = self._orders(final_of, finals)
+        self._refuse_held_reads()
+        erased = self._erased_evaluations(finals)
+        orders, eval_orders = self._orders(final_of, finals, erased)
+        self.evaluations = self._evaluation_stmts(erased, eval_orders)
         ranked = sorted(range(len(finals)), key=lambda final: orders[final])
         ids = {final: f"S{rank}" for rank, final in enumerate(ranked)}
         stmts: list[Stmt] = []
@@ -1802,6 +1854,82 @@ class Tracer:
             )
         calls = self._joined_calls(final_of, ids, ranked)
         return stmts, calls
+
+    def _refuse_held_reads(self) -> None:
+        """Find a write between the source read and its reevaluation in the term."""
+        if not any(run.held_uses for run in self._done):
+            return
+        writers: dict[str, list[tuple[_Run, int, Stmt]]] = {}
+        for run in self._done:
+            for index, record in enumerate(run.records):
+                writers.setdefault(record.stmt.assignee.array, []).append(
+                    (run, index, record.stmt)
+                )
+        for run in self._done:
+            for use in run.held_uses:
+                cell = use.read.cell
+                for other, index, writer in writers.get(cell.aggregate.name, ()):
+                    between = other is run and use.read.position <= index < use.position
+                    if _overwrites_held(use, writer, between):
+                        raise TraceError(
+                            f"{render(cell)} was read at {use.read.where} and its "
+                            f"value is used at {use.where}. {_shown_stmt(writer)} "
+                            "can overwrite that cell before the term reads it "
+                            "again. Copy the value into a separate array before "
+                            "the write and use that saved cell"
+                        )
+
+    def _erased_evaluations(self, finals: Sequence[Any]) -> dict[Any, _Evaluated]:
+        """Conditions whose reads disappeared when the branches were joined."""
+        retained: set[tuple] = set()
+        for record, entry in finals:
+            loops = tuple(loop.iname for loop in record.loops)
+            path = tuple(answer[:2] for answer in entry.path)
+            for position, (index, _answer) in enumerate(path):
+                retained.add((index, loops, path[:position]))
+            for index in entry.chosen:
+                retained.add((index, loops, path))
+        erased: dict[Any, _Evaluated] = {}
+        for run in self._done:
+            for key, event in run.evaluations.items():
+                loops = tuple(loop.iname for loop in event.loops)
+                path = tuple(answer[:2] for answer in event.path)
+                if (event.index, loops, path) not in retained:
+                    erased.setdefault(key, event)
+        return erased
+
+    def _evaluation_stmts(
+        self, events: Mapping[Any, _Evaluated], orders: Mapping[Any, tuple[int, ...]]
+    ) -> tuple[Stmt, ...]:
+        """Rebuild each discarded test over the path *before* Python asked it."""
+        stmts: list[Stmt] = []
+        saved = self.loops, self.building
+        try:
+            for key in sorted(events, key=orders.__getitem__):
+                event = events[key]
+                condition = self.conditions[event.index][0]
+                self.loops = list(event.loops)
+                self.building = self.guard_of(event.path)
+                stmts.append(Stmt(
+                    id=f"G{len(stmts)}",
+                    inames=self.inames,
+                    domain=self.domain(),
+                    assignee=Access("", ()),
+                    expr=lower_reductions(condition, self, where=event.where),
+                    kind="evaluate",
+                    guard=self.building,
+                    where=event.where,
+                    order=orders[key],
+                    loop_domain=(
+                        self.loop_domain() if self.building is not None else None
+                    ),
+                    path=self.path_sets(event.path),
+                    unnarrowed=self.unnarrowed(),
+                    text=f"if {_shown(condition)}",
+                ))
+        finally:
+            self.loops, self.building = saved
+        return tuple(stmts)
 
     def _merged(self, entries: Sequence[_Entry], select: bool = True) -> list[_Entry]:
         """``entries`` joined two at a time until no two join.
@@ -2050,8 +2178,9 @@ class Tracer:
                         )
 
     def _orders(
-        self, final_of: Mapping[tuple[int, int], int], finals: Sequence[Any]
-    ) -> dict[int, tuple[int, ...]]:
+        self, final_of: Mapping[tuple[int, int], int], finals: Sequence[Any],
+        evaluations: Mapping[Any, _Evaluated],
+    ) -> tuple[dict[int, tuple[int, ...]], dict[Any, tuple[int, ...]]]:
         """The position of each joined statement in the loop tree of the source.
 
         Each run met its loops and statements in source order, and each loop
@@ -2064,13 +2193,12 @@ class Tracer:
             for parent, children in run.children.items():
                 seen: list[Any] = []
                 for kind, ident in children:
-                    if kind == "cond":
+                    if kind == "cond" or (
+                        kind == "evaluation" and ident not in evaluations
+                    ):
                         continue
-                    child = (
-                        ("loop", ident)
-                        if kind == "loop"
-                        else ("stmt", final_of[(number, ident)])
-                    )
+                    joined = final_of[(number, ident)] if kind == "stmt" else ident
+                    child = (kind, joined)
                     if child not in seen:
                         seen.append(child)
                 sequences.setdefault(parent, []).append(seen)
@@ -2078,16 +2206,22 @@ class Tracer:
         for parent, runs in sequences.items():
             for place, child in enumerate(_interleaved(runs)):
                 position[(parent, child)] = place
-        orders: dict[int, tuple[int, ...]] = {}
-        for final, (record, _entry) in enumerate(finals):
-            parent = record.loops[-1].key if record.loops else None
-            chain = [position[(parent, ("stmt", final))]]
+
+        def ordered(loops, child) -> tuple[int, ...]:
+            parent = loops[-1].key if loops else None
+            chain = [position[(parent, child)]]
             while parent is not None:
                 above = self._loop_parents[parent]
                 chain.append(position[(above, ("loop", parent))])
                 parent = above
-            orders[final] = tuple(reversed(chain))
-        return orders
+            return tuple(reversed(chain))
+
+        return (
+            {i: ordered(record.loops, ("stmt", i))
+             for i, (record, _) in enumerate(finals)},
+            {key: ordered(event.loops, ("evaluation", key))
+             for key, event in evaluations.items()},
+        )
 
     def _joined_calls(
         self, final_of: Mapping[tuple[int, int], int], ids: Mapping[int, str],
@@ -2263,6 +2397,54 @@ class _CallRecord:
 
 
 @dataclass
+class _HeldRead:
+    cell: Subscript
+    where: str
+    position: int
+    inames: tuple[str, ...]
+
+
+@dataclass
+class _ReadUse:
+    read: _HeldRead
+    where: str
+    position: int
+    inames: tuple[str, ...]
+    domain: isl.Set
+
+
+def _overwrites_held(use: _ReadUse, writer: Stmt, between: bool) -> bool:
+    """Whether some writer can reach the held cell during this capture's lifetime."""
+    shared = 0
+    for left, right in zip(use.inames, writer.inames, strict=False):
+        if left != right:
+            break
+        shared += 1
+    if not between and shared <= len(use.read.inames):
+        return False
+    cell = use.read.cell
+    reads = access_relation(use.inames, use.domain, _index_tuple(cell.index))
+    writes = access_relation(writer.inames, writer.domain, writer.assignee.indices)
+    pairs = reads.apply_range(writes.reverse())
+    for axis in range(shared):
+        if axis >= len(use.read.inames):
+            # Earlier iterations may take another branch or write after the use.
+            earlier = pairs.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+            if not earlier.is_empty():
+                return True
+        pairs = pairs.equate(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+    return between and not pairs.is_empty()
+
+
+@dataclass
+class _Evaluated:
+    index: int
+    path: tuple[tuple[int, bool, Any], ...]
+    loops: tuple[_Loop, ...]
+    where: str
+
+
+@dataclass
 class _Run:
     """What one run of the body recorded.
 
@@ -2273,6 +2455,8 @@ class _Run:
     """
 
     records: list[_Record] = dataclasses.field(default_factory=list)
+    held_uses: list[_ReadUse] = dataclasses.field(default_factory=list)
+    evaluations: dict[Any, _Evaluated] = dataclasses.field(default_factory=dict)
     calls: list[_CallRecord] = dataclasses.field(default_factory=list)
     children: dict[Any, list[tuple[str, Any]]] = dataclasses.field(default_factory=dict)
     binders: list[Binder] = dataclasses.field(default_factory=list)
@@ -4391,7 +4575,7 @@ class SymArr:
         """The read of the cell at ``indices``, every axis given."""
         if self.type.domain is not None:
             self._check_domain_key(_key_of(indices), where, write=False)
-        return _subscript(self.name, indices)
+        return self.tracer.read_cell(_subscript(self.name, indices), where)
 
     def __setitem__(self, key: Any, value: Any) -> None:
         """Write: record a statement at the caller's file and line."""
@@ -5170,13 +5354,13 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
         elif isinstance(node, prim.Quotient):
             _refuse_division_by_zero(node, promotion, where)
         elif isinstance(node, prim.Call):
-            _refuse_half_precision(node, promotion, where)
+            _refuse_math_domain(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
         _refuse_unheld_literal(node, promotion, where)
     _refuse_untyped_literals(expr, promotion, where)
 
 
-def _refuse_half_precision(node: prim.Call, promotion: Any, where: str) -> None:
+def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
     """Refuse a function of :mod:`loopty.math` numpy computes in half precision.
 
     numpy computes ``sqrt``, ``log`` and the rest of an integer narrower than
@@ -5184,24 +5368,39 @@ def _refuse_half_precision(node: prim.Call, promotion: Any, where: str) -> None:
     ``int8`` or a truth value, which neither C nor OpenCL C has; a double is
     what ``1.0 *`` the operand asks for.
     """
+    from loopty.math import _PUBLIC_NAME
     from loopty.promotion import MATH_FUNCTIONS, _one_dtype
 
     function = node.function
     if not isinstance(function, prim.Variable) or function.name not in MATH_FUNCTIONS:
         return
-    if len(node.parameters) != 1:
+    if len(node.parameters) not in (1, 2):
         return
+    name = _PUBLIC_NAME.get(function.name, function.name)
+    operand_types = [_one_dtype(promotion.types(p)[0]) for p in node.parameters]
+    operands = [_written(p) for p in node.parameters]
+    shown = f"{name}({', '.join(operands)})"
+    if function.name in ("floor", "ceil", "atan2"):
+        for operand, dtype in zip(operands, operand_types, strict=True):
+            if dtype is not None and dtype.kind == "c":
+                raise TraceError(
+                    f"{shown} at {where}: numpy.{name} requires real operands; "
+                    f"write real({operand}) to use its real part"
+                )
+    if function.name == "pow" and len(node.parameters) == 2:
+        _refuse_negative_power(prim.Power(*node.parameters), promotion, where)
     result = _one_dtype(promotion.types(node)[0])
     if result is None or result.kind != "f" or result.itemsize > 2:
         return
-    (operand,) = node.parameters
-    operand_type = _one_dtype(promotion.types(operand)[0])
-    shown = _written(operand)
-    scaled = f"({shown})" if isinstance(operand, prim.Sum) else shown
+    scaled = [
+        f"1.0 * ({s})" if isinstance(p, prim.Sum) else f"1.0 * {s}"
+        for s, p in zip(operands, node.parameters, strict=True)
+    ]
+    types = " and ".join(_a(dtype) for dtype in operand_types)
     raise TraceError(
-        f"{function.name}({shown}) at {where} is a {result} natively, the type "
-        f"numpy computes it in for {_a(operand_type)}, and the compiled kernel "
-        f"has no {result}; write {function.name}(1.0 * {scaled}) for a double"
+        f"{shown} at {where} is a {result} natively, the type numpy computes it "
+        f"in for {types}, and the compiled kernel has no {result}; "
+        f"write {name}({', '.join(scaled)}) for a double"
     )
 
 
@@ -6797,6 +6996,25 @@ def _array_priority(self: Any) -> float:
     raise AttributeError("__array_priority__")
 
 
+def _numpy_member(name: str, function: str) -> property:
+    """A scalar NumPy object-loop method or complex part of a traced value."""
+    def member(value: Any) -> Any:
+        if not getattr(_SUBTRACTING, "depth", 0):
+            raise AttributeError(name)
+        from loopty.math import _applied
+
+        if name in ("real", "imag"):
+            return _applied(function, value)
+        return functools.partial(_applied, function, value)
+
+    return property(member)
+
+
+_NUMPY_MEMBERS = {
+    name: _numpy_member(name, function) for name, function in _NUMPY_NAMES.items()
+}
+
+
 @contextlib.contextmanager
 def _writing_differences() -> Iterator[None]:
     """Build every ``-`` a body writes as a :class:`~loopty.term.Difference`.
@@ -6821,6 +7039,9 @@ def _writing_differences() -> Iterator[None]:
         if _SUBTRACTING_BODIES == 0:
             if not hasattr(SymbolicMixin, "__array_priority__"):
                 SymbolicMixin.__array_priority__ = _array_priority
+            for name, member in _NUMPY_MEMBERS.items():
+                if not hasattr(SymbolicMixin, name):
+                    setattr(SymbolicMixin, name, member)
             for name, wrapped in _DIFFERENCE_OPERATORS.items():
                 _SUBTRACTION_SAVED[name] = vars(SymbolicMixin).get(name)
                 own = getattr(SymbolicMixin, name)
@@ -6838,6 +7059,9 @@ def _writing_differences() -> Iterator[None]:
             if _SUBTRACTING_BODIES == 0:
                 if vars(SymbolicMixin).get("__array_priority__") is _array_priority:
                     del SymbolicMixin.__array_priority__
+                for name, member in _NUMPY_MEMBERS.items():
+                    if vars(SymbolicMixin).get(name) is member:
+                        delattr(SymbolicMixin, name)
                 for name, wrapped in _DIFFERENCE_OPERATORS.items():
                     saved = _SUBTRACTION_SAVED.pop(name, None)
                     if vars(SymbolicMixin).get(name) is not wrapped:
@@ -7232,6 +7456,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         reflected=tracer.reflections.items(),
         tables=tuple(tracer.tables.items()),
         calls=tuple(tracer.calls),
+        evaluations=tracer.evaluations,
         result=None if result is None else result.name,
         binders=_binders_of(tracer),
         callsites=tuple(

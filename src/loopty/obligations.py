@@ -523,20 +523,48 @@ def _point(names: Sequence[str], values: Sequence[int]) -> dict[str, int]:
     return {name: int(value) for name, value in zip(names, values, strict=True)}
 
 
-def _counterexample(part: Any, point: Mapping[str, int], text: str) -> Any:
+def _reflected_cells(
+    term: Term, parameters: Mapping[str, int],
+    inames: Sequence[str], coords: Sequence[Any],
+) -> list[Any]:
+    """The values isl used for reflected subscript expressions at a witness."""
+    return [
+        Comparison(_renamed(expr, inames, coords), "==", parameters[symbol])
+        for symbol, expr in term.reflections.items() if symbol in parameters
+    ]
+
+
+def _counterexample(
+    part: Any, point: Mapping[str, int], text: str, conditions: Sequence[Any] = ()
+) -> Any:
     """A counterexample to ``part``, with a value for each of its variables.
 
     Variables the point does not reach (a size that is not one of isl's
     parameters, since nothing in the question mentions it) take ``0``,
-    which a size's non-negativity allows; an array has no value, and a
-    counterexample to a part that reads one is not stated
-    (:func:`lanky.obligations.negation_source` says so).
+    which a size's non-negativity allows. For an array-valued point, isl
+    supplies consistent values for the cells needed by the part, fixing the
+    original scalar witness and any coordinates the solver already observed.
     """
+    counter = _lanky_obligations().Counterexample
+    if any(isinstance(sort, FnType) for _, sort in part.term.binders):
+        if "tables" not in counter.__dataclass_fields__:
+            return None
+        from loopty.array_witness import sample_tables
+
+        fixed = [
+            Comparison(var, "==", point[var.name])
+            for var, sort in part.term.binders if sort is Int and var.name in point
+        ]
+        found = sample_tables(part, (*fixed, *conditions, LogicalNot(part.term.body)))
+        if found is None:
+            return None
+        scalars, tables = found
+        return counter(part.name, scalars, text, tables=tables)
     values: dict[str, int] = {}
     for var, sort in part.term.binders:
         if sort is Int:
             values[var.name] = int(point.get(var.name, 0))
-    return _lanky_obligations().Counterexample(part.name, values, text)
+    return counter(part.name, values, text)
 
 
 # }}}
@@ -582,11 +610,12 @@ def in_bounds_obligation(
         return _declined(str(exc))
     counterexample = None
     if not verdict.ok:
-        counterexample = _reaching(places, verdict, parts, text)
+        counterexample = _reaching(term, places, verdict, parts, text)
     return _obligation(parts, counterexample, refuted=verdict.ok is False)
 
 
 def _reaching(
+    term: Term,
     places: Sequence[tuple[tuple[Any, ...], tuple[str, ...], Any]],
     verdict: Any,
     parts: Sequence[Any],
@@ -626,7 +655,8 @@ def _reaching(
             continue
         values = {**parameters, **_point(inames, coords)}
         shown = ", ".join(f"{name}={value}" for name, value in values.items())
-        return _counterexample(part, values, shown)
+        constraints = _reflected_cells(term, parameters, inames, coords)
+        return _counterexample(part, values, shown, constraints)
     return None
 
 
@@ -668,7 +698,19 @@ def mixed_in_bounds_obligation(
         part = _lanky_obligations().Part("in_bounds", label, claim.close(goal))
     except Unstatable as exc:
         return _declined(str(exc))
-    return _obligation([part], refuted=verdict.ok is False)
+    counterexample = None
+    if verdict.ok is False and verdict.witness is not None:
+        typed_axes = {axis for axis, _ in typed}
+        affine = [value for axis, value in enumerate(at) if axis not in typed_axes]
+        if len(affine) == len(verdict.witness):
+            reached = [
+                Comparison(value, "==", coordinate)
+                for value, coordinate in zip(affine, verdict.witness, strict=True)
+            ]
+            parameters = verdict.parameters or {}
+            reached.extend(_reflected_cells(term, parameters, inames, coords))
+            counterexample = _counterexample(part, parameters, "", reached)
+    return _obligation([part], counterexample, refuted=verdict.ok is False)
 
 
 # {{{ distinct instances write distinct cells
@@ -1930,6 +1972,7 @@ def _time(
     tags: Mapping[str, str],
     stmt_id: str,
     values: Mapping[str, Any],
+    unordered: frozenset[str] = frozenset(),
 ) -> list[Any]:
     """A statement's time vector at ``values``, as :func:`loopty.schedule._time_map`.
 
@@ -1939,7 +1982,7 @@ def _time(
     """
     schedule = _schedule_module()
     layout = schedule._Layout(stmt_ids=tuple(coords), coords=dict(coords))
-    nests = schedule._nests(layout, order, dict(tags))
+    nests = schedule._nests(layout, order, dict(tags), unordered)
     coefficients = schedule._coefficients(layout.stmt_ids, nests)
     depth = max((len(nest) for nest in nests.values()), default=0)
     nest = nests[stmt_id]
@@ -2097,6 +2140,76 @@ def _same_cell(
     return conjunction(parts)
 
 
+def _concurrent_update_obligation(
+    origin: Any, steps: Sequence[Any], array: str, witness: tuple
+) -> Any:
+    """Distinct updates to the same cell must run at different ordered times
+    on the same work item. Rebuild both instances from the source statements
+    and the recorded step maps, including steps that removed a writer.
+    """
+    from loopty.term import commutes
+
+    term = origin._term
+    gone = set(origin._gone).union(*(s.gone for s in steps))
+    writers = [
+        stmt
+        for stmt in term.stmts
+        if stmt.id not in gone and stmt.assignee.array == array and commutes(stmt)
+    ]
+    if any(_schedule_module()._unread(stmt.assignee.indices) for stmt in writers):
+        raise Unstatable(
+            f"an update of {array} has an index isl cannot read exactly"
+        )
+    step = steps[-1]
+    (source_id, source), (sink_id, sink), params = witness
+    parts = []
+    counterexample = None
+    for a in writers:
+        for b in writers:
+            claim = Claim(term)
+            claim.hypotheses.extend(step.assumptions)
+            first = _chain(claim, origin, a, steps, "a")
+            second = _chain(claim, origin, b, steps, "b")
+            claim.hypotheses.append(
+                lexicographically_before(
+                    _stage_time(origin, steps, 0, a.id, first[0]),
+                    _stage_time(origin, steps, 0, b.id, second[0]),
+                )
+            )
+            claim.hypotheses.append(
+                _equal(
+                    [substitute(plain(i), first[0]) for i in a.assignee.indices],
+                    [substitute(plain(i), second[0]) for i in b.assignee.indices],
+                )
+            )
+            times = _equal(
+                _stage_time(origin, steps, len(steps), a.id, first[-1]),
+                _stage_time(origin, steps, len(steps), b.id, second[-1]),
+            )
+            goals = [LogicalNot(times)]
+            if step.work is not None:
+                goals.append(
+                    _work_item_goal(
+                        claim, step.work, (a.id, "", first[-1]), (b.id, "", second[-1])
+                    )
+                )
+            label = f"updates of {array} by {_said(term, a.id)} and {_said(term, b.id)}"
+            part = _lanky_obligations().Part(
+                f"updates_{len(parts)}", label, claim.close(conjunction(goals))
+            )
+            parts.append(part)
+            if (a.id, b.id) == (source_id, sink_id):
+                try:
+                    values = dict(params)
+                    values |= _stages(origin, a, steps, source, params, "a", part)
+                    values |= _stages(origin, b, steps, sink, params, "b", part)
+                except (Unstatable, isl.Error, KeyError, ValueError):
+                    continue
+                text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+                counterexample = _counterexample(part, values, text)
+    return _obligation(parts, counterexample, refuted=True)
+
+
 def _class_label(term: Term, a: Stmt, b: Stmt, first: tuple, second: tuple) -> str:
     """``u[t, i - 1] read by ... (f.py:3) after u[t + 1, i] is written by the
     same statement``: each statement named as a message names it, and each
@@ -2124,6 +2237,7 @@ class _RefusalBindings:
     """Actual fresh variables and access sites in the independently stated parts."""
 
     work: dict[str, dict[str, str]] = field(default_factory=dict)
+    body_values: dict[str, dict[str, int]] = field(default_factory=dict)
     within: dict[str, tuple] = field(default_factory=dict)
     extra: dict[str, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
 
@@ -2159,6 +2273,8 @@ def cast_obligation(cast: Any) -> Any:
     # Record them as the independent part is stated, for concrete replay.
     bindings = _RefusalBindings()
     try:
+        if cast.kind == "disjoint-writes":
+            return _concurrent_update_obligation(origin, steps, *cast.refusal)
         if cast.kind == "bijective":
             parts = _bijective_parts(origin, steps)
         else:
@@ -2302,6 +2418,7 @@ def _monotone_parts(
             found.kind == "window"
             or not (found.first[0] == "write" and found.second[0] == "read")
         )
+        cells = (found.first, found.second) if found.kind == "source" else None
         if work is not None and private_conflict:
             claim.hypotheses.append(
                 _work_item_goal(
@@ -2310,6 +2427,7 @@ def _monotone_parts(
                     (a.id, found.first[3], chain_a[-1]),
                     (b.id, found.second[3], chain_b[-1]),
                     may_share=True,
+                    cells=cells,
                 )
             )
         parts.append(lanky.Part(found.name, found.label, claim.close(goal)))
@@ -2322,6 +2440,8 @@ def _monotone_parts(
                 (a.id, found.first[3], chain_a[-1]),
                 (b.id, found.second[3], chain_b[-1]),
                 bound_parameters=bindings.work[name],
+                cells=cells,
+                body_values=bindings.body_values.setdefault(name, {}),
             )
             parts.append(
                 lanky.Part(
@@ -2331,7 +2451,7 @@ def _monotone_parts(
                 )
             )
     if work is not None:
-        parts += _within_parts(origin, steps, work, bindings.within)
+        parts += _within_parts(origin, steps, work, bindings)
     if not parts:
         # no two accesses a dependence can join: there is nothing to reverse
         parts.append(
@@ -2352,6 +2472,8 @@ def _work_item_goal(
     *,
     may_share: bool = False,
     bound_parameters: dict[str, str] | None = None,
+    cells: tuple[tuple, tuple] | None = None,
+    body_values: dict[str, int] | None = None,
 ) -> Any:
     """Two instances run on one work item of every hardware axis, as a proposition.
 
@@ -2382,7 +2504,7 @@ def _work_item_goal(
                 starts[loop] = plain(known)
         return starts[loop]
 
-    def at(end: tuple[str, str, Mapping[str, Any]], axis: str) -> Any:
+    def at(end: tuple[str, str, Mapping[str, Any]], axis: str, side: int) -> Any:
         stmt_id, part, values = end
         loop = work.loops[stmt_id].get(axis)
         if loop is not None:
@@ -2391,7 +2513,28 @@ def _work_item_goal(
                 # loopy counts the work items from 0, as it mostly does
                 return values[loop]
             return values[loop] - begins
+        if part == "sum" and cells is not None:
+            read, write = cells[side], cells[1 - side]
+            if write[0] == "write" and write[3] == "" and read[1] == write[1]:
+                item = work.body_item(
+                    axis, read[1], stmt_id, read[2], (other, one)[side][0], write[2]
+                )
+                if item is not None:
+                    binding = work.endpoints.body_axes[stmt_id, read[1], axis]
+                    k = claim.fresh(f"{binding.loop}_read")
+                    # The source read and write select the same cell. Retain
+                    # that *source* index equation in the theorem over k.
+                    index = plain(read[2][binding.component])
+                    at_read = substitute(index, {binding.loop: k})
+                    at_write = plain(write[2][binding.component])
+                    claim.hypotheses.append(Comparison(at_read, "==", at_write))
+                    if body_values is not None:
+                        body_values[k.name] = int(at_write)
+                    return k - binding.base
+                return None
         if part == "" and axis in work.summed[stmt_id]:
+            if (stmt_id, axis) in work.result_items:
+                return work.result_items[stmt_id, axis]
             if axis not in results:
                 name = "".join(c if c.isalnum() else "_" for c in axis)
                 results[axis] = claim.fresh(f"result_{name}")
@@ -2402,7 +2545,7 @@ def _work_item_goal(
 
     equal = []
     for axis in work.axes:
-        first, second = at(one, axis), at(other, axis)
+        first, second = at(one, axis, 0), at(other, axis, 1)
         if first is None or second is None:
             if may_share:
                 # An access on every item intersects the other access's
@@ -2414,7 +2557,7 @@ def _work_item_goal(
 
 
 def _within_parts(
-    origin: Any, steps: Sequence[Any], work: Any, cells: dict[str, tuple]
+    origin: Any, steps: Sequence[Any], work: Any, bindings: _RefusalBindings
 ) -> list[Any]:
     """A statement's sum reading a cell its own instruction writes, apart.
 
@@ -2490,14 +2633,20 @@ def _within_parts(
         same = _same_cell(origin, stmt, stmt, cell, write[2], chain[0], chain[0])
         claim.hypotheses.append(same)
         written = _cell(term, stmt, write[1], write[2])
-        cells[f"within_{count}"] = (stmt, cell, write)
+        name = f"within_{count}"
+        bindings.within[name] = (stmt, cell, write)
+        goal = _work_item_goal(
+            claim, work, (stmt.id, "sum", chain[-1]), (stmt.id, "", chain[-1]),
+            cells=(("read", write[1], cell, "sum"), write),
+            body_values=bindings.body_values.setdefault(name, {}),
+        )
         parts.append(
             lanky.Part(
                 f"within_{count}",
                 f"the sum of {_said(term, stmt.id)} reads {written}, which its "
                 "instruction "
                 f"writes, on another work item of {', '.join(apart)}",
-                claim.close(False),
+                claim.close(goal),
             )
         )
     return parts
@@ -2517,7 +2666,7 @@ def _stage_time(
             origin._origin_layout.coords, origin._origin_order, {}, stmt_id, values
         )
     step = steps[stage - 1]
-    return _time(step.new, step.order, step.tags, stmt_id, values)
+    return _time(step.new, step.order, step.tags, stmt_id, values, step.unordered)
 
 
 @dataclass(frozen=True)
@@ -2893,6 +3042,7 @@ def _refusal(
                 values.update(_stages(origin, stmt, steps, source, params, "a", part))
             except (Unstatable, isl.Error, KeyError, ValueError):
                 return None
+            values.update(bindings.body_values.get(name, {}))
             return _counterexample(part, values, text)
         return None
     for found in _cast_classes(origin, steps):
@@ -2934,6 +3084,7 @@ def _refusal(
         except (Unstatable, isl.Error, KeyError, ValueError):
             return None
         if crossing:
+            values.update(bindings.body_values.get(name, {}))
             values |= {
                 binder: refusal.hidden[parameter]
                 for binder, parameter in bindings.work[name].items()
