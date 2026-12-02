@@ -172,8 +172,12 @@ def test_a_cell_of_the_box_outside_the_domain_is_not_a_cell() -> None:
             f[1, 1]
         with pytest.raises(IndexError, match="not a point"):
             f[1, 1] = 1.0
+        row = f[2]
+        assert row[1] == 5.0
+        with pytest.raises(IndexError, match="not a point"):
+            row[2]
         with pytest.raises(IndexError, match="one integer for each"):
-            f[1]
+            f[1, 0, 0]
 
 
 def test_both_layouts_hold_the_same_cells_in_one_order() -> None:
