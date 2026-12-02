@@ -2905,27 +2905,33 @@ tested   tested     native       calls.py:122  element_mass   Me[0, 0] == Me[0, 
                                                                 and Me[2, 1] == Me[1, 2] and Me[2, 2] == Me[2, 2]
 tested   tested     interpreter  calls.py:122  element_mass   the traced term computes what the body computes
 decided  decided    isl          calls.py:129  mass_matrices  M[c, j, k] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 1]] is in bounds by type (cell[c, 1] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 1] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 0]] is in bounds by type (cell[c, 0] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 0] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 2]] is in bounds by type (cell[c, 2] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 2] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 0]] is in bounds by type (cell[c, 0] : Fin(nv))
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 2]] is in bounds by type (cell[c, 2] : Fin(nv))
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 1]] is in bounds by type (cell[c, 1] : Fin(nv))
-decided  decided    isl          calls.py:129  mass_matrices  W[q] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+decided  decided    isl          calls.py:129  mass_matrices  W[q] is in bounds for every instance of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    isl          calls.py:129  mass_matrices  PHI[q, j] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    isl          calls.py:129  mass_matrices  PHI[q, k] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
-decided  decided    isl          calls.py:129  mass_matrices  distinct instances of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
-                                                                write distinct cells of M
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
+decided  decided    isl          calls.py:129  mass_matrices  distinct instances of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141) write distinct cells of M
 decided  decided    isl          calls.py:132  mass_matrices  the source order runs every dependence forward in time
 decided  decided    type         calls.py:129  mass_matrices  the accumulation into M[c, j, k] over q is approx
 decided  decided    isl          calls.py:141  mass_matrices  cell[c], the indices of the cells passed as X
@@ -3137,33 +3143,48 @@ tested                                         tested     native         assembl
                                                                                                                    and A[2, 1] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) -
                                                                                                                      (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) / 24), by element_mass
 tested                                         tested     interpreter    assembly.py:249  mass_ffc             the traced term computes what the body computes
-decided                                        decided    isl            assembly.py:265  mass_action          Ae[c, j, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
-decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
-decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
-decided                                        decided    isl            assembly.py:265  mass_action          W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_action          Ae[c, j, k] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 1], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 1] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 1] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 1] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 0], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 0] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 0] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 0] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 2], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 2] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 2] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 2] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 2] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 0], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 0] : Fin(nv), by type)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 0] : Fin(nv), by type)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 2], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 2] : Fin(nv), by type)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 2] : Fin(nv), by type)
 decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 1], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:265) (cell[c, 1] : Fin(nv), by type)
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 1] : Fin(nv), by type)
 decided                                        decided    type           assembly.py:282  mass_action          y[cell[c, a]] is in bounds by type (cell[c, a] : Fin(nv))
 decided                                        decided    isl            assembly.py:282  mass_action          cell[c, a] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
 decided                                        decided    isl            assembly.py:282  mass_action          Ae[c, a, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
 decided                                        decided    type           assembly.py:282  mass_action          u[cell[c, b]] is in bounds by type (cell[c, b] : Fin(nv))
 decided                                        decided    isl            assembly.py:282  mass_action          cell[c, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
-decided                                        decided    isl            assembly.py:265  mass_action          distinct instances of A[j, k] = reduce_sum(...) (assembly.py:265) write distinct cells of Ae
+decided                                        decided    isl            assembly.py:265  mass_action          distinct instances of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) write distinct cells of Ae
 decided                                        decided    isl            assembly.py:282  mass_action          every cell of Ae that y[cell[c, a]] += reduce_sum(...) (assembly.py:282) reads was written before
-                                                                                                                 the read, by A[j, k] = reduce_sum(...) (assembly.py:265)
+                                                                                                                 the read, by A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
 decided                                        decided    isl            assembly.py:270  mass_action          the source order runs every dependence forward in time
 decided                                        decided    type           assembly.py:265  mass_action          the accumulation into Ae[c, j, k] over ip is approx
 decided                                        decided    type           assembly.py:282  mass_action          the accumulation into y[cell[c, a]] over c, a is approx

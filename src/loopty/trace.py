@@ -129,6 +129,7 @@ from lanky.terms import (
 
 from loopty.arr import Arr, ArrSpec
 from loopty.bytecode import for_targets, loops_back
+from loopty.description import describe, description_of
 from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
     ISL_KEYWORDS,
@@ -2231,9 +2232,9 @@ class Tracer:
         """Every run's calls, one per label, made where its joined path holds.
 
         A call made on paths that do not join into one, the ``else`` of ``if
-        a and b:``, is made where the answers all its paths share hold, which
-        is wider than where it is made, as a guard isl cannot state leaves a
-        statement's domain. The points of each path are kept besides
+        a and b:``, is made on their union. Each path's source constraints
+        form one disjunct of the independent description for Lean. The points
+        of each path are kept besides
         (:attr:`loopty.term.Call.paths`), where isl states them, so that what
         is checked before the run is checked where the call is made
         (:func:`loopty.refusal.refuse_where_native_does`); where it does not,
@@ -2290,6 +2291,25 @@ class Tracer:
                 )
             )
             paths = tuple(piece[0] for piece in pieces) if not unstated else ()
+            if paths:
+                # All pieces came from first.points with the same names, bounds
+                # and reflections. Their guards differ. Keep exactly that source
+                # disjunction when isl simplifies the union for its decision.
+                domain = paths[0]
+                for points in paths[1:]:
+                    domain = domain.union(points)
+                descriptions = [description_of(points) for points in paths]
+                if all(part is not None for part in descriptions):
+                    domain = describe(
+                        domain,
+                        dataclasses.replace(
+                            descriptions[0],
+                            disjuncts=tuple(
+                                d for part in descriptions for d in part.disjuncts
+                            ),
+                        ),
+                    )
+                loop_domain = pieces[0][1]
             finals = {
                 final_of[(number, int(stmt_id[1:]))]
                 for number, record in records

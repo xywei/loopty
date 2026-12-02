@@ -311,6 +311,19 @@ def test_a_row_is_in_bounds_wherever_its_guard_keeps_it() -> None:
     assert _faithful(calls.shifted).status is Status.TESTED
 
 
+def test_inlined_storage_facts_name_the_definition_and_call_sites() -> None:
+    term = calls.outer.term
+    call = next(call for call in term.calls if call.callee == "symmetric")
+    (stmt,) = [s for s in term.stmts if s.id in call.statements]
+    facts = [f for f in _facts(calls.outer, "in-bounds")
+             if f.provenance.get("statement") == stmt.id]
+    assert facts
+    for fact in facts:
+        assert fact.where == stmt.where
+        assert stmt.text in fact.statement
+        assert f"symmetric called at {call.where}" in fact.statement
+
+
 def test_a_row_past_the_end_is_refuted_with_the_point() -> None:
     (row,) = [f for f in _facts(calls.off_the_end) if "row passed" in f.statement]
     refuted = _decided(row)
@@ -1020,6 +1033,39 @@ def test_a_rule_under_a_false_guard_is_not_called_natively() -> None:
     assert _decided(fact).status is Status.DECIDED
 
 
+def test_a_call_on_two_paths_proves_its_row_and_scalar_on_the_union() -> None:
+    from loopty.description import description_of
+
+    @kernel
+    def entry(row: Arr[Fin[n], Real], index: Fin[n]) -> Real:  # noqa: F821
+        return row[index]
+
+    @kernel
+    def on_paths(A: Arr[Fin[n], Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            if i < 2 and i == 0:
+                y[i] = 7.0
+            else:
+                y[i] = entry(A[i - 1], i - 1)
+
+    (call,) = on_paths.term.calls
+    assert len(call.paths) == 2
+    assert call.domain.is_equal(isl.Set("[n] -> { [i] : 1 <= i < n }"))
+    assert len(description_of(call.domain).disjuncts) == 2
+    checked = [
+        fact for fact in _facts(on_paths)
+        if fact.kind == "argument" or "row passed" in fact.statement
+    ]
+    assert {fact.kind for fact in checked} == {"argument", "in-bounds"}
+    for fact in checked:
+        assert _decided(fact).status is Status.DECIDED
+        (part,) = fact.term.lean_obligation().parts
+        assert " or " in render(part.term.guard)
+    A = np.arange(9.0).reshape(3, 3)
+    for result in _three_runs(on_paths, {"A": A, "y": np.zeros(3)}, "y"):
+        np.testing.assert_array_equal(result, [7.0, 0.0, 4.0])
+
+
 # }}}
 
 
@@ -1504,7 +1550,8 @@ def test_a_callees_updates_race_with_a_pair_of_both_loops_until_atomic() -> None
     assert str(caught.value) == (
         "tag({assemble.c.outer: 'g.0', assemble.c.inner: 'l.0'}) illegal: "
         "y[cell[k]] += yl[k] "
-        f"({where(calls.add_local, 'y[cell[k]] +=')}) at c=0, k=2 and at c=1, k=1 both "
+        f"({where(calls.add_local, 'y[cell[k]] +=')}, assemble.add_local called at "
+        f"{where(calls.assemble, 'add_local(')}) at c=0, k=2 and at c=1, k=1 both "
         "update y[3] on the "
         "schedule's example inputs (nc=2, nv=4), "
         "where cell[0, 2] = 3 and cell[1, 1] = 3, and the loop assemble.c.inner on "

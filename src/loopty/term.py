@@ -699,8 +699,9 @@ class Call:
     outermost first, empty for a call the body makes itself. ``paths`` are
     the points of each path the call is made on, where its paths do not
     join into one (the ``else`` of ``if a and b:``) and isl states each:
-    ``domain`` is then where the answers they share hold, which is wider
-    than their union, where the call is made. Empty otherwise.
+    ``domain`` then holds their union, with a source description of each
+    disjunct. If a guard cannot be stated, the shared constraints still
+    bound the call and ``unnarrowed`` names the missing conditions.
     """
 
     callee: str
