@@ -201,7 +201,75 @@ def program_stores(
             equations.append(equation)
             for identifier in equation.rests_on:
                 facts.setdefault(identifier, by_id[identifier])
+    for fact, equation in _zeros_at_exit(term, owner, module, line):
+        facts[fact.id] = fact
+        equations.append(equation)
     return Stores(facts, tuple(equations), why)
+
+
+def _zeros_at_exit(term: Term, owner: str, module: str | None, line: int | None):
+    """The initialized cells outside the images of all later writes at return."""
+    from loopty.obligations import _set_term, stated_writers
+
+    temporaries = dict(term.temporaries)
+    for pos, zero in enumerate(term.stmts):
+        array = zero.assignee.array
+        if array not in temporaries or zero.id != f"{array}.zeros" or zero.expr != 0:
+            continue
+        later = [s for s in term.stmts[pos + 1 :] if s.assignee.array == array]
+        if not later or not stated_writers(term, [zero]):
+            continue
+        initialized = flow.access_relation(
+            zero.inames, zero.domain, zero.assignee.indices
+        ).range()
+        written = isl.Set.empty(initialized.get_space())
+        for stmt in later:
+            # A data-dependent guard or indirect index overapproximates writes.
+            # Subtracting the larger image only discards potential zero cells.
+            image = flow.access_relation(
+                stmt.inames, stmt.domain, stmt.assignee.indices
+            ).range()
+            written = written.union(image)
+        survived = initialized.subtract(written).coalesce()
+        if survived.is_empty() or len(zero.inames) != survived.dim(isl.dim_type.set):
+            continue
+        coords = tuple(Var(name) for name in zero.inames)
+        params = {
+            name: Var(name) for name in survived.get_var_names(isl.dim_type.param)
+        }
+        try:
+            guard = _set_term(survived, coords, params)
+        except Unstatable:
+            continue
+        identifier = fact_id(
+            "unchanged-zeros", owner, module=module, line=line, detail=zero.id
+        )
+        statement = (
+            f"the initialized cells of {array} in {survived} receive no later write"
+        )
+        fact = Fact(
+            id=identifier,
+            kind="unchanged-zeros",
+            statement=statement,
+            term=Empty(survived.intersect(written), statement),
+            status=Status.DECIDED,
+            decided_by="isl",
+            where=zero.where,
+            owner=owner,
+            provenance={"initializer": zero.id, "writers": [s.id for s in later]},
+        )
+        cell = Subscript(Var(array), coords[0] if len(coords) == 1 else coords)
+        yield (
+            fact,
+            Hypothesis(
+                claim=Forall(
+                    tuple((x, Int) for x in coords), Comparison(cell, "==", 0), guard
+                ),
+                source=f"the zeros still in {array} at return",
+                rests_on=(identifier,),
+                mentions=frozenset({array}),
+            ),
+        )
 
 
 def _stored(

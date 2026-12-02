@@ -841,6 +841,7 @@ class Term:
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
     set_aside: tuple[str, ...] = ()
+    exit_hypotheses: tuple[Hypothesis, ...] = ()
     #: Conditions Python evaluated whose branches left no use in a statement.
     #: They read at their source position and write no cell.
     evaluations: tuple[Stmt, ...] = ()

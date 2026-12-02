@@ -1457,7 +1457,9 @@ def _statable(
         if reals:
             if isinstance(node, complex) or type(node).__name__ in ("Sum", "Reduction"):
                 return False
-        elif isinstance(node, float | complex) or type(node).__name__ in _UNPRINTABLE:
+        elif isinstance(node, float | complex) or (
+            type(node).__name__ in _UNPRINTABLE and not isinstance(node, prim.Sum)
+        ):
             return False
         if isinstance(node, tuple | list):
             return all(plain(item) for item in node)
