@@ -115,9 +115,11 @@ import sys
 from loopty.lower import InProcessCTarget
 
 compiler = InProcessCTarget().compiler
+parents = compiler.tempdir
 child = os.fork()
 if child == 0:
     assert compiler.build("child", "int child(void) { return 1; }\\n").child() == 1
+    assert compiler.tempdir != parents and os.path.isdir(parents)
     sys.exit(0)
 _, status = os.waitpid(child, 0)
 assert os.waitstatus_to_exitcode(status) == 0
@@ -129,6 +131,23 @@ assert compiler.build("parent", "int parent(void) { return 2; }\\n").parent() ==
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no os.fork here")
 def test_only_the_process_that_made_the_directory_removes_it(tmp_path: Path) -> None:
     scratch, _ = _run([sys.executable, "-c", _FORKED], tmp_path)
+    assert _left(scratch) == []
+
+
+def test_an_application_exit_handler_can_still_build_and_cleans_up(tmp_path: Path):
+    script = """
+import atexit
+from loopty.lower import InProcessCTarget
+
+@atexit.register
+def last():
+    value = compiler.build("answer", "int answer(void) { return 42; }\\n").answer()
+    print("late build", value)
+
+compiler = InProcessCTarget().compiler
+"""
+    scratch, output = _run([sys.executable, "-c", script], tmp_path)
+    assert "late build 42" in output
     assert _left(scratch) == []
 
 

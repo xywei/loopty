@@ -22,6 +22,9 @@ class StorageCheckpoint:
     result: Any
     source: Any
     prerequisites: tuple[str, ...]
+    input_record: Any
+    input_schedule: Any
+    input_id: str
     identifier: str
     where: str
     owner: str
@@ -67,6 +70,51 @@ class StorageCheckpoint:
             rests_on=self.prerequisites,
         )
 
+    def input_fact(self, schedule: Any) -> Fact:
+        record = self.input_record
+        return Fact(
+            id=self.input_id,
+            kind="storage-input",
+            statement=(
+                f"the retained input to the window of {self.request.array} represents "
+                "the traced assignments at their scheduled instances"
+            ),
+            term=StorageInputCheck(self, schedule),
+            provenance={
+                "scope": "typed assignments to pre-window Loopy instructions",
+                "predicate": "retained input correspondence",
+                "method": "isl set equality and typed assignment comparison",
+                "target": self.request.target,
+                "input_context_key": record.key,
+                "schema": record.schema,
+                "versions": list(record.versions),
+                "label": f"source to storage input of {self.request.array}",
+            },
+            where=self.where,
+            owner=self.owner,
+            rests_on=record.prerequisites,
+        )
+
+    def caller_fact(self) -> Fact:
+        # This phase consumes a symbolic term. An example call cannot discharge
+        # a contract for every invocation of that term.
+        return Fact(
+            id=self.input_record.caller_id,
+            kind="storage-call-contract",
+            statement=(
+                "the call supplies the declared extents and element storage, writable "
+                "outputs and separate buffers where either argument is written"
+            ),
+            status=Status.ASSUMED,
+            provenance={
+                "label": "storage argument contract",
+                "scope": "caller of the symbolic input",
+                "reason": "argument shapes, dtypes and aliases depend on each call",
+            },
+            where=self.source.where or self.where,
+            owner=self.owner,
+        )
+
 
 @dataclass(frozen=True)
 class StorageCheck:
@@ -78,6 +126,12 @@ class StorageCheck:
             f"StorageCheck({self.checkpoint.request.array!r}, "
             f"snapshot={self.checkpoint.snapshot_key!r}, phase='window rewrite')"
         )
+
+
+@dataclass(frozen=True, repr=False)
+class StorageInputCheck(StorageCheck):
+    def __repr__(self) -> str:
+        return f"StorageInputCheck({self.checkpoint.input_id!r})"
 
 
 class StorageOracle:
@@ -116,6 +170,41 @@ class StorageOracle:
                 self.name,
                 declined="storage checkpoint belongs to a different schedule snapshot",
                 stale=True,
+            )
+        window = schedule._windows.get(checkpoint.request.array)
+        if (
+            window is None
+            or checkpoint.request.placement != window.placement
+            or checkpoint.request.extents != window.extents
+            or checkpoint.request.private != window.private
+        ):
+            return fact.with_status(
+                Status.REFUTED,
+                self.name,
+                reason="request differs from the source window",
+            )
+        if isinstance(check, StorageInputCheck):
+            from loopty.storage_input import UnsupportedInput
+
+            if checkpoint.source is not schedule.term:
+                return fact.with_status(
+                    Status.REFUTED,
+                    self.name,
+                    reason="input source differs from the schedule term",
+                )
+            try:
+                checkpoint.input_record.verify(
+                    checkpoint.source, checkpoint.request, checkpoint.input_schedule
+                )
+            except UnsupportedInput as exc:
+                return fact.with_status(Status.ASSUMED, self.name, declined=str(exc))
+            except InvalidStorageEvidence as exc:
+                return fact.with_status(Status.REFUTED, self.name, reason=str(exc))
+            return fact.with_status(
+                Status.DECIDED,
+                self.name,
+                trust_class=self.trust_class(),
+                detail="reconstructed guarded instances, typed accesses and values",
             )
         result = checkpoint.result
         if result.evidence is None:
