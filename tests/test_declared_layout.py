@@ -1425,3 +1425,96 @@ def test_check_shows_the_writes_decided_under_the_layout(tmp_path, capsys) -> No
 
 
 # }}}
+
+
+def move_an_empty_row(
+    cnt: Arr[Fin[n], Nat], off: Arr[Fin[n + 1], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real], y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for r in y.dom:
+        if cnt[r] == 0:
+            off[r] = 0
+        y[r] = reduce_sum(val[r, j] for j in val.dom[r])
+
+
+def break_then_restore(
+    cnt: Arr[Fin[n], Nat], off: Arr[Fin[n + 1], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real], y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for r in y.dom:
+        cnt[r] = cnt[r] + 1
+        cnt[r] = cnt[r] - 1
+        y[r] = reduce_sum(val[r, j] for j in val.dom[r])
+
+
+def test_pairwise_induction_can_move_an_empty_row_out_of_order() -> None:
+    from lanky.ledger import Status
+
+    _, _, (layout,) = layout_of(move_an_empty_row)
+    assert layout.status is Status.DECIDED, layout.provenance
+    assert layout.provenance["apart"] == ["S0"]
+    assert layout.term.lean_obligation().parts
+
+
+def test_transient_overlap_is_refuted_in_kernel_and_renamed_program() -> None:
+    from lanky.ledger import Status
+
+    from loopty import program
+
+    step = Kernel(break_then_restore)
+
+    @program
+    def wrapped(lengths, starts, values, result):
+        step(lengths, starts, values, result)
+
+    for entry in (step, wrapped):
+        (layout,) = [fact for fact in entry.facts() if fact.kind == "layout"]
+        assert layout.status is Status.REFUTED, layout.provenance
+        assert layout.provenance["counterexample"]["write"] >= 1
+        assert ("values" if entry is wrapped else "val") in layout.provenance["reason"]
+
+
+def keep_counts_by_remainder(
+    cnt: Arr[Fin[n], Nat], val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for r in y.dom:
+        cnt[r] = cnt[r] % (cnt[r] + 1)
+        y[r] = reduce_sum(val[r, j] for j in val.dom[r])
+
+
+def test_native_layout_checks_each_write_of_a_successful_sample() -> None:
+    from lanky.ledger import Status
+
+    (row,) = [f for f in Kernel(keep_counts_by_remainder).facts() if f.kind == "layout"]
+    assert row.status is Status.TESTED, row.provenance
+    assert row.decided_by == "native"
+    assert all(run["writes"] > 0 for run in row.provenance["inputs"])
+
+
+def pass_a_nonempty_row(
+    cnt: Arr[Fin[3], Nat], off: Arr[Fin[4], Nat],
+    val: Arr[Fin[3], Fin[cnt], Real], y: Arr[Fin[3], Real],  # noqa: F821
+):
+    cnt[1] = cnt[1] // 2
+    if cnt[0] == 1 and cnt[1] == 1 and off[1] + 2 <= off[2]:
+        off[0] = off[1] + 1
+    for r in y.dom:
+        y[r] = reduce_sum(val[r, j] for j in val.dom[r])
+
+
+def test_nonempty_row_moves_past_another_into_a_vacated_cell() -> None:
+    from lanky.ledger import Status
+
+    _, _, (layout,) = layout_of(pass_a_nonempty_row)
+    assert layout.status is Status.DECIDED, layout.provenance
+    assert layout.provenance["apart"] == ["S0", "S1"]
+    counts = [1, 2, 1]
+    starts = Arr.from_numpy(np.array([0, 1, 3, 4]))
+    output = Arr.zeros(3)
+    Kernel(pass_a_nonempty_row)(
+        Arr.from_numpy(np.array(counts)), starts,
+        Arr.ragged(counts, values=np.array([2., 3., 5., 7.])), output,
+    )
+    assert starts.numpy().tolist() == [2, 1, 3, 4]
+    assert output.numpy().tolist() == [5., 3., 7.]

@@ -1362,8 +1362,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
 - Dense axes and polyhedra form a Cartesian product. For example,
   `Arr[Fin[k], TRIANGLE, Real]` holds a batch of triangles and
   `Arr.zeros((Fin[k], TRIANGLE), k=2, n=4)` allocates it.
-  The pieces of a union have the same number of axes,
-  and a piece is chosen by a Python integer, never by a loop variable. A
+  A union can mix ranks. For `Fin[n] + TRIANGLE`, the source indexes the
+  first piece as `u[0, i]` and the second as `u[1, i, j]`. Each piece
+  keeps its own box or packed rows. A Python integer selects the piece. A
   constraint is a conjunction of comparisons: `!=` and `|` are refused rather
   than widened (write a union instead), and the packed layout refuses a domain
   whose rows skip columns (a remainder in a constraint). An array over a
@@ -1452,14 +1453,14 @@ interface can change in a minor release; the CHANGELOG says when one does.
   induction over the run when isl shows it keeps the rows in order (each
   starting no earlier than the row before it ends, inside the buffer)
   wherever they were before it: `cnt[r] = 0` does, and so does a start moved
-  within the room its row leaves. One isl cannot show does leaves the fact
-  `assumed`, and the facts on it worth an assumption, unless a native run of
-  the kernel refutes it: one that reads a row off the buffer through the
-  layout it has written (`off[r + 1] = off[r] + cnt[r] + 1`, which moves the
-  last row past the end), or that leaves two rows on one cell
-  (`off[r] = s[r]`). The order is more than the rows' staying apart, so a
-  kernel that permutes its rows inside the buffer is left `assumed`; and it
-  is less than some facts on the layout need, so the induction is not asked
+  within the room its row leaves. For a family with an explicit count per
+  row, isl can also check every pair of rows. This permits a nonempty row to
+  move past another into a vacant interval. A native sample checks the
+  intervals after each observed write to a layout argument, including a
+  program's nested calls. An overlap or out-of-buffer interval gives the
+  input and write where it occurred, even if a later write repairs it. A
+  layout verified only on the sampled runs reads `tested`. Some dependent
+  facts need more than interval disjointness, so induction is not asked
   of a kernel that moves rows and writes the family's arrays, whose disjoint
   writes and dependences tell the cells apart as `[r, j]`, one cell each
   only while no row moves, nor of one that writes a row's length inside a
