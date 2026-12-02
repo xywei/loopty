@@ -1684,7 +1684,15 @@ def test_the_travel_demo_decides_a_flat_access_where_the_scan_was_called() -> No
         and fact["kind"] == "requirement"
         and fact["provenance"]["requirement"] == "element"
     ]
-    assert scoped["under"] == [element["id"]]
+    from lanky.ledger import Status
+
+    assert scoped["provenance"]["passed_runtime_checks"] == [element["id"]]
+    assert element["id"] in scoped["rests_on"]
+    if hasattr(Status, "CHECKED"):
+        assert scoped["under"] == []
+        assert scoped["effective"] == "tested"
+    else:
+        assert scoped["under"] == [element["id"]]
 
 
 def test_the_travel_demo_prints_the_check_it_compiles() -> None:
