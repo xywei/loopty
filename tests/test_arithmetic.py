@@ -67,6 +67,84 @@ def same_bits(left: np.ndarray, right: np.ndarray) -> bool:
     )
 
 
+@kernel
+def index_fifth(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * i ** 5
+
+
+@kernel
+def index_shift(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * (i << 62)
+
+
+@kernel
+def guarded_index_shift(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = (i << 62) if i < 2 else 0
+
+
+@kernel
+def signed_fifth(x: Arr[Fin[n], Int], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in x.dom:
+        y[i] = 1.0 * x[i] ** 5
+
+
+@pytest.mark.parametrize(("kern", "first"), [(index_fifth, 6209), (index_shift, 2)])
+def test_compiled_index_arithmetic_stops_at_the_first_unrepresentable(kern, first):
+    agrees(kern, lambda: {"y": np.zeros(first)})
+    untouched = np.full(first + 1, -1.0)
+    with pytest.raises(OverflowError, match=rf"signed 64-bit.*at i = {first}"):
+        LoopyExecutor().run(kern, y=untouched)
+    assert np.all(untouched == -1.0)
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar power")
+def test_a_numpy_int64_power_keeps_its_native_overflow():
+    agrees(signed_fifth, lambda: {"x": np.array([6209], np.int64), "y": np.zeros(1)})
+
+
+def test_an_unreachable_index_overflow_does_not_refuse_the_call():
+    agrees(guarded_index_shift, lambda: {"y": np.zeros(4)})
+
+
+@kernel
+def index_half(e: Arr[Fin[k], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        if i < e.dom.size:
+            y[i] = (i + e.dom.size) // 2 + e[i] * np.int64(1)
+
+
+@kernel
+def index_predicate(e: Arr[Fin[k], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        if i < e.dom.size and i + e.dom.size > 5:
+            y[i] = 1 + e[i]
+
+
+@pytest.mark.parametrize("kern", [index_half, index_predicate])
+def test_a_value_or_predicate_sum_exceeding_int32_is_refused(kern):
+    # Only the extent enters the calculation. This view has one backing byte.
+    e = np.broadcast_to(np.array(0, dtype=np.int8), (2**31 - 1,))
+    with pytest.raises(OverflowError, match=r"signed 32-bit.*at i = 1"):
+        LoopyExecutor().run(kern, e=e, y=np.zeros(3, np.int64))
+    agrees(kern, lambda: {"e": np.zeros(8, np.int8), "y": np.zeros(3, np.int64)})
+
+
+def test_correlated_indices_can_cancel_in_an_integer_overflow_check():
+    import islpy as isl
+    from lanky.terms import Var
+
+    from loopty.refusal import _integer_overflow
+
+    i, j = Var("i"), Var("j")
+    points = isl.Set("{ [i,j] : 0 <= i < 2000000000 and j = i }")
+    assert _integer_overflow((i - j) << 62, points, {}) is None
+    assert _integer_overflow((i - j - 2) << 62, points, {}) is None
+    assert _integer_overflow((i - j - 3) << 62, points, {}) is not None
+
+
 # {{{ an integer quotient (#82)
 
 
@@ -2201,17 +2279,45 @@ def test_the_smallest_int64_is_written_as_c_writes_it():
     assert "(-9223372036854775807l - 1)" in emit_code(above_the_smallest)
 
 
-def test_the_smallest_int32_is_left_to_loopy_on_opencl():
-    # OpenCL C has no -fwrapv, and its compilers (PoCL's, for one) fold k[i]
-    # + (-2147483647 - 1) of an int32 k into k[i] | (-2147483647 - 1), which
-    # a sum that cannot overflow is: -1 at k[i] = -1, where numpy wraps round
-    # to 2**31 - 1. loopy's literal, a long, computes that sum without
-    # overflow, which a store into an int32 array takes round as numpy does.
+def test_the_smallest_int32_is_added_modulo_its_width_on_opencl():
     from loopty.lower import _CExpressions, _OpenCLExpressions
 
-    assert _CExpressions.wraps and not _OpenCLExpressions.wraps
+    assert _CExpressions.wraps and _OpenCLExpressions.wraps
     code = emit_code(plus_negations, target="opencl")
-    assert "k[i] + -2147483648" in code and "2147483647 - 1" not in code
+    assert "as_int(" in code and "(-2147483647 - 1)" in code
+
+
+@kernel
+def device_wrapping(
+    k: Arr[Fin[n], np.int32],  # noqa: F821
+    x: Arr[Fin[n], Int],  # noqa: F821
+    y: Arr[Fin[n], Fin[6], Int],  # noqa: F821
+):
+    for i in x.dom:
+        y[i, 0] = k[i] + -(2**31)
+        y[i, 1] = k[i] * k[i]
+        y[i, 2] = x[i] + 1
+        y[i, 3] = x[i] * 3
+        y[i, 4] = x[i] ** 3
+        y[i, 5] = -k[i]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered")
+def test_opencl_signed_arithmetic_wraps_before_widening_or_comparison():
+    from loopy.diagnostic import LoopyError
+
+    cl = pytest.importorskip("pyopencl")
+    try:
+        cl.create_some_context(interactive=False)
+    except (cl.Error, LoopyError):
+        pytest.skip("no OpenCL device")
+    k = np.array([-1, -(2**31), 2**31 - 1, 65536], np.int32)
+    x = np.array([2**63 - 1, -(2**63), 2**62, -65536], np.int64)
+    expected = np.zeros((4, 6), np.int64)
+    actual = np.zeros_like(expected)
+    device_wrapping(k=k, x=x, y=expected)
+    LoopyExecutor(target="opencl").run(device_wrapping, k=k, x=x, y=actual)
+    assert np.array_equal(actual, expected)
 
 
 @kernel

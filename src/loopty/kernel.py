@@ -373,6 +373,8 @@ class Kernel(_Decorated):
                 kwargs = dict(kwargs)
                 filled = kwargs.pop(name)
         value = self._native(args, kwargs)
+        if self.returns is not None:
+            value = native_scalar(self.returns, value)
         if filled is not None:
             buffer = filled.numpy() if isinstance(filled, Arr) else filled
             buffer.reshape(-1)[0] = value

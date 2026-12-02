@@ -19,7 +19,7 @@ import pytest
 from lanky.prelude import Real
 from lanky.terms import evaluate_annotations, render
 
-from loopty import Arr, Fin, Where, kernel
+from loopty import Arr, Fin, Where, kernel, reduce_sum
 from loopty.trace import MAX_RUNS, Select, TraceError, trace
 
 pytest.importorskip("loopy")
@@ -319,6 +319,40 @@ def test_more_paths_than_the_cap_are_refused() -> None:
     assert "x[i] > 0.0, x[i] > 1.0" in message
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_reduction_in_a_branch_names_its_source_and_rewrite(nested):
+    def guarded(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            total = reduce_sum(x[j] for j in x.dom)
+            if (abs(total + x[i]) if nested else total) > 1:
+                y[i] = 1.0
+
+    with pytest.raises(TraceError) as caught:
+        term_of(guarded)
+    assert "test_branches.py:" in str(caught.value)
+    assert "contains a reduction" in str(caught.value)
+    assert "Store the sum in an array in a preceding statement" in str(caught.value)
+
+
+def test_a_guard_can_read_a_sum_stored_in_a_preceding_statement():
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def stored(
+        x: Arr[Fin[n], Real], t: Arr[Fin[1], Real], y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        t[0] = reduce_sum(x[j] for j in x.dom)
+        for i in y.dom:
+            if t[0] > 1:
+                y[i] = 1.0
+
+    for x, expected in (([0.5, 0.5], [0, 0]), ([0.5, 0.75], [1, 1])):
+        result = LoopyExecutor().run(
+            stored, x=np.array(x), t=np.zeros(1), y=np.zeros(2)
+        )
+        np.testing.assert_array_equal(result["y"], expected)
+
+
 def test_a_while_on_a_traced_condition_is_refused() -> None:
     def looping(u: Arr[Fin[n], Real]):  # noqa: F821
         for i in u.dom:
@@ -464,6 +498,16 @@ def test_a_branch_whose_one_statement_writes_its_condition_is_one_statement() ->
 
     (stmt,) = term_of(clamped).stmts
     assert render(stmt.guard) == "x[i] > 1.0"
+    from loopty.executor import emit_code
+    from loopty.lower import LoweringError
+
+    for target in ("c", "opencl"):
+        with pytest.raises(LoweringError) as caught:
+            emit_code(kernel(clamped), target)
+        message = str(caught.value)
+        assert "x[i] = 1.0 at test_branches.py:" in message
+        assert "its guard x[i] > 1.0 reads x" in message
+        assert "write x[i] = (1.0 if x[i] > 1.0 else x[i])" in message
 
 
 @kernel
@@ -478,6 +522,65 @@ def test_a_value_chosen_by_what_its_statement_writes_runs() -> None:
     # where a guard that reads what its statement writes does not (#321).
     x = np.array([0.5, 2.0, -1.0, 1.5])
     agrees(clamped_in_one, {"x": x, "y": np.zeros(4)}, "y", 2.0 * np.minimum(x, 1.0))
+
+
+def test_a_held_value_or_predicate_after_a_write_names_all_three_sites() -> None:
+    def held(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            v = x[i]
+            x[i] = 0.0
+            y[i] = v
+
+    def flagged(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            flag = x[i] > 0.0
+            x[i] = 0.0
+            if flag:
+                y[i] = 1.0
+
+    for body in (held, flagged):
+        with pytest.raises(TraceError) as caught:
+            term_of(body)
+        line = body.__code__.co_firstlineno
+        message = str(caught.value)
+        assert f"x[i] was read at test_branches.py:{line + 2}" in message
+        assert f"x[i] = 0.0 (test_branches.py:{line + 3})" in message
+        assert f"value is used at test_branches.py:{line + 4}" in message
+        assert "Copy the value into a separate array" in message
+
+
+def test_a_held_value_can_be_overwritten_on_a_different_loop_path() -> None:
+    def held(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        v = x[0]
+        for i in y.dom:
+            if i == 0:
+                x[0] = 0.0
+            else:
+                y[i] = v
+
+    with pytest.raises(TraceError, match=r"x\[0\] was read .* can overwrite"):
+        term_of(held)
+
+
+def test_a_held_value_survives_disjoint_writes_and_one_iteration() -> None:
+    @kernel
+    def saved(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            if i > 0:
+                v = x[i - 1]
+                x[i] = 2.0
+                y[i] = v
+
+    a = np.arange(4.0)
+    agrees(saved, {"x": a.copy(), "y": np.zeros(4)}, "y", np.array([0, 0, 2, 2]))
+
+    def one(x: Arr[Fin[1], Real], y: Arr[Fin[1], Real]):
+        v = x[0]
+        for i in x.dom:
+            y[i] = v
+            x[i] = 0.0
+
+    assert len(term_of(one).stmts) == 2
 
 
 @kernel

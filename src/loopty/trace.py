@@ -133,6 +133,7 @@ from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
     ISL_KEYWORDS,
     NonAffine,
+    access_relation,
     domain_set,
     expr_text,
     free_names,
@@ -1227,6 +1228,7 @@ class Tracer:
         self._asks = 0
         self._asked_at = set()
         self._asked_values = {}
+        self._reads: dict[int, _HeldRead] = {}
         self.loops = []
         self.open_binders = []
         self.inlining = []
@@ -1237,6 +1239,23 @@ class Tracer:
         self.binder_records = []
         self._reached = {}
         self._run = _Run()
+
+    def read_cell(self, cell: Subscript, where: str) -> Subscript:
+        """Keep the identity of this evaluation, distinct from a fresh reread."""
+        self._reads[id(cell)] = _HeldRead(cell, where, len(self.stmts), self.inames)
+        return cell
+
+    def _note_held_reads(self, value: Any, where: str) -> None:
+        """Keep delayed uses for the write check after impossible paths are gone."""
+        for node in _nodes(value):
+            read = self._reads.get(id(node))
+            if read is None:
+                continue
+            if read.position == len(self.stmts) and read.inames == self.inames:
+                continue
+            self._run.held_uses.append(
+                _ReadUse(read, where, len(self.stmts), self.inames, self.domain())
+            )
 
     def end_run(self, finished: bool) -> None:
         """Keep what the run recorded, unless it stopped at a path isl shows empty."""
@@ -1323,8 +1342,16 @@ class Tracer:
         no point takes it, natively or compiled.
         """
         where = _location(frame)
+        if any(isinstance(node, Sum | Reduction) for node in _nodes(condition)):
+            raise TraceError(
+                f"the condition {_shown(condition)!r} at {where} contains a reduction. "
+                "A reduction in a branch predicate has no separate compiled "
+                "instruction to compute its sum. Store the sum in an array in "
+                "a preceding statement and test that cell in the condition"
+            )
         sorts = {**self.params, **self.array_types}
         held = condition
+        self._note_held_reads(held, where)
         condition = _exact_guard(condition, self)
         # Python's own if: nothing refuses the integer ~ makes of a Python
         # bool natively, so the trace refuses it wherever it is.
@@ -1600,6 +1627,9 @@ class Tracer:
         and the sums over a ``Fin`` of a number it adds up term by term are
         read off ``source`` (:meth:`unrolled_in`).
         """
+        self._note_held_reads(
+            (assignee.indices, expr if source is None else source), where
+        )
         escaped = self._escaped(assignee, expr, source)
         if escaped:
             cell = (
@@ -1782,6 +1812,7 @@ class Tracer:
                 finals.append((runs[number].records[index], entry))
         self._refuse_closed_choices(finals)
         self._refuse_stale_conditions(final_of, finals)
+        self._refuse_held_reads()
         orders = self._orders(final_of, finals)
         ranked = sorted(range(len(finals)), key=lambda final: orders[final])
         ids = {final: f"S{rank}" for rank, final in enumerate(ranked)}
@@ -1803,6 +1834,30 @@ class Tracer:
             )
         calls = self._joined_calls(final_of, ids, ranked)
         return stmts, calls
+
+    def _refuse_held_reads(self) -> None:
+        """Find a write between the source read and its reevaluation in the term."""
+        if not any(run.held_uses for run in self._done):
+            return
+        writers: dict[str, list[tuple[_Run, int, Stmt]]] = {}
+        for run in self._done:
+            for index, record in enumerate(run.records):
+                writers.setdefault(record.stmt.assignee.array, []).append(
+                    (run, index, record.stmt)
+                )
+        for run in self._done:
+            for use in run.held_uses:
+                cell = use.read.cell
+                for other, index, writer in writers.get(cell.aggregate.name, ()):
+                    between = other is run and use.read.position <= index < use.position
+                    if _overwrites_held(use, writer, between):
+                        raise TraceError(
+                            f"{render(cell)} was read at {use.read.where} and its "
+                            f"value is used at {use.where}. {_shown_stmt(writer)} "
+                            "can overwrite that cell before the term reads it "
+                            "again. Copy the value into a separate array before "
+                            "the write and use that saved cell"
+                        )
 
     def _merged(self, entries: Sequence[_Entry], select: bool = True) -> list[_Entry]:
         """``entries`` joined two at a time until no two join.
@@ -2264,6 +2319,46 @@ class _CallRecord:
 
 
 @dataclass
+class _HeldRead:
+    cell: Subscript
+    where: str
+    position: int
+    inames: tuple[str, ...]
+
+
+@dataclass
+class _ReadUse:
+    read: _HeldRead
+    where: str
+    position: int
+    inames: tuple[str, ...]
+    domain: isl.Set
+
+
+def _overwrites_held(use: _ReadUse, writer: Stmt, between: bool) -> bool:
+    """Whether some writer can reach the held cell during this capture's lifetime."""
+    shared = 0
+    for left, right in zip(use.inames, writer.inames, strict=False):
+        if left != right:
+            break
+        shared += 1
+    if not between and shared <= len(use.read.inames):
+        return False
+    cell = use.read.cell
+    reads = access_relation(use.inames, use.domain, _index_tuple(cell.index))
+    writes = access_relation(writer.inames, writer.domain, writer.assignee.indices)
+    pairs = reads.apply_range(writes.reverse())
+    for axis in range(shared):
+        if axis >= len(use.read.inames):
+            # Earlier iterations may take another branch or write after the use.
+            earlier = pairs.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+            if not earlier.is_empty():
+                return True
+        pairs = pairs.equate(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+    return between and not pairs.is_empty()
+
+
+@dataclass
 class _Run:
     """What one run of the body recorded.
 
@@ -2274,6 +2369,7 @@ class _Run:
     """
 
     records: list[_Record] = dataclasses.field(default_factory=list)
+    held_uses: list[_ReadUse] = dataclasses.field(default_factory=list)
     calls: list[_CallRecord] = dataclasses.field(default_factory=list)
     children: dict[Any, list[tuple[str, Any]]] = dataclasses.field(default_factory=dict)
     binders: list[Binder] = dataclasses.field(default_factory=list)
@@ -4392,7 +4488,7 @@ class SymArr:
         """The read of the cell at ``indices``, every axis given."""
         if self.type.domain is not None:
             self._check_domain_key(_key_of(indices), where, write=False)
-        return _subscript(self.name, indices)
+        return self.tracer.read_cell(_subscript(self.name, indices), where)
 
     def __setitem__(self, key: Any, value: Any) -> None:
         """Write: record a statement at the caller's file and line."""
@@ -6846,6 +6942,25 @@ def _array_priority(self: Any) -> float:
     raise AttributeError("__array_priority__")
 
 
+def _numpy_member(name: str, function: str) -> property:
+    """A scalar NumPy object-loop method or complex part of a traced value."""
+    def member(value: Any) -> Any:
+        if not getattr(_SUBTRACTING, "depth", 0):
+            raise AttributeError(name)
+        from loopty.math import _applied
+
+        if name in ("real", "imag"):
+            return _applied(function, value)
+        return functools.partial(_applied, function, value)
+
+    return property(member)
+
+
+_NUMPY_MEMBERS = {
+    name: _numpy_member(name, function) for name, function in _NUMPY_NAMES.items()
+}
+
+
 @contextlib.contextmanager
 def _writing_differences() -> Iterator[None]:
     """Build every ``-`` a body writes as a :class:`~loopty.term.Difference`.
@@ -6870,6 +6985,9 @@ def _writing_differences() -> Iterator[None]:
         if _SUBTRACTING_BODIES == 0:
             if not hasattr(SymbolicMixin, "__array_priority__"):
                 SymbolicMixin.__array_priority__ = _array_priority
+            for name, member in _NUMPY_MEMBERS.items():
+                if not hasattr(SymbolicMixin, name):
+                    setattr(SymbolicMixin, name, member)
             for name, wrapped in _DIFFERENCE_OPERATORS.items():
                 _SUBTRACTION_SAVED[name] = vars(SymbolicMixin).get(name)
                 own = getattr(SymbolicMixin, name)
@@ -6887,6 +7005,9 @@ def _writing_differences() -> Iterator[None]:
             if _SUBTRACTING_BODIES == 0:
                 if vars(SymbolicMixin).get("__array_priority__") is _array_priority:
                     del SymbolicMixin.__array_priority__
+                for name, member in _NUMPY_MEMBERS.items():
+                    if vars(SymbolicMixin).get(name) is member:
+                        delattr(SymbolicMixin, name)
                 for name, wrapped in _DIFFERENCE_OPERATORS.items():
                     saved = _SUBTRACTION_SAVED.pop(name, None)
                     if vars(SymbolicMixin).get(name) is not wrapped:

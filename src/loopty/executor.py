@@ -54,6 +54,7 @@ disagreement prints them always.
 
 from __future__ import annotations
 
+import re
 import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -675,6 +676,25 @@ class LoopyExecutor:
 
         context = cl.create_some_context(interactive=False)
         queue = cl.CommandQueue(context)
+        device = queue.device
+        if (
+            device.type & cl.device_type.CPU
+            and re.search(r"\bPoCL 7\.[01]\b", device.platform.version)
+            and any(
+                insn.predicates and insn.reduction_inames()
+                for insn in lowering.kernel.default_entrypoint.instructions
+            )
+        ):
+            # These CPU optimizers lose the inner loop on the first active
+            # row after a skipped row. Inspect the original reduction even
+            # when scheduling has since realized it into assignments (#331).
+            import loopy as lp
+
+            options = kernel.default_entrypoint.options.build_options
+            if "-cl-opt-disable" not in options:
+                kernel = lp.set_options(
+                    kernel, build_options=[*options, "-cl-opt-disable"]
+                )
         _event, results = kernel.executor(context)(queue, **call)
         return self._collect(lowering, call, results)
 

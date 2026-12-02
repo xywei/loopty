@@ -435,6 +435,7 @@ def test_the_cells_split_onto_work_items_are_refused_with_a_shared_node() -> Non
     fact = caught.value.fact
     assert fact.kind == "disjoint-writes" and fact.status is Status.REFUTED
     assert fact.decided_by == "native"
+    assert "native trace" in fact.term.lean_obligation().declined
     (first, _), (second, _), sizes = caught.value.witness
     assert first == second == "S0" and sizes == {"nc": 2, "nv": 4}
 
@@ -903,24 +904,88 @@ def twice_and_added_back(y, node):
     added_back(f, node, y)
 
 
-def test_a_substitution_read_before_the_updates_names_isls_pair_as_isls() -> None:
-    # Computed where it is read, 2 * y[i] would read y after the updates of
-    # the instances before it. That read is one no run of an input makes,
-    # so no input's pair is one of its pairs (a pair of the updates' own
-    # reads would not be): the pair is isl's, and the message names the
-    # subscript isl cannot follow, the update's.
+def test_a_substitution_follows_the_producer_to_the_callers_conflicting_cell():
+    schedule = Schedule(twice_and_added_back, sizes={"n": 8}).example(
+        y=Arr.zeros(4), node=Arr.from_numpy(np.array([1, 2, 2, 3]))
+    )
     with pytest.raises(IllegalCast) as caught:
-        Schedule(twice_and_added_back, sizes={"n": 8}).substitute(
-            twice_and_added_back.f
-        )
+        schedule.substitute(twice_and_added_back.f)
+    # The reader at i=1 directly touches y[node[1]]=y[2]. Its substituted
+    # value comes from y[1]; that is the cell overwritten by i=0.
     assert str(caught.value) == (
         "substitute(twice_and_added_back.f) illegal: y[node[i]] += f[i] "
         f"({where(added_back, '+=')}) at i=1 reads y[1], overwritten by the same "
-        "statement at i=0, scheduled earlier (at n=8, as hinted). The pair is "
-        "isl's: the cell y[node[i]] is read from an array, which isl cannot "
-        "follow, and substitute(twice_and_added_back.f) reads y where f was "
-        "read, which no run of an input shows"
+        "statement at i=0, scheduled earlier on the schedule's example inputs "
+        "(n=4), where node[0] = 1, through f[1] supplied by f[i] = 2.0 * y[i] "
+        f"({where(twice_into, '2.0')}) at i=1"
     )
+    first, second, sizes = caught.value.witness
+    assert first[1] == {"i_0": 1} and second[1] == {"i_0": 0}
+    assert sizes == {"n": 4}
+
+
+def test_an_updates_own_reads_do_not_supply_a_carried_collision(monkeypatch):
+    from loopty import faithful
+
+    monkeypatch.setattr(faithful, "SAMPLES", 0)
+    schedule = Schedule(twice_and_added_back, sizes={"n": 4}).example(
+        y=Arr.zeros(4), node=Arr.from_numpy(np.array([0, 0, 0, 0]))
+    )
+    with pytest.raises(IllegalCast) as caught:
+        schedule.substitute(twice_and_added_back.f)
+    # All direct update reads collide on y[0]. Only consumer 0 reads the
+    # version of f made from y[0], and no writer is scheduled before it.
+    assert "The pair is isl's" in str(caught.value)
+    assert "no example input connects that read of f to a producer read" in str(
+        caught.value
+    )
+    assert "on the schedule's example inputs" not in str(caught.value)
+
+
+def test_a_drawn_input_supplies_a_carried_pair_if_the_caller_has_none():
+    schedule = Schedule(twice_and_added_back, sizes={"n": 8})
+    with pytest.raises(IllegalCast) as caught:
+        schedule.substitute(twice_and_added_back.f)
+    assert "on sample " in str(caught.value)
+    assert "through f[" in str(caught.value)
+
+
+@kernel
+def replace_nodes(
+    x: Arr[Fin[n], Real], node: Arr[Fin[n], Fin[n]], y: Arr[Fin[n], Real]  # noqa: F821
+):
+    for i in x.dom:
+        y[node[i]] = x[i]
+
+
+@kernel
+def copy_back(f: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):  # noqa: F821
+    for k in z.dom:
+        z[k] = f[k]
+
+
+@program
+def replaced_then_doubled(x, node, y, z):
+    f = Arr.zeros_like(y)
+    replace_nodes(x, node, y)
+    twice_into(y, f)
+    copy_back(f, z)
+
+
+def test_a_carried_read_after_a_write_retains_the_original_input_order():
+    schedule = Schedule(replaced_then_doubled).example(
+        x=Arr.zeros(3), node=Arr.from_numpy(np.array([2, 0, 1])),
+        y=Arr.zeros(3), z=Arr.zeros(3),
+    ).substitute(replaced_then_doubled.f)
+    dep, = (d for d in schedule._deps if d.kind == "raw" and d.through == "f")
+    witness, found = schedule._real_pair(dep, dep.relation, drawn=False)
+    # In the original run replace_nodes writes y[0] before twice_into reads
+    # that cell. copy_back consumes the value made by that same producer.
+    assert found.first[0] == "replace_nodes.S0"
+    assert found.second[0] == "copy_back.S0"
+    assert found.cell == (found.second[1]["k"],)
+    assert found.reads == ("node[1] = 0",)
+    assert witness[2] == {"n": 3}
 
 
 def test_atomic_updates_run_on_an_opencl_device() -> None:
