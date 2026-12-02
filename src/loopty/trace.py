@@ -6809,22 +6809,13 @@ def array_type(
     symbolic size is an ordinary size parameter, uniform across rows.
 
     A polyhedral domain, ``Where[...]``, ``Sigma[...]`` or a sum of pieces
-    (:mod:`loopty.domain`), is the whole index set of the array and its only
-    written axis; the type keeps it in ``domain``.
+    (:mod:`loopty.domain`), may be a factor beside dense axes. The type keeps the
+    combined index set in ``domain``.
     """
-    written = [
-        axis for axis in spec.axes if isinstance(axis, Polyhedron | SumType)
-    ]
-    if written:
+    if any(isinstance(axis, Polyhedron | Union | SumType) for axis in spec.axes):
         at = f" of {name}" if name else ""
-        if len(spec.axes) != 1:
-            raise TraceError(
-                f"the type{at}, {spec!r}, has the domain {written[0]} beside other "
-                "axes, and a domain is an array's whole index set: write every "
-                "axis in it, as in Arr[Where[i: Fin[k], j: Fin[n], ...], Real]"
-            )
         try:
-            domain = index_domain(written[0])
+            domain = index_domain(spec.axes)
         except TypeError as exc:
             raise TraceError(f"the type{at}, {spec!r}: {exc}") from exc
         return ArrType((), spec.dtype, (), domain, spec.layout)
