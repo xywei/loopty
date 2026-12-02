@@ -55,10 +55,12 @@ the native runs found, in its provenance, and a native run that refutes it
 still refutes it: the term and the body would then disagree, which the
 ``trace-faithful`` fact is about, and a counterexample is the stronger word.
 
-What is not done: a cell stored twice, as a loop that overwrites a running
-value does, needs the last store before each read, which is isl's ``lexmax``
-of the stores before it; an array with such a cell has no equations here,
-and its postcondition stays tested.
+For distinct source writes to the same cells, the final writer is the
+lexicographic maximum of the actual source times for each cell. Its value
+equation holds on the piece where that instance is final. Lean checks
+membership, the cell address, completeness, and source maximality from the
+original statements. Direct reads of an earlier stored integer constant or
+same-sort copy carry a separate proof of the writer at the reading time.
 """
 
 from __future__ import annotations
@@ -286,7 +288,11 @@ def _stored(
     as the array, and an equation mentions every array it names, since a
     later call that writes one it only reads retires it as surely.
     """
-    from loopty.obligations import Stated, single_assignment_obligation
+    from loopty.obligations import (
+        Stated,
+        last_write_obligation,
+        single_assignment_obligation,
+    )
 
     written = list(dict.fromkeys(stmt.assignee.array for stmt in term.stmts))
     facts: dict[str, Fact] = {}
@@ -342,42 +348,251 @@ def _stored(
             where=writers[0].where,
             owner=owner,
         )
+    single = set(facts)
+    final: dict[str, tuple[LastWriterPiece, ...]] = {}
+    for array in tuple(why):
+        writers = tuple(stmt for stmt in term.stmts if stmt.assignee.array == array)
+        selected = _last_writes(term, writers)
+        if selected is None:
+            continue
+        regions, conflicts = selected
+        pieces = tuple(
+            piece
+            for writer in writers
+            if writer.id in regions
+            for piece in _final_pieces(term, writer, regions[writer.id])
+        )
+        detail = array if call is None else f"{call}:{array}"
+        identifier = fact_id(
+            "last-writer", owner, module=module, line=line, detail=detail
+        )
+        facts[array] = Fact(
+            id=identifier,
+            kind="last-writer",
+            owner=owner,
+            where=writers[0].where,
+            statement=f"each selected final store of {array} is its cell's last writer",
+            term=Empty(
+                conflicts,
+                f"a selected {array} store followed by another",
+                lean=Stated(partial(last_write_obligation, term, writers, pieces)),
+            ),
+            status=Status.DECIDED,
+            decided_by="isl",
+            provenance={
+                "array": array,
+                "writers": [w.id for w in writers],
+                "selected": {k: str(v) for k, v in regions.items()},
+                **({"call": call} if call else {}),
+            },
+        )
+        for writer in writers:
+            final[writer.id] = tuple(p for p in pieces if p.writer == writer.id)
     equations: list[Hypothesis] = []
     named = statement_names(term)
     for stmt in term.stmts:
         array = stmt.assignee.array
         if array not in facts:
             continue
-        accessed = {
-            name: kind
-            for name, _indices, kind, _inames, _domain in flow.statement_accesses(
-                stmt, term
-            )
-        }
+        accesses = list(flow.statement_accesses(stmt, term))
+        accessed = {name for name, *_ in accesses}
         reads = {
             name
-            for name, kind in accessed.items()
+            for name, _, kind, _, _ in accesses
             if kind == "read" and name in written
         }
+        mutable = reads - single
         if not reads <= set(facts):
-            # what it read may have been stored over since
             continue
-        equation = _equation(stmt)
-        if equation is None:
-            continue
-        needs = [array, *sorted(reads - {array})]
+        versions = []
+        if mutable:
+            from loopty.read_versions import read_versions
+
+            versioned = read_versions(
+                term, stmt, mutable, set(written), owner, module, line
+            )
+            if versioned is None:
+                continue
+            stmt, versions = versioned
+        if stmt.id in final:
+            claims = [
+                equation for piece in final[stmt.id]
+                for equation in piece.equations(stmt)
+            ]
+        else:
+            claims = [_equation(stmt)]
+        needs = [array, *sorted(reads - mutable - {array})]
+        for fact in versions:
+            facts[fact.id] = fact
         mentions = {array, *reads}
+        if versions:
+            # A later call can invalidate the earlier writer's inputs too.
+            from loopty.trace import accesses_in
+
+            mentions |= {access.array for access in accesses_in(stmt.expr)}
         if call is not None:
             mentions |= set(accessed)
-        equations.append(
+        equations.extend(
             Hypothesis(
-                claim=equation,
+                claim=claim,
                 source=f"what {named(stmt.id)} stores in {array}",
-                rests_on=tuple(facts[name].id for name in needs),
+                rests_on=tuple(facts[name].id for name in needs)
+                + tuple(f.id for f in versions),
                 mentions=frozenset(mentions),
             )
+            for claim in claims
+            if claim is not None
         )
     return Stores(facts, tuple(equations), why)
+
+
+@dataclass(frozen=True)
+class LastWriterPiece:
+    """A source writer instance as a function of a logical output cell."""
+
+    writer: str
+    cell: tuple[Any, ...]
+    guard: Any
+    instance: tuple[Any, ...]
+
+    def equations(self, stmt: Stmt) -> tuple[Any, ...]:
+        from loopty.description import conjunction
+        from loopty.hypotheses import substitute
+
+        into = self.cell[0] if len(self.cell) == 1 else self.cell
+        stored = Subscript(Var(stmt.assignee.array), into)
+        value = substitute(
+            stmt.expr, dict(zip(stmt.inames, self.instance, strict=True))
+        )
+        body = Comparison(stored, "==", value)
+        by_cell = Forall(tuple((x, Int) for x in self.cell), body, self.guard)
+        direct = {
+            index.name for index in stmt.assignee.indices
+            if isinstance(index, prim.Variable)
+        }
+        if set(stmt.inames) <= direct:
+            return (by_cell,)
+        # A claim may read x[i] through y[2*i] or name the i of a store to
+        # y[0]. Keep the checked source instance in those coordinates too.
+        address = stmt.assignee.indices
+        actual = dict(zip((x.name for x in self.cell), address, strict=True))
+        guard = conjunction([
+            substitute(self.guard, actual),
+            *(Comparison(Var(name), "==", substitute(coord, actual))
+              for name, coord in zip(stmt.inames, self.instance, strict=True)),
+        ])
+        indices = address[0] if len(address) == 1 else address
+        assigned = Subscript(Var(stmt.assignee.array), indices)
+        by_instance = Forall(tuple((Var(name), Int) for name in stmt.inames),
+                             Comparison(assigned, "==", stmt.expr), guard)
+        return by_cell, by_instance
+
+
+def _final_pieces(
+    term: Term, stmt: Stmt, region: isl.Set
+) -> tuple[LastWriterPiece, ...]:
+    from loopty.domain import dimension_names
+    from loopty.hypotheses import _names
+    from loopty.obligations import _aff_term, _set_term
+
+    access = flow.access_relation(stmt.inames, region, stmt.assignee.indices)
+    inverse = isl.PwMultiAff.from_map(access.reverse())
+    pieces = []
+    inverse.foreach_piece(lambda where, at: pieces.append((where, at)))
+    names = dimension_names(
+        len(stmt.assignee.indices),
+        set(term.sizes) | set(stmt.inames) | set(term.array_types) | _names(stmt.expr),
+    )
+    cells = tuple(Var(name) for name in names)
+    params = {name: Var(name) for name in region.get_var_names(isl.dim_type.param)}
+    return tuple(
+        LastWriterPiece(
+            stmt.id,
+            cells,
+            _set_term(where, cells, params),
+            tuple(
+                _aff_term(at.get_at(k), cells, params) for k in range(len(stmt.inames))
+            ),
+        )
+        for where, at in pieces
+    )
+
+
+def _last_writes(
+    term: Term, writers: Sequence[Stmt]
+) -> tuple[dict[str, isl.Set], isl.UnionSet] | None:
+    """Final writer instances, keyed on the *cell* and ordered in source time."""
+    from loopty.obligations import _affine, _both, _time_map, stated_writers
+
+    if not writers or len(stated_writers(term, writers)) != len(writers):
+        return None
+    for writer in writers:
+        domain = description_of(writer.domain)
+        # A reflected bound such as counts[i] can differ at each source
+        # instance. In a relation between two instances, a single isl
+        # parameter would give both rows the same count.
+        if (
+            writer.kind != "assign"
+            or domain is None
+            or domain.reflected
+            or not all(_affine(i) for i in writer.assignee.indices)
+        ):
+            return None
+    depth = flow.instance_space_depth(term)
+    cells = {}
+    times = {}
+    by_cell = None
+    for writer in writers:
+        cells[writer.id] = flow.access_relation(
+            writer.inames, writer.domain, writer.assignee.indices
+        )
+        times[writer.id] = _time_map(writer, writer.inames, depth)
+        candidates = cells[writer.id].reverse().apply_range(times[writer.id])
+        if by_cell is None:
+            by_cell = candidates
+        else:
+            total, candidates = _both(by_cell, candidates)
+            by_cell = total.union(candidates)
+    if by_cell.is_single_valued():
+        # The existing rule already handles this case when its reads are final.
+        return None
+    latest = by_cell.lexmax()
+    regions = {}
+    covered = None
+    for writer in writers:
+        access = cells[writer.id]
+        at = access.apply_range(latest).intersect(times[writer.id]).domain().coalesce()
+        if at.is_empty():
+            continue
+        regions[writer.id] = at
+        written = access.intersect_domain(at).range()
+        covered = written if covered is None else covered.union(written)
+    if covered is None or not by_cell.domain().is_equal(covered):
+        return None
+    # Recheck the selections directly against actual same-cell stores, including
+    # ties in a corrupted schedule. Completeness above and maximality below do
+    # not rely on how lexmax produced the proposed regions.
+    conflicts = isl.UnionSet("{ }")
+    for k, last in enumerate(writers):
+        if last.id not in regions:
+            continue
+        for j, other in enumerate(writers):
+            same = (
+                cells[last.id]
+                .intersect_domain(regions[last.id])
+                .apply_range(cells[other.id].reverse())
+            )
+            if other is last:
+                same = same.subtract(isl.Map.identity(same.get_space()))
+            order = isl.Map.lex_le(times[last.id].get_space().range())
+            after = (
+                times[last.id].apply_range(order).apply_range(times[other.id].reverse())
+            )
+            conflict = same.intersect(after).domain().set_tuple_name(f"last_{k}_{j}")
+            conflicts = conflicts.union(isl.UnionSet.from_set(conflict))
+    if not conflicts.is_empty():
+        return None
+    return regions, conflicts
 
 
 def _single_assignment(term: Term, array: str) -> tuple[Any, list[Stmt], list] | str:
@@ -1049,10 +1264,6 @@ def applicable(term: Term, written: set[str], array: str, codomain: Any) -> str 
 #: The kind of a fact a cited theorem gives a kernel, applied to its postcondition.
 APPLIED = "by-theorem"
 
-#: How many ways of matching a theorem's hypotheses are looked at, at most.
-_SEARCH = 4096
-
-
 @dataclass(frozen=True)
 class Application:
     """A cited theorem applied to a kernel's postcondition.
@@ -1137,6 +1348,99 @@ def theorem_applications(
 _STAGES = ("shared", "unwritten", "unmatched", "misfit", "rounds", "unstated", "names")
 
 
+def _match_on_subdomain(term, matcher, hypothesis, given, bindings):
+    """Infer family bindings, then check the universal instance on its domain."""
+    from loopty.hypotheses import _apply, _bind, _names, discharge, free_in, substitute
+
+    trial = dict(bindings)
+    if matcher.match(hypothesis, given, trial, {}):
+        bindings.update(trial)
+        return True
+    if not isinstance(hypothesis, Forall) or not isinstance(given, Forall):
+        return False
+    if any(
+        len({v.name for v, _ in prop.binders}) != len(prop.binders)
+        for prop in (hypothesis, given)
+    ):
+        return False
+    if len(hypothesis.binders) != len(given.binders):
+        return False
+    trial = dict(bindings)
+    bound = {}
+    for (hvar, hsort), (gvar, gsort) in zip(
+        hypothesis.binders, given.binders, strict=True
+    ):
+        # Even when the domains differ, a common extent may bind a theorem size.
+        proposal = dict(trial)
+        if matcher._match_sort(hsort, gsort, proposal, bound):
+            trial = proposal
+        bound[hvar.name] = gvar.name
+    body_trial = dict(trial)
+    same_body = matcher.match(hypothesis.body, given.body, body_trial, bound)
+    if not same_body:
+        if not isinstance(hypothesis.body, prim.Comparison) or not isinstance(
+            given.body, prim.Comparison
+        ):
+            return False
+        # Infer the operands first. The discharge below must establish the
+        # actual comparison, including the direction and strictness.
+        body_trial = dict(trial)
+        template = Comparison(
+            hypothesis.body.left, given.body.operator, hypothesis.body.right
+        )
+        if not matcher.match(template, given.body, body_trial, bound):
+            return False
+    trial = body_trial
+    if (free_in(hypothesis) & (matcher.scalars | matcher.functions)) - trial.keys():
+        return False
+    wanted = _apply(hypothesis, trial, matcher.functions & trial.keys())
+    names = _names(wanted) | _names(given) | set(flow.size_names(term))
+    points = []
+    for index in range(len(bound)):
+        name = f"match_index_{index}"
+        while name in names:
+            name += "_"
+        points.append(Var(name))
+    sides = []
+    bodies = []
+    for prop in (wanted, given):
+        instance = _bind(prop.binders, points)
+        if instance is None:
+            return False
+        mapping, conditions = instance
+        if prop.guard is not None:
+            conditions.append(substitute(prop.guard, mapping))
+        sides.append(prim.LogicalAnd(tuple(conditions)))
+        bodies.append(substitute(prop.body, mapping))
+    domain = isl.Set("{ [" + ", ".join(p.name for p in points) + "] }")
+    sizes = set(flow.size_names(term))
+    known = sizes | {
+        name
+        for name, typ in term.params
+        if not isinstance(typ, ArrType) and _integral(typ)
+    }
+    inclusion = LogicalOr((LogicalNot(sides[0]), sides[1]))
+    if not discharge(
+        domain, inclusion, [], integral=(), known=known, nonneg=sizes
+    ).decided:
+        return False
+    if not same_body:
+        integral = {
+            name
+            for name, typ in term.params
+            if isinstance(typ, ArrType) and _integral(typ.dtype)
+        }
+        implication = LogicalOr(
+            (LogicalNot(sides[0]), LogicalNot(bodies[1]), bodies[0])
+        )
+        if not discharge(
+            domain, implication, [], integral=integral, known=known, nonneg=sizes
+        ).decided:
+            return False
+    bindings.update(trial)
+    return True
+
+
 def theorem_outcomes(
     term: Term, theorems: Sequence[Any], given: Sequence[Any]
 ) -> list[tuple[Any, Application | str]]:
@@ -1204,7 +1508,6 @@ def theorem_outcomes(
         }
         best: list[Any] = [None]
         nearest: list[Any] = [None]
-        tried = [0]
 
         def refused(sigma: dict[str, Any], matched: tuple) -> Any:
             """``None`` for a match that applies, else its stage and its words."""
@@ -1281,8 +1584,9 @@ def theorem_outcomes(
         def search(
             k: int, sigma: dict[str, Any], matched: tuple[tuple[int, int], ...]
         ) -> None:
-            tried[0] += 1
-            if tried[0] > _SEARCH:
+            if best[0] is not None and len(matched) + len(hypotheses) - k <= len(
+                best[0][1]
+            ):
                 return
             if k == len(hypotheses):
                 if not matched or (
@@ -1297,12 +1601,19 @@ def theorem_outcomes(
                 if nearest[0] is None or rank > nearest[0][0]:
                     nearest[0] = (rank, why[1])
                 return
+            seen = set()
             for position, conjunct in enumerate(given):
                 if not usable[position]:
                     continue
                 trial = dict(sigma)
-                if matcher.match(hypotheses[k], conjunct, trial, {}):
-                    search(k + 1, trial, (*matched, (k, position)))
+                if _match_on_subdomain(term, matcher, hypotheses[k], conjunct, trial):
+                    key = tuple(
+                        (name, structural_key(value))
+                        for name, value in sorted(trial.items())
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        search(k + 1, trial, (*matched, (k, position)))
             search(k + 1, sigma, matched)
 
         search(0, {}, ())
@@ -1313,9 +1624,7 @@ def theorem_outcomes(
             out.append(
                 (
                     theorem,
-                    _nothing_matched(
-                        named, given, usable, matcher, tried[0] > _SEARCH
-                    ),
+                    _nothing_matched(named, given, usable, matcher),
                 )
             )
             continue
@@ -1396,7 +1705,6 @@ def _nothing_matched(
     given: Sequence[Any],
     usable: Sequence[bool],
     matcher: Any,
-    stopped: bool,
 ) -> str:
     """Why no hypothesis of a theorem matched a conjunct of the postcondition.
 
@@ -1413,11 +1721,6 @@ def _nothing_matched(
                     f"{name}, and it is about reals and rounds in floating point, "
                     "so a claim about the reals is not given it"
                 )
-    if stopped:
-        return (
-            f"no match of its hypotheses was found in the {_SEARCH} ways of "
-            "matching them that were tried"
-        )
     if len(named) == 1:
         ((name, prop),) = named
         return (

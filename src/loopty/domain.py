@@ -65,7 +65,7 @@ import inspect
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import FunctionType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import islpy as isl
 import numpy as np
@@ -76,6 +76,9 @@ from lanky.terms import Scope as AnnotationScope
 
 from loopty.description import Description, Disjunct, describe
 from loopty.names import check_names
+
+if TYPE_CHECKING:
+    from loopty.layout import Layout
 
 __all__ = [
     "STORAGES",
@@ -845,6 +848,35 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
     pieces, each a ``Where``, a ``Sigma`` or a ``Fin[n]`` (a one-axis piece).
     A bare ``Fin[n]`` is an ordinary axis, not a domain, and gives ``None``.
     """
+    if isinstance(obj, tuple) and any(
+        isinstance(axis, Polyhedron | Union | SumType) for axis in obj
+    ):
+        if len(obj) == 1:
+            return index_domain(obj[0])
+        if not all(isinstance(axis, FinType | Polyhedron) for axis in obj):
+            raise TypeError("a Cartesian product takes Fin, Where or Sigma factors")
+        # Each factor has its own binder scope. A free size in one factor
+        # must remain free even when another factor binds that spelling.
+        taken = set().union(*(
+            axis.size_names() if isinstance(axis, Polyhedron) else _names(axis.bound)
+            for axis in obj
+        ))
+        binders = []
+        constraints = []
+        for axis in obj:
+            if isinstance(axis, FinType):
+                binders.append(("", axis.bound))
+                continue
+            renames = {}
+            for name, bound in axis.binders:
+                fresh = name
+                while fresh in taken:
+                    fresh += "_"
+                taken.add(fresh)
+                binders.append((fresh, substitute(bound, renames)))
+                renames[name] = prim.Variable(fresh)
+            constraints.extend(substitute(prop, renames) for prop in axis.constraints)
+        return Polyhedron.build(binders, constraints, "Where")
     if isinstance(obj, Polyhedron):
         return obj
     if isinstance(obj, Union):
@@ -957,6 +989,9 @@ class Fixed:
             [int(np.prod(box, dtype=np.int64)) for box in self.row_boxes]
         )
         self._table: np.ndarray | None = None
+        self._declared_addresses: dict[
+            Layout, dict[tuple[int, ...], tuple[int, ...]]
+        ] = {}
 
     # {{{ points
 
@@ -1040,13 +1075,40 @@ class Fixed:
 
     # {{{ layouts
 
-    def address(self, key: Sequence[int], storage: str) -> int | tuple[int, ...]:
+    def declared_addresses(
+        self, layout: Layout
+    ) -> dict[tuple[int, ...], tuple[int, ...]]:
+        """Native addresses from the declared functions at this domain's sizes."""
+        from loopty.layout import LayoutError, components
+
+        found = self._declared_addresses.get(layout)
+        if found is not None:
+            return found
+        layout.check_domain(self.domain)
+        found = {}
+        for piece in layout.pieces:
+            sizes = {name: self.sizes[name] for name in piece.sizes}
+            for point in _points(piece.cells, self.sizes):
+                args = (point,) if piece.packed else point
+                address = piece.run(args, sizes)
+                differs = piece.stated(args, address, sizes)
+                if differs is not None:
+                    raise LayoutError(f"{piece.label} returned {differs}")
+                found[point] = tuple(int(coord) for coord in components(address))
+        self._declared_addresses[layout] = found
+        return found
+
+    def address(
+        self, key: Sequence[int], storage: str | Layout
+    ) -> int | tuple[int, ...]:
         """Where a point is stored: an index of the box, or a flat position.
 
         A point of a single ``box`` domain is its own index into the array of
         the box's shape; every other address is a position in a flat buffer.
         The point has to be one: :meth:`contains` first.
         """
+        if not isinstance(storage, str):
+            return self.declared_addresses(storage)[tuple(key)]
         position, point = self.split(key)
         if storage == "box":
             if not self.union:
@@ -1101,26 +1163,38 @@ class Fixed:
         self._table = table
         return table
 
-    def storage_shape(self, storage: str) -> tuple[int, ...]:
-        """The shape of the buffer a layout keeps: the box, or a flat length."""
+    def storage_shape(self, storage: str | Layout) -> tuple[int, ...]:
+        """The shape of the physical buffer chosen for these logical points."""
+        if not isinstance(storage, str):
+            from loopty.layout import components
+
+            self.declared_addresses(storage)
+            shape = tuple(
+                _integer(extent, self.sizes) for extent in components(storage.buffer)
+            )
+            if any(n < 0 for n in shape):
+                raise ValueError(
+                    f"{storage.name} has negative buffer extent in {shape}"
+                )
+            return shape
         if storage == "box":
             if not self.union:
                 return self.boxes[0]
             return (self.box_bases[-1] + int(np.prod(self.boxes[-1], dtype=np.int64)),)
         return (self.count,)
 
-    def gather(self, buffer: np.ndarray, storage: str) -> np.ndarray:
+    def gather(self, buffer: np.ndarray, storage: str | Layout) -> np.ndarray:
         """The values at the points, in :meth:`points` order, from a buffer."""
         buffer = np.asarray(buffer)
         if storage == "packed":
             return buffer.reshape(-1)[: self.count]
         out = []
         for key in self.points():
-            out.append(buffer[self.address(key, "box")])
+            out.append(buffer[self.address(key, storage)])
         return np.array(out, dtype=buffer.dtype).reshape(-1)
 
     def scatter(
-        self, values: np.ndarray, storage: str, into: np.ndarray | None = None
+        self, values: np.ndarray, storage: str | Layout, into: np.ndarray | None = None
     ) -> np.ndarray:
         """A buffer of a layout holding ``values`` at the points, in order.
 
@@ -1135,7 +1209,7 @@ class Fixed:
             into.reshape(-1)[: self.count] = values
             return into
         for key, value in zip(self.points(), values, strict=True):
-            into[self.address(key, "box")] = value
+            into[self.address(key, storage)] = value
         return into
 
     # }}}

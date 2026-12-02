@@ -111,13 +111,36 @@ def test_each_conjunct_is_stated_for_lean_over_the_inputs() -> None:
     statement = obligations.part_statement(part, "thirds_conjunct_0")
     (hypothesis,) = [h for h in statement.hypothesis_terms if h is not None]
     third = 0.333333333333333
-    assert render(hypothesis) == (
-        f"y[0] == {third}*x[0] + {third}*x[1] + {third}*x[2]"
-    )
+    assert render(hypothesis) == (f"y[0] == {third}*x[0] + {third}*x[1] + {third}*x[2]")
+
+
+def test_quantified_mean_uses_the_store_only_on_its_domain() -> None:
+    from lanky import obligations
+
+    fact = post(kernels.row_thirds)
+    assert fact.status is Status.TESTED
+    assert isinstance(fact.term, AtTheClass)
+    (part,) = obligations.obligation_of(fact.term).parts
+    (instance,) = part.hints.instances
+    statement = obligations.part_statement(part, "row_thirds")
+    store = statement.hypothesis_terms[instance.hypothesis]
+    assert "i < n" in render(store)
+    assert "0.333333333333333*x[i, 2]" in render(store)
+    assert render(instance.arguments[0]) in render(statement.goal_term)
+    assert "to the approx tolerance" in fact.statement
+
+
+def test_reduction_with_a_different_fiber_at_each_row_is_declined() -> None:
+    from lanky import obligations
+
+    fact = post(kernels.filtered_rows)
+    assert isinstance(fact.term, AtTheClass)
+    assert "points vary" in obligations.obligation_of(fact.term).declined
 
 
 @pytest.mark.lean
-def test_with_mathlib_the_mean_is_proved_to_the_tolerance() -> None:
+@pytest.mark.parametrize("mean", [kernels.thirds, kernels.row_thirds])
+def test_with_mathlib_the_mean_is_proved_to_the_tolerance(mean) -> None:
     from lanky.oracles.lean import LeanOracle
 
     if os.environ.get("LANKY_LEAN_DISABLE"):
@@ -130,7 +153,7 @@ def test_with_mathlib_the_mean_is_proved_to_the_tolerance() -> None:
         pytest.skip(reason)
     if not oracle._mathlib():
         pytest.skip("Mathlib is not imported here (LANKY_LEAN_MATHLIB)")
-    proved = oracle.establish(post(kernels.thirds))
+    proved = oracle.establish(post(mean))
     assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
     assert "abs_le" in proved.provenance["lean_source"]
     # and a miss beyond the tolerance is no proof

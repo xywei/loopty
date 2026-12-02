@@ -85,8 +85,9 @@ of its own that sets a one-cell flag when a cell fails, with every later
 statement guarded by the flag, so the compiled program runs no further where
 the native one is refused, and the executor raises the requirement's message.
 The requirement stays ``assumed``, and its fact says why. A count an earlier
-call wrote is still refused: the rows of the ragged array it bounds are laid
-out in a buffer the program was given, which nothing in the term can state.
+call wrote is checked against the physical row length captured from the
+ragged argument. A separately declared offsets array may change before the
+call too. The physical row lengths stay available to check both.
 
 *The compiled program trusts no more than a run has borne out.* A decided
 requirement whose fact rests on something not at least ``tested`` (a
@@ -324,6 +325,7 @@ def _rename_type(typ: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -
             axes=tuple(_tidy(rename_expr(axis, names, exprs)) for axis in typ.axes),
             dtype=_rename_sort(typ.dtype, names, exprs),
             ragged=typ.ragged,
+            layout=typ.layout,
             domain=(
                 None
                 if typ.domain is None
@@ -780,6 +782,7 @@ class _Made:
     dtype: Any = None
     declared: Any = None
     sizes: dict[str, Any] | None = None
+    storage: str = "box"
 
 
 @dataclass
@@ -886,20 +889,16 @@ class _Recorder:
 
         ``shape`` is a domain (``Where[...]``) with a value for each of its
         sizes, or a tuple of axes; a size is a number, or a size of an array
-        of the program, ``x.dom.size``. It is stored boxed.
+        of the program, ``x.dom.size``. A domain can use boxed or packed storage.
         """
         from loopty.domain import index_domain
 
         where = _where(frame)
-        if storage != "box":
-            raise TraceError(
-                f"the program {self.name} makes an array at {where} stored "
-                f"{storage!r}, and an array a program makes is stored boxed: a "
-                "packed one would need its table of row starts, which nothing "
-                "computes for it. Leave storage out"
-            )
         domain = index_domain(shape)
         if domain is not None:
+            from loopty.arr import _storage
+
+            _storage(storage)
             declared: Any = domain
             missing = sorted(domain.size_names() - set(sizes))
             if missing:
@@ -923,6 +922,7 @@ class _Recorder:
         made = self.events[-1]
         assert isinstance(made, _Made) and made.value is value
         made.declared = declared
+        made.storage = storage if domain is not None else "box"
         made.sizes = dict(sizes)
         return value
 
@@ -1256,6 +1256,7 @@ class _Composer:
         #: rests on is the fact of, by its id.
         self.faithfuls: dict[str, Any] = {}
         self.standings: dict[str, str | None] = {}
+        self.preserved: dict[str, Hypothesis] = {}
         #: What last wrote each program array, by name.
         self.last_writer: dict[str, str] = {}
         #: The offsets some call has read rows through so far, and those an
@@ -1264,6 +1265,9 @@ class _Composer:
         #: entry: a requirement does, where they are first read.
         self.read_through: set[str] = set()
         self.deferred: list[str] = []
+        self.seen_counts: set[str] = set()
+        self.deferred_counts: list[str] = []
+        self.stored_counts: dict[str, str] = {}
         self.taken: set[str] = set(recorder.taken)
         #: What each program name is, ``"array"`` or ``"scalar"``, and its
         #: type in program names, with the call that first gave it one.
@@ -1851,16 +1855,15 @@ class _Composer:
         Offsets of the ``Nat`` sort with a layout requirement owe no ``nat``
         one: the layout says that they start at 0 and grow by the counts,
         which are naturals where the call is made (the program's contract
-        checks them on entry, and a count an earlier call wrote is refused
-        below), so every cell the layout covers is a natural, by induction
-        over the rows, which isl cannot do; it covers every cell when the
+        checks them on entry or against stored row lengths below). Every
+        cell the layout covers is natural by induction over the rows.
+        The layout covers every cell when the
         offsets have one more than the rows (#119).
 
-        An array that is the row lengths of a ragged array the call reads is
-        refused instead, when an earlier call wrote it: the rows are laid out
-        in a buffer the program is given, and whether a count still says how
-        long its row is there is a question about that buffer, which no
-        hypothesis about the program's arrays can answer.
+        Where the call reads ragged rows after a writer of the counts, it
+        checks each count against the physical row length of the buffer the
+        program was given. The compiled path and interpreter get this from
+        the stored offsets independently of any offsets the program writes.
         """
         counts: dict[str, str] = {}
         offsets_of: dict[str, tuple[str, str]] = {}
@@ -1883,6 +1886,10 @@ class _Composer:
                 continue
             name = arrays[param]
             writer = self.last_writer.get(name)
+            if param in counts:
+                if name not in self.seen_counts and writer is not None:
+                    self.deferred_counts.append(name)
+                self.seen_counts.add(name)
             if isinstance(typ.dtype, Distinct):
                 layout = declared_layout(term.params, term.offsets).get(param, ())
                 origins = [name, *(arrays[item] for item in layout if item in arrays)]
@@ -1899,25 +1906,18 @@ class _Composer:
                 continue
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
             if param in counts:
-                owner = counts[param]
-                self.refuse(
-                    call,
-                    f"it is given {name}, which {writer} writes, and {param} is "
-                    f"the row lengths of {owner}. Natively the contract of "
-                    f"{term.name} checks them against the rows {owner} is "
-                    "stored in when it is called, and its facts rest on that "
-                    "check: an access inside a row is inside the buffer. The "
-                    "compiled program is one call, whose contract checks its "
-                    "arguments when it starts, and whether a count still says "
-                    "how long its row is stored is a question about the "
-                    "buffer, which nothing in the program's term can check "
-                    f"before {term.name} reads it. Call {term.name} on its "
-                    "own, outside the program, where its contract checks it",
-                )
+                owner = arrays[counts[param]]
+                if owner not in self.stored_counts:
+                    self.stored_counts[owner] = self.fresh(f"stored_{name}")
+                wants.append(_Want(
+                    "counts", param, name, writer, owner=owner,
+                    counts=self.stored_counts[owner],
+                ))
             if isinstance(element, FinType):
                 wants.append(_Want("element", param, name, writer))
-            elif getattr(element, "name", None) == "Nat" and not _laid_out(
-                term, typ, offsets_of.get(param)
+            elif (
+                getattr(element, "name", None) == "Nat" and param not in counts
+                and not _laid_out(term, typ, offsets_of.get(param))
             ):
                 wants.append(_Want("nat", param, name, writer))
             if param in offsets_of:
@@ -1942,7 +1942,8 @@ class _Composer:
             once.setdefault((want.kind, want.array, want.owner, want.counts), want)
         # A layout is checked before an element read through it, which the
         # check of the element reads its cells through.
-        return sorted(once.values(), key=lambda want: want.kind != "layout")
+        order = {"counts": 0, "layout": 1}
+        return sorted(once.values(), key=lambda want: order.get(want.kind, 2))
 
     def settle_type(self, name: str, typ: Any, call: _Call, param: str) -> None:
         """Give ``name`` its type, or check the type it already has."""
@@ -1969,6 +1970,15 @@ class _Composer:
                     f"{self.origin[name]}; nothing says the two have the same "
                     "points",
                 )
+            if mine.layout is not None:
+                if theirs.layout is not None and mine.layout is not theirs.layout:
+                    self.refuse(
+                        call,
+                        f"{name} is passed through two declared layouts, "
+                        f"{mine.layout.name} and {theirs.layout.name}",
+                    )
+                if theirs.layout is None:
+                    self.types[name] = dataclasses.replace(known, layout=mine.layout)
         first = mine.dtype if isinstance(mine, ArrType) else mine
         second = theirs.dtype if isinstance(theirs, ArrType) else theirs
         if str(first) != str(second):
@@ -2405,15 +2415,23 @@ class _Composer:
             )
         from loopty.domain import Union
 
-        if not isinstance(mine.domain, Union) and not isinstance(theirs.domain, Union):
-            for (_a, first), (_b, second) in zip(
-                mine.domain.binders, theirs.domain.binders, strict=True
-            ):
-                renamed = dict(zip(mine.domain.names, theirs.domain.names, strict=True))
-                first = self.resolve(rename_expr(first, renamed, {}))
-                second = self.resolve(second)
-                if not _same(first, second):
-                    self.equate(first, second)
+        lefts = mine.domain.pieces if isinstance(mine.domain, Union) else (mine.domain,)
+        rights = (
+            theirs.domain.pieces
+            if isinstance(theirs.domain, Union) else (theirs.domain,)
+        )
+        if type(mine.domain) is type(theirs.domain) and len(lefts) == len(rights):
+            for left, right in zip(lefts, rights, strict=True):
+                renamed = dict(zip(left.names, right.names, strict=True))
+                for (_a, first), (_b, second) in zip(
+                    left.binders, right.binders, strict=True
+                ):
+                    first = self.resolve(rename_expr(first, renamed, {}))
+                    second = self.resolve(second)
+                    if set(_names_in((first, second))) & set(right.names):
+                        continue
+                    if not _same(first, second):
+                        self.equate(first, second)
             mine = _rename_type(mine, {}, self.resolved)
             theirs = _rename_type(theirs, {}, self.resolved)
         if not _same_domain(mine.domain, theirs.domain):
@@ -2535,7 +2553,14 @@ class _Composer:
             if requirement.flag is not None and requirement.array in self.made:
                 self.stored_wide(requirement.array, self.made[requirement.array])
         resolved = self.resolved
-        return Term(
+        packed = set()
+        for name, made in self.made.items():
+            source = made.value.like
+            if made.storage == "packed" or (
+                source is not None and source.name in packed
+            ):
+                packed.add(name)
+        term = Term(
             name=self.program,
             params=tuple((name, _rename_type(t, {}, resolved)) for name, t in params),
             sizes=tuple(sorted(self.sizes)),
@@ -2554,10 +2579,17 @@ class _Composer:
             offsets=tuple(self.layout.items()),
             where=self.recorder.where,
             temporaries_like=tuple(self.inherits),
+            temporary_storage=tuple(
+                (name, "packed") for name, _typ in temporaries if name in packed
+            ),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
             exit_hypotheses=exit_hypotheses,
             deferred_offsets=tuple(self.deferred),
+            stored_counts=tuple(
+                (name, owner) for owner, name in self.stored_counts.items()
+            ),
+            deferred_counts=tuple(self.deferred_counts),
             fibers=tuple(
                 dataclasses.replace(
                     fiber,
@@ -2579,6 +2611,9 @@ class _Composer:
                 for site in slot.callsites
             ),
         )
+        for name in term.checked_arrays & self.made.keys():
+            self.stored_wide(name, self.made[name])
+        return term
 
     def table_name(self, name: str, values: Any) -> str:
         """Share one term name for the same immutable table across calls and claims."""
@@ -2642,6 +2677,10 @@ class _Composer:
         stmts: list[Stmt] = []
         requirements: list[Requirement] = []
         scopes: list[Scope] = []
+        downstream = {
+            want.array for call in self.slots if isinstance(call, _Done)
+            for want in call.wants if want.kind in ("element", "nat")
+        }
         for slot in self.slots:
             if not isinstance(slot, _Done):
                 made, block = slot
@@ -2716,6 +2755,13 @@ class _Composer:
             )
             written |= slot.written
             valid = [h for h in valid if not (h.mentions & slot.written)]
+            self.preserved = {
+                name: h for name, h in self.preserved.items()
+                if not (h.mentions & slot.written)
+            }
+            for param, name in slot.arrays.items():
+                if name in slot.written and (name in downstream or self.citations):
+                    self.preserve_element_sort(slot, param, name)
             if slot.post is not None:
                 identifier = self.restatement_id(slot.kernel)
                 self.postconditions[identifier] = slot.kernel
@@ -2746,6 +2792,59 @@ class _Composer:
             if keep_exit else ()
         )
         return stmts, requirements, scopes, flag_types, exit_hypotheses
+
+    def preserve_element_sort(self, slot: _Done, param: str, name: str) -> None:
+        """Carry established stores and the incoming sort of untouched cells."""
+        from loopty.typing import established_element_writes
+
+        typ = self.program_type(name)
+        bound = _fin_bound(typ.dtype)
+        if bound is None and typ.dtype is not Nat:
+            return
+        mutable = self.arrays_in(bound) if bound is not None else set()
+        for axis, ragged in zip(typ.axes, typ.ragged, strict=True):
+            if ragged and isinstance(axis, prim.Variable):
+                mutable.add(axis.name)
+                offsets = self.layout.get(axis.name)
+                if offsets is not None:
+                    mutable.add(offsets)
+        if mutable & slot.written:
+            return
+        stores = established_element_writes(slot.kernel, param)
+        if not stores:
+            return
+        # A copy can rely on earlier stores in the same producer. Preserve the
+        # width of each intermediate, since a narrowed Fin or Nat changes the
+        # value the next store reads. An unmapped callee-local stays checked.
+        arrays = {fact.provenance["array"] for fact in stores}
+        if not arrays <= slot.arrays.keys():
+            return
+        storage = tuple(sorted(slot.arrays[array] for array in arrays))
+        facts = tuple(fact.id for fact in stores)
+
+        def inside(cell: Any) -> Any:
+            lower = Comparison(0, "<=", cell)
+            if bound is None:
+                return lower
+            return LogicalAnd((lower, Comparison(cell, "<", bound)))
+
+        found = self.cells_hypothesis(
+            name, inside, f"the established element-sort facts of {slot.label} "
+            f"for every write into {name}", mutable,
+        )
+        if found is not None:
+            faithful = self.faithful_id(slot.kernel)
+            self.faithfuls[faithful] = slot.kernel
+            entered = tuple(
+                self.requirement_id(slot.label, want.kind, want.param)
+                for want in slot.wants
+            )
+            # The source store facts have just been decided. The call's own
+            # requirements were discharged or checked before it ran.
+            self.standings.update(dict.fromkeys((*facts, *entered)))
+            self.preserved[name] = dataclasses.replace(
+                found, rests_on=(*facts, faithful, *entered), stored_arrays=storage,
+            )
 
     def weakly_supported(self, used: Sequence[Hypothesis]) -> list[str]:
         """Why the facts ``used`` rest on are not all at least ``tested``.
@@ -3005,7 +3104,7 @@ class _Composer:
 
         def applicable(
             array: str, domains: tuple[Any, ...], codomain: Any
-        ) -> str | None:
+        ) -> str | Hypothesis | None:
             typ = self.program_type(array) if array in self.types else None
             if (
                 not isinstance(typ, ArrType)
@@ -3030,19 +3129,24 @@ class _Composer:
             wanted = getattr(codomain, "name", None)
             if wanted == "Int":
                 return None
+            natural = wanted == "Nat" and (
+                isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
+            )
+            finite = (
+                isinstance(codomain, FinType) and isinstance(element, FinType)
+                and _same(self.resolve(element.bound), codomain.bound)
+            )
             if array in written:
+                preserved = self.preserved.get(array)
+                if (natural or finite) and preserved is not None:
+                    return preserved
                 return (
                     f"{array} is written before the call, and nothing establishes "
                     f"that its cells are points of {codomain}, which the family "
                     "it would stand for ranges over"
                 )
-            if wanted == "Nat" and (
-                isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
-            ):
+            if natural or finite:
                 return None
-            if isinstance(codomain, FinType) and isinstance(element, FinType):
-                if _same(self.resolve(element.bound), codomain.bound):
-                    return None
             return (
                 f"the elements of {array} are points of {typ.dtype}, and the family "
                 f"it would stand for ranges over {codomain}"
@@ -3088,7 +3192,7 @@ class _Composer:
         An element requirement is about every cell of the array: it is a
         point of the sort the callee declares, ``0 <= perm[i] < n``. So is a
         ``nat`` one, ``src[i] >= 0``. A layout
-        requirement is what the contract compares the offsets with, the
+        requirement compares the offsets with the
         offsets the counts give the rows: ``off[0] == 0``, and ``off[q] ==
         off[q - 1] + cnt[q - 1]`` for ``1 <= q <= n``. Its check is two
         statements, one for the start and one for the rows.
@@ -3157,6 +3261,22 @@ class _Composer:
             claimed = found.claim if found is not None else goal
             used = set(domain.get_var_names(isl.dim_type.param))
             reflected = {name: expr for name, expr in table.items() if name in used}
+        elif want.kind == "counts":
+            row = self.fresh("r")
+            rows = self.program_type(want.owner).axes[0]
+            domain = domain_set((row,), (rows,))
+            at = Var(row)
+            actual = Subscript(Var(array), at)
+            stored = Subscript(Var(want.counts), at)
+            goal = Comparison(actual, "==", stored)
+            claimed = Forall(((at, FinType(rows)),), goal)
+            checks.append((
+                f"{slot.label}.check.{want.param}.counts", (row,), domain,
+                Comparison(actual, "!=", stored),
+            ))
+            what = f"{array} gives the stored row lengths of {want.owner}"
+            failure = f"{array} disagrees with the stored row lengths of {want.owner}"
+            reflected = {}
         else:
             counts = want.counts
             owner = self.program_type(want.owner)
@@ -3237,19 +3357,24 @@ class _Composer:
             f"{what} where {slot.label} is called at {where}, after {want.writer} "
             f"wrote {array}"
         )
-        outcome = discharge(
-            domain,
-            goal,
-            offered,
-            integral=self.integral_arrays(),
-            known=self.known_names(),
-            nonneg=set(self.sizes),
-            reflected=reflected,
-            description=(
-                f"points at which a cell of {array} breaks the requirement of "
-                f"{slot.label} where the hypotheses used hold"
-            ),
+
+        def decide(hypotheses: Sequence[Hypothesis]):
+            return discharge(
+                domain, goal, hypotheses, integral=self.integral_arrays(),
+                known=self.known_names(), nonneg=set(self.sizes), reflected=reflected,
+                description=(
+                    f"points at which a cell of {array} breaks the requirement of "
+                    f"{slot.label} where the hypotheses used hold"
+                ),
+            )
+
+        outcome = decide(offered)
+        preserved = (
+            self.preserved.get(array) if want.kind in ("element", "nat") else None
         )
+        if not outcome.decided and preserved is not None:
+            offered = (*offered, preserved)
+            outcome = decide(offered)
         common = {
             "call": slot.label,
             "kernel": kernel,
@@ -3430,19 +3555,8 @@ class _Composer:
     def domain_zeros(self, name: str, typ: ArrType, made: _Made, block: int) -> Stmt:
         """The statement that zeroes an array the program made over a domain.
 
-        Over the points of the domain, which is the array's every cell. A
-        union of pieces is refused: a temporary is stored boxed, as one array
-        of the box's shape, which a union's pieces are not.
+        Over every logical point, including the piece dimension of a union.
         """
-        from loopty.domain import Union
-
-        if isinstance(typ.domain, Union):
-            raise TraceError(
-                f"{self.program} makes {name} at {made.where} over {typ.domain}, "
-                "a union of pieces, and an array a program makes over a domain "
-                "is stored as one box; make it a parameter of the program, or "
-                "make one array for each piece"
-            )
         inames = tuple(self.fresh("i") for _ in range(typ.domain.ndim))
         domain = typ.domain.isl_set(inames)
         return Stmt(

@@ -74,6 +74,7 @@ from loopty.contract import (
     native_storage,
     read_storage,
     resolve_sizes,
+    stored_row_counts,
 )
 from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.math import integer_power
@@ -327,6 +328,9 @@ class _Run:
                         self.read_as[name] = want
             else:
                 self.scalars[name] = native_scalar(typ, value)
+        for name, owner in term.stored_counts:
+            physical = stored_row_counts(owner, arguments, written)
+            self.arrays[name] = Arr.from_numpy(physical)
         layouts = declared_layout(term.params, term.offsets)
         for name, (counts, offsets) in layouts.items():
             array = self.arrays[name]
@@ -397,8 +401,7 @@ class _Run:
             raise InterpretError(f"the temporary {name} is ragged")
         dtype = native_storage(typ.dtype) or np.dtype(np.float64)
         if typ.domain is not None:
-            # Over the domain at the arguments' sizes, boxed, as the lowering
-            # stores it; its cells are read and written at its points.
+            # The interpreter reads the same logical points in either layout.
             needed = typ.domain.size_names()
             missing = sorted(needed - set(self.sizes))
             if missing:
@@ -407,7 +410,8 @@ class _Run:
                     f"fix no {', '.join(missing)}"
                 )
             sizes = {size: int(self.sizes[size]) for size in needed}
-            return Arr.zeros(typ.domain, dtype=dtype, **sizes)
+            storage = dict(self.term.temporary_storage).get(name, typ.layout or "box")
+            return Arr.zeros(typ.domain, dtype=dtype, storage=storage, **sizes)
         try:
             shape = tuple(int(evaluate(axis, dict(self.sizes))) for axis in typ.axes)
         except Exception as exc:  # noqa: BLE001 - said as the reason

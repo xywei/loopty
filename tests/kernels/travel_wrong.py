@@ -35,7 +35,7 @@ def gather(perm: Arr[Fin[n], Fin[n]], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]
 def past_the_end(perm: Arr[Fin[n], Fin[n]]) -> all(perm[i] == n - i for i in Fin[n]):
     """Off by one: ``n - i`` is ``n`` at ``i = 0``."""
     for i in perm.dom:
-        perm[i] = perm.dom.size - 1 - i
+        perm[i] = perm.dom.size - i
 
 
 @kernel
@@ -44,7 +44,7 @@ def the_other(
 ) -> all(q[i] == n - 1 - i for i in Fin[n]):
     """Says what it writes into ``q``, and nothing of ``perm``."""
     for i in perm.dom:
-        perm[i] = perm.dom.size - 1 - i
+        perm[i] = perm.dom.size
         q[i] = perm.dom.size - 1 - i
 
 
@@ -54,7 +54,7 @@ def all_but_the_last(perm: Arr[Fin[n], Fin[n]]) -> all(
 ):
     """Says nothing of ``perm[n - 1]``."""
     for i in perm.dom:
-        perm[i] = perm.dom.size - 1 - i
+        perm[i] = perm.dom.size - 1 - i if i + 1 < perm.dom.size else perm.dom.size
 
 
 @kernel
@@ -63,7 +63,7 @@ def all_but_the_first(perm: Arr[Fin[n], Fin[n]]) -> all(
 ):
     """Says nothing of ``perm[0]``."""
     for i in perm.dom:
-        perm[i] = 0
+        perm[i] = 0 if i > 0 else perm.dom.size
 
 
 @kernel
@@ -72,7 +72,7 @@ def either(perm: Arr[Fin[n], Fin[n]]) -> all(
 ):
     """One of two values, and one of them is no point of ``Fin[n]``."""
     for i in perm.dom:
-        perm[i] = perm.dom.size - 1 - i
+        perm[i] = perm.dom.size
 
 
 @kernel
@@ -93,7 +93,7 @@ def squared(perm: Arr[Fin[n], Fin[n]]) -> all(perm[i] == i * i for i in Fin[n]):
 def at_some(perm: Arr[Fin[n], Fin[n]]) -> any(perm[i] == 0 for i in Fin[n]):
     """An existential, which says nothing of any one cell."""
     for i in perm.dom:
-        perm[i] = 0
+        perm[i] = i * perm.dom.size
 
 
 @kernel

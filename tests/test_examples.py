@@ -1659,11 +1659,14 @@ def test_the_travel_demo_decides_its_requirements_or_checks_them() -> None:
         restated, faithful = requirement["rests_on"]
         assert restated.startswith(f"postcondition-in-scope:travel.{key[0]}@")
         assert faithful.startswith("trace-faithful:travel.")
-    # Nothing says what number_quiet writes, or that the scan's offsets stay
-    # below nnz, so the program checks them.
-    for key in (("checked", "element"), ("flat", "element")):
-        assert requirements[key]["status"] == "assumed"
-        assert "checked" in requirements[key]["provenance"]
+    preserved = requirements["checked", "element"]
+    assert preserved["status"] == "decided"
+    (stored, faithful) = preserved["rests_on"]
+    assert stored.startswith("element-sort:travel.number_quiet@")
+    assert faithful.startswith("trace-faithful:travel.number_quiet@")
+    # The scan's table-driven writes do not establish a bound below nnz.
+    assert requirements["flat", "element"]["status"] == "assumed"
+    assert "checked" in requirements["flat", "element"]["provenance"]
     post = [
         fact
         for fact in facts
@@ -1712,10 +1715,11 @@ def test_the_travel_demo_decides_a_flat_access_where_the_scan_was_called() -> No
         assert scoped["under"] == [element["id"]]
 
 
-def test_the_travel_demo_prints_the_check_it_compiles() -> None:
+def test_the_travel_demo_prints_the_permutation_without_a_second_scan() -> None:
     result, _ = _invoke("travel", "python")
     assert "checked when it runs" in result.stdout
-    assert "gather_perm_ok[0] = (int64_t) (1)" in result.stdout
+    assert "void checked(" in result.stdout
+    assert "gather_perm_ok" not in result.stdout
 
 
 # }}}

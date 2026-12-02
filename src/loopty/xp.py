@@ -1,0 +1,192 @@
+"""Translate concrete-shape array expressions to inspectable Loopty programs.
+
+An array function takes its namespace as a first argument and runs eagerly with
+NumPy. Pass it to :func:`program_source` to trace the same function with pytato.
+"""
+
+from __future__ import annotations
+
+import inspect
+import keyword
+import math
+
+import numpy as np
+import pymbolic.primitives as prim
+
+
+def _identifier(name):
+    if not name.isascii() or not name.isidentifier() or keyword.iskeyword(name):
+        raise ValueError(f"{name!r} is not a Python identifier")
+    return name
+
+
+def _dtype(array):
+    dtype = np.dtype(array.dtype)
+    if dtype not in (np.dtype("float64"), np.dtype("bool")):
+        raise TypeError(
+            f"array translation currently supports float64 and bool, got {dtype}"
+        )
+    return "np.bool_" if dtype == np.dtype("bool") else "np.float64"
+
+
+def _shape(array):
+    if not all(isinstance(n, int | np.integer) and n >= 0 for n in array.shape):
+        raise TypeError("array translation needs concrete nonnegative extents")
+    # A rank-zero value occupies one cell in the generated program.
+    return tuple(int(n) for n in array.shape) or (1,)
+
+
+def _annotation(array):
+    axes = ", ".join(f"Fin[{n}]" for n in _shape(array))
+    return f"Arr[{axes}, {_dtype(array)}]"
+
+
+def _expression(expr, bindings, indices):
+    from pytato.reductions import SumReductionOperation
+    from pytato.scalar_expr import Reduce
+
+    def read(value):
+        return _expression(value, bindings, indices)
+
+    if isinstance(expr, bool | int | float | np.number | np.bool_):
+        if not math.isfinite(expr):
+            raise TypeError("nonfinite array expression literal")
+        return repr(expr.item() if isinstance(expr, np.generic) else expr)
+    if isinstance(expr, prim.Variable):
+        if expr.name in indices:
+            return indices[expr.name]
+        return f"{bindings[expr.name]}[0]"
+    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+        coords = ", ".join(read(i) for i in expr.index_tuple) or "0"
+        return f"{bindings[expr.aggregate.name]}[{coords}]"
+    if isinstance(expr, prim.Sum | prim.Product):
+        operator = " + " if isinstance(expr, prim.Sum) else " * "
+        return "(" + operator.join(map(read, expr.children)) + ")"
+    for cls, symbol in [
+        (prim.Quotient, "/"),
+        (prim.FloorDiv, "//"),
+        (prim.Remainder, "%"),
+    ]:
+        if isinstance(expr, cls):
+            return f"({read(expr.numerator)} {symbol} {read(expr.denominator)})"
+    if isinstance(expr, prim.Power):
+        return f"({read(expr.base)} ** {read(expr.exponent)})"
+    if isinstance(expr, prim.Comparison) and expr.operator in {
+        "==",
+        "!=",
+        "<",
+        "<=",
+        ">",
+        ">=",
+    }:
+        return f"({read(expr.left)} {expr.operator} {read(expr.right)})"
+    if isinstance(expr, prim.If):
+        return f"({read(expr.then)} if {read(expr.condition)} else {read(expr.else_)})"
+    if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
+        name = expr.function.name.removeprefix("pytato.c99.")
+        if name in {"sin", "cos", "exp", "log", "sqrt"}:
+            return f"lm.{name}({', '.join(map(read, expr.parameters))})"
+    if isinstance(expr, Reduce) and isinstance(expr.op, SumReductionOperation):
+        inner = dict(indices)
+        loops = []
+        for name, (lo, hi) in expr.bounds.items():
+            if lo != 0 or not isinstance(hi, int | np.integer):
+                raise TypeError("a reduction needs concrete zero-based bounds")
+            var = f"reduce_axis_{len(inner)}"
+            inner[name] = var
+            loops.append(f" for {var} in Fin[{int(hi)}]")
+        summand = _expression(expr.inner_expr, bindings, inner)
+        return f"reduce_sum({summand}{''.join(loops)})"
+    raise TypeError(f"unsupported array expression {type(expr).__name__}")
+
+
+def program_source(function, /, **examples):
+    """Generate Python defining a checked program with one output named result.
+
+    Array arguments specialize the shapes and dtypes. Inputs and the result are
+    distinct buffers. A scalar input or result is passed as a length-one array.
+    Each shared pytato node is materialized once, including intermediate dtype
+    conversions. The source can be saved and used with the ordinary Loopty CLI.
+    """
+    import pytato as pt
+    from pytato.transform.lower_to_index_lambda import to_index_lambda
+
+    name = _identifier(function.__name__)
+    reserved = {"result", "np", "lm", "Arr", "Fin", "reduce_sum", "program", "kernel"}
+    occupied = {name, *examples}
+    if len(occupied) != len(examples) + 1 or any(
+        _identifier(key) in reserved or key.startswith("array_node_")
+        for key in occupied
+    ):
+        raise ValueError("array program names collide with generated declarations")
+    inputs = {
+        key: pt.make_placeholder(
+            key, shape=np.shape(value), dtype=np.asarray(value).dtype
+        )
+        for key, value in examples.items()
+    }
+    inspect.signature(function).bind(pt, **inputs)
+    root = function(pt, **inputs)
+    if not isinstance(root, pt.Array):
+        raise TypeError("the array function must return one array")
+    code = [
+        "import numpy as np",
+        "from loopty import Arr, Fin, kernel, program, reduce_sum",
+        "from loopty import math as lm",
+        "",
+    ]
+    values = {value: key for key, value in inputs.items()}
+    steps = []
+
+    def visit(node):
+        if node in values and node is not root:
+            return values[node]
+        if node in values:
+            # The function returned one input: preserve the copy into result.
+            deps = [node]
+            bindings = {}
+        else:
+            index_lambda = to_index_lambda(node)
+            bindings = {
+                key: visit(value)
+                for key, value in sorted(index_lambda.bindings.items())
+            }
+            deps = list(dict.fromkeys(index_lambda.bindings.values()))
+        label = f"array_node_{len(steps)}"
+        target = "result" if node is root else label
+        args = [f"arg_{i}: {_annotation(dep)}" for i, dep in enumerate(deps)]
+        args.append(f"out: {_annotation(node)}")
+        code.extend(["@kernel", f"def {label}_kernel({', '.join(args)}):"])
+        axes = [f"axis_{i}" for i in range(len(_shape(node)))]
+        indices = {f"_{i}": axis for i, axis in enumerate(axes)}
+        keys = ", ".join(axes)
+        code.append(f"    for {keys} in out.dom:")
+        if node in values:
+            rhs = f"arg_0[{keys}]"
+        else:
+            dep_names = {values[dep]: f"arg_{i}" for i, dep in enumerate(deps)}
+            rhs = _expression(
+                index_lambda.expr,
+                {key: dep_names[value] for key, value in bindings.items()},
+                indices,
+            )
+        code.extend([f"        out[{keys}] = {rhs}", ""])
+        steps.append((label, target, node, [values[dep] for dep in deps]))
+        values[node] = target
+        return target
+
+    visit(root)
+    args = [f"{key}: {_annotation(value)}" for key, value in inputs.items()]
+    code.extend(
+        [
+            "@program",
+            f"def {name}({', '.join([*args, f'result: {_annotation(root)}'])}):",
+        ]
+    )
+    for label, target, node, sources in steps:
+        if target != "result":
+            code.append(
+                f"    {target} = Arr.zeros({_shape(node)!r}, dtype={_dtype(node)})"
+            )
+        code.append(f"    {label}_kernel({', '.join([*sources, target])})")
+    return "\n".join(code) + "\n"

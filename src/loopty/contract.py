@@ -237,10 +237,29 @@ def disjoint_arguments(
 # {{{ ragged arguments and their counts
 
 
+def stored_row_counts(
+    owner: str, supplied: Mapping[str, Any], written: Iterable[str]
+) -> np.ndarray:
+    """Capture physical lengths for a program's checked ragged call."""
+    value = supplied[owner]
+    if not isinstance(value, Arr) or not value.is_ragged:
+        raise ValueError(f"the ragged argument {owner} needs its physical row offsets")
+    for name in written:
+        buffer = _buffer(supplied.get(name))
+        if buffer is not None and np.shares_memory(buffer, value.offsets):
+            raise ValueError(
+                f"the writable argument {name} shares storage with the physical "
+                f"row offsets of {owner}. Give it a separate array so those offsets "
+                "remain available for checking the later ragged call"
+            )
+    return value.counts
+
+
 def ragged_arguments(
     types: Mapping[str, Any],
     supplied: Mapping[str, Any],
     offsets_args: Mapping[str, str] | None = None,
+    deferred_counts: Iterable[str] = (),
 ) -> None:
     """Check every ragged argument against the counts family its type names.
 
@@ -258,8 +277,12 @@ def ragged_arguments(
     and the offsets the kernel declares (:func:`loopty.term.declared_layout`)
     for a native one, which indexes through them too. Offsets the caller does
     not pass are the array's own, and the third check has nothing to compare.
+    A family in ``deferred_counts`` has its row lengths checked immediately
+    before its first consumer, after the program has written the counts.
+    The physical offsets of members of the same family still agree on entry.
     """
     offsets_args = offsets_args or {}
+    deferred = set(deferred_counts)
     families: dict[str, list[tuple[str, np.ndarray]]] = {}
     for name, typ in types.items():
         if not isinstance(typ, ArrType):
@@ -272,7 +295,7 @@ def ragged_arguments(
             continue
         families.setdefault(family, []).append((name, np.asarray(value.offsets)))
         declared = _integers(supplied.get(family))
-        if declared is None:
+        if declared is None or family in deferred:
             continue
         counts = np.asarray(value.counts)
         if counts.shape != declared.shape or not np.array_equal(counts, declared):
@@ -1842,6 +1865,7 @@ def check_arguments(
     offsets_args: Mapping[str, str] | None = None,
     written: Iterable[str] | None = None,
     writes: Callable[[], Iterable[str] | None] | None = None,
+    deferred_counts: Iterable[str] = (),
 ) -> None:
     """Everything an argument list owes a term, in one call.
 
@@ -1864,7 +1888,7 @@ def check_arguments(
     """
     no_tables(supplied)
     disjoint_arguments(supplied, written if written is not None else writes)
-    ragged_arguments(types, supplied, offsets_args)
+    ragged_arguments(types, supplied, offsets_args, deferred_counts)
     sizes_not_negative(types, supplied)
     sizes = resolve_sizes(types, supplied)
     # A compiled array with a product extent can be declared by its reflected
