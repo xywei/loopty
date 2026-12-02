@@ -232,6 +232,8 @@ class Touch:
     cell: tuple[Any, ...]
     kind: str
     value: Any = None
+    # The source subscript identifies one of several reads of the same array.
+    indices: tuple[Any, ...] | None = field(default=None, compare=False, repr=False)
 
 
 def _storage(value: Any, typ: ArrType, written: bool) -> Arr:
@@ -806,12 +808,15 @@ class _Run:
             indices = [self.index(i, point) for i in stmt.assignee.indices]
             self.arrays[stmt.assignee.array][_key(indices)] = value
             if self.current is not None:
-                self._touched(stmt.assignee.array, indices, "write", value)
+                self._touched(
+                    stmt.assignee.array, indices, "write", value, stmt.assignee.indices
+                )
         finally:
             self.current = None
 
     def _touched(
-        self, array: str, indices: Sequence[Any], kind: str, value: Any
+        self, array: str, indices: Sequence[Any], kind: str, value: Any,
+        subscript: Sequence[Any],
     ) -> None:
         """Log one cell the running instance touched (see :func:`interpret`)."""
         assert self.log is not None and self.current is not None
@@ -819,7 +824,9 @@ class _Run:
             int(index) if isinstance(index, int | np.integer) else index
             for index in indices
         )
-        self.log.append(Touch(*self.current, array, cell, kind, value))
+        self.log.append(
+            Touch(*self.current, array, cell, kind, value, tuple(subscript))
+        )
 
     def _known(self) -> dict[str, Any]:
         """The sizes and the numeric scalars, which a domain may name.
@@ -1079,7 +1086,7 @@ class _Run:
         key = _key(computed)
         value = self.arrays[array][key]
         if self.current is not None:
-            self._touched(array, computed, "read", value)
+            self._touched(array, computed, "read", value, indices)
         read_in = self.read_as.get(array)
         if read_in is not None and isinstance(value, np.generic):
             return read_in.type(value)
