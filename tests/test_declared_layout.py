@@ -1366,7 +1366,10 @@ def test_an_index_read_from_a_moved_row_rests_on_the_layout() -> None:
     assert gather.rests_on == (layout.id,)
     assert ledger.support(gather).effective is Status.ASSUMED
     # So does the write of such an index into an array of the sort.
-    (sort,) = [fact for fact in ledger if fact.kind == "element-sort"]
+    (sort,) = [
+        fact for fact in ledger
+        if fact.kind == "element-sort" and fact.provenance["array"] == "first"
+    ]
     assert sort.decided_by == "type"
     assert sort.rests_on == (layout.id,)
 
