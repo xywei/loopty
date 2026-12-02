@@ -201,3 +201,34 @@ def test_omitted_ledger_requirement_and_misbound_checkpoint_refute(c_check):
     result = oracle.establish(changed.fact())
     assert result.status is Status.REFUTED
     assert "differs from the retained phase" in result.provenance["reason"]
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_precise_window_edges_join_actual_guarded_logical_accesses(target):
+    window = WINDOWS.fused.retarget(target).contract(WINDOWS.burgers.f, registers=False)
+    check = SequentialScheduleCheck.capture(window, precise=True)
+    unit = check.linearized
+    producer, reader = unit.default_entrypoint.instructions
+    edge = reader.happens_after[producer.id]
+    assert edge.variable_name == "f_window"
+    expected = isl.Map("[n] -> { [j] -> [t] : 2 <= t < n and (j=t or j=t-2) }")
+    assert edge.instances_rel.is_equal(expected)
+    result = StorageOracle().establish(check.fact())
+    assert result.status is Status.DECIDED
+    for relation in [
+        edge.instances_rel.subtract(isl.Map("{ [j] -> [t] : j=t }")),
+        edge.instances_rel.reverse()
+        .set_dim_name(isl.dim_type.in_, 0, "j")
+        .set_dim_name(isl.dim_type.out, 0, "j'"),
+        edge.instances_rel.set_dim_name(isl.dim_type.in_, 0, "other"),
+    ]:
+        wrong = reader.copy(
+            happens_after={producer.id: HappensAfter(edge.variable_name, relation)}
+        )
+        check_candidate(
+            check,
+            unit.with_kernel(
+                unit.default_entrypoint.copy(instructions=[producer, wrong])
+            ),
+            "differs from the guarded source pairs",
+        )

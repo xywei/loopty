@@ -421,6 +421,47 @@ def fiber_sums(
 
 
 @kernel
+def gathered_fiber_sums(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+    z: Arr[Fin[n], Real],  # noqa: F821
+):
+    for r in y.dom:
+        for j in val.dom[r]:
+            y[r] = y[r] + val[r, j]
+    for i in z.dom:
+        z[i] = y[i]
+
+
+def test_rewritten_row_and_consumer_use_their_target_origins(plain_opencl, monkeypatch):
+    import loopty.schedule as scheduling
+
+    schedule = Schedule(gathered_fiber_sums, target="opencl", sizes={"n": 4}).affine(
+        "{ [r, j] -> [q, k] : q = r + 2 and k = j + r }"
+    )
+    assert schedule.kernel is not None, schedule.buildable
+    tags = {"q": "g.0", "i": "g.0"}
+    handles = {gathered_fiber_sums.loops.q: "g.0", gathered_fiber_sums.i: "g.0"}
+    base = scheduling._grid_base
+    assert base(plain_opencl.tag_inames(schedule.kernel, tags), "q")[2] == 2
+    assert base(plain_opencl.tag_inames(schedule.kernel, tags), "i")[2] == 0
+    tagged = schedule.tag(handles)
+    assert casts(tagged) == ["decided"] * 4
+    assert tagged.buildable == (True, "")
+    assert "get_group_id" in loopy_says(plain_opencl, schedule.kernel, tags)
+
+    # Substitute the launch origin that would be obtained from an unshifted
+    # row while leaving the checked schedule and the consumer origin intact.
+    monkeypatch.setattr(
+        scheduling, "_grid_base",
+        lambda kernel, name: base(kernel, "i" if name == "q" else name),
+    )
+    with pytest.raises(IllegalCast, match="work items"):
+        schedule.tag(handles)
+
+
+@kernel
 def staged_fiber_sums(
     cnt: Arr[Fin[n], Nat],  # noqa: F821
     val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821

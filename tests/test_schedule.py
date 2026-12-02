@@ -1233,15 +1233,35 @@ def ragged_row_sums(
             y[r] = y[r] + val[r, j]
 
 
+def test_a_triangular_map_rewrites_the_row_bound_and_its_fiber() -> None:
+    from lanky.terms import evaluate_annotations
+
+    from loopty.trace import trace
+
+    term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
+    scheduled = Schedule(term, sizes={"n": 4}).affine(
+        "{ [r, j] -> [q, k] : q = r + 2 and k = j + r }"
+    )
+    result = np.zeros(4)
+    run(
+        scheduled, cnt=np.array([1, 0, 3, 1]), off_cnt=np.array([0, 1, 1, 4, 5]),
+        val=np.arange(1.0, 6.0), y=result,
+    )
+    np.testing.assert_array_equal(result, [1, 0, 9, 5])
+
+
 def test_a_triangular_map_moves_a_ragged_fiber_and_its_length_lookup() -> None:
     from lanky.terms import evaluate_annotations
 
     from loopty.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
-    schedule = Schedule(term).affine(
-        "{ [r, j] -> [q, k] : j >= 0 and q = r + 3 and k = j + r }"
+    # Both guards hold on the actual backend domains; the new fiber keeps
+    # its source name, as it does in a skew written with loop handles.
+    mapping = isl.Map(
+        "{ [r, j] -> [q, k] : r >= 0 and j >= 0 and q = r + 3 and k = j + r }"
     )
+    schedule = Schedule(term).affine(mapping.set_dim_name(isl.dim_type.out, 1, "j"))
     assert schedule.buildable == (True, "")
     result = run(
         schedule,

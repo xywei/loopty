@@ -345,12 +345,16 @@ __all__ = [
 #: so two statements of the loop no longer interleave as the source wrote.
 #: ``g.*`` and ``l.*`` are launched in parallel, and the other loops do not
 #: order their instances either; :func:`_work_items` is the rest of that.
+_C_SIMD_TAGS = {"c_vec", "omp_simd"}
+
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
 
 def parallel_tag(tag: str) -> bool:
     """Does ``tag`` mark an iname as carrying no order?"""
-    return any(tag.startswith(prefix) for prefix in PARALLEL_TAG_PREFIXES)
+    return tag in _C_SIMD_TAGS or any(
+        tag.startswith(prefix) for prefix in PARALLEL_TAG_PREFIXES
+    )
 
 
 # {{{ where a schedule and its steps are written
@@ -1983,6 +1987,33 @@ def _instruction_text(draft: _Draft, insn_id: str) -> str:
     if statement is not None:
         return f"the statement {draft.show_stmt(statement)}"
     return f"the instruction {insn_id}, which reads the length of a ragged row,"
+
+
+def _full_simd_lanes(entry, iname, width):
+    """Each active outer point must execute all lanes of the requested split."""
+    from loopy.symbolic import condition_to_set
+
+    dim = isl.dim_type.set
+    for insn in entry.instructions:
+        loops = insn.within_inames | insn.reduction_inames()
+        if iname not in loops:
+            continue
+        domain = entry.get_inames_domain(loops).to_set()
+        domain = domain.intersect_params(entry.assumptions.to_set())
+        for pred in insn.predicates:
+            constraint = condition_to_set(domain.space, pred)
+            if constraint is None:
+                return False
+            domain = domain.intersect(constraint)
+        axis = domain.find_dim_by_name(dim, iname)
+        contexts = domain.project_out(dim, axis, 1)
+        whole = contexts.insert_dims(dim, axis, 1).set_dim_name(dim, axis, iname)
+        whole = whole.lower_bound_val(dim, axis, 0).upper_bound_val(
+            dim, axis, width - 1
+        )
+        if not domain.is_equal(whole):
+            return False
+    return True
 
 
 def _unbuildable_reason(draft: _Draft) -> str | None:
@@ -4637,6 +4668,11 @@ class Schedule:
             try:
                 parse_tag(value)
             except ValueError as exc:
+                if value in _C_SIMD_TAGS:
+                    raise ValueError(
+                        f"{text}: the installed loopy backend does not implement "
+                        f"the C SIMD tag {value!r}"
+                    ) from exc
                 raise ValueError(
                     f"{text}: loopy cannot read the tag {value!r} of "
                     f"{self._shown(name)}: {exc}"
@@ -4686,7 +4722,8 @@ class Schedule:
         draft.kernel = _transformed(
             draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
-        if any(str(value).split(".")[0] in ("ilp", "vec") for value in inames.values()):
+        if any(value in _C_SIMD_TAGS or value.split(".")[0] in ("ilp", "vec")
+               for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
 
@@ -7261,12 +7298,14 @@ class Schedule:
             )
         return out
 
-    def scheduled_facts(self) -> tuple[Any, ...]:
+    def scheduled_facts(self, *, precise: bool = False) -> tuple[Any, ...]:
         """Opt-in evidence for execution order in the actual linearized kernel.
 
         The first supported fragment is one fused sequential loop carrying a
         checked modulo window. Its input and caller prerequisites are available
-        from ``storage_facts(include_inputs=True)``.
+        from ``storage_facts(include_inputs=True)``. With ``precise=True``,
+        transport and verify the guarded writer-to-reader instance pairs
+        on a separately linearized backend kernel.
         """
         from lanky.check import establish
         from lanky.plugins import registry
@@ -7274,7 +7313,8 @@ class Schedule:
         from loopty.execution_evidence import SequentialScheduleCheck
 
         registry.load_entry_points()
-        return (establish(SequentialScheduleCheck.capture(self).fact()),)
+        check = SequentialScheduleCheck.capture(self, precise=precise)
+        return (establish(check.fact()),)
 
     def storage_facts(self, *, include_inputs: bool = False) -> tuple[Any, ...]:
         """Opt-in facts about retained storage phases, rechecked when requested.
@@ -8828,6 +8868,27 @@ class Schedule:
             reason = draft.unbuildable or self._unbuildable
         else:
             reason = _unbuildable_reason(draft)
+            for iname, tag in draft.tags.items():
+                if reason or tag not in _C_SIMD_TAGS:
+                    continue
+                width = None
+                for step, args, _ in reversed(self._steps):
+                    if step != "split":
+                        continue
+                    try:
+                        inner = other._loop(args[0].inner, text)
+                    except ValueError:
+                        continue
+                    if inner == iname:
+                        width = args[1]
+                        break
+                if draft.target != "c" or width is None:
+                    reason = f"{tag} needs the inner half of a fixed-width split on C"
+                elif not _full_simd_lanes(
+                    draft.kernel.default_entrypoint, iname, width
+                ):
+                    reason = f"{tag} needs all {width} lanes in each active split block"
+
         other._unbuildable = reason
         earlier = self._facts
         if reason != self._unbuildable:
@@ -10640,7 +10701,10 @@ def _affine_kernel(
     from pymbolic.mapper.substitutor import make_subst_func
 
     entry = kernel.default_entrypoint
-    nested = _nested_domain_maps(entry, mapping) if pieces is None else None
+    uniform = pieces is None or all(
+        piece.is_equal(mapping) for piece in pieces.values()
+    )
+    nested = _nested_domain_maps(entry, mapping) if uniform else None
     if nested is not None:
         # Move the fiber while its row still has the source name. Then move
         # the row, including the fiber domain's parameter and length lookup.

@@ -65,7 +65,7 @@ import inspect
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import FunctionType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import islpy as isl
 import numpy as np
@@ -76,6 +76,9 @@ from lanky.terms import Scope as AnnotationScope
 
 from loopty.description import Description, Disjunct, describe
 from loopty.names import check_names
+
+if TYPE_CHECKING:
+    from loopty.layout import Layout
 
 __all__ = [
     "STORAGES",
@@ -687,9 +690,9 @@ class Union:
     """A disjoint union of pieces, ``Fin[n] + Fin[m]``: points ``(p, x)``.
 
     The first axis is the piece, a number below ``len(pieces)``, and the
-    others are a point of that piece, so every piece has as many axes as the
-    others. A body chooses a piece with a Python integer, ``U[0, i]``, and
-    iterates the pieces with ``for p in U.dom``, which a trace runs as the
+    others are a point of the selected piece. Pieces can have different ranks.
+    A body chooses a piece with a Python integer, ``U[0, i]``, and iterates
+    the pieces with ``for p in U.dom``, which a trace runs as the
     Python loop it is (see the module docstring).
     """
 
@@ -697,8 +700,25 @@ class Union:
 
     @property
     def ndim(self) -> int:
-        """The piece's axis first, then the axes of a piece."""
-        return 1 + self.pieces[0].ndim
+        """The tag plus the widest piece, the fixed rank used for isl maps."""
+        return 1 + max(self.piece_ranks)
+
+    @property
+    def piece_ranks(self) -> tuple[int, ...]:
+        """The source index arity of each piece, excluding its tag."""
+        return tuple(piece.ndim for piece in self.pieces)
+
+    def axes_at(self, prefix: Sequence[Any]) -> int:
+        """The point arity of a known piece, or the axes shared by all pieces."""
+        if prefix and isinstance(prefix[0], int | np.integer):
+            tag = int(prefix[0])
+            if 0 <= tag < len(self.pieces):
+                return 1 + self.pieces[tag].ndim
+        return 1 + min(self.piece_ranks)
+
+    def padded(self, logical: Sequence[Any]) -> tuple[Any, ...]:
+        """Embed a logical point into the union's fixed-rank coordinate space."""
+        return tuple(logical) + (0,) * (self.ndim - len(logical))
 
     def size_names(self) -> frozenset[str]:
         """The sizes every piece mentions."""
@@ -723,8 +743,10 @@ class Union:
         params: set[str] = set()
         sizes: set[str] = set()
         for position, piece in enumerate(self.pieces):
-            pieces, mentioned, extents = piece.constraint_texts(names[1:])
-            disjuncts.append(([f"{names[0]} = {position}", *pieces], extents))
+            end = piece.ndim + 1
+            pieces, mentioned, extents = piece.constraint_texts(names[1:end])
+            padding = [f"{name} = 0" for name in names[end:]]
+            disjuncts.append(([f"{names[0]} = {position}", *pieces, *padding], extents))
             params |= mentioned
             sizes |= extents
         return describe(
@@ -767,6 +789,25 @@ class Union:
 
     def __hash__(self) -> int:
         return hash(("Union", self.pieces))
+
+
+def compatible_ranks(left: Polyhedron | Union, right: Polyhedron | Union) -> bool:
+    """Whether an isl point has the same logical arity on both sides.
+
+    A shorter union piece is embedded with zeros in isl. A real zero index in
+    a longer piece may give the same embedding but a different source point.
+    Homogeneous domains remain comparable solely by their ordinary point sets.
+    """
+    variable = any(
+        isinstance(domain, Union) and len(set(domain.piece_ranks)) > 1
+        for domain in (left, right)
+    )
+    if not variable:
+        return left.ndim == right.ndim
+    return (
+        isinstance(left, Union) and isinstance(right, Union)
+        and left.piece_ranks == right.piece_ranks
+    )
 
 
 def dimension_names(count: int, avoid: Collection[str] = ()) -> tuple[str, ...]:
@@ -845,6 +886,35 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
     pieces, each a ``Where``, a ``Sigma`` or a ``Fin[n]`` (a one-axis piece).
     A bare ``Fin[n]`` is an ordinary axis, not a domain, and gives ``None``.
     """
+    if isinstance(obj, tuple) and any(
+        isinstance(axis, Polyhedron | Union | SumType) for axis in obj
+    ):
+        if len(obj) == 1:
+            return index_domain(obj[0])
+        if not all(isinstance(axis, FinType | Polyhedron) for axis in obj):
+            raise TypeError("a Cartesian product takes Fin, Where or Sigma factors")
+        # Each factor has its own binder scope. A free size in one factor
+        # must remain free even when another factor binds that spelling.
+        taken = set().union(*(
+            axis.size_names() if isinstance(axis, Polyhedron) else _names(axis.bound)
+            for axis in obj
+        ))
+        binders = []
+        constraints = []
+        for axis in obj:
+            if isinstance(axis, FinType):
+                binders.append(("", axis.bound))
+                continue
+            renames = {}
+            for name, bound in axis.binders:
+                fresh = name
+                while fresh in taken:
+                    fresh += "_"
+                taken.add(fresh)
+                binders.append((fresh, substitute(bound, renames)))
+                renames[name] = prim.Variable(fresh)
+            constraints.extend(substitute(prop, renames) for prop in axis.constraints)
+        return Polyhedron.build(binders, constraints, "Where")
     if isinstance(obj, Polyhedron):
         return obj
     if isinstance(obj, Union):
@@ -862,13 +932,6 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
                 f"the piece {piece} of {obj} is not a domain: a piece is Fin[n], "
                 "Where[...] or Sigma[...]"
             )
-    counts = {piece.ndim for piece in pieces}
-    if len(counts) > 1:
-        raise TypeError(
-            f"the pieces of {obj} have {', '.join(str(p.ndim) for p in pieces)} "
-            "axes, and a union's pieces have the same number of axes, so that "
-            "every point of it is (piece, one index per axis)"
-        )
     return Union(tuple(pieces))
 
 
@@ -957,6 +1020,9 @@ class Fixed:
             [int(np.prod(box, dtype=np.int64)) for box in self.row_boxes]
         )
         self._table: np.ndarray | None = None
+        self._declared_addresses: dict[
+            Layout, dict[tuple[int, ...], tuple[int, ...]]
+        ] = {}
 
     # {{{ points
 
@@ -1040,13 +1106,40 @@ class Fixed:
 
     # {{{ layouts
 
-    def address(self, key: Sequence[int], storage: str) -> int | tuple[int, ...]:
+    def declared_addresses(
+        self, layout: Layout
+    ) -> dict[tuple[int, ...], tuple[int, ...]]:
+        """Native addresses from the declared functions at this domain's sizes."""
+        from loopty.layout import LayoutError, components
+
+        found = self._declared_addresses.get(layout)
+        if found is not None:
+            return found
+        layout.check_domain(self.domain)
+        found = {}
+        for piece in layout.pieces:
+            sizes = {name: self.sizes[name] for name in piece.sizes}
+            for point in _points(piece.cells, self.sizes):
+                args = (point,) if piece.packed else point
+                address = piece.run(args, sizes)
+                differs = piece.stated(args, address, sizes)
+                if differs is not None:
+                    raise LayoutError(f"{piece.label} returned {differs}")
+                found[point] = tuple(int(coord) for coord in components(address))
+        self._declared_addresses[layout] = found
+        return found
+
+    def address(
+        self, key: Sequence[int], storage: str | Layout
+    ) -> int | tuple[int, ...]:
         """Where a point is stored: an index of the box, or a flat position.
 
         A point of a single ``box`` domain is its own index into the array of
         the box's shape; every other address is a position in a flat buffer.
         The point has to be one: :meth:`contains` first.
         """
+        if not isinstance(storage, str):
+            return self.declared_addresses(storage)[tuple(key)]
         position, point = self.split(key)
         if storage == "box":
             if not self.union:
@@ -1101,26 +1194,38 @@ class Fixed:
         self._table = table
         return table
 
-    def storage_shape(self, storage: str) -> tuple[int, ...]:
-        """The shape of the buffer a layout keeps: the box, or a flat length."""
+    def storage_shape(self, storage: str | Layout) -> tuple[int, ...]:
+        """The shape of the physical buffer chosen for these logical points."""
+        if not isinstance(storage, str):
+            from loopty.layout import components
+
+            self.declared_addresses(storage)
+            shape = tuple(
+                _integer(extent, self.sizes) for extent in components(storage.buffer)
+            )
+            if any(n < 0 for n in shape):
+                raise ValueError(
+                    f"{storage.name} has negative buffer extent in {shape}"
+                )
+            return shape
         if storage == "box":
             if not self.union:
                 return self.boxes[0]
             return (self.box_bases[-1] + int(np.prod(self.boxes[-1], dtype=np.int64)),)
         return (self.count,)
 
-    def gather(self, buffer: np.ndarray, storage: str) -> np.ndarray:
+    def gather(self, buffer: np.ndarray, storage: str | Layout) -> np.ndarray:
         """The values at the points, in :meth:`points` order, from a buffer."""
         buffer = np.asarray(buffer)
         if storage == "packed":
             return buffer.reshape(-1)[: self.count]
         out = []
         for key in self.points():
-            out.append(buffer[self.address(key, "box")])
+            out.append(buffer[self.address(key, storage)])
         return np.array(out, dtype=buffer.dtype).reshape(-1)
 
     def scatter(
-        self, values: np.ndarray, storage: str, into: np.ndarray | None = None
+        self, values: np.ndarray, storage: str | Layout, into: np.ndarray | None = None
     ) -> np.ndarray:
         """A buffer of a layout holding ``values`` at the points, in order.
 
@@ -1135,7 +1240,7 @@ class Fixed:
             into.reshape(-1)[: self.count] = values
             return into
         for key, value in zip(self.points(), values, strict=True):
-            into[self.address(key, "box")] = value
+            into[self.address(key, storage)] = value
         return into
 
     # }}}

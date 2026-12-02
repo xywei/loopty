@@ -74,6 +74,7 @@ from loopty.contract import (
     native_storage,
     read_storage,
     resolve_sizes,
+    stored_row_counts,
 )
 from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.math import integer_power
@@ -247,8 +248,15 @@ def _storage(value: Any, typ: ArrType, written: bool) -> Arr:
     return value if want is None else native_copy(value, want)
 
 
-def _key(indices: Sequence[Any]) -> Any:
-    """A subscript key the way the body writes it: one index, or a tuple."""
+def _key(indices: Sequence[Any], array: Arr | None = None) -> Any:
+    """A source subscript, removing the fixed-rank padding of a union piece."""
+    if array is not None and array.domain is not None and array.domain.union:
+        rank = array._point_rank(indices)
+        if any(indices[rank:]):
+            raise InterpretError(
+                f"the union point {tuple(indices)} has nonzero padding"
+            )
+        indices = indices[:rank]
     return indices[0] if len(indices) == 1 else tuple(indices)
 
 
@@ -327,6 +335,9 @@ class _Run:
                         self.read_as[name] = want
             else:
                 self.scalars[name] = native_scalar(typ, value)
+        for name, owner in term.stored_counts:
+            physical = stored_row_counts(owner, arguments, written)
+            self.arrays[name] = Arr.from_numpy(physical)
         layouts = declared_layout(term.params, term.offsets)
         for name, (counts, offsets) in layouts.items():
             array = self.arrays[name]
@@ -397,8 +408,7 @@ class _Run:
             raise InterpretError(f"the temporary {name} is ragged")
         dtype = native_storage(typ.dtype) or np.dtype(np.float64)
         if typ.domain is not None:
-            # Over the domain at the arguments' sizes, boxed, as the lowering
-            # stores it; its cells are read and written at its points.
+            # The interpreter reads the same logical points in either layout.
             needed = typ.domain.size_names()
             missing = sorted(needed - set(self.sizes))
             if missing:
@@ -407,7 +417,8 @@ class _Run:
                     f"fix no {', '.join(missing)}"
                 )
             sizes = {size: int(self.sizes[size]) for size in needed}
-            return Arr.zeros(typ.domain, dtype=dtype, **sizes)
+            storage = dict(self.term.temporary_storage).get(name, typ.layout or "box")
+            return Arr.zeros(typ.domain, dtype=dtype, storage=storage, **sizes)
         try:
             shape = tuple(int(evaluate(axis, dict(self.sizes))) for axis in typ.axes)
         except Exception as exc:  # noqa: BLE001 - said as the reason
@@ -835,7 +846,8 @@ class _Run:
             if stmt.kind == "evaluate":
                 return
             indices = [self.index(i, point) for i in stmt.assignee.indices]
-            self.arrays[stmt.assignee.array][_key(indices)] = value
+            array = self.arrays[stmt.assignee.array]
+            array[_key(indices, array)] = value
             if self.current is not None:
                 self._touched(
                     stmt.assignee.array, indices, "write", value, stmt.assignee.indices
@@ -1112,7 +1124,7 @@ class _Run:
         if array not in self.arrays:
             raise InterpretError(f"{array} is subscripted and is not an array")
         computed = [self.index(i, env) for i in indices]
-        key = _key(computed)
+        key = _key(computed, self.arrays[array])
         value = self.arrays[array][key]
         if self.current is not None:
             self._touched(array, computed, "read", value, indices)

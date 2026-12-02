@@ -641,3 +641,53 @@ def reconstruct_under(
 
 
 # }}}
+
+
+@kernel
+def partial_last(y: Arr[Fin[n], Int]) -> all(
+    y[i] == 3 for i in Fin[n] if i >= 2
+) & all(y[i] == 1 for i in Fin[n] if i < 2):
+    for i in y.dom:
+        y[i] = 1
+    for j in y.dom:
+        if j >= 2:
+            y[j] = 3
+
+
+@kernel
+def observed_before_overwrite(y: Arr[Fin[n], Int], z: Arr[Fin[n], Int]) -> all(
+    z[i] == y[i] for i in Fin[n]
+):
+    for i in y.dom:
+        y[i] = 1
+        z[i] = y[i]
+        y[i] = 2
+
+
+@kernel
+def last_iteration(x: Arr[Fin[n], Int], y: Arr[Fin[1], Int]) -> all(
+    y[0] == x[i] for i in Fin[n] if i == n - 1
+):
+    for i in x.dom:
+        y[0] = x[i]
+
+
+@kernel
+def observe_versions(
+    x: Arr[Fin[n], Int], y: Arr[Fin[n], Int], z: Arr[Fin[n], Int]
+) -> all(z[i] == x[i] for i in Fin[n]) & all(y[i] == 2 for i in Fin[n]):
+    for i in y.dom:
+        y[i] = x[i]
+        z[i] = y[i]
+        y[i] = 2
+
+
+@kernel
+def read_both_versions(
+    x: Arr[Fin[n], Int], y: Arr[Fin[n], Int], a: Arr[Fin[n], Int], b: Arr[Fin[n], Int]
+) -> all(a[i] == x[i] for i in Fin[n]) & all(b[i] == 9 for i in Fin[n]):
+    for i in y.dom:
+        y[i] = x[i]
+        a[i] = y[i]
+        y[i] = 9
+        b[i] = y[i]

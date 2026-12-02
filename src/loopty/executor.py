@@ -54,6 +54,7 @@ disagreement prints them always.
 
 from __future__ import annotations
 
+import math
 import re
 import warnings
 from collections.abc import Iterator, Mapping
@@ -67,6 +68,7 @@ from loopty.contract import (
     check_arguments,
     checked_storage,
     inherited_storage,
+    stored_row_counts,
     writeable_outputs,
 )
 from loopty.isl_reading import declining
@@ -81,6 +83,7 @@ from loopty.tolerance import (
 
 if TYPE_CHECKING:
     from loopty.domain import Fixed
+    from loopty.layout import Layout
     from loopty.lower import Lowering
 
 __all__ = [
@@ -135,7 +138,8 @@ def _resolve(
 
 
 def _off_the_stack(
-    kernel: Any, term: Term, supplied: Mapping[str, Any] | None = None
+    kernel: Any, term: Term, supplied: Mapping[str, Any] | None = None,
+    temporary_sizes: Mapping[str, int] | None = None,
 ) -> tuple[Any, dict[str, tuple[tuple[int, ...], np.dtype]]]:
     """``kernel`` on a C target with a program's arrays as arguments (#62).
 
@@ -153,6 +157,7 @@ def _off_the_stack(
     sizes = None
     if supplied is not None:
         sizes = resolve_sizes(dict(term.params), supplied)
+        sizes.update(temporary_sizes or {})
     return heap_temporaries(kernel, term, sizes)
 
 
@@ -261,10 +266,13 @@ def _declared_layouts(
     sizes = resolve_sizes(types, supplied)
     out: dict[str, Fixed] = {}
     for name in lowering.storage:
-        value = supplied.get(name)
-        if not (isinstance(value, Arr) and value.domain is not None):
-            continue
-        domain = types[name].domain
+        if name in lowering.temporary_sizes:
+            domain = term.array_types[name].domain
+        else:
+            value = supplied.get(name)
+            if not (isinstance(value, Arr) and value.domain is not None):
+                continue
+            domain = types[name].domain
         out[name] = domain.fixed({size: sizes[size] for size in domain.size_names()})
     return out
 
@@ -324,7 +332,7 @@ def _call_arguments(
             storage = lowering.storage.get(name, "box")
             layout = layouts[name]
             buffer = value.stored(storage, layout)
-            if name in shapeless:
+            if name in shapeless and isinstance(storage, str):
                 buffer = buffer.reshape(-1)
             out[name] = _as_numpy(buffer, dtypes.get(name))
             table = lowering.tables.get(name)
@@ -339,6 +347,20 @@ def _call_arguments(
             out[name] = _as_numpy(value, dtypes.get(name))
         else:
             out[name] = _as_scalar(value, dtypes.get(name))
+    for name, length in lowering.temporary_sizes.items():
+        layout = layouts[name]
+        shape = layout.storage_shape(lowering.storage[name])
+        # An empty logical domain visits no cells. One inert physical slot
+        # lets the C wrapper and OpenCL allocator accept the same buffer.
+        out[length] = max(1, math.prod(shape))
+        table = lowering.tables.get(name)
+        if table is not None:
+            out[table] = _as_numpy(layout.table(), dtypes.get(table))
+    for name, owner in term.stored_counts:
+        if name not in declared:
+            continue
+        physical = stored_row_counts(owner, supplied, lowering.results)
+        out[name] = _as_numpy(physical, dtypes.get(name))
     for flag in lowering.checks:
         # A checked point's flag starts clear; see loopty.compose.
         out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
@@ -568,6 +590,7 @@ class LoopyExecutor:
             supplied,
             _entry_offsets(term, lowering),
             written=lowering.results,
+            deferred_counts=term.deferred_counts,
         )
         # The differential runs on copies; this run writes in place.
         writeable_outputs(dict(term.params), supplied, lowering.results)
@@ -596,7 +619,8 @@ class LoopyExecutor:
         call = _call_arguments(term, lowering, args, kwargs, layouts)
         call, empty = _pad_empty_arrays(call, lowering)
         if target_name != "opencl":
-            kernel, heap = _off_the_stack(kernel, term, supplied)
+            lengths = {arg: call[arg] for arg in lowering.temporary_sizes.values()}
+            kernel, heap = _off_the_stack(kernel, term, supplied, lengths)
             for name, (shape, dtype) in heap.items():
                 call[name] = np.zeros(shape, dtype=dtype)
         with naming_the_fix(lowering), _quiet_parameter_finder():
@@ -660,7 +684,7 @@ class LoopyExecutor:
     def _write_back(
         supplied: dict,
         results: dict,
-        storage: dict[str, str] | None = None,
+        storage: dict[str, str | Layout] | None = None,
         layouts: Mapping[str, Fixed] | None = None,
     ) -> None:
         """Copy the outputs into the arrays the caller handed in.
@@ -793,6 +817,7 @@ class LoopyExecutor:
             args,
             _entry_offsets(term, lowering),
             written=lowering.results,
+            deferred_counts=term.deferred_counts,
         )
         inherited_storage(term.array_types, term.temporaries_like, args)
         checked_storage(term, args)

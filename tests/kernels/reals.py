@@ -49,3 +49,28 @@ def copied(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]) -> all(
     """Each value negated, which rounds nothing: compared bit for bit."""
     for i in y.dom:
         y[i] = -x[i]
+
+
+@kernel
+def row_thirds(x: Arr[Fin[n], Fin[3], Real], y: Arr[Fin[n], Real]) -> all(
+    y[i] == (x[i, 0] + x[i, 1] + x[i, 2]) / 3 for i in Fin[n]
+):
+    for i in y.dom:
+        y[i] = reduce_sum(W[q] * x[i, q] for q in W.dom)
+
+
+@kernel
+def filtered_rows(x: Arr[Fin[n], Fin[3], Real], y: Arr[Fin[n], Real]) -> all(
+    y[i] == (x[i, 0] + x[i, 1] + x[i, 2]) / 3 for i in Fin[n] if i >= 3
+):
+    for i in y.dom:
+        y[i] = reduce_sum(W[q] * x[i, q] for q in W.dom if q < i)
+
+
+@kernel
+def bounded_thirds(x: Arr[Fin[3], Real], y: Arr[Fin[1], Real]) -> (
+    ~((abs(x[0]) <= 1) & (abs(x[1]) <= 1) & (abs(x[2]) <= 1))
+    | (y[0] == (x[0] + x[1] + x[2]) / 3)
+):
+    """A finite input box inside which every binary64 rounding can be bounded."""
+    y[0] = reduce_sum(W[q] * x[q] for q in W.dom)

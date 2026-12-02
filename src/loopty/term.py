@@ -22,6 +22,7 @@ from functools import cached_property
 from typing import Any
 
 import islpy as isl
+import numpy as np
 import pymbolic.primitives as prim
 from lanky.terms import Add, Product
 
@@ -407,12 +408,17 @@ class ArrType:
     dtype: object
     ragged: tuple[bool, ...]
     domain: Any = None
+    layout: Any = None
 
     def __post_init__(self) -> None:
         if len(self.axes) != len(self.ragged):
             raise ValueError(
                 f"{len(self.axes)} axes but {len(self.ragged)} raggedness flags"
             )
+        if self.layout is not None:
+            if self.domain is None:
+                raise ValueError("a declared storage layout needs a logical domain")
+            self.layout.check_domain(self.domain)
         if self.domain is not None and self.axes:
             raise ValueError("an array over a domain has no axes of its own")
 
@@ -470,6 +476,8 @@ class Hypothesis:
     source: str
     rests_on: tuple[str, ...] = ()
     mentions: frozenset[str] = frozenset()
+    #: Producer values whose native storage width the proof relies on.
+    stored_arrays: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # A frozenset of strings prints in the order of the process's hash
@@ -845,6 +853,12 @@ class Term:
     #: Conditions Python evaluated whose branches left no use in a statement.
     #: They read at their source position and write no cell.
     evaluations: tuple[Stmt, ...] = ()
+    #: Storage explicitly selected for a program-owned domain array.
+    temporary_storage: tuple[tuple[str, str], ...] = ()
+    #: Each immutable buffer of physical row lengths and its ragged argument.
+    stored_counts: tuple[tuple[str, str], ...] = ()
+    #: Counts whose first ragged consumer occurs after a write.
+    deferred_counts: tuple[str, ...] = ()
 
     @property
     def omittable_inputs(self) -> frozenset[str]:
@@ -892,13 +906,17 @@ class Term:
         checked point reads in 64 bits (:func:`loopty.contract.array_storage`),
         and the compiled run refuses one passed in fewer, which the native run
         would narrow (:func:`loopty.contract.checked_storage`): the checked
-        point reads what the native contract reads.
+        point reads what the native contract reads. A store proof replacing a
+        check, or establishing a theorem's family type, needs the same width.
         """
-        return frozenset(
-            requirement.array
-            for requirement in self.requirements
-            if requirement.flag is not None
-        )
+        checked = {req.array for req in self.requirements if req.flag is not None}
+        for group in (
+            *(req.used for req in self.requirements),
+            *(scope.hypotheses for scope in self.scopes),
+        ):
+            for hypothesis in group:
+                checked.update(hypothesis.stored_arrays)
+        return frozenset(checked)
 
     @property
     def array_types(self) -> dict[str, ArrType]:
@@ -907,6 +925,8 @@ class Term:
 
         out = {name: typ for name, typ in self.params if isinstance(typ, ArrType)}
         out.update(self.temporaries)
+        for name, owner in self.stored_counts:
+            out[name] = ArrType((out[owner].axes[0],), np.int64, (False,))
         out.update((name, table_type(values)) for name, values in self.tables)
         return out
 

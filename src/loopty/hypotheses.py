@@ -1711,7 +1711,7 @@ def _apply_sort(sort: Any, sigma: Mapping[str, Any], functions: Collection[str])
 def theorem_instances(
     theorem: Any,
     available: Sequence[Hypothesis],
-    applicable: Callable[[str, tuple[Any, ...], Any], str | None],
+    applicable: Callable[[str, tuple[Any, ...], Any], str | Hypothesis | None],
     nonnegative: Callable[[Any], bool],
     integer: Callable[[Any], bool] | None = None,
     real: Callable[[Any], bool] | None = None,
@@ -1730,7 +1730,8 @@ def theorem_instances(
     A theorem is about families of its sorts, so a binding is checked
     against them before it is used: ``applicable(array, domains, codomain)``
     checks the index sorts of every axis and the final element sort
-    there, or ``None`` when it can, and ``nonnegative(expr)`` whether an
+    there. A ``Hypothesis`` supplies the evidence of a written family’s type.
+    An unwritten family needs none. ``nonnegative(expr)`` says whether an
     expression a ``Nat`` variable matched is never negative,
     ``integer(expr)``, when given, whether one an ``Int`` variable matched is
     an integer, and ``real(expr)``, when given, whether one a ``Real``
@@ -1779,6 +1780,7 @@ def theorem_instances(
             )
             continue
         why = None
+        type_evidence: list[Hypothesis] = []
         for var, sort in variables.items():
             if var in functions:
                 # Both sorts in the program's names: a codomain Fin[m] is
@@ -1789,7 +1791,11 @@ def theorem_instances(
                 while isinstance(family, FnType):
                     domains.append(family.domain)
                     family = family.codomain
-                why = applicable(sigma[var], tuple(domains), family)
+                result = applicable(sigma[var], tuple(domains), family)
+                if isinstance(result, Hypothesis):
+                    type_evidence.append(result)
+                else:
+                    why = result
             elif getattr(sort, "name", None) == "Nat":
                 if not nonnegative(sigma[var]):
                     why = (
@@ -1825,11 +1831,12 @@ def theorem_instances(
         seen.add(key)
         rests_on: list[str] = []
         mentions: set[str] = set()
-        for index in used:
-            for fact in available[index].rests_on:
+        supports = [*(available[index] for index in used), *type_evidence]
+        for hypothesis in supports:
+            for fact in hypothesis.rests_on:
                 if fact not in rests_on:
                     rests_on.append(fact)
-            mentions |= available[index].mentions
+            mentions |= hypothesis.mentions
         theorem_id = getattr(theorem, "fact_id", None)
         bindings = ", ".join(
             f"{var} = {sigma[var] if var in functions else render(sigma[var])}"
@@ -1844,6 +1851,9 @@ def theorem_instances(
                     [*([theorem_id] if isinstance(theorem_id, str) else []), *rests_on]
                 ),
                 mentions=frozenset(mentions),
+                stored_arrays=tuple(
+                    sorted({array for h in supports for array in h.stored_arrays})
+                ),
             )
         )
     if not matches:

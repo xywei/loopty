@@ -591,8 +591,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   `outer_product(u, u, z)`; and a callee may take an array over a
   `Where`, `Sigma` or union domain, whose sizes are unified across the calls
   and whose points two calls given it have to agree on, compared as isl sets
-  (#74); an array the program makes over a domain is stored boxed, and
-  `Schedule.pack` packs an argument over one. A body that does anything to
+  (#74). A program can allocate a packed temporary with
+  `Arr.zeros(TRIANGLE, n=x.dom.size, storage="packed")`. A union temporary
+  keeps its pieces consecutively. `Schedule.pack` also packs a program's
+  temporary or argument over a domain. A body that does anything to
   an argument but pass it to a kernel, make an array like it, or read its
   sizes, is refused
   with a `TraceError` naming the fix.
@@ -1290,16 +1292,16 @@ interface can change in a minor release; the CHANGELOG says when one does.
   refuses one passed in fewer bits, which the native run would narrow. Offsets a scan computes and a later call
   declares `Nat` without reading rows through them are checked: that they
   are naturals follows from the scan's recurrence only by induction. The
-  counts of a ragged family an earlier call wrote are still refused: its rows
-  are laid out in a buffer the program is given, which no hypothesis about
-  the program's arrays can speak of. The kernels an array is passed to have to declare the same
+  counts of a ragged family that an earlier call writes are checked against
+  lengths captured from the supplied ragged array's own offsets. A mismatch
+  stops the program before that call, preserving the preceding writes, even
+  when a separate offsets array was recomputed from the new counts.
+  The kernels an array is passed to have to declare the same
   element sort for it, and every call has to read a ragged family's rows
   through the same offsets; a loop in the body whose trip count is an
-  argument (a host loop) is refused, and so are an array made like a ragged
-  one, an array made over a union of pieces, which is stored as one box
-  (#208). When a later call consumes a domain array of `Fin[m]` or `Nat`,
-  its check visits each declared point, including those in every union piece.
-  A
+  argument (a host loop) and an array made like a ragged one are refused.
+  When a later call consumes a domain array of `Fin[m]` or `Nat`, its check
+  visits each declared point, including those in every union piece. A
   temporary made like a parameter, `Arr.zeros_like(u)`, has `u`'s dtype
   natively, so the compiled program refuses a `u` whose dtype does not hold
   what the compiled temporary holds: `float64` for `Real`, the dtype itself
@@ -1357,10 +1359,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   Equal literals of different dtypes keep their own types across statements
   when loopy caches a common subexpression (#170). See notes 19, 20, 23 and 25 in
   `docs/loopy-notes.md`.
-- A polyhedral domain is an array's whole index set, so it cannot sit beside
-  a dense axis (`Arr[Fin[k], Where[...], Real]` is refused; write the axis as
-  a binder of the domain). The pieces of a union have the same number of axes,
-  and a piece is chosen by a Python integer, never by a loop variable. A
+- Dense axes and polyhedra form a Cartesian product. For example,
+  `Arr[Fin[k], TRIANGLE, Real]` holds a batch of triangles and
+  `Arr.zeros((Fin[k], TRIANGLE), k=2, n=4)` allocates it.
+  A union can mix ranks. For `Fin[n] + TRIANGLE`, the source indexes the
+  first piece as `u[0, i]` and the second as `u[1, i, j]`. Each piece
+  keeps its own box or packed rows. A Python integer selects the piece. A
   constraint is a conjunction of comparisons: `!=` and `|` are refused rather
   than widened (write a union instead), and the packed layout refuses a domain
   whose rows skip columns (a remainder in a constraint). An array over a
@@ -1449,14 +1453,14 @@ interface can change in a minor release; the CHANGELOG says when one does.
   induction over the run when isl shows it keeps the rows in order (each
   starting no earlier than the row before it ends, inside the buffer)
   wherever they were before it: `cnt[r] = 0` does, and so does a start moved
-  within the room its row leaves. One isl cannot show does leaves the fact
-  `assumed`, and the facts on it worth an assumption, unless a native run of
-  the kernel refutes it: one that reads a row off the buffer through the
-  layout it has written (`off[r + 1] = off[r] + cnt[r] + 1`, which moves the
-  last row past the end), or that leaves two rows on one cell
-  (`off[r] = s[r]`). The order is more than the rows' staying apart, so a
-  kernel that permutes its rows inside the buffer is left `assumed`; and it
-  is less than some facts on the layout need, so the induction is not asked
+  within the room its row leaves. For a family with an explicit count per
+  row, isl can also check every pair of rows. This permits a nonempty row to
+  move past another into a vacant interval. A native sample checks the
+  intervals after each observed write to a layout argument, including a
+  program's nested calls. An overlap or out-of-buffer interval gives the
+  input and write where it occurred, even if a later write repairs it. A
+  layout verified only on the sampled runs reads `tested`. Some dependent
+  facts need more than interval disjointness, so induction is not asked
   of a kernel that moves rows and writes the family's arrays, whose disjoint
   writes and dependences tell the cells apart as `[r, j]`, one cell each
   only while no row moves, nor of one that writes a row's length inside a
@@ -1651,11 +1655,19 @@ on the inputs it runs.
   or a window refused at a read in a sum, is refuted by isl with no
   counterexample stated for Lean
   ([#215](https://github.com/xywei/loopty/issues/215)).
-- **A declared layout stands on its own**
-  ([#216](https://github.com/xywei/loopty/issues/216)). Its buffer is one
-  axis, `-> Fin[k]`, and an argument of a kernel does not name the layout it
-  is stored through: a kernel reads through the layout's function, and its
-  facts do not rest on the layout's.
+- **Declared layout arguments**
+  ([#216](https://github.com/xywei/loopty/issues/216)). A layout can return a physical address such as
+  `(element, a + 3*b + 9*c)` in `(Fin[ne], Fin[27])`. Bounds, injectivity,
+  coverage, and agreement with another layout are checked on those coordinates.
+  `Arr[STORED, Real, storage_index]` declares the storage of a domain argument.
+  The kernel reads and writes logical cells such as `coeffs[a, b]`. Its bounds
+  facts depend on the layout's bounds fact, and disjoint writes depend on the
+  layout's injectivity. The native interpreter, C, and OpenCL address the
+  physical buffer through the same declaration. Use
+  `Arr.from_buffer(STORED, buf, storage=storage_index)` to share a physical
+  NumPy buffer. A layout used in an argument must be quasi-affine, cover that
+  argument's domain exactly, and map each cell to a distinct in-bounds address.
+  Physical padding is allowed.
 - **The OpenCL target is not run in CI**
   ([#174](https://github.com/xywei/loopty/issues/174)). `--target opencl`,
   with the `opencl` extra, generates OpenCL and runs it through pyopencl, and
