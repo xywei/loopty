@@ -540,13 +540,13 @@ def test_a_rule_writes_nothing_and_returns_its_value() -> None:
         undeclared.term
 
 
-def test_a_claim_about_a_rules_value_is_refused_naming_the_fix() -> None:
+def test_a_rule_can_state_a_postcondition_about_its_inputs() -> None:
     @kernel
     def positive(x: Arr[Fin[n], Real]) -> Real & (x[0] > 0):  # noqa: F821
         return x[0]
 
-    with pytest.raises(TraceError, match="State it as a claim"):
-        positive.term
+    assert render(positive.term.post) == "x[0] > 0"
+    assert positive(Arr.from_numpy(np.array([2.0]))) == 2.0
 
 
 def test_a_kernel_does_not_call_itself() -> None:
