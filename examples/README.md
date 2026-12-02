@@ -1323,110 +1323,121 @@ accuracy at 30, 50, 70, 90 panels:
 
 ```console
 $ uv run lanky check examples/layer_potential.py
-STATUS                           EFFECTIVE  BY             WHERE                   OWNER               STATEMENT
--------------------------------  ---------  -------------  ----------------------  ------------------  ---------------------------------------------------------------------------------------------------
-tested                           tested     property-test  layer_potential.py:180  away_from_zero      can hold: alpha : Complex, beta : Complex | alpha != 0
-assumed                          assumed    -              layer_potential.py:190  line_taylor         under away_from_zero (nonzero): a : Fn[Nat, Complex]
-                                                                                                       | first_term: alpha*a[1] == beta
-                                                                                                       | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
-                                                                                                       |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
-tested                           tested     python         layer_potential.py:190  line_taylor         the term computes what the annotations compute
-assumed                          assumed    -              layer_potential.py:213  reciprocal_taylor   under away_from_zero (nonzero): b : Fn[Nat, Complex]
-                                                                                                       | first_term: b[0] == 1
-                                                                                                       | ode: forall n in Nat. alpha*b[n + 1] + beta*b[n] == 0
-                                                                                                       |- forall n in Nat. b[n] == (-beta / alpha)**n
-tested                           tested     python         layer_potential.py:213  reciprocal_taylor   the term computes what the annotations compute
-tested                           tested     property-test  layer_potential.py:236  conjugate_form      x : Complex, alpha : Complex
-                                                                                                       | nonzero: alpha != 0
-                                                                                                       |- x / alpha == x*conj(alpha)*(1 / real(alpha*conj(alpha)))
-tested                           tested     python         layer_potential.py:236  conjugate_form      the term computes what the annotations compute
-tested                           tested     property-test  layer_potential.py:248  log_of_the_modulus  alpha : Complex | alpha != 0 |- log(abs(alpha)) == log(real(alpha*conj(alpha))) / 2
-tested                           tested     python         layer_potential.py:248  log_of_the_modulus  the term computes what the annotations compute
-decided                          decided    isl            layer_potential.py:299  single_layer        out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
-decided                          decided    isl            layer_potential.py:299  single_layer        w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
-decided                          decided    isl            layer_potential.py:299  single_layer        c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
-decided                          decided    isl            layer_potential.py:299  single_layer        y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
-decided                          decided    isl            layer_potential.py:299  single_layer        z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
-decided                          decided    isl            layer_potential.py:299  single_layer        distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299) write
-                                                                                                         distinct cells of out
-decided                          decided    isl            layer_potential.py:284  single_layer        the source order runs every dependence forward in time
-decided                          decided    type           layer_potential.py:299  single_layer        the accumulation into out[t] over s is approx
-decided under line_taylor        assumed    claim          layer_potential.py:299  single_layer        single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero,
-                                                                                                         for every a with first_term and ode, read over the complex numbers
-tested                           tested     interpreter    layer_potential.py:284  single_layer        the traced term computes what the body computes
-tested                           tested     interpreter    layer_potential.py:432  single_layer        rewrite(out, by=conjugate_form): over the complex numbers,
-                                                                                                         what out stores is unchanged wherever c[t] - y[s] != 0:
-                                                                                                         -(z[t] - c[t]) / (c[t] - y[s]) becomes its conjugate form, in 5 places
-tested                           tested     interpreter    layer_potential.py:432  single_layer        rewrite(out, by=log_of_the_modulus):
-                                                                                                         over the complex numbers, what out stores is unchanged wherever c[t] - y[s] != 0:
-                                                                                                         log(abs(c[t] - y[s])) becomes log(real((c[t] - y[s])*conj(c[t] - y[s]))) / 2, in 1 place
-tested                           tested     run            layer_potential.py:432  single_layer        c[t] - y[s] != 0 for every t and every s, which conjugate_form
-                                                                                                         and log_of_the_modulus need, on the example inputs
-decided                          decided    type           layer_potential.py:432  single_layer        after rewrite(out, ...), out is compared at approx (it was approx)
-tested                           tested     run            layer_potential.py:432  single_layer        the compiled as_sumpy_computes agrees with the native single_layer in out at approx,
-                                                                                                         within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones; note:
-                                                                                                         with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170), out[0] is nan
-                                                                                                         where the native run gives 5.29e-168; with the inputs scaled by 1e+170
-                                                                                                         (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives 5.29e+172
-decided                          decided    isl            layer_potential.py:463  single_layer        split(single_layer.t, 16) renames the instances of single_layer one for one
-decided                          decided    isl            layer_potential.py:463  single_layer        the order after split(single_layer.t, 16) runs every dependence of single_layer forward
-decided                          decided    isl            layer_potential.py:464  single_layer        tag(single_layer.t.inner, 'ilp') renames the instances of single_layer one for one
-decided                          decided    isl            layer_potential.py:464  single_layer        the order after tag(single_layer.t.inner, 'ilp') runs every dependence of single_layer forward
-decided                          decided    isl            layer_potential.py:465  single_layer        split(single_layer.s, 256) renames the instances of single_layer one for one
-decided                          decided    isl            layer_potential.py:465  single_layer        the order after split(single_layer.s, 256) runs every dependence of single_layer forward
-decided                          decided    isl            layer_potential.py:466  single_layer        prioritize(single_layer.s.outer, single_layer.t.inner) renames the instances of
-                                                                                                         single_layer one for one
-decided                          decided    isl            layer_potential.py:466  single_layer        the order after prioritize(single_layer.s.outer, single_layer.t.inner) runs every dependence of
-                                                                                                         single_layer forward
-decided                          decided    isl            layer_potential.py:318  double_layer        out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
-decided                          decided    isl            layer_potential.py:318  double_layer        w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
-decided                          decided    isl            layer_potential.py:318  double_layer        n[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
-decided                          decided    isl            layer_potential.py:318  double_layer        c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
-decided                          decided    isl            layer_potential.py:318  double_layer        y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
-decided                          decided    isl            layer_potential.py:318  double_layer        z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
-decided                          decided    isl            layer_potential.py:318  double_layer        distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318) write
-                                                                                                         distinct cells of out
-decided                          decided    isl            layer_potential.py:304  double_layer        the source order runs every dependence forward in time
-decided                          decided    type           layer_potential.py:318  double_layer        the accumulation into out[t] over s is approx
-decided under reciprocal_taylor  assumed    claim          layer_potential.py:318  double_layer        double_layer adds reciprocal_taylor's b(n) for n in 0..5, under away_from_zero,
-                                                                                                         for every b with first_term and ode, read over the complex numbers
-tested                           tested     interpreter    layer_potential.py:304  double_layer        the traced term computes what the body computes
-tested                           tested     interpreter    layer_potential.py:473  double_layer        rewrite(out, by=conjugate_form): over the complex numbers,
-                                                                                                         what out stores is unchanged wherever c[t] - y[s] != 0: n[s] / (c[t] - y[s])
-                                                                                                         and -(z[t] - c[t]) / (c[t] - y[s]) become their conjugate forms, in 7 places
-tested                           tested     run            layer_potential.py:473  double_layer        c[t] - y[s] != 0 for every t and every s, which conjugate_form needs, on the example inputs
-decided                          decided    type           layer_potential.py:473  double_layer        after rewrite(out, ...), out is compared at approx (it was approx)
-tested                           tested     run            layer_potential.py:473  double_layer        the compiled double_layer after rewrite(out, ...) agrees with the native double_layer in out at
-                                                                                                         approx, within 1e-06 of each value (measured at roundoff), on its example inputs
-                                                                                                         and 3 drawn ones; note: with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170),
-                                                                                                         out[0] is nan where the native run gives -3.45e-166; with the inputs scaled by 1e+170
-                                                                                                         (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives -3.45e+174
-decided                          decided    isl            layer_potential.py:474  double_layer        split(double_layer.t, 16) renames the instances of double_layer one for one
-decided                          decided    isl            layer_potential.py:474  double_layer        the order after split(double_layer.t, 16) runs every dependence of double_layer forward
-decided                          decided    isl            layer_potential.py:475  double_layer        tag(double_layer.t.inner, 'ilp') renames the instances of double_layer one for one
-decided                          decided    isl            layer_potential.py:475  double_layer        the order after tag(double_layer.t.inner, 'ilp') runs every dependence of double_layer forward
-decided                          decided    isl            layer_potential.py:476  double_layer        split(double_layer.s, 256) renames the instances of double_layer one for one
-decided                          decided    isl            layer_potential.py:476  double_layer        the order after split(double_layer.s, 256) runs every dependence of double_layer forward
-decided                          decided    isl            layer_potential.py:477  double_layer        prioritize(double_layer.s.outer, double_layer.t.inner) renames the instances of
-                                                                                                         double_layer one for one
-decided                          decided    isl            layer_potential.py:477  double_layer        the order after prioritize(double_layer.s.outer, double_layer.t.inner) runs every dependence of
-                                                                                                         double_layer forward
-tested                           tested     upstream       layer_potential.py:497  single_layer        the native run of single_layer agrees with sumpy_single_layer in out within 1e-12 of the largest
-                                                                                                         value, on its example inputs
-tested                           tested     upstream       layer_potential.py:503  double_layer        the native run of double_layer agrees with sumpy_double_layer in out within 1e-12 of the largest
-                                                                                                         value, on its example inputs
-tested                           tested     run            layer_potential.py:586  green_identity      S(du/dn) - D(u) = u/2, Green's identity, at order 5 - 1.6 or faster
-tested                           tested     run            layer_potential.py:592  jump_S              S(+) - S(-) = 0: S is continuous, at order 5 - 1.6 or faster
-tested                           tested     run            layer_potential.py:598  jump_D              D(+) - D(-) = sigma: D jumps by the density, at order 5 - 1.6 or faster
-tested                           tested     property-test  lanky.known             log_of_a_power      x : Real, n : Nat |- log(x**n) == n*log(x)
-tested                           tested     python         lanky.known             log_of_a_power      the term computes what the annotations compute
-decided (heuristic)              tested     cas            lanky.known             modulus_squared     z : Complex |- real(z*conj(z)) == abs(z)**2
-tested                           tested     python         lanky.known             modulus_squared     the term computes what the annotations compute
+STATUS                                    EFFECTIVE  BY             WHERE                   OWNER               STATEMENT
+----------------------------------------  ---------  -------------  ----------------------  ------------------  ---------------------------------------------------------------------------------------------------
+tested                                    tested     property-test  layer_potential.py:180  away_from_zero      can hold: alpha : Complex, beta : Complex | alpha != 0
+assumed                                   assumed    -              layer_potential.py:190  line_taylor         under away_from_zero (nonzero): a : Fn[Nat, Complex]
+                                                                                                                | first_term: alpha*a[1] == beta
+                                                                                                                | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
+                                                                                                                |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
+tested                                    tested     python         layer_potential.py:190  line_taylor         the term computes what the annotations compute
+assumed                                   assumed    -              layer_potential.py:213  reciprocal_taylor   under away_from_zero (nonzero): b : Fn[Nat, Complex]
+                                                                                                                | first_term: b[0] == 1
+                                                                                                                | ode: forall n in Nat. alpha*b[n + 1] + beta*b[n] == 0
+                                                                                                                |- forall n in Nat. b[n] == (-beta / alpha)**n
+tested                                    tested     python         layer_potential.py:213  reciprocal_taylor   the term computes what the annotations compute
+tested under faithful:conjugate_form      assumed    property-test  layer_potential.py:236  conjugate_form      x : Complex, alpha : Complex
+                                                                                                                | nonzero: alpha != 0
+                                                                                                                |- x / alpha == x*conj(alpha)*(1 / real(alpha*conj(alpha)))
+assumed                                   assumed    -              layer_potential.py:236  conjugate_form      the term computes what the annotations compute
+tested under faithful:log_of_the_modulus  assumed    property-test  layer_potential.py:248  log_of_the_modulus  alpha : Complex | alpha != 0 |- log(abs(alpha)) == log(real(alpha*conj(alpha))) / 2
+assumed                                   assumed    -              layer_potential.py:248  log_of_the_modulus  the term computes what the annotations compute
+decided                                   decided    isl            layer_potential.py:299  single_layer        out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                                   decided    isl            layer_potential.py:299  single_layer        w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                                   decided    isl            layer_potential.py:299  single_layer        c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                                   decided    isl            layer_potential.py:299  single_layer        y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                                   decided    isl            layer_potential.py:299  single_layer        z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                                   decided    isl            layer_potential.py:299  single_layer        distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299) write
+                                                                                                                  distinct cells of out
+decided                                   decided    isl            layer_potential.py:284  single_layer        the source order runs every dependence forward in time
+decided                                   decided    type           layer_potential.py:299  single_layer        the accumulation into out[t] over s is approx
+decided under line_taylor                 assumed    claim          layer_potential.py:299  single_layer        single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero,
+                                                                                                                  for every a with first_term and ode, read over the complex numbers
+tested                                    tested     interpreter    layer_potential.py:284  single_layer        the traced term computes what the body computes
+tested under faithful:conjugate_form      assumed    interpreter    layer_potential.py:432  single_layer        rewrite(out, by=conjugate_form): over the complex numbers,
+                                                                                                                  what out stores is unchanged wherever c[t] - y[s] != 0:
+                                                                                                                  -(z[t] - c[t]) / (c[t] - y[s]) becomes its conjugate form, in 5 places
+tested under faithful:log_of_the_modulus  assumed    interpreter    layer_potential.py:432  single_layer        rewrite(out, by=log_of_the_modulus):
+                                                                                                                  over the complex numbers, what out stores is unchanged wherever c[t] - y[s] != 0:
+                                                                                                                  log(abs(c[t] - y[s])) becomes log(real((c[t] - y[s])*conj(c[t] - y[s]))) / 2, in 1 place
+tested                                    tested     run            layer_potential.py:432  single_layer        c[t] - y[s] != 0 for every t and every s, which conjugate_form
+                                                                                                                  and log_of_the_modulus need, on the example inputs
+decided                                   decided    type           layer_potential.py:432  single_layer        after rewrite(out, ...), out is compared at approx (it was approx)
+tested                                    tested     run            layer_potential.py:432  single_layer        the compiled as_sumpy_computes agrees with the native single_layer in out at approx,
+                                                                                                                  within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones; note:
+                                                                                                                  with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170), out[0] is nan
+                                                                                                                  where the native run gives 5.29e-168; with the inputs scaled by 1e+170
+                                                                                                                  (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives 5.29e+172
+decided                                   decided    isl            layer_potential.py:463  single_layer        split(single_layer.t, 16) renames the instances of single_layer one for one
+decided                                   decided    isl            layer_potential.py:463  single_layer        the order after split(single_layer.t, 16) runs every dependence of single_layer forward
+decided                                   decided    isl            layer_potential.py:464  single_layer        tag(single_layer.t.inner, 'ilp') renames the instances of single_layer one for one
+decided                                   decided    isl            layer_potential.py:464  single_layer        the order after tag(single_layer.t.inner, 'ilp') runs every dependence of single_layer forward
+decided                                   decided    isl            layer_potential.py:465  single_layer        split(single_layer.s, 256) renames the instances of single_layer one for one
+decided                                   decided    isl            layer_potential.py:465  single_layer        the order after split(single_layer.s, 256) runs every dependence of single_layer forward
+decided                                   decided    isl            layer_potential.py:466  single_layer        prioritize(single_layer.s.outer, single_layer.t.inner) renames the instances of
+                                                                                                                  single_layer one for one
+decided                                   decided    isl            layer_potential.py:466  single_layer        the order after prioritize(single_layer.s.outer, single_layer.t.inner) runs every dependence of
+                                                                                                                  single_layer forward
+decided                                   decided    isl            layer_potential.py:318  double_layer        out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                                   decided    isl            layer_potential.py:318  double_layer        w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                                   decided    isl            layer_potential.py:318  double_layer        n[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                                   decided    isl            layer_potential.py:318  double_layer        c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                                   decided    isl            layer_potential.py:318  double_layer        y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                                   decided    isl            layer_potential.py:318  double_layer        z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                                   decided    isl            layer_potential.py:318  double_layer        distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318) write
+                                                                                                                  distinct cells of out
+decided                                   decided    isl            layer_potential.py:304  double_layer        the source order runs every dependence forward in time
+decided                                   decided    type           layer_potential.py:318  double_layer        the accumulation into out[t] over s is approx
+decided under reciprocal_taylor           assumed    claim          layer_potential.py:318  double_layer        double_layer adds reciprocal_taylor's b(n) for n in 0..5, under away_from_zero,
+                                                                                                                  for every b with first_term and ode, read over the complex numbers
+tested                                    tested     interpreter    layer_potential.py:304  double_layer        the traced term computes what the body computes
+tested under faithful:conjugate_form      assumed    interpreter    layer_potential.py:473  double_layer        rewrite(out, by=conjugate_form): over the complex numbers,
+                                                                                                                  what out stores is unchanged wherever c[t] - y[s] != 0: n[s] / (c[t] - y[s])
+                                                                                                                  and -(z[t] - c[t]) / (c[t] - y[s]) become their conjugate forms, in 7 places
+tested                                    tested     run            layer_potential.py:473  double_layer        c[t] - y[s] != 0 for every t and every s, which conjugate_form needs, on the example inputs
+decided                                   decided    type           layer_potential.py:473  double_layer        after rewrite(out, ...), out is compared at approx (it was approx)
+tested                                    tested     run            layer_potential.py:473  double_layer        the compiled double_layer after rewrite(out, ...) agrees with the native double_layer in out at
+                                                                                                                  approx, within 1e-06 of each value (measured at roundoff), on its example inputs
+                                                                                                                  and 3 drawn ones; note: with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170),
+                                                                                                                  out[0] is nan where the native run gives -3.45e-166; with the inputs scaled by 1e+170
+                                                                                                                  (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives -3.45e+174
+decided                                   decided    isl            layer_potential.py:474  double_layer        split(double_layer.t, 16) renames the instances of double_layer one for one
+decided                                   decided    isl            layer_potential.py:474  double_layer        the order after split(double_layer.t, 16) runs every dependence of double_layer forward
+decided                                   decided    isl            layer_potential.py:475  double_layer        tag(double_layer.t.inner, 'ilp') renames the instances of double_layer one for one
+decided                                   decided    isl            layer_potential.py:475  double_layer        the order after tag(double_layer.t.inner, 'ilp') runs every dependence of double_layer forward
+decided                                   decided    isl            layer_potential.py:476  double_layer        split(double_layer.s, 256) renames the instances of double_layer one for one
+decided                                   decided    isl            layer_potential.py:476  double_layer        the order after split(double_layer.s, 256) runs every dependence of double_layer forward
+decided                                   decided    isl            layer_potential.py:477  double_layer        prioritize(double_layer.s.outer, double_layer.t.inner) renames the instances of
+                                                                                                                  double_layer one for one
+decided                                   decided    isl            layer_potential.py:477  double_layer        the order after prioritize(double_layer.s.outer, double_layer.t.inner) runs every dependence of
+                                                                                                                  double_layer forward
+tested                                    tested     upstream       layer_potential.py:497  single_layer        the native run of single_layer agrees with sumpy_single_layer in out within 1e-12 of the largest
+                                                                                                                  value, on its example inputs
+tested                                    tested     upstream       layer_potential.py:503  double_layer        the native run of double_layer agrees with sumpy_double_layer in out within 1e-12 of the largest
+                                                                                                                  value, on its example inputs
+tested                                    tested     run            layer_potential.py:586  green_identity      S(du/dn) - D(u) = u/2, Green's identity, at order 5 - 1.6 or faster
+tested                                    tested     run            layer_potential.py:592  jump_S              S(+) - S(-) = 0: S is continuous, at order 5 - 1.6 or faster
+tested                                    tested     run            layer_potential.py:598  jump_D              D(+) - D(-) = sigma: D jumps by the density, at order 5 - 1.6 or faster
+tested                                    tested     property-test  lanky.known             log_of_a_power      x : Real, n : Nat |- log(x**n) == n*log(x)
+tested                                    tested     python         lanky.known             log_of_a_power      the term computes what the annotations compute
+decided (heuristic)                       tested     cas            lanky.known             modulus_squared     z : Complex |- real(z*conj(z)) == abs(z)**2
+tested                                    tested     python         lanky.known             modulus_squared     the term computes what the annotations compute
 
-64 facts: 2 assumed, 38 decided, 24 tested
+64 facts: 4 assumed, 38 decided, 22 tested
 
 WITHOUT LEAN: line_taylor, reciprocal_taylor, conjugate_form and 39 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: line_taylor, reciprocal_taylor, conjugate_form and 8 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+
+DECLINED conjugate_form at layer_potential.py:236: the term computes what the annotations compute
+  python: the annotations reach what the check could not copy as it was when the claim was read: loopty.math.lanky, a module of the user's that a function imports as it runs, which reads the module as it is; loopty.math.terms, a module imported by a helper that was not loaded when the claim was read; loopty.math.FUNCTIONS[...], an object of type _ArrayFunctionDispatcher, whose state the check does not copy; and 5 more. The rerun reads it as it is now, which may have changed since, so agreeing at every draw does not test the reading
+DECLINED log_of_the_modulus at layer_potential.py:248: the term computes what the annotations compute
+  python: the annotations reach what the check could not copy as it was when the claim was read: loopty.math.lanky, a module of the user's that a function imports as it runs, which reads the module as it is; loopty.math.terms, a module imported by a helper that was not loaded when the claim was read; loopty.math.FUNCTIONS[...], an object of type _ArrayFunctionDispatcher, whose state the check does not copy; and 5 more. The rerun reads it as it is now, which may have changed since, so agreeing at every draw does not test the reading
+
+WARNING line_taylor at layer_potential.py:190: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
+
+WARNING reciprocal_taylor at layer_potential.py:213: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
 
 NOT CHECKED line_taylor at layer_potential.py:190: without Lean, its proof was not checked by Lean; it was run at 8 drawn values instead, and every step held.
 
@@ -3409,114 +3420,120 @@ that installs it.
 
 ```console
 $ uv run lanky check examples/l2p.py
-STATUS                           EFFECTIVE  BY           WHERE       OWNER              STATEMENT
--------------------------------  ---------  -----------  ----------  -----------------  ----------------------------------------------------------------------------------------------------
-assumed                          assumed    -            l2p.py:137  compressed_taylor  D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
-                                                                                        | pde: forall a in Nat, b in Nat. D[a + 2, b] + D[a, b + 2] == 0
-                                                                                        | stored: forall a in Nat, b in Nat where a < 2. R[a, b] == D[a, b]
-                                                                                        | recurrence: forall a in Nat, b in Nat. R[a + 2, b] == -R[a, b + 2]
-                                                                                        |- forall a in Nat, b in Nat. R[a, b] == D[a, b]
-tested                           tested     python       l2p.py:137  compressed_taylor  the term computes what the annotations compute
-assumed                          assumed    -            l2p.py:159  on_every_triangle  n : Nat, p : Nat, c : Fn[Nat, Nat, Nat, Real], D : Fn[Nat, Nat, Nat, Real],
-                                                                                          R : Fn[Nat, Nat, Nat, Real]
-                                                                                        | pde: forall i in Fin(n), a in Nat, b in Nat. D[i, a + 2, b] + D[i, a, b + 2] == 0
-                                                                                        | stored: forall i in Fin(n), a in Nat, b in Nat where a < 2 and a + b <= p.
-                                                                                            c[i, a, b] == D[i, a, b]
-                                                                                        | copies: forall i in Fin(n), a in Nat, b in Nat where a < 2 and a + b <= p.
-                                                                                            R[i, a, b] == c[i, a, b]
-                                                                                        | recurrence: forall i in Fin(n), a in Nat, b in Nat where a + b + 2 <= p.
-                                                                                            R[i, a + 2, b] == -R[i, a, b + 2]
-                                                                                        |- forall i in Fin(n), a in Nat, b in Nat where a + b <= p. R[i, a, b] == D[i, a, b]
-tested                           tested     python       l2p.py:159  on_every_triangle  the term computes what the annotations compute
-decided                          decided    isl          l2p.py:210  storage_index      storage_index stores every cell at an address of Fin(21)
-decided                          decided    isl          l2p.py:210  storage_index      storage_index stores no two cells at one address
-decided                          decided    isl          l2p.py:210  storage_index      storage_index stores a cell at every address of Fin(21)
-decided                          decided    isl          l2p.py:253  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
-                                                                                          coeffs[box, centre(a, b)] (l2p.py:253)
-decided                          decided    isl          l2p.py:253  unpack             coeffs[box, 0] is in bounds for every instance of C[box, a, b] =
-                                                                                          coeffs[box, centre(a, b)] (l2p.py:253)
-decided                          decided    isl          l2p.py:255  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
-                                                                                          coeffs[box, derivatives((a, b))] (l2p.py:255)
-decided                          decided    isl          l2p.py:255  unpack             coeffs[box, 2*(a + b) - 1 + a] is in bounds
-                                                                                          for every instance of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:255)
-decided                          decided    isl          l2p.py:253  unpack             distinct instances of C[box, a, b] = coeffs[box, centre(a, b)] (l2p.py:253) write
-                                                                                          distinct cells of C
-decided                          decided    isl          l2p.py:255  unpack             distinct instances of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:255) write
-                                                                                          distinct cells of C
-decided                          decided    isl          l2p.py:233  unpack             the source order runs every dependence forward in time
-decided                          decided    isl          l2p.py:253  unpack             no cell of C is stored twice, or read before its store
-decided                          decided    isl          l2p.py:233  unpack             (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
-                                                                                          and (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b >= 1 and a + b <= 10.
-                                                                                            C[i, a, b] == coeffs[i, 2*(a + b) - 1 + a])
-tested                           tested     interpreter  l2p.py:233  unpack             the traced term computes what the body computes
-decided                          decided    isl          l2p.py:283  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:283)
-decided                          decided    isl          l2p.py:283  reconstruct        C[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:283)
-decided                          decided    isl          l2p.py:285  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285)
-decided                          decided    isl          l2p.py:285  reconstruct        R[box, a - 2, b + 2] is in bounds
-                                                                                          for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285)
-decided                          decided    isl          l2p.py:283  reconstruct        distinct instances of R[box, a, b] = C[box, a, b] (l2p.py:283) write distinct cells of R
-decided                          decided    isl          l2p.py:285  reconstruct        distinct instances of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) write distinct cells of R
-decided                          decided    isl          l2p.py:285  reconstruct        every cell of R that R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) reads was written before the
-                                                                                          read, by R[box, a, b] = C[box, a, b] (l2p.py:283) or itself
-decided                          decided    isl          l2p.py:258  reconstruct        the source order runs every dependence forward in time
-decided                          decided    isl          l2p.py:283  reconstruct        no cell of R is stored twice, or read before its store
-decided                          decided    isl          l2p.py:258  reconstruct        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
-                                                                                          and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
-                                                                                            R[i, a + 2, b] == -R[i, a, b + 2])
-decided under on_every_triangle  assumed    claim        l2p.py:258  reconstruct        by on_every_triangle, for every D with pde and stored:
-                                                                                          forall i in Fin(nb), a in Nat, b in Nat where a + b <= 10. R[i, a, b] == D[i, a, b]
-tested                           tested     interpreter  l2p.py:258  reconstruct        the traced term computes what the body computes
-decided                          decided    isl          l2p.py:315  evaluate           pot[box, target] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           R[box, a, b] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           tx[box, target] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           cx[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           ty[box, target] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           cy[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           INV_FACT[a] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           INV_FACT[b] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           cnt[box], the length of row box that bounds the loop over target, is in bounds
-                                                                                          for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
-decided                          decided    isl          l2p.py:315  evaluate           distinct instances of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315) write
-                                                                                          distinct cells of pot
-decided                          decided    isl          l2p.py:295  evaluate           the source order runs every dependence forward in time
-decided                          decided    type         l2p.py:315  evaluate           the accumulation into pot[box, target] over a, b is approx
-tested                           tested     interpreter  l2p.py:295  evaluate           the traced term computes what the body computes
-decided                          decided    call         l2p.py:322  l2p                after unpack(...) in l2p: (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
-                                                                                          and (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b >= 1 and a + b <= 10.
-                                                                                            C[i, a, b] == coeffs[i, 2*(a + b) - 1 + a])
-decided                          decided    call         l2p.py:322  l2p                after reconstruct(...) in l2p:
-                                                                                          (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
-                                                                                          and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
-                                                                                            R[i, a + 2, b] == -R[i, a, b + 2])
-decided                          decided    isl          l2p.py:328  l2p                every cell of C that reconstruct reads, unpack stored before it
-decided                          decided    isl          l2p.py:329  l2p                every cell of R that evaluate reads, reconstruct stored before it
-tested                           tested     interpreter  l2p.py:322  l2p                the traced term computes what the body computes
-decided                          decided    isl          l2p.py:325  l2p                every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read,
-                                                                                          so l2p runs without the zeros l2p.C is made with
-decided                          decided    isl          l2p.py:326  l2p                every cell of l2p.R that l2p reads, l2p.reconstruct has stored by the time it is read,
-                                                                                          so l2p runs without the zeros l2p.R is made with
-decided                          decided    isl          l2p.py:340  l2p                fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) renames the instances of l2p one for one
-decided                          decided    isl          l2p.py:340  l2p                the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every
-                                                                                          dependence of l2p forward
-decided                          decided    isl          l2p.py:346  l2p                no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
-                                                                                          l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
-decided                          decided    isl          l2p.py:346  l2p                no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)):
-                                                                                          l2p.C kept in 22 cells, C[box, a, b] in slot (a, b)
-decided                          decided    isl          l2p.py:354  l2p                on_groups(l2p.unpack.box) renames the instances of l2p one for one
-decided                          decided    isl          l2p.py:354  l2p                the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
-tested                           tested     upstream     l2p.py:476  l2p                the native run of l2p agrees with sumpy_l2p in pot within 1e-14 of the largest value,
-                                                                                          on its example inputs
+STATUS   EFFECTIVE  BY             WHERE       OWNER              STATEMENT
+-------  ---------  -------------  ----------  -----------------  ----------------------------------------------------------------------------------------------------
+assumed  assumed    -              l2p.py:137  compressed_taylor  D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
+                                                                  | pde: forall a in Nat, b in Nat. D[a + 2, b] + D[a, b + 2] == 0
+                                                                  | stored: forall a in Nat, b in Nat where a < 2. R[a, b] == D[a, b]
+                                                                  | recurrence: forall a in Nat, b in Nat. R[a + 2, b] == -R[a, b + 2]
+                                                                  |- forall a in Nat, b in Nat. R[a, b] == D[a, b]
+tested   tested     python         l2p.py:137  compressed_taylor  the term computes what the annotations compute
+tested   tested     property-test  l2p.py:159  on_every_triangle  n : Nat, p : Nat, c : Fn[Nat, Nat, Nat, Real], D : Fn[Nat, Nat, Nat, Real],
+                                                                    R : Fn[Nat, Nat, Nat, Real]
+                                                                  | pde: forall i in Fin(n), a in Nat, b in Nat. D[i, a + 2, b] + D[i, a, b + 2] == 0
+                                                                  | stored: forall i in Fin(n), a in Nat, b in Nat where a < 2 and a + b <= p.
+                                                                      c[i, a, b] == D[i, a, b]
+                                                                  | copies: forall i in Fin(n), a in Nat, b in Nat where a < 2 and a + b <= p.
+                                                                      R[i, a, b] == c[i, a, b]
+                                                                  | recurrence: forall i in Fin(n), a in Nat, b in Nat where a + b + 2 <= p.
+                                                                      R[i, a + 2, b] == -R[i, a, b + 2]
+                                                                  |- forall i in Fin(n), a in Nat, b in Nat where a + b <= p. R[i, a, b] == D[i, a, b]
+tested   tested     python         l2p.py:159  on_every_triangle  the term computes what the annotations compute
+decided  decided    isl            l2p.py:210  storage_index      storage_index stores every cell at an address of Fin(21)
+decided  decided    isl            l2p.py:210  storage_index      storage_index stores no two cells at one address
+decided  decided    isl            l2p.py:210  storage_index      storage_index stores a cell at every address of Fin(21)
+decided  decided    isl            l2p.py:253  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
+                                                                    coeffs[box, centre(a, b)] (l2p.py:253)
+decided  decided    isl            l2p.py:253  unpack             coeffs[box, 0] is in bounds for every instance of C[box, a, b] =
+                                                                    coeffs[box, centre(a, b)] (l2p.py:253)
+decided  decided    isl            l2p.py:255  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
+                                                                    coeffs[box, derivatives((a, b))] (l2p.py:255)
+decided  decided    isl            l2p.py:255  unpack             coeffs[box, 2*(a + b) - 1 + a] is in bounds
+                                                                    for every instance of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:255)
+decided  decided    isl            l2p.py:253  unpack             distinct instances of C[box, a, b] = coeffs[box, centre(a, b)] (l2p.py:253) write
+                                                                    distinct cells of C
+decided  decided    isl            l2p.py:255  unpack             distinct instances of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:255) write
+                                                                    distinct cells of C
+decided  decided    isl            l2p.py:233  unpack             the source order runs every dependence forward in time
+decided  decided    isl            l2p.py:253  unpack             no cell of C is stored twice, or read before its store
+decided  decided    isl            l2p.py:233  unpack             (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
+                                                                    and (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b >= 1 and a + b <= 10.
+                                                                      C[i, a, b] == coeffs[i, 2*(a + b) - 1 + a])
+tested   tested     interpreter    l2p.py:233  unpack             the traced term computes what the body computes
+decided  decided    isl            l2p.py:283  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:283)
+decided  decided    isl            l2p.py:283  reconstruct        C[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:283)
+decided  decided    isl            l2p.py:285  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285)
+decided  decided    isl            l2p.py:285  reconstruct        R[box, a - 2, b + 2] is in bounds
+                                                                    for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285)
+decided  decided    isl            l2p.py:283  reconstruct        distinct instances of R[box, a, b] = C[box, a, b] (l2p.py:283) write distinct cells of R
+decided  decided    isl            l2p.py:285  reconstruct        distinct instances of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) write distinct cells of R
+decided  decided    isl            l2p.py:285  reconstruct        every cell of R that R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) reads was written before the
+                                                                    read, by R[box, a, b] = C[box, a, b] (l2p.py:283) or itself
+decided  decided    isl            l2p.py:258  reconstruct        the source order runs every dependence forward in time
+decided  decided    isl            l2p.py:283  reconstruct        no cell of R is stored twice, or read before its store
+decided  decided    isl            l2p.py:258  reconstruct        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
+                                                                    and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
+                                                                      R[i, a + 2, b] == -R[i, a, b + 2])
+decided  tested     claim          l2p.py:258  reconstruct        by on_every_triangle, for every D with pde and stored:
+                                                                    forall i in Fin(nb), a in Nat, b in Nat where a + b <= 10. R[i, a, b] == D[i, a, b]
+tested   tested     interpreter    l2p.py:258  reconstruct        the traced term computes what the body computes
+decided  decided    isl            l2p.py:315  evaluate           pot[box, target] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                    reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           R[box, a, b] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                    reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           tx[box, target] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                    reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           cx[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           ty[box, target] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                    reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           cy[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           INV_FACT[a] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                    reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           INV_FACT[b] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                    reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           cnt[box], the length of row box that bounds the loop over target, is in bounds
+                                                                    for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
+decided  decided    isl            l2p.py:315  evaluate           distinct instances of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315) write
+                                                                    distinct cells of pot
+decided  decided    isl            l2p.py:295  evaluate           the source order runs every dependence forward in time
+decided  decided    type           l2p.py:315  evaluate           the accumulation into pot[box, target] over a, b is approx
+tested   tested     interpreter    l2p.py:295  evaluate           the traced term computes what the body computes
+decided  decided    call           l2p.py:322  l2p                after unpack(...) in l2p: (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
+                                                                    and (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b >= 1 and a + b <= 10.
+                                                                      C[i, a, b] == coeffs[i, 2*(a + b) - 1 + a])
+decided  decided    call           l2p.py:322  l2p                after reconstruct(...) in l2p:
+                                                                    (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
+                                                                    and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
+                                                                      R[i, a + 2, b] == -R[i, a, b + 2])
+decided  decided    isl            l2p.py:328  l2p                every cell of C that reconstruct reads, unpack stored before it
+decided  decided    isl            l2p.py:329  l2p                every cell of R that evaluate reads, reconstruct stored before it
+tested   tested     interpreter    l2p.py:322  l2p                the traced term computes what the body computes
+decided  decided    isl            l2p.py:325  l2p                every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read,
+                                                                    so l2p runs without the zeros l2p.C is made with
+decided  decided    isl            l2p.py:326  l2p                every cell of l2p.R that l2p reads, l2p.reconstruct has stored by the time it is read,
+                                                                    so l2p runs without the zeros l2p.R is made with
+decided  decided    isl            l2p.py:340  l2p                fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) renames the instances of l2p one for one
+decided  decided    isl            l2p.py:340  l2p                the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every
+                                                                    dependence of l2p forward
+decided  decided    isl            l2p.py:346  l2p                no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
+                                                                    l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
+decided  decided    isl            l2p.py:346  l2p                no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)):
+                                                                    l2p.C kept in 22 cells, C[box, a, b] in slot (a, b)
+decided  decided    isl            l2p.py:354  l2p                on_groups(l2p.unpack.box) renames the instances of l2p one for one
+decided  decided    isl            l2p.py:354  l2p                the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
+tested   tested     upstream       l2p.py:476  l2p                the native run of l2p agrees with sumpy_l2p in pot within 1e-14 of the largest value,
+                                                                    on its example inputs
 
-56 facts: 2 assumed, 47 decided, 7 tested
+56 facts: 1 assumed, 47 decided, 8 tested
 
 WITHOUT LEAN: compressed_taylor, on_every_triangle and 44 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: compressed_taylor, on_every_triangle and 3 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+
+WARNING compressed_taylor at l2p.py:137: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
+
+WARNING on_every_triangle at l2p.py:159: the goal's guard a + b <= p never held in 200 valid draws
+  no oracle could show it empty, so the goal may be vacuous
 
 NOT CHECKED compressed_taylor at l2p.py:137: without Lean, its proof was not checked by Lean; it was run at 8 drawn values instead, and every step held.
 ```
@@ -3659,6 +3676,9 @@ decided                        decided    isl          taylor_reconstruction.py:
 
 WITHOUT LEAN: on_the_triangle and 13 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: on_the_triangle and 2 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+
+WARNING on_the_triangle at taylor_reconstruction.py:73: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
 ```
 
 ### loopty run examples/taylor_reconstruction.py
