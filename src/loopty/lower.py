@@ -68,6 +68,9 @@ import islpy as isl
 import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
+from constantdict import constantdict
+from loopy.kernel.function_interface import CallableKernel, ScalarCallable
+from loopy.kernel.tools import CallablesIDCollector
 from loopy.symbolic import Reduction as LoopyReduction
 from loopy.symbolic import TypeCast, set_to_cond_expr
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder
@@ -81,6 +84,7 @@ from loopy.target.pyopencl import (
     PyOpenCLCASTBuilder,
     PyOpenCLPythonASTBuilder,
 )
+from loopy.types import NumpyType
 from pymbolic.mapper import Mapper
 from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
 
@@ -2099,6 +2103,7 @@ def _known_functions() -> frozenset[str]:
         names |= set(target.get_device_ast_builder().known_callables)
     names |= set(get_pyopencl_callables())
     names |= set(OPERATIONS)
+    names.update(f"loopty_table_{dtype}" for dtype in _TABLE_FLOATS)
     return frozenset(names)
 
 
@@ -2480,6 +2485,10 @@ class _Builder:
     ) -> None:
         self.term = term
         self.target = target
+        self.bit_tables = {
+            name: values.dtype
+            for name, values in term.tables if values.words is not None
+        }
         #: Parameters and a program's temporaries alike: an access is lowered
         #: the same way whoever allocates the array.
         self.arr_types: dict[str, ArrType] = term.array_types
@@ -2628,6 +2637,13 @@ class _Builder:
     def access(self, name: str, indices: tuple[Any, ...]) -> prim.Expression:
         """The flat-storage reference for an index tuple in index-type axes."""
         variable = prim.Variable(name)
+        if name in self.bit_tables:
+            dtype = self.bit_tables[name]
+            words = (
+                tuple(prim.Subscript(variable, (*indices, part)) for part in (0, 1))
+                if dtype.kind == "c" else (prim.Subscript(variable, indices),)
+            )
+            return prim.Variable(f"loopty_table_{dtype.name}")(*words)
         typ = self.arr_types.get(name)
         if typ is not None and typ.domain is not None:
             return self.domain_access(name, typ, indices)
@@ -3946,6 +3962,15 @@ def lower_generic(
         preambles=(*preambles, *_power_preambles(term, target)),
         assumptions=_no_assumptions(merged),
     )
+    for dtype in sorted(set(builder.bit_tables.values()), key=lambda d: d.name):
+        name = f"loopty_table_{dtype.name}"
+        decoder, _ = _TableValue(name).with_types({}, None)
+        kernel = lp.register_callable(kernel, name, decoder)
+    if builder.bit_tables:
+        entry = kernel.default_entrypoint
+        kernel = kernel.copy(callables_table=kernel.callables_table.set(
+            entry.name, _TableKernel(entry)
+        ))
     if target in ("c", None):
         flags = [WRAP_FLAG] if contraction else [WRAP_FLAG, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
@@ -4608,6 +4633,78 @@ def _arguments(
     return args, tuple(array_args), tuple(value_args), tuple(outputs)
 
 
+_TABLE_FLOATS = ("float32", "float64", "complex64", "complex128")
+
+
+class _TableKernel(CallableKernel):
+    """Keep table decoders reached only from Loopy instruction predicates."""
+
+    def _predicate_decoders(self, callables: Mapping) -> set:
+        collect = CallablesIDCollector()
+        return {
+            name for insn in self.subkernel.instructions for pred in insn.predicates
+            for name in collect(pred) if isinstance(callables.get(name), _TableValue)
+        }
+
+    def get_called_callables(self, callables_table: Mapping, recursive=True):
+        return super().get_called_callables(callables_table, recursive) | (
+            self._predicate_decoders(callables_table)
+        )
+
+    def with_types(self, arg_id_to_dtype: Mapping, clbl_inf_ctx: Any):
+        kernel, ctx = super().with_types(arg_id_to_dtype, clbl_inf_ctx)
+        for name in kernel._predicate_decoders(ctx.callables):
+            ctx, _ = ctx.with_callable(name, ctx.callables[name])
+        return kernel, ctx
+
+
+class _TableValue(ScalarCallable):
+    """Reinterpret immutable integer words as the table's NumPy scalar."""
+
+    def with_types(self, arg_id_to_dtype: Mapping, clbl_inf_ctx: Any) -> tuple:
+        dtype = np.dtype(self.name.removeprefix("loopty_table_"))
+        parts = 2 if dtype.kind == "c" else 1
+        word = NumpyType(np.dtype(f"u{dtype.itemsize // parts}"))
+        args = {0: word, -1: NumpyType(dtype)}
+        if parts == 2:
+            args[1] = word
+        return self.copy(
+            arg_id_to_dtype=constantdict(args), name_in_target=self.name
+        ), clbl_inf_ctx
+
+    def generate_preambles(self, target: Any) -> Iterator[tuple[str, str]]:
+        dtype = self.arg_id_to_dtype[-1].dtype
+        word = self.arg_id_to_dtype[0].dtype
+        floating = "float" if word.itemsize == 4 else "double"
+        if isinstance(target, lp.OpenCLTarget):
+            unsigned = "uint" if word.itemsize == 4 else "ulong"
+            result = floating
+            returned = f"as_{floating}(r)"
+            args = f"{unsigned} r"
+            if dtype.kind == "c":
+                result = f"c{floating}_t"
+                args += f", {unsigned} i"
+                returned = f"c{floating}_new(as_{floating}(r), as_{floating}(i))"
+            code = f"inline {result} {self.name}({args}) {{ return {returned}; }}"
+        else:
+            result = floating + (" complex" if dtype.kind == "c" else "")
+            unsigned = f"uint{8 * word.itemsize}_t"
+            args = f"{unsigned} r"
+            words = "r"
+            if dtype.kind == "c":
+                args += f", {unsigned} i"
+                words = "r, i"
+            code = (
+                "#include <stdint.h>\n#include <string.h>\n"
+                + ("#include <complex.h>\n" if dtype.kind == "c" else "")
+                + f"static inline {result} {self.name}({args}) {{\n"
+                f"  const {unsigned} words[] = {{{words}}};\n"
+                f"  {result} value;\n  memcpy(&value, words, sizeof(value));\n"
+                "  return value;\n}"
+            )
+        yield f"40_{self.name}", code
+
+
 def _table(name: str, values: Any, target: str | None) -> Any:
     """The loopy temporary for a constant table (:class:`loopty.table.Table`).
 
@@ -4625,12 +4722,13 @@ def _table(name: str, values: Any, target: str | None) -> Any:
     build ("initializer element is not a compile-time constant"). An array of
     the kernel's function may be initialized by calls.
     """
-    private = target == "opencl" and values.dtype.kind == "c"
+    initializer = values.values if values.words is None else values.words
+    private = target == "opencl" and initializer.dtype.kind == "c"
     return lp.TemporaryVariable(
         name,
-        values.dtype,
-        shape=values.shape,
-        initializer=values.values,
+        initializer.dtype,
+        shape=initializer.shape,
+        initializer=initializer,
         read_only=True,
         address_space=(
             lp.AddressSpace.PRIVATE if private else lp.AddressSpace.GLOBAL
