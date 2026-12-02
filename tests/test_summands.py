@@ -162,7 +162,8 @@ def test_series_are_found_in_the_term_and_not_in_its_spelling() -> None:
 
 
 @pytest.mark.lean
-def test_with_mathlib_each_term_is_proved_to_be_the_theorems() -> None:
+@pytest.mark.parametrize("kernel", [kernels.power_sum, kernels.symbolic_tail])
+def test_with_mathlib_each_term_is_proved_to_be_the_theorems(kernel) -> None:
     from lanky.oracles.lean import LeanOracle
 
     if os.environ.get("LANKY_LEAN_DISABLE"):
@@ -175,7 +176,21 @@ def test_with_mathlib_each_term_is_proved_to_be_the_theorems() -> None:
         pytest.skip(reason)
     if not oracle._mathlib():
         pytest.skip("Mathlib is not imported here (LANKY_LEAN_MATHLIB)")
-    (row,) = rows(kernels.power_sum)
+    (row,) = rows(kernel)
     proved = oracle.establish(row)
     assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
-    assert "rw [h1" in proved.provenance["lean_source"]
+    if kernel is kernels.power_sum:
+        assert "rw [h1" in proved.provenance["lean_source"]
+
+
+def test_symbolic_orders_satisfy_the_guard_on_the_whole_reduction() -> None:
+    from lanky.obligations import obligation_of, part_statement, theorem_name
+
+    (row,) = rows(kernels.symbolic_tail)
+    assert row.provenance["orders"] == ["k"]
+    (part,) = obligation_of(row.term).parts
+    assert part.name == "term_k"
+    statement = part_statement(part, theorem_name("symbolic_tail", part))
+    assert "k.toNat" in statement.goal
+    assert "k >= 1" in render(part.term.guard)
+    assert rows(kernels.symbolic_with_zero) == []

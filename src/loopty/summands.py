@@ -58,10 +58,10 @@ from typing import Any
 import numpy as np
 import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
-from lanky.prelude import Complex, FnType, Real, Refined, Sort
+from lanky.prelude import Complex, FnType, Nat, Real, Refined, Sort
 from lanky.terms import Call, Comparison, Forall, Var, conjuncts, init_args, render
 
-from loopty.term import ArrType, Stmt, Term
+from loopty.term import ArrType, Reduction, Stmt, Term
 
 __all__ = ["Series", "SeriesTerms", "series_applications", "series_facts"]
 
@@ -171,10 +171,11 @@ class Series:
     stmt: Stmt
     bindings: tuple[tuple[str, Any], ...]
     rewrites: tuple[tuple[Any, tuple[tuple[str, Any], ...]], ...]
-    terms: tuple[tuple[int, Any], ...]
+    terms: tuple[tuple[int | Var, Any], ...]
+    order_domain: Any = None
 
     @property
-    def orders(self) -> tuple[int, ...]:
+    def orders(self) -> tuple[int | Var, ...]:
         return tuple(order for order, _ in self.terms)
 
 
@@ -204,7 +205,7 @@ def _nodes(expr: Any) -> list[Any]:
     return out
 
 
-def _addends(expr: Any) -> list[Any]:
+def _addends(expr: Any) -> list[tuple[Any, Reduction | None]]:
     """What ``expr`` adds: each term of a sum in it, outermost first.
 
     A term of an addition, ``t`` in ``a + t``, its sign and its factors
@@ -213,27 +214,25 @@ def _addends(expr: Any) -> list[Any]:
     that is no term of a sum, ``(x * 0.5) ** 2`` in ``1 / (x * 0.5) ** 2``,
     is no term the kernel adds, and no row says it is.
     """
-    from loopty.term import Reduction
-
-    out: list[Any] = []
-    stack = [expr]
+    out = []
+    stack = [(expr, None)]
     seen = 0
     while stack and seen < _MOST_NODES:
-        node = stack.pop()
+        node, reduction = stack.pop()
         if isinstance(node, tuple | list):
-            stack.extend(reversed(node))
+            stack.extend((child, reduction) for child in reversed(node))
             continue
         if isinstance(node, Reduction):
             if node.op == "sum":
-                out.append(node.body)
-            stack.append(node.body)
+                out.append((node.body, node))
+            stack.append((node.body, node))
             continue
         if not isinstance(node, prim.ExpressionNode):
             continue
         seen += 1
         if isinstance(node, prim.Sum):
-            out.extend(node.children)
-        stack.extend(reversed(init_args(node)))
+            out.extend((child, reduction) for child in node.children)
+        stack.extend((child, reduction) for child in reversed(init_args(node)))
     return out
 
 
@@ -370,6 +369,39 @@ def _order(value: Any, series: _SeriesTheorem) -> int | None:
     return order
 
 
+def _symbolic_order(
+    value: Any, reduction: Reduction | None, series: _SeriesTheorem,
+    sigma: dict[str, Any],
+) -> Any | None:
+    """Read a summation index only when its whole domain admits the theorem."""
+    from loopty.description import Unstatable, conjunction, description_of
+    from loopty.hypotheses import _domain_condition, discharge, substitute
+
+    if (
+        reduction is None or reduction.op != "sum"
+        or not isinstance(value, prim.Variable) or value.name not in reduction.inames
+    ):
+        return None
+    description = description_of(reduction.domain)
+    if description is None or reduction.domain.is_empty():
+        return None
+    index = Var(value.name)
+    conditions = _domain_condition(series.binder, series.sort, index)
+    if conditions is None:
+        return None
+    if series.guard is not None:
+        bindings = {**sigma, series.binder.name: index}
+        conditions.append(substitute(series.guard, bindings))
+    if conditions and not discharge(
+        reduction.domain, conjunction(conditions), (), integral=()
+    ).decided:
+        return None
+    try:
+        return description.predicate([Var(name) for name in description.names])
+    except Unstatable:
+        return None
+
+
 def series_applications(term: Term, theorems: Sequence[Any]) -> list[Series]:
     """The terms each cited series theorem gives, statement by statement.
 
@@ -392,26 +424,34 @@ def series_applications(term: Term, theorems: Sequence[Any]) -> list[Series]:
             nodes = _addends(as_stated(stmt.expr))
             groups: dict[Any, dict[str, Any]] = {}
             for position, (pattern, used) in enumerate(patterns):
-                for node in nodes:
+                for node, reduction in nodes:
                     sigma: dict[str, Any] = {}
                     if not matcher.match(pattern, node, sigma, {}):
                         continue
-                    order = _order(sigma.pop(series.binder.name, None), series)
+                    value = sigma.pop(series.binder.name, None)
+                    order = _order(value, series)
+                    domain = None
                     if order is None:
-                        continue
+                        domain = _symbolic_order(value, reduction, series, sigma)
+                        if domain is None:
+                            continue
+                        order = Var(value.name)
                     if not _of_its_sorts(series, sigma, used, node, types):
                         continue
                     key = (
                         position,
+                        (render(order), render(domain)) if domain is not None else None,
                         tuple(
                             (name, structural_key(sigma[name]))
                             for name in sorted(sigma)
                         ),
                     )
                     group = groups.setdefault(
-                        key, {"sigma": sigma, "used": used, "terms": {}}
+                        key,
+                        {"sigma": sigma, "used": used, "terms": {}, "domain": domain},
                     )
-                    group["terms"].setdefault(order, node)
+                    order_key = order.name if isinstance(order, Var) else order
+                    group["terms"].setdefault(order_key, (order, node))
             for group in groups.values():
                 sigma = group["sigma"]
                 rewrites = tuple(
@@ -436,7 +476,8 @@ def series_applications(term: Term, theorems: Sequence[Any]) -> list[Series]:
                             if name in sigma
                         ),
                         rewrites=rewrites,
-                        terms=tuple(sorted(group["terms"].items())),
+                        terms=tuple(group["terms"][k] for k in sorted(group["terms"])),
+                        order_domain=group["domain"],
                     )
                 )
     return out
@@ -528,10 +569,13 @@ def series_statement(owner: str, term: Term, series: Series) -> str:
     free = [name for name, _ in series.theorem.variables if name not in bound]
     under, given = held_under(series.theorem)
     hypotheses = [name for name in _premises(series) if name not in given]
-    words = (
-        f"{owner} adds {theorem}'s {series.family}({series.binder}) for "
-        f"{series.binder} in {_orders_text(series.orders)}"
-    )
+    words = f"{owner} adds {theorem}'s {series.family}({series.binder}) for "
+    if series.order_domain is not None:
+        words += (
+            f"{series.binder} = {series.orders[0]} where {render(series.order_domain)}"
+        )
+    else:
+        words += f"{series.binder} in {_orders_text(series.orders)}"
     if under:
         words += f", {under}"
     if free:
@@ -595,7 +639,8 @@ class SeriesTerms:
             sort = _number_sort(typ)
             if sort is not None:
                 sorts[name] = sort
-        taken = {name for name, _ in self.term.params} | set(self.term.sizes)
+        taken = {order.name for order in series.orders if isinstance(order, Var)}
+        taken |= {name for name, _ in self.term.params} | set(self.term.sizes)
         for stmt in self.term.stmts:
             taken |= set(stmt.inames)
         bound = dict(series.bindings)
@@ -630,6 +675,10 @@ class SeriesTerms:
             claim.hypotheses.append(theorem_term)
             claim.hypotheses.extend(term for term, _ in rewritten)
             claim.hypotheses.extend(hypotheses)
+            if series.order_domain is not None:
+                if theorem.goal.binders[0][1] == Nat:
+                    claim.sorts[order.name] = Nat
+                claim.hypotheses.append(series.order_domain)
             closed = claim.close(Comparison(Call(family, (order,)), "==", added))
             guards = [render(part) for part in conjuncts(closed.guard)]
             try:
@@ -724,7 +773,10 @@ def series_facts(
                         getattr(identity, "fact_id", "") for identity in identities
                     ],
                     "bindings": shown,
-                    "orders": list(series.orders),
+                    "orders": [
+                        order.name if isinstance(order, Var) else order
+                        for order in series.orders
+                    ],
                     "terms": [render(added) for _order, added in series.terms],
                     "rule": rule,
                 },
