@@ -108,6 +108,23 @@ def test_the_piecewise_shape_check_rejects_an_actual_out_of_bounds_read() -> Non
         code_for(too_many_clipped_cells.term)
 
 
+def test_an_affine_expression_of_a_clipped_extent_remains_a_checked_shape():
+    from loopy.diagnostic import LoopyIndexError
+
+    @kernel
+    def scaled(
+        x: Arr[Fin[1 + 2 * min(n, m)], Real],  # noqa: F821
+        y: Arr[Fin[1 + 2 * n], Real], n: Nat, m: Nat,  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = x[i]
+
+    entry = lower(scaled.term).default_entrypoint
+    assert entry.arg_dict["x"].shape is not None
+    with pytest.raises(LoopyIndexError, match="outside"):
+        code_for(scaled.term)
+
+
 @kernel
 def cell_extrema(
     a: Arr[Fin[n], Real], b: Arr[Fin[n], Real], c: Arr[Fin[n], Real],  # noqa: F821
