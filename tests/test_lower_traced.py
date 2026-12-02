@@ -1590,6 +1590,62 @@ def test_a_kernel_named_like_an_underscored_keyword_is_renamed_with_a_prefix() -
 # }}}
 
 
+# {{{ dense buffer extents
+
+
+def test_buffers_supply_strides_for_sizes_that_only_shapes_name():
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def first_column(A: Arr[Fin[m], Fin[n], Real], y: Arr[Fin[m], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = A[i, 0]
+
+    @kernel
+    def assembled(
+        cell: Arr[Fin[nc], Fin[3], Fin[nv]],  # noqa: F821
+        M: Arr[Fin[nc], Fin[3], Fin[3], Real],  # noqa: F821
+        A: Arr[Fin[nv], Fin[nv], Real],  # noqa: F821
+    ):
+        for c in M.dom:
+            for j in Fin[3]:
+                for k in Fin[3]:
+                    A[cell[c, j], cell[c, k]] += M[c, j, k]
+
+    data = np.arange(12.0).reshape(3, 4)
+    executor = LoopyExecutor()
+    out = executor.run(first_column, A=data, y=np.zeros(3))
+    np.testing.assert_array_equal(out["y"], data[:, 0])
+    cells = np.array([[0, 2, 3], [3, 2, 1]], dtype=np.int32)
+    values = np.arange(18.0).reshape(2, 3, 3)
+    expected = np.zeros((4, 4))
+    for row, local in zip(cells, values, strict=True):
+        expected[np.ix_(row, row)] += local
+    out = executor.run(assembled, cell=cells, M=values, A=np.zeros_like(expected))
+    np.testing.assert_array_equal(out["A"], expected)
+
+
+def test_an_affine_index_into_a_product_extent_builds_for_both_targets():
+    from loopty.executor import LoopyExecutor, emit_code
+
+    @kernel
+    def inside(
+        x: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n * m], Real]  # noqa: F821
+    ):
+        for a in x.dom:
+            for b in x.dom[a]:
+                y[a] = x[a, b]
+
+    data = np.arange(6.0).reshape(2, 3)
+    np.testing.assert_array_equal(
+        LoopyExecutor().run(inside, x=data, y=np.zeros(6))["y"], [2, 5, 0, 0, 0, 0]
+    )
+    assert "y[a]" in emit_code(inside, "opencl")
+
+
+# }}}
+
+
 # {{{ sorts that are free names
 
 
@@ -1639,6 +1695,18 @@ def test_a_sort_that_is_a_free_name_is_refused_with_the_sort_to_write() -> None:
     y = np.zeros(3)
     scaled_by_float(2.0, np.array([1.0, 2.0, 3.0]), y)
     assert np.array_equal(y, [2.0, 4.0, 6.0])
+
+
+def test_an_attribute_error_in_the_body_is_reported_without_tracing_again():
+    @kernel
+    def broken(x: Arr[Fin[4], Real]):
+        for i in x.unknown_axis:
+            x[i] = 0.0
+
+    (fact,) = broken.facts()
+    assert fact.status.value == "refuted"
+    assert "unknown_axis" in fact.provenance["error"]
+    assert "RecursionError" not in fact.provenance["error"]
 
 
 # }}}

@@ -646,6 +646,7 @@ def main() -> int:
     # each claim and its kernel, in one row
     for kern in (single_layer, double_layer):
         (series,) = [fact for fact in kern.facts() if fact.kind == "by-theorem"]
+        series = prove(series)
         print(f"  {series.statement} -> {series.status.value}")
         ok = ok and series.status.value in ("decided", "proved")
 

@@ -23,7 +23,12 @@ the function takes and every subsequent argument lands in the wrong register.
 **Local fix.** `lower._used_names` collects the names the generated code
 mentions (domain parameters, and variables in instructions), and `_arguments`
 declares only those as value arguments. Arrays whose shape mentions an
-undeclared name are then declared with `shape=None`.
+undeclared name are then declared with `shape=None`. A dense array of several
+axes gets explicit row-major strides where their values are available, and
+automatic strides from the caller's buffer on the remaining axes. For a
+non-affine extent such as `n*m`, a reflected loop bound supplies the shape
+when it is already a device argument. At the call, a product extent is checked
+against the other arguments that determine its factors.
 
 **What that costs.** loopy no longer checks the shape of those arrays, and
 loopty does not check it either, so a wrongly sized array is undefined
@@ -591,7 +596,7 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 | a sum on `l.0` beside a sequential sum in one statement | "instruction 'S0_j_init' does not use all local hw axes" | refused, the same |
 | `l.auto` | "kernel with automatically-assigned local axes passed to preprocessing" | refused |
 | `vec` on a loop whose statement sums sequentially, target `"c"` | "CFamilyASTBuilder does not understand axis tag" | refused: C has no vector types |
-| the same on OpenCL | builds | buildable |
+| the same on OpenCL | the accumulator update uses an undeclared loop variable if the summand reads the vector lane | refused in that case. A lane-independent sum broadcasts |
 | `vec` on a row loop that reads a ragged row's length, or around a sum on `l.0` | `TypeError` from inside loopy (an `AssertionError`, or OpenCL that does not compile, for some kernels) | refused |
 | `ilp` or `ilp.seq` on a row loop that reads a ragged row's length | builds, and the fiber's loop compares its variable with an array: the C run crashes | refused: the code is wrong |
 | `vec` or `ilp` on a ragged fiber | "Domain number 1 has a data-dependent parameter" | refused |
@@ -936,11 +941,13 @@ numpy scalar of its sort natively however the caller passed it
 (`contract.native_scalar`, #102), so beside a `float32` it is strong, and the
 operation is planned as numpy computes it.
 
-**What it does not cover.** A result outside 64 bits wraps round compiled,
-and natively wraps or is refused, as numpy does, but for arithmetic of loop
-variables, sizes and literals alone, which is Python's natively and exact:
-`1.0 * i ** 5` past `i = 6208` is a wider number natively, which the
-differential fact reports (#139). numpy converts a Python int beside a numpy
+Loop variables, sizes and Python integer literals compute exactly natively.
+The call checks their growing arithmetic over the concrete loop domain
+before running compiled code. `1.0 * i ** 5` first exceeds int64 at
+`i = 6209`. A call reaching that index raises with its coordinates (#139).
+An array-dependent loop bound still needs differential evidence.
+
+**What it does not cover.** numpy converts a Python int beside a numpy
 integer into the integer's type and refuses one the type does not hold:
 `u[i] + (i - 3)` of a `uint32` `u` at `i = 0`. The compiled run is refused
 too where the call's sizes reach such a point, which isl finds before it
@@ -1438,11 +1445,11 @@ np.uint8(3)`, since pymbolic's `-` negates it in its own type, to
 the negation of `2147483648`, a `long`, so `k[i] + -2147483648` of an
 `int32` `k` was computed in 64 bits; loopty's C target writes it as
 `(-2147483647 - 1)`, and the smallest `int64` as `(-9223372036854775807l -
-1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target does not:
-OpenCL C has no `-fwrapv`, and an OpenCL compiler (PoCL's, for one) folds
-`k[i] + (-2147483647 - 1)` into `k[i] | (-2147483647 - 1)`, which is the sum
-where it cannot overflow, so loopy's literal, a `long`, is left there, with
-which the sum does not overflow. pymbolic builds `x[i] - 0` as `x[i] + 0` and
+1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target uses
+the same signed literal and computes the sum in unsigned arithmetic of the
+appropriate width. Reinterpreting the low bits as signed gives NumPy's
+wrapped sum before any outer operation widens it (#174). pymbolic builds
+`x[i] - 0` as `x[i] + 0` and
 `x[i] - i` as `x[i] + -1 * i`, the integer `0` at `i = 0`, and C's `-0.0 + 0`
 is `0.0` where numpy's `-0.0 - 0` is `-0.0`: a real difference writes a
 subtracted integer zero as `-0.0` in its precision
@@ -1786,8 +1793,9 @@ removes when it exits (`atexit`).
   and every kernel's source went to one file. A kernel built again after
   another then failed codepy's check of the source it kept, warned "hash
   collision in compiler cache" and was compiled again.
-- Only the process that made a directory removes it. A forked process builds
-  in its parent's directory while that is there, and in one of its own after.
+- A forked process makes its own directory on its first build. A build in an
+  application exit handler that runs after cleanup uses a temporary directory
+  for that call.
 - loopy's persistent caches (`preprocess_program`'s, the typed-and-scheduled
   one) pickle kernels with their targets, and a target with its compiler, so a
   target read back in a later process would build in the directory of the

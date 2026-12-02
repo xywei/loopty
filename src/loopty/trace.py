@@ -133,6 +133,7 @@ from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
     ISL_KEYWORDS,
     NonAffine,
+    access_relation,
     domain_set,
     expr_text,
     free_names,
@@ -1226,6 +1227,7 @@ class Tracer:
         self._asks = 0
         self._asked_at = set()
         self._asked_values = {}
+        self._reads: dict[int, _HeldRead] = {}
         self.loops = []
         self.open_binders = []
         self.inlining = []
@@ -1236,6 +1238,23 @@ class Tracer:
         self.binder_records = []
         self._reached = {}
         self._run = _Run()
+
+    def read_cell(self, cell: Subscript, where: str) -> Subscript:
+        """Keep the identity of this evaluation, distinct from a fresh reread."""
+        self._reads[id(cell)] = _HeldRead(cell, where, len(self.stmts), self.inames)
+        return cell
+
+    def _note_held_reads(self, value: Any, where: str) -> None:
+        """Keep delayed uses for the write check after impossible paths are gone."""
+        for node in _nodes(value):
+            read = self._reads.get(id(node))
+            if read is None:
+                continue
+            if read.position == len(self.stmts) and read.inames == self.inames:
+                continue
+            self._run.held_uses.append(
+                _ReadUse(read, where, len(self.stmts), self.inames, self.domain())
+            )
 
     def end_run(self, finished: bool) -> None:
         """Keep what the run recorded, unless it stopped at a path isl shows empty."""
@@ -1324,6 +1343,7 @@ class Tracer:
         where = _location(frame)
         sorts = {**self.params, **self.array_types}
         held = condition
+        self._note_held_reads(held, where)
         condition = _exact_guard(condition, self)
         # Python's own if: nothing refuses the integer ~ makes of a Python
         # bool natively, so the trace refuses it wherever it is.
@@ -1345,7 +1365,10 @@ class Tracer:
         self._asked_at.add(asking)
         self._asks += 1
         if self._asks > MAX_ASKS:
-            raise TraceError(_unending_message(condition, where))
+            refusal = TraceError(_unending_message(condition, where))
+            # The message already gives the count and the last condition.
+            refusal.branch = ""
+            raise refusal
         known = self._asked_values.get(id(held))
         if known is not None and known[0] is held:
             # The value Python holds, flag = x[i] > 0.0, asked again: what it
@@ -1596,6 +1619,9 @@ class Tracer:
         and the sums over a ``Fin`` of a number it adds up term by term are
         read off ``source`` (:meth:`unrolled_in`).
         """
+        self._note_held_reads(
+            (assignee.indices, expr if source is None else source), where
+        )
         escaped = self._escaped(assignee, expr, source)
         if escaped:
             cell = (
@@ -1778,6 +1804,7 @@ class Tracer:
                 finals.append((runs[number].records[index], entry))
         self._refuse_closed_choices(finals)
         self._refuse_stale_conditions(final_of, finals)
+        self._refuse_held_reads()
         orders = self._orders(final_of, finals)
         ranked = sorted(range(len(finals)), key=lambda final: orders[final])
         ids = {final: f"S{rank}" for rank, final in enumerate(ranked)}
@@ -1799,6 +1826,30 @@ class Tracer:
             )
         calls = self._joined_calls(final_of, ids, ranked)
         return stmts, calls
+
+    def _refuse_held_reads(self) -> None:
+        """Find a write between the source read and its reevaluation in the term."""
+        if not any(run.held_uses for run in self._done):
+            return
+        writers: dict[str, list[tuple[_Run, int, Stmt]]] = {}
+        for run in self._done:
+            for index, record in enumerate(run.records):
+                writers.setdefault(record.stmt.assignee.array, []).append(
+                    (run, index, record.stmt)
+                )
+        for run in self._done:
+            for use in run.held_uses:
+                cell = use.read.cell
+                for other, index, writer in writers.get(cell.aggregate.name, ()):
+                    between = other is run and use.read.position <= index < use.position
+                    if _overwrites_held(use, writer, between):
+                        raise TraceError(
+                            f"{render(cell)} was read at {use.read.where} and its "
+                            f"value is used at {use.where}. {_shown_stmt(writer)} "
+                            "can overwrite that cell before the term reads it "
+                            "again. Copy the value into a separate array before "
+                            "the write and use that saved cell"
+                        )
 
     def _merged(self, entries: Sequence[_Entry], select: bool = True) -> list[_Entry]:
         """``entries`` joined two at a time until no two join.
@@ -2260,6 +2311,46 @@ class _CallRecord:
 
 
 @dataclass
+class _HeldRead:
+    cell: Subscript
+    where: str
+    position: int
+    inames: tuple[str, ...]
+
+
+@dataclass
+class _ReadUse:
+    read: _HeldRead
+    where: str
+    position: int
+    inames: tuple[str, ...]
+    domain: isl.Set
+
+
+def _overwrites_held(use: _ReadUse, writer: Stmt, between: bool) -> bool:
+    """Whether some writer can reach the held cell during this capture's lifetime."""
+    shared = 0
+    for left, right in zip(use.inames, writer.inames, strict=False):
+        if left != right:
+            break
+        shared += 1
+    if not between and shared <= len(use.read.inames):
+        return False
+    cell = use.read.cell
+    reads = access_relation(use.inames, use.domain, _index_tuple(cell.index))
+    writes = access_relation(writer.inames, writer.domain, writer.assignee.indices)
+    pairs = reads.apply_range(writes.reverse())
+    for axis in range(shared):
+        if axis >= len(use.read.inames):
+            # Earlier iterations may take another branch or write after the use.
+            earlier = pairs.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+            if not earlier.is_empty():
+                return True
+        pairs = pairs.equate(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+    return between and not pairs.is_empty()
+
+
+@dataclass
 class _Run:
     """What one run of the body recorded.
 
@@ -2270,6 +2361,7 @@ class _Run:
     """
 
     records: list[_Record] = dataclasses.field(default_factory=list)
+    held_uses: list[_ReadUse] = dataclasses.field(default_factory=list)
     calls: list[_CallRecord] = dataclasses.field(default_factory=list)
     children: dict[Any, list[tuple[str, Any]]] = dataclasses.field(default_factory=dict)
     binders: list[Binder] = dataclasses.field(default_factory=list)
@@ -4388,7 +4480,7 @@ class SymArr:
         """The read of the cell at ``indices``, every axis given."""
         if self.type.domain is not None:
             self._check_domain_key(_key_of(indices), where, write=False)
-        return _subscript(self.name, indices)
+        return self.tracer.read_cell(_subscript(self.name, indices), where)
 
     def __setitem__(self, key: Any, value: Any) -> None:
         """Write: record a statement at the caller's file and line."""
@@ -5557,6 +5649,8 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
         return None
 
     def converted(node: Any, position: int) -> bool:
+        if promotion.subtracts_minimum_int64(node, position):
+            return True
         steps = promotion.steps(node)
         if not steps:
             return False
@@ -6782,6 +6876,35 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
 _DIFFERENCE_OPERATORS = {name: _difference_operator(name) for name in _SUBTRACTIONS}
 
 
+@property
+def _array_priority(self: Any) -> float:
+    """Let numpy scalars defer to a traced term's reflected operator (#167)."""
+    if getattr(_SUBTRACTING, "depth", 0):
+        # An ndarray has priority 0 and a numpy scalar has a lower priority.
+        # Its object loop would unbox the scalar before calling our operator.
+        return 0.0
+    raise AttributeError("__array_priority__")
+
+
+def _numpy_member(name: str, function: str) -> property:
+    """A scalar NumPy object-loop method or complex part of a traced value."""
+    def member(value: Any) -> Any:
+        if not getattr(_SUBTRACTING, "depth", 0):
+            raise AttributeError(name)
+        from loopty.math import _applied
+
+        if name in ("real", "imag"):
+            return _applied(function, value)
+        return functools.partial(_applied, function, value)
+
+    return property(member)
+
+
+_NUMPY_MEMBERS = {
+    name: _numpy_member(name, function) for name, function in _NUMPY_NAMES.items()
+}
+
+
 @contextlib.contextmanager
 def _writing_differences() -> Iterator[None]:
     """Build every ``-`` a body writes as a :class:`~loopty.term.Difference`.
@@ -6795,12 +6918,20 @@ def _writing_differences() -> Iterator[None]:
     :func:`loopty.isl_reading.declining` installs loopty's readings in loopy.
     A ``-`` lanky evaluates anywhere else, an annotation or a theorem
     included, is lanky's own.
+
+    Inside the body a term also takes precedence over a numpy scalar on its
+    left, so its reflected operator receives the scalar with its dtype.
     """
     global _SUBTRACTING_BODIES
     from lanky.terms import SymbolicMixin
 
     with _SUBTRACTION_LOCK:
         if _SUBTRACTING_BODIES == 0:
+            if not hasattr(SymbolicMixin, "__array_priority__"):
+                SymbolicMixin.__array_priority__ = _array_priority
+            for name, member in _NUMPY_MEMBERS.items():
+                if not hasattr(SymbolicMixin, name):
+                    setattr(SymbolicMixin, name, member)
             for name, wrapped in _DIFFERENCE_OPERATORS.items():
                 _SUBTRACTION_SAVED[name] = vars(SymbolicMixin).get(name)
                 own = getattr(SymbolicMixin, name)
@@ -6816,6 +6947,11 @@ def _writing_differences() -> Iterator[None]:
         with _SUBTRACTION_LOCK:
             _SUBTRACTING_BODIES -= 1
             if _SUBTRACTING_BODIES == 0:
+                if vars(SymbolicMixin).get("__array_priority__") is _array_priority:
+                    del SymbolicMixin.__array_priority__
+                for name, member in _NUMPY_MEMBERS.items():
+                    if vars(SymbolicMixin).get(name) is member:
+                        delattr(SymbolicMixin, name)
                 for name, wrapped in _DIFFERENCE_OPERATORS.items():
                     saved = _SUBTRACTION_SAVED.pop(name, None)
                     if vars(SymbolicMixin).get(name) is not wrapped:
@@ -7267,8 +7403,10 @@ def _run_every_path(
         except _EmptyPath:
             pass
         except TraceError as exc:
+            if getattr(exc, "branch", None) is not None:
+                raise
             path = tracer.path_text()
-            if not path or getattr(exc, "branch", None) is not None:
+            if not path:
                 raise
             refusal = TraceError(f"{exc} (on the branch where {path})")
             refusal.branch = path

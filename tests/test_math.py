@@ -345,7 +345,6 @@ def test_a_complex_power_by_a_natural_number_is_numpys_products(exponent) -> Non
 def test_opencl_code_writes_a_complex_power_as_products() -> None:
     # loopy writes a complex power by 1, 5 or 7 as cdouble_powr, exp(n log z),
     # and only 2 to 4 as products; loopty writes every natural one as products.
-    pytest.importorskip("pyopencl")
     import loopy as lp
 
     from loopty.isl_reading import declining
@@ -503,12 +502,6 @@ def test_a_functions_value_compares_in_a_guard() -> None:
     ("kern", "message"),
     [
         (
-            numpys_sqrt,
-            r"numpy.sqrt of a traced value at test_math.py:\d+: numpy's "
-            r"functions compute on numbers, .* Write sqrt\(...\) from "
-            r"loopty.math \(from loopty.math import sqrt\)",
-        ),
-        (
             numpys_tanh,
             r"numpy.tanh of a traced value at test_math.py:\d+: .* loopty.math "
             r"has sqrt, exp, log, sin, cos, real, imag and conj, .* and no tanh",
@@ -517,11 +510,6 @@ def test_a_functions_value_compares_in_a_guard() -> None:
             pythons_sqrt,
             r"a traced value was made a Python number at test_math.py:\d+, as "
             r"float\(\) does, and math.sqrt .* Call loopty.math's functions",
-        ),
-        (
-            real_part,
-            r"z\[i\].real at test_math.py:\d+: while a kernel is traced z\[i\] "
-            r"is a term, which has no attribute real. Write real\(z\[i\]\)",
         ),
     ],
 )
@@ -534,6 +522,42 @@ def test_numpy_and_pythons_math_name_loopty_math_when_traced(
     # attribute 'real'".
     with pytest.raises(TraceError, match=message):
         kern.trace()
+
+
+@kernel
+def native_numpy_math(
+    z: Arr[Fin[n], np.complex128],  # noqa: F821
+    w: Arr[Fin[n], Fin[6], np.complex128],  # noqa: F821
+):
+    for i in z.dom:
+        w[i, 0] = np.exp(np.log(z[i]))
+        w[i, 1] = np.sin(z[i]) + np.cos(z[i])
+        w[i, 2] = np.conj(z[i])
+        w[i, 3] = z[i].conjugate()
+        w[i, 4] = z[i].imag
+        w[i, 5] = np.real(z[i]) + np.imag(z[i])
+
+
+def test_numpy_math_and_complex_attributes_build_the_same_calls():
+    z = Arr.from_numpy(np.array([1+2j, 3-4j]))
+    agrees(native_numpy_math, {"z": z, "w": Arr.zeros((2, 6), np.complex128)})
+    agrees(numpys_sqrt, {"x": Arr.from_numpy(np.array([4.0, 9.0])), "y": Arr.zeros(2)})
+    agrees(real_part, {"z": z, "y": Arr.zeros(2)})
+
+
+def test_numpy_methods_are_only_visible_inside_a_tracing_thread():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from lanky.terms import Var
+
+    from loopty.trace import _writing_differences
+
+    value = Var("value")
+    with _writing_differences():
+        assert np.sqrt(value).function.name == "sqrt"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert not pool.submit(hasattr, value, "sqrt").result()
+    assert not hasattr(value, "sqrt")
 
 
 # {{{ ipow: an integer power, multiplied out as loopy does it

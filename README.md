@@ -1069,9 +1069,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   `imag` and `conj` of a real are the number, `0` and the number. One numpy
   computes in half precision, `sqrt` of an `int8`, is a `TraceError` naming
   `sqrt(1.0 * k[i])`. A value of one compares as any value does,
-  `if sqrt(x[i]) > 1.5:`, and numpy's own `np.sqrt`, Python's
-  `math.sqrt` and `z[i].real` are refused when traced, naming the function
-  of `loopty.math` to write. `examples/layer_potential.py` is pytential's QBX
+  `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt` and the other supported scalar
+  functions trace to the same calls, as do `z[i].real`, `z[i].imag` and
+  `z[i].conjugate()`. Python's `math.sqrt` still requires a concrete float.
+  `examples/layer_potential.py` is pytential's QBX
   single and double layer over complex points. `ipow(x, n)` is `x` to an
   integer power multiplied out as loopy multiplies one, by squaring, in both
   runs, so they agree bit for bit and the compiled kernel calls loopy's own
@@ -1283,8 +1284,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
 - Integers are 64 bits wide in both runs, and a result outside 64 bits wraps
   round compiled where numpy wraps or refuses, which is numpy's limit too.
   Arithmetic of loop variables, sizes and literals alone is Python's natively,
-  which is exact: `1.0 * i ** 5` past `i = 6208` is a wider number natively
-  and wraps compiled, which the differential fact reports (#139).
+  which is exact. The compiler checks sums, products, powers and left shifts
+  of these integers against the call's loop bounds. For example, `1.0 * i ** 5`
+  runs through `i = 6208` and raises before executing a call that reaches
+  `i = 6209`. The error gives the expression and its loop coordinates (#139).
   A loop bound, and a subscript loopy reads as affine with no division, are
   loopy's index arithmetic, 32 bits wide; under `-fwrapv` such a subscript's
   sums and products give the cell it names. Any other subscript is computed
@@ -1314,10 +1317,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   an `Int` into an `np.int8` array, or a real past `2**63`, or a NaN, into
   `Int`, whose value only the compiled kernel knows (#159). The written `-1 *
   u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
-  it computes (#168). A numpy scalar on the left of a term is traced as the
-  Python number it equals: `np.float64(0.1) * x[i]` as `0.1 * x[i]`, single
-  precision beside a `float32`, and `x[np.uint8(200) + i]` as `x[200 + i]`,
-  not taken round (#167). Two statements of one kernel whose lowered
+  it computes (#168). A numpy scalar keeps its dtype on either side of an
+  operator: `np.float64(0.1) * x[i]` multiplies a `float32` in double
+  precision, and `x[np.uint8(200) + i]` takes the sum round in `uint8`.
+  Two statements of one kernel whose lowered
   arithmetic differs only by the dtype of an equal literal are generated
   with the first one's literal, since loopy maps a subexpression to the
   result of an equal one, and pymbolic finds a numpy scalar equal to any
@@ -1374,9 +1377,7 @@ interface can change in a minor release; the CHANGELOG says when one does.
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
   `uint64` value given for `Fin[m]`, `Nat` or `Int` is refused, since the
-  contract refuses one past `int64` (#232). A call that reads one cell of a
-  row, `first(A[i])`, leaves `A`'s second size in no loop, which fails to
-  compile (#220). A domain
+  contract refuses one past `int64` (#232). A domain
   declared outside an annotation, for `Arr.zeros(TRIANGLE, ...)` in a
   program, names its binders and sizes as lanky variables, `i, j, n =
   Var("i"), Var("j"), Var("n")` (#210). A program's array over a domain
@@ -1532,26 +1533,21 @@ on the inputs it runs.
   for every instance of y[i] = x[i + 4] (shift.py:9)`, reads `refuted` or
   `assumed`. Put the access under a condition isl can read, which decides
   the fact: `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]`.
-- **A numpy scalar on the left of an operation loses its type**
-  ([#167](https://github.com/xywei/loopty/issues/167)). `np.float64(0.1) *
-  x[i]` is traced as `0.1 * x[i]`, so beside a `float32` `x` the compiled run
-  multiplies in single precision where numpy uses double. The difference is
-  within the tolerance `loopty run` allows a `float32` input, so it reads
-  `tested`. Put the scalar on the right: `x[i] * np.float64(0.1)`.
 - **Loop arithmetic outside a subscript is 32 bits wide compiled**
   ([#162](https://github.com/xywei/loopty/issues/162)). A sum of loop
   variables and sizes used as a value, `y[i] = i + n`, `(i + n) // 2` or
-  `1.0 * (i + n)`, wraps round compiled once it passes `2**31`, which takes a
-  size past about `2**30`; natively it is exact. `loopty run` reports it only
-  on an input that large. Make the first operand a 64-bit integer:
-  `y[i] = i * np.int64(1) + n`. A loop bound and a condition on the loops,
-  `if i + n > 5:`, stay 32 bits wide: keep their sums below `2**31`.
+  `1.0 * (i + n)`, stays in the backend's 32-bit index type. A compiled call
+  now raises with the overflowing coordinates if a value sum or a predicate
+  sum exceeds int32 on the call's concrete loops. To compute a value in 64
+  bits, use `y[i] = i * np.int64(1) + n`. Keep loop bounds inside int32.
 - **Integers past 64 bits**
   ([#139](https://github.com/xywei/loopty/issues/139)). Arithmetic of loop
   variables, sizes and literals alone is exact natively, as Python's integers
-  are, and 64 bits wide compiled: `1.0 * i ** 5` wraps round compiled past
-  `i = 6208`, which `loopty run` reports on an input that reaches it. Where
-  you want a real, compute in one from the start: `(1.0 * i) ** 5`.
+  are, and 64 bits wide compiled. A call whose concrete loops reach an
+  unrepresentable sum, product, power or left shift raises `OverflowError`.
+  A loop whose bounds depend on an array read still needs a differential
+  check. Where you want a real, compute in one from the start:
+  `(1.0 * i) ** 5`.
 - **Values too large for a narrow numpy integer**
   ([#166](https://github.com/xywei/loopty/issues/166),
   [#159](https://github.com/xywei/loopty/issues/159),
@@ -1568,15 +1564,12 @@ on the inputs it runs.
   `uint64` into an `np.uint64` array.
 - **A few spellings fail without naming the fix**
   ([#172](https://github.com/xywei/loopty/issues/172),
-  [#173](https://github.com/xywei/loopty/issues/173),
-  [#175](https://github.com/xywei/loopty/issues/175)). A sum in a guard,
+  [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
   `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
   already used as iname`: compute the sum into an array in a statement of its
   own and read that array in the condition. A truth value first in arithmetic,
   `True - k[i]`, fails while tracing with Python's `TypeError`: write the
-  integer, `1 - k[i]`. `k[i] - -(2**63)` of an `Int` is refused as a literal
-  past 64 bits, though numpy computes it: write `k[i] + -(2**63)`, the same
-  value in `int64`.
+  integer, `1 - k[i]`.
 - **A refused program has written its outputs**
   ([#176](https://github.com/xywei/loopty/issues/176)). When a compiled
   program raises `RefusedNatively` for a call that follows one of its checks
@@ -1626,10 +1619,10 @@ on the inputs it runs.
   (`examples/l2p.py`'s `on_a_gpu`). The demos were run on two device classes
   by hand, and
   [docs/device-runs.md](https://github.com/xywei/loopty/blob/main/docs/device-runs.md)
-  has the commands and the transcripts. Signed integer overflow is undefined
-  in OpenCL C, which has no `-fwrapv`, so a signed integer sum that
-  overflows, which numpy wraps round, can come out otherwise there: run such
-  a kernel on the C target.
+  has the commands and the transcripts. The OpenCL target computes signed
+  sums, products and integer powers in unsigned arithmetic, then converts
+  the bits back to the planned signed width. An `int32` sum consequently
+  wraps in `int32` before a store widens it to `Int`.
 - **A claim's or a postcondition's statement is lanky's reading of it.**
   loopty traces a kernel's body itself and checks that trace, the
   `trace-faithful` fact. A claim, and the postcondition after a kernel's

@@ -1285,6 +1285,53 @@ def test_run_names_a_cast_lean_was_not_asked_about_when_verbose(
     ) in out
 
 
+@kernel
+def mirrored_updates(a: Arr[Fin[4], Real], y: Arr[Fin[4], Real]):
+    for i in a.dom:
+        y[i] += a[i]
+    for j in a.dom:
+        y[3 - j] += a[j]
+
+
+def test_lean_confirms_affine_update_collisions_in_time_and_on_work_items(lean) -> None:
+    from loopty import IllegalCast, Schedule
+    from test_scatter import rowsum
+
+    for tag in ("ilp", "vec"):
+        split = Schedule(rowsum).split(rowsum.j, 2)
+        with pytest.raises(IllegalCast) as caught:
+            split.tag(rowsum.j.inner, tag)
+        fact = caught.value.fact
+        assert fact.kind == "disjoint-writes"
+        assert fact.decided_by == "isl"
+        ob = fact.term.lean_obligation()
+        point = ob.counterexample.point
+        assert point["r_a"] == point["r_b"]
+        assert point["j_inner_a2"] != point["j_inner_b2"]
+        answer = lean.establish(fact).provenance["lean_counterexample"]
+        assert "Lean confirmed" in answer
+
+    # A planted pair of one instance twice violates the original-order
+    # hypothesis. Lean must not confirm it as a real race.
+    from dataclasses import replace
+
+    source, sink, params = caught.value.witness
+    bad = replace(fact.term, refusal=(fact.term.refusal[0], (source, source, params)))
+    assert source != sink
+    planted = lean.establish(replace(fact, term=bad))
+    assert "Lean confirmed" not in planted.provenance["lean_counterexample"]
+
+    first = Schedule(mirrored_updates, target="opencl")
+    with pytest.raises(IllegalCast) as caught:
+        first.tag({mirrored_updates.i: "g.0", mirrored_updates.j: "g.0"})
+    fact = caught.value.fact
+    (one, source), (two, sink), _sizes = caught.value.witness
+    assert one != two
+    assert source["i"] == 3 - sink["j"]
+    assert source["i"] != sink["j"]
+    assert "Lean confirmed" in lean.establish(fact).provenance["lean_counterexample"]
+
+
 def test_every_refused_cast_is_proved_false_at_isls_pair(lean: Any) -> None:
     for label, exc in _refused_casts():
         fact = lean.establish(exc.fact)
@@ -1308,12 +1355,60 @@ def test_lean_confirms_a_layouts_refutation_at_isls_cell(lean: Any) -> None:
     def folded(i: Fin[4]) -> Fin[2]:  # noqa: F821
         return i // 2
 
+    def wide(a: Fin[4], b: Fin[5]) -> Fin[16]:  # noqa: F821
+        return 4 * a + b
+
+    def even(i: Fin[n]) -> Fin[2 * n]:  # noqa: F821
+        return 2 * i
+
     _bounds, injective, _onto = layout(folded).facts()
-    for fact in (wrong, inside, injective):
+    outside, _, _ = layout(wide).facts()
+    _, _, missing = layout(even).facts()
+    for fact in (wrong, inside, injective, outside, missing):
         refuted = IslOracle().establish(fact)
         assert refuted.status is Status.REFUTED, fact.statement
         said = lean.establish(refuted).provenance.get("lean_counterexample", "")
         assert said.startswith("Lean confirmed the counterexample"), said
+
+
+@kernel
+def source_entries(x: Arr[Fin[n], Real], f: Arr[Fin[n], Real]):  # noqa: F821
+    for i in x.dom:
+        f[i] = x[i] * 2.0
+
+
+@kernel
+def sum_positive_entries(f: Arr[Fin[n], Real], result: Arr[Fin[1], Real]):  # noqa: F821
+    result[0] = reduce_sum(f[j] for j in f.dom if j >= 1)
+
+
+@program
+def sum_from_workspace(x, result):
+    f = Arr.zeros_like(x)
+    source_entries(x, f)
+    sum_positive_entries(f, result)
+
+
+def test_lean_confirms_carried_read_and_sum_refusals_at_their_missing_coordinates(lean):
+    from test_scatter import twice_and_added_back
+
+    with pytest.raises(IllegalCast) as moved:
+        Schedule(twice_and_added_back, sizes={"n": 8}).substitute(
+            twice_and_added_back.f
+        )
+    with pytest.raises(IllegalCast) as overwritten:
+        Schedule(sum_from_workspace, sizes={"n": 4}).contract(
+            sum_from_workspace.f, lambda i: i % 1
+        )
+    carried = moved.value.fact.term.lean_obligation().counterexample
+    assert carried.part.startswith("carried_")
+    assert carried.point["i_p"] == moved.value.witness[0][1]["i_0"] > 0
+    read = overwritten.value.fact.term.lean_obligation().counterexample
+    assert read.part == "read_0"
+    assert read.point["j_s"] == overwritten.value.witness[1][1]["i"] >= 1
+    for fact in (moved.value.fact, overwritten.value.fact):
+        result = lean.establish(fact)
+        assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
 
 
 def test_lean_does_the_arithmetic_of_two_layouts_at_a_number(lean: Any) -> None:
@@ -1360,6 +1455,12 @@ def test_lean_fails_where_a_dependence_joins_two_work_items(lean: Any) -> None:
     jacobi = stencil().jacobi
     with pytest.raises(IllegalCast) as refused:
         Schedule(jacobi, sizes={"nt": 8, "nx": 8}).tag(jacobi.i, "g.0")
+    counterexample = refused.value.fact.term.lean_obligation().counterexample
+    assert counterexample.part == "dependence_1_work_item"
+    assert "on work items 0 and 1 of g.0" in counterexample.text
+    actual = lean.establish(refused.value.fact)
+    assert actual.status is Status.REFUTED
+    assert actual.provenance["lean_counterexample"].startswith("Lean confirmed")
     planted = replace(refused.value.fact.term, refuted=False, refusal=None)
     parts = planted.lean_obligation().parts
     result = lean.establish(
@@ -1376,6 +1477,57 @@ def test_lean_fails_where_a_dependence_joins_two_work_items(lean: Any) -> None:
     )
     failed = [r["name"] for r in result.provenance["lean_parts"] if not r["proved"]]
     assert failed == ["dependence_1_work_item", "dependence_2_work_item"]
+
+
+@kernel
+def copies_on_two_loops(
+    x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = x[i]
+    for k in z.dom:
+        z[k] = y[k]
+
+
+@kernel
+def copies_a_local_sum(
+    x: Arr[Fin[8], Real], y: Arr[Fin[1], Real], z: Arr[Fin[8], Real]
+):
+    y[0] = reduce_sum(x[j] for j in x.dom)
+    for i in z.dom:
+        z[i] = y[0]
+
+
+def test_crossing_supplies_the_actual_hidden_starts_and_sum_result(lean, monkeypatch):
+    from loopty import schedule as scheduling
+    from test_work_items import total_into_its_own_array
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduling, "_grid_base", lambda kernel, loop: None)
+        src = copies_on_two_loops
+        with pytest.raises(IllegalCast) as unknown:
+            Schedule(src, sizes={"n": 8}).tag({src.i: "g.0", src.k: "g.0"})
+    src = copies_a_local_sum
+    with pytest.raises(IllegalCast) as summed:
+        Schedule(src).tag({src.j: "l.0", src.i: "l.0"})
+    src = total_into_its_own_array
+    with pytest.raises(IllegalCast) as within:
+        Schedule(src).tag(src.k, "l.0")
+    for refusal, names in (
+        (unknown.value, {"start_i", "start_k"}),
+        (summed.value, {"result_l_0"}),
+        (within.value, set()),
+    ):
+        fact = refusal.fact
+        counterexample = fact.term.lean_obligation().counterexample
+        assert counterexample is not None
+        assert names <= set(counterexample.point)
+        for name in names:
+            assert counterexample.point[name] == fact.term.refusal.hidden[name]
+        # Only the public size hint belongs in the user-facing source witness.
+        assert not (names & set(refusal.witness[2]))
+        result = lean.establish(fact)
+        assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
 
 
 @kernel

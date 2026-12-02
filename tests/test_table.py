@@ -481,7 +481,6 @@ def test_a_table_is_named_apart_from_a_reflected_parameter() -> None:
     # The first loop's bound n * m is reflected as nl_n_m when its statement
     # is recorded; the table read after it took the same name, and the two
     # were one name in the term and in the generated code.
-    # (A loop over Fin[n * m] does not run compiled, table or none: #197.)
     tables = dict(flattened.term.tables)
     reflected = dict(flattened.term.reflected)
     assert "nl_n_m" in reflected
@@ -489,3 +488,9 @@ def test_a_table_is_named_apart_from_a_reflected_parameter() -> None:
     code = emit_code(Schedule(flattened))
     assert "static double nl_n_m_table[3] = { 10.0, 20.0, 30.0 };" in code
     assert "z[k] = nl_n_m_table[k];" in code
+    inputs = {"x": np.zeros((2, 3)), "y": np.zeros(6), "z": np.zeros(3)}
+    result = LoopyExecutor().run(flattened, **inputs)
+    np.testing.assert_array_equal(result["y"], np.ones(6))
+    np.testing.assert_array_equal(result["z"], [10, 20, 30])
+    with pytest.raises(ValueError, match="y has extent 5"):
+        LoopyExecutor().run(flattened, x=inputs["x"], y=np.zeros(5), z=inputs["z"])
