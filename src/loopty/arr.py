@@ -460,9 +460,20 @@ class Arr:
         point anywhere: a row there is a :class:`LayoutError`, which names
         the parameter the array is read as, ``name``, when it is given.
         """
-        if self._offsets is None:
-            raise TypeError("a dense array has no layout to read through")
         view = self._shared(type(self))
+        if self._offsets is None:
+            if offsets is None or self._values.ndim != 1:
+                raise TypeError(
+                    "this array has no layout to read through: a flat buffer "
+                    "needs declared offsets for its rows"
+                )
+            # Hand-written terms also accept a flat buffer and an explicit
+            # offsets argument. Its first row can start after padding. Every
+            # row still goes through the bounds checks of the declared layout.
+            rows = _flat(offsets)
+            if rows.ndim != 1 or not len(rows):
+                raise ValueError("offsets must be a nonempty one-dimensional array")
+            view._offsets = rows
         view._layout = (counts, offsets)
         view._read_as = name
         return view

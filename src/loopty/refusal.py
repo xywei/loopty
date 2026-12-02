@@ -351,6 +351,102 @@ class _NeedsValues(Exception):
     """The concrete guard, row length or expression decides this conversion."""
 
 
+def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
+    """Project the ledger's possible out-of-bounds accesses onto call parameters.
+
+    An isl witness under an omitted guard may be masked at run time. An
+    index read from an array or computed in a wrapping dtype may also
+    depend on the data. Those need a check of the actual source execution.
+    """
+    from lanky.ledger import Status
+
+    from loopty.flow import statement_accesses
+    from loopty.oracle import Empty, Subset
+    from loopty.promotion import Promotion
+    from loopty.typing import in_bounds_facts
+
+    promotion = Promotion(term)
+    for stmt in term.stmts:
+        for _array, indices, _kind, _inames, _domain in statement_accesses(stmt, term):
+            for node in walk(indices):
+                if isinstance(node, _CONVERTING):
+                    native = promotion.types(node)[0]
+                    if native and any(
+                        isinstance(sample, np.integer) for sample in native
+                    ):
+                        # isl reasons about mathematical integers. Even an
+                        # affine expression such as s+i may wrap in int8.
+                        return None
+    doubtful = []
+    for fact in in_bounds_facts(term, term.name, include_temporaries=True):
+        if fact.rests_on:
+            # A type or layout that the term writes can change during this call.
+            return None
+        if fact.status is Status.DECIDED:
+            continue
+        if isinstance(fact.term, Subset):
+            outside = fact.term.small.subtract(fact.term.large)
+        elif isinstance(fact.term, Empty):
+            outside = fact.term.obj
+        else:
+            return None
+        if not outside.is_empty():
+            doubtful.append(outside.params())
+    return tuple(doubtful)
+
+
+def _check_access_values(term: Term, sizes: Mapping[str, int]) -> bool:
+    possible = term.access_check_sizes
+    if possible is None:
+        return True
+    for outside in possible:
+        for position, name in enumerate(outside.get_var_names(isl.dim_type.param)):
+            if name in sizes:
+                value = isl.Val.read_from_str(outside.get_ctx(), str(sizes[name]))
+                outside = outside.fix_val(isl.dim_type.param, position, value)
+        if not outside.is_empty():
+            return True
+    return False
+
+
+def _rounded_address(term: Term, promotion: Any) -> bool:
+    """Whether target-dependent rounding can select a different access at execution.
+
+    Walk the guards and subscripts, following arrays that the term writes.
+    A comparison of input cells observes the same stored bits on both targets.
+    A comparison of library calls or floating arithmetic may choose a different
+    branch. A reference execution alone cannot validate that branch's addresses.
+    """
+    from loopty.flow import statement_accesses
+
+    writes: dict[str, list[Stmt]] = {}
+    pending = [expression for _name, expression in term.reflected]
+    for stmt in term.stmts:
+        writes.setdefault(stmt.assignee.array, []).append(stmt)
+        pending.append(stmt.guard)
+        for _array, indices, _kind, _inames, _domain in statement_accesses(stmt, term):
+            pending.append(indices)
+    followed = set()
+    while pending:
+        for node in walk(pending.pop()):
+            if isinstance(node, Access):
+                name = node.array
+            elif isinstance(node, prim.Subscript) and isinstance(
+                node.aggregate, prim.Variable
+            ):
+                name = node.aggregate.name
+            else:
+                name = None
+            if name in writes and name not in followed:
+                followed.add(name)
+                pending.extend(stmt.expr for stmt in writes[name])
+            if isinstance(node, (*_CONVERTING, prim.Quotient, prim.Call, Reduction)):
+                dtype = promotion.types(node)[1]
+                if dtype is None or dtype.kind in "fc":
+                    return True
+    return False
+
+
 #: The operations numpy converts a Python int beside a numpy integer for, into
 #: the integer's type, refusing one it does not hold. A comparison compares
 #: the two exactly, and ``/`` divides them in double.
@@ -367,7 +463,7 @@ _CONVERTING = (
 
 
 def refuse_where_native_does(
-    term: Term, supplied: Mapping[str, Any]
+    term: Term, supplied: Mapping[str, Any], *, kernel: Any, lowering: Lowering,
 ) -> _CallRefusal | None:
     """Refuse the compiled run of ``term`` on ``supplied`` where the native run is.
 
@@ -424,6 +520,7 @@ def refuse_where_native_does(
     sizes = resolve_sizes(dict(term.params), supplied)
     promotion = Promotion(term)
     flags = {flag for flag, _message in term.checks}
+    deferred: _CallRefusal | None = None
     checked_values = False
     needs_values: set[str] = set()
     for call in term.calls:
@@ -477,8 +574,29 @@ def refuse_where_native_does(
             )
             deferred.checks = before
             deferred.statement = stmt.id
-            return deferred
-    return None
+            break
+    if _check_access_values(term, sizes):
+        if any(stmt.unnarrowed for stmt in term.stmts):
+            # Some non-affine guards already have a source-located static
+            # diagnostic. Preserve it before walking any concrete bad cell.
+            import loopy as lp
+
+            with naming_the_fix(lowering):
+                lp.generate_code_v2(kernel)
+        if not checked_values:
+            concrete = _check_concrete_values(term, supplied, flags)
+            if concrete is not None:
+                if deferred is not None and deferred.statement == concrete.statement:
+                    return deferred
+                return concrete
+        if _rounded_address(term, promotion):
+            raise IndexError(
+                f"{term.name}: a floating-point computation can change which cells "
+                "the compiled kernel accesses, and its in-bounds facts do not "
+                "cover every possible access at these sizes. Add an integer guard "
+                "that puts the index inside its array before reading or writing it"
+            )
+    return deferred
 
 
 def _check_concrete_values(
@@ -498,6 +616,10 @@ def _check_concrete_values(
         def instance(self, member: Any) -> None:
             try:
                 super().instance(member)
+            except IndexError as error:
+                raise IndexError(
+                    f"{term.name}, {_said(term, member.stmt.id)}: {error}"
+                ) from error
             except OverflowError as error:
                 stmt = member.stmt
                 point = ", ".join(
@@ -518,6 +640,18 @@ def _check_concrete_values(
     }
     try:
         ConversionCheck(term, copies).run(limit=None)
+    except IndexError:
+        # The access failed before a compiled buffer was touched. Expose
+        # precisely the preceding writes, as the native call does.
+        from loopty.arr import Arr
+
+        for name in written.intersection(supplied):
+            original, checked = supplied[name], copies[name]
+            if isinstance(original, Arr):
+                original.numpy()[...] = checked.numpy()
+            else:
+                original[...] = checked
+        raise
     except RefusedNatively as refusal:
         if refusal.checks or _has_earlier_call(term, refusal.statement):
             return refusal

@@ -1544,15 +1544,15 @@ show in `lanky check` or `loopty run` as a `refuted` or `assumed` fact or as
 an error, but `loopty run` compares the compiled run with the native one only
 on the inputs it runs.
 
-- **A compiled run does not check indices**
-  ([#171](https://github.com/xywei/loopty/issues/171)). `loopty run` and
-  `LoopyExecutor.run` compile a kernel whatever its in-bounds facts say. Where
-  an index leaves its array, the native run raises `IndexError` and the
-  compiled run reads or writes outside the buffer, with no error. `lanky
-  check` shows where this can happen: the access's row, `x[i + 4] is in bounds
-  for every instance of y[i] = x[i + 4] (shift.py:9)`, reads `refuted` or
-  `assumed`. Put the access under a condition isl can read, which decides
-  the fact: `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]`.
+- **Checking accesses at launch** ([#171](https://github.com/xywei/loopty/issues/171)).
+  The executor uses each array's in-bounds obligations at the call's concrete
+  sizes. A data-dependent address, arithmetic in a wrapping integer dtype or
+  an obligation still open at these sizes triggers a source-order check on
+  private output buffers. An invalid access raises `IndexError` before launch
+  and exposes any preceding source writes. This check can cost a full reference
+  run. If target-dependent floating-point arithmetic can select the accesses,
+  their bounds need an independent proof. An integer guard such as
+  `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]` can supply it.
 - **Loop arithmetic outside a subscript is 32 bits wide compiled**
   ([#162](https://github.com/xywei/loopty/issues/162)). A sum of loop
   variables and sizes used as a value, `y[i] = i + n`, `(i + n) // 2` or

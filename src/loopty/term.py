@@ -910,6 +910,13 @@ class Term:
         return out
 
     @cached_property
+    def access_check_sizes(self) -> tuple[isl.Set, ...] | None:
+        """Sizes at which an access may leave its array, or None when data decides."""
+        from loopty.refusal import access_check_sizes
+
+        return access_check_sizes(self)
+
+    @cached_property
     def integer_accumulations(self) -> frozenset[str]:
         """Updates and sums for which reordering addition preserves every bit.
 

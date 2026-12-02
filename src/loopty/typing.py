@@ -308,7 +308,8 @@ def _justified_by_type(
 
 
 def in_bounds_facts(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term, owner: str, *, module: str | None = None, line: int | None = None,
+    include_temporaries: bool = False,
 ) -> list[Fact]:
     """One fact per array access: the cells it reaches are cells the array has.
 
@@ -358,6 +359,8 @@ def in_bounds_facts(
     from loopty.table import table_type
 
     types = dict(term.params)
+    if include_temporaries:
+        types.update(term.temporaries)
     types.update((name, table_type(values)) for name, values in term.tables)
     sizes = flow.size_names(term)
     sorts = _element_sort_ids(term, owner, module=module, line=line)
