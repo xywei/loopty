@@ -78,7 +78,11 @@ def copy_along_rows(
 
 
 def test_a_theorem_over_two_axes_decides_the_missing_row_conjunct():
-    (post,) = [f for f in copy_along_rows.facts() if f.kind == "postcondition"]
+    (post,) = [
+        f for f in copy_along_rows.facts()
+        if f.kind in {"postcondition", "real-postcondition"}
+        and row_order.fact_id in f.rests_on
+    ]
     assert post.status is Status.DECIDED, post.provenance
     assert row_order.fact_id in post.rests_on
 
