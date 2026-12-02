@@ -143,10 +143,16 @@ class StorageOracle:
         return "decision-procedure"
 
     def can_establish(self, fact: Fact) -> bool:
-        return isinstance(fact.term, StorageCheck)
+        from loopty.execution_evidence import SequentialScheduleCheck
+
+        return isinstance(fact.term, StorageCheck | SequentialScheduleCheck)
 
     def establish(self, fact: Fact) -> Fact:
-        if not self.can_establish(fact):
+        from loopty.execution_evidence import SequentialScheduleCheck
+
+        if isinstance(fact.term, SequentialScheduleCheck):
+            return fact.term.establish(fact, self)
+        if not isinstance(fact.term, StorageCheck):
             return fact
         from loopy.tools import LoopyKeyBuilder
 
