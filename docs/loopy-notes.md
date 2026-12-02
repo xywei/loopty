@@ -23,7 +23,12 @@ the function takes and every subsequent argument lands in the wrong register.
 **Local fix.** `lower._used_names` collects the names the generated code
 mentions (domain parameters, and variables in instructions), and `_arguments`
 declares only those as value arguments. Arrays whose shape mentions an
-undeclared name are then declared with `shape=None`.
+undeclared name are then declared with `shape=None`. A dense array of several
+axes gets explicit row-major strides where their values are available, and
+automatic strides from the caller's buffer on the remaining axes. For a
+non-affine extent such as `n*m`, a reflected loop bound supplies the shape
+when it is already a device argument. At the call, a product extent is checked
+against the other arguments that determine its factors.
 
 **What that costs.** loopy no longer checks the shape of those arrays, and
 loopty does not check it either, so a wrongly sized array is undefined

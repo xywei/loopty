@@ -1377,9 +1377,7 @@ interface can change in a minor release; the CHANGELOG says when one does.
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
   `uint64` value given for `Fin[m]`, `Nat` or `Int` is refused, since the
-  contract refuses one past `int64` (#232). A call that reads one cell of a
-  row, `first(A[i])`, leaves `A`'s second size in no loop, which fails to
-  compile (#220). A domain
+  contract refuses one past `int64` (#232). A domain
   declared outside an annotation, for `Arr.zeros(TRIANGLE, ...)` in a
   program, names its binders and sizes as lanky variables, `i, j, n =
   Var("i"), Var("j"), Var("n")` (#210). A program's array over a domain

@@ -93,7 +93,7 @@ from loopty.flow import (
     ragged_bound_params,
     statement_accesses,
 )
-from loopty.idx import linearize
+from loopty.idx import is_affine, linearize
 from loopty.isl_reading import affine_form, declining, require_active
 from loopty.names import check_names, rename
 from loopty.operations import (
@@ -2676,6 +2676,8 @@ class _Builder:
     def fresh_argument(self, base: str) -> str:
         """``base``, suffixed while it is a name the kernel already uses."""
         taken = set(dict(self.term.params)) | set(self.term.sizes)
+        taken.update(name for name, _ in self.term.tables)
+        taken.update(name for name, _ in self.term.temporaries)
         taken |= {iname for stmt in self.term.stmts for iname in stmt.inames}
         taken |= {symbol for symbol, _ in self.term.reflected}
         taken |= {arg.name for arg in self.extra_args}
@@ -4455,6 +4457,19 @@ def _arguments(
             shape = tuple(_plain(extent) for extent in typ.domain.box())
         else:
             shape = tuple(_plain(size) for size in typ.axes)
+        # loopy checks declared extents in isl, whose constraints cannot
+        # contain a product of named sizes. Reuse the loop's reflected
+        # integer if it actually appears in the device signature.
+        dimensions = []
+        for size in shape:
+            if is_affine(size):
+                dimensions.append(size)
+            else:
+                bound = term.reflections.symbol(size)
+                if bound not in declared or bound not in dict(term.reflected):
+                    return None
+                dimensions.append(prim.Variable(bound))
+        shape = tuple(dimensions)
         free: set[str] = set()
         for size in shape:
             free |= {name for name in _names_in(size)}
@@ -4467,20 +4482,22 @@ def _arguments(
         mentions, ``coords: Arr[Fin[nv], Fin[2], Real]`` read only as
         ``coords[cell[c, k], d]``, is declared without a shape (see
         :func:`_used_names`), and loopy then indexes it in one dimension only.
-        Its strides need only the extents after the first, so where those are
-        declared, they are given instead: ``stride:2,stride:1``. ``None``
-        where they are not, or the array has one axis, or no box of axes.
+        Its strides need only the extents after the first. Give the known
+        strides directly and let loopy pass other strides from the supplied
+        buffer. Such a stride is a device argument even for a constant index.
         """
         if ragged or typ.domain is not None or len(typ.axes) < 2:
             return None
         trailing = [_plain(size) for size in typ.axes[1:]]
-        for size in trailing:
-            if not _names_in(size) <= declared | scalars:
-                return None
         strides: list[Any] = [1]
         for size in reversed(trailing):
             strides.insert(0, size * strides[0] if strides[0] != 1 else size)
-        return ",".join(f"stride:{stride}" for stride in strides)
+        return ",".join(
+            f"stride:{stride}"
+            if _names_in(stride) <= declared | scalars
+            else "stride:auto"
+            for stride in strides
+        )
 
     for name, typ in term.params:
         if not isinstance(typ, ArrType):
