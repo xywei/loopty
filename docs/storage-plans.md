@@ -207,7 +207,7 @@ obligations.
 | --- | --- | --- |
 | Contract a sequential modulo window | Released Loopy through the current storage implementation | Structural replay checks the actual rewritten kernel. The precise Burgers check also binds both logical reads to their producers and tests their order in the linearized kernel. |
 | Compare a different window placement | Opt-in development comparison | The independent observer selects the last earlier physical write and compares its logical coordinate with the source read. It accepts a rotated three-slot layout. A smaller allocation, changed access, or wrong producer fails. |
-| Use upstream compute for Burgers | Development pilot with a bounded three-slot allocation | Both observed reads agreed symbolically for all legal sizes. OpenCL matched the native reference at sizes 1, 2, 3, 8 and 17. Coverage of allocation bounds, value conversions and other input forms, and comparative build and runtime costs are still required for adoption. |
+| Use upstream compute for Burgers | Development pilot with a bounded three-slot allocation | Both observed reads agreed symbolically for all legal sizes. OpenCL matched the native reference at sizes 1, 2, 3, 8 and 17. The measurements below cover one sequential kernel. Allocation bounds, value conversions and other input forms still limit adoption. |
 | Lower a workgroup-local hexahedron intermediate | Specialized two-pass OpenCL pilot | Acceptance depends on the actual producer, consumer, owner, barrier participation and local fence. Numerical agreement and timing apply to the measured device and case. |
 | Use a general local tile feeding a private fragment | Experimental stage descriptions | Consumer routing, per-stage ownership, lifetimes, final synchronization and rechecking after schedule changes are requirements for lowering. |
 
@@ -218,3 +218,25 @@ An unsupported capability may use the existing implementation when its own
 checks succeed. The existing rewriter can be retired for a subset once the
 minimum supported release provides its checked replacement. The namedisl
 port has its own release gate.
+
+### Three-slot Burgers comparison
+
+Both OpenCL kernels produced the exact binary64 reference at 65,536 cells,
+including the two untouched boundary values. Each trial used one CPU OpenCL
+worker, one work item, a fresh process and an empty PoCL compiler cache.
+The trials ran in released, candidate, candidate, released order. The build
+column measures OpenCL program construction from emitted source. Device
+event timestamps measure execution. Each warm value is the median of 31
+launches following the first launch.
+
+| Implementation and trial | OpenCL build (s) | First launch (ms) | Warm median (ms) |
+| --- | ---: | ---: | ---: |
+| Released, first | 1.582 | 0.614 | 0.547 |
+| Candidate, first | 1.602 | 1.462 | 0.629 |
+| Candidate, second | 1.540 | 0.968 | 0.372 |
+| Released, second | 1.599 | 1.399 | 0.542 |
+
+The candidate used an explicit constant three-slot allocation. Its warm
+medians fell on either side of the released implementation's medians. These
+trials measure execution after source generation and support keeping the
+current default.
