@@ -4585,17 +4585,19 @@ class Schedule:
         if iname in self._reductions:
             return self._split_reduction(iname, factor, inner, outer, text, recipe)
         _check_factor(factor)
+        mapping = _reindexing(
+            (iname,),
+            (outer, inner),
+            [f"a0 = {factor} * b0 + b1", f"0 <= b1 < {factor}"],
+        )
+        shared = self._move_visible_zeros(
+            mapping, text, recipe, {iname: (outer, inner)}
+        )
+        if shared is not None:
+            return shared
         draft = self._draft()
         self._check_new_names(draft, (outer, inner), (iname,), text)
-        self._reindex_into(
-            draft,
-            _reindexing(
-                (iname,),
-                (outer, inner),
-                [f"a0 = {factor} * b0 + b1", f"0 <= b1 < {factor}"],
-            ),
-            text,
-        )
+        self._reindex_into(draft, mapping, text)
         position = draft.order.index(iname)
         draft.order[position : position + 1] = [outer, inner]
         draft.children[iname] = (outer, inner)
@@ -5111,6 +5113,28 @@ class Schedule:
         draft = self._draft()
         outer_first, inner_first = f"{first_name}_outer", f"{first_name}_inner"
         outer_second, inner_second = f"{second_name}_outer", f"{second_name}_inner"
+        if self._has_device_zeros():
+            mapping = _reindexing(
+                (first_name, second_name),
+                (outer_first, outer_second, inner_first, inner_second),
+                [
+                    f"a0 = {first_factor} * b0 + b2",
+                    f"0 <= b2 < {first_factor}",
+                    f"a1 = {second_factor} * b1 + b3",
+                    f"0 <= b3 < {second_factor}",
+                ],
+            )
+            shared = self._move_visible_zeros(
+                mapping,
+                text,
+                recipe,
+                {
+                    first_name: (outer_first, inner_first),
+                    second_name: (outer_second, inner_second),
+                },
+            )
+            if shared is not None:
+                return shared
         self._reindex_into(
             draft,
             _reindexing(
@@ -5262,6 +5286,7 @@ class Schedule:
         text: str,
         recipe: tuple[str, tuple, dict],
         renamed: Mapping[str, str] | None = None,
+        children: Mapping[str, tuple[str, str]] | None = None,
     ) -> Schedule:
         """The step that moves loops along one map, or a map per statement.
 
@@ -5276,6 +5301,10 @@ class Schedule:
         (:attr:`loops`).
         """
         mapping = recorded if pieces is None else next(iter(pieces.values()))
+        if pieces is None and self._has_device_zeros():
+            shared = self._move_visible_zeros(mapping, text, recipe)
+            if shared is not None:
+                return shared
         draft = self._draft()
         self._reindex_into(draft, mapping, text, pieces)
         inputs = (
@@ -5290,7 +5319,9 @@ class Schedule:
                 f"{text}: {', '.join(self._shown(name) for name in tagged)} "
                 "carries a tag; apply the map before tagging the loops it makes"
             )
-        if renamed is not None:
+        if children:
+            draft.children.update(children)
+        elif renamed is not None:
             draft.renamed.update(renamed)
         else:
             draft.made.extend(name for name in outputs if name not in inputs)
@@ -5303,11 +5334,100 @@ class Schedule:
             first = positions[0]
             draft.order = [*kept[:first], *outputs, *kept[first:]]
         self._affine_into(draft, mapping, pieces)
-        if pieces is not None and len(
-            {_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()}
-        ) > 1:
+        if (
+            pieces is not None
+            and len({_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()})
+            > 1
+        ):
             draft.kernel = self._ordered_by_dependences(draft)
         return self._commit(draft, text, recipe)
+
+    def _has_device_zeros(self) -> bool:
+        return (
+            self._target == "opencl"
+            and self._kernel is not None
+            and bool(set(_zeros_ids(self._term)) - self._gone)
+        )
+
+    def _move_visible_zeros(
+        self,
+        mapping: isl.Map,
+        text: str,
+        recipe: tuple,
+        children: Mapping[str, tuple[str, str]] | None = None,
+    ) -> Schedule | None:
+        """Apply the same coordinate map to visible padding and its actual writers.
+
+        A zero's cell coordinates determine its owners only if every actual
+        writer stores along the same distinct loop axes. The resulting union
+        map still has to preserve every original dependence, including reads
+        of a boundary cell written only by initialization.
+        """
+        if not self._has_device_zeros():
+            return None
+        entry = self._kernel.default_entrypoint
+        inputs = _dim_names(mapping, isl.dim_type.in_)
+        description = map_text_of(mapping)
+        if description is None:
+            return None
+        pieces = {}
+        for sid, coords in self._layout.coords.items():
+            if sid in self._gone or not set(inputs).intersection(coords):
+                continue
+            if not set(inputs).issubset(coords):
+                return None
+            pieces[sid] = mapping
+
+        def positions(insn):
+            assignee = getattr(insn, "assignee", None)
+            if not isinstance(assignee, prim.Subscript):
+                return ()
+            index = assignee.index_tuple
+            # Overlapping or indirect store coordinates need an inverse of
+            # their own. A direct dense row has exactly one axis per loop.
+            if any(not isinstance(e, prim.Variable) for e in index):
+                return ()
+            names = tuple(e.name for e in index)
+            if len(set(names)) != len(names) or not set(inputs) <= set(names):
+                return ()
+            return tuple(names.index(i) for i in inputs)
+
+        changed = False
+        for sid, array in _zeros_ids(self._term).items():
+            if sid in self._gone or sid in pieces:
+                continue
+            zero = entry.id_to_insn.get(self._lowering.insn_ids[sid])
+            if not isinstance(getattr(zero, "assignee", None), prim.Subscript):
+                continue
+            writers = [
+                insn
+                for insn in entry.instructions
+                if insn.id != zero.id and array in insn.assignee_var_names()
+            ]
+            axes = {positions(writer) for writer in writers}
+            if len(axes) != 1 or () in axes:
+                continue
+            slots = axes.pop()
+            index = zero.assignee.index_tuple
+            if max(slots) >= len(index) or any(
+                not isinstance(index[i], prim.Variable) for i in slots
+            ):
+                continue
+            own = tuple(index[i].name for i in slots)
+            if len(set(own)) != len(own) or not set(own) <= zero.within_inames:
+                continue
+            piece = mapping
+            for k, name in enumerate(own):
+                piece = piece.set_dim_name(isl.dim_type.in_, k, name)
+            pieces[sid] = describe(piece, dataclasses.replace(description, inputs=own))
+            changed = True
+        if not changed:
+            return None
+        try:
+            result = self._moved(mapping, pieces, text, recipe, children=children)
+        except (IllegalCast, ValueError):
+            return None
+        return result if result._kernel is not None else None
 
     def _ordered_by_dependences(self, draft: _Draft) -> Any:
         """The draft's kernel, its statements ordered as the dependences order them.
