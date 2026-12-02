@@ -1543,6 +1543,32 @@ class ExpressionLowerer(Mapper):
     # lanky's Abs may dispatch under either name depending on its mapper method.
     map_abs = map_lanky_abs
 
+    def map_extremum(self, expr: Any) -> prim.Expression:
+        """The smaller or larger value, keeping Python's first value on a tie."""
+        promotion = self.lowering.promotion
+        if promotion is None:
+            # The size mapper feeds loopy's PwAff reader. Its dedicated nodes
+            # retain the piecewise-affine shape through the bounds check.
+            node = prim.Min if expr.function == "min" else prim.Max
+            return node(tuple(self.rec(arg) for arg in expr.arguments))
+        types = {promotion.types(arg)[1] for arg in expr.arguments}
+        if len(types) == 1:
+            dtype = next(iter(types))
+            if dtype is not None and dtype.kind in "iu":
+                selected = self.rec(expr.arguments[0])
+                function = prim.Variable(expr.function)
+                for argument in expr.arguments[1:]:
+                    selected = function(selected, self.rec(argument))
+                return selected
+        # A floating-point min/max intrinsic drops a leading NaN and can
+        # choose the other signed zero. Python updates only on a strict order.
+        chosen = expr.arguments[0]
+        operator = "<" if expr.function == "min" else ">"
+        for argument in expr.arguments[1:]:
+            condition = prim.Comparison(argument, operator, chosen)
+            chosen = prim.If(condition, argument, chosen)
+        return self.rec(chosen)
+
     def map_reduction(self, expr: Any) -> prim.Expression:
         """A loopy reduction that is already lowered passes through."""
         return LoopyReduction(expr.operation, tuple(expr.inames), self.rec(expr.expr))

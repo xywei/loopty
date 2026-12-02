@@ -395,10 +395,9 @@ def _pad_empty_arrays(
     Only arguments loopy declares *without* a shape are padded, which for a
     lowered term means the flat buffer of a ragged axis and nothing else. An
     argument that does have a declared shape is how loopy infers the size
-    parameters, and lengthening one would make it infer the wrong size. That
-    leaves the fully degenerate case (a kernel run with zero rows, so that the
-    shape-bearing arrays are empty too) still unrunnable on the C target, which
-    is loopy's limit rather than something to paper over here.
+    parameters, and lengthening one would make it infer the wrong size. The C
+    call passes an empty shaped buffer as a typed null pointer after loopy
+    has checked that size (:mod:`loopty.isl_reading`).
     """
     shapeless = {
         arg.name

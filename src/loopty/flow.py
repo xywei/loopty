@@ -124,7 +124,7 @@ from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import init_args
+from lanky.terms import Extremum, init_args
 
 from loopty.description import Description, Disjunct, describe, description_of
 from loopty.idx import Reflections
@@ -191,6 +191,14 @@ def expr_text(
         return str(expr)
     if isinstance(expr, prim.Variable):
         return rename.get(expr.name, expr.name)
+    if isinstance(expr, Extremum | prim.Min | prim.Max):
+        if isinstance(expr, Extremum):
+            operation, arguments = expr.function, expr.arguments
+        else:
+            operation = "min" if isinstance(expr, prim.Min) else "max"
+            arguments = expr.children
+        parts = [expr_text(arg, rename, reflected, table) for arg in arguments]
+        return f"{operation}({', '.join(parts)})"
     if isinstance(expr, prim.Sum):
         parts = [expr_text(c, rename, reflected, table) for c in expr.children]
         return "(" + " + ".join(parts) + ")"
