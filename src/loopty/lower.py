@@ -56,6 +56,7 @@ import atexit
 import copy
 import dataclasses
 import functools
+import math
 import os
 import re
 import shutil
@@ -576,6 +577,15 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
             return identity
         if len(children) == 1 and self.infer_type(children[0]).numpy_dtype == dtype:
             return self.rec(children[0], type_context)
+        if all(isinstance(child, int | np.integer) for child in children):
+            # OpenCL array dimensions at file scope must be integer constant
+            # expressions. Builtins such as as_int do not qualify, even when
+            # every operand is a literal. Fold in the same signed width.
+            combine = sum if isinstance(expr, prim.Sum) else math.prod
+            value = combine(int(child) for child in children)
+            half = 1 << (8 * dtype.itemsize - 1)
+            signed = (value + half) % (2 * half) - half
+            return self.rec(dtype.type(signed), type_context)
         # uint avoids the promotion of ushort * ushort to signed int.
         name = self.kernel.target.dtype_to_typename(self.infer_type(expr))
         work = "ulong" if dtype.itemsize == 8 else "uint"
