@@ -371,6 +371,7 @@ def test_on_an_opencl_device_complex_functions_agree_with_numpy() -> None:
         of_complex, Schedule(of_complex, target="opencl"), inputs
     )
     assert fact.status is Status.TESTED, fact.provenance
+
     k = np.array([0, 1, 2, 9, 1000], np.int64)
     fact = LoopyExecutor(target="opencl").differential(
         of_integers,
@@ -378,6 +379,36 @@ def test_on_an_opencl_device_complex_functions_agree_with_numpy() -> None:
         {"k": Arr.from_numpy(k), "y": Arr.zeros((5, 6))},
     )
     assert fact.status is Status.TESTED, fact.provenance
+
+
+@pytest.mark.parametrize(("kern", "dtype"), [
+    (of_singles, np.complex64), (of_complex, np.complex128),
+])
+def test_opencl_sqrt_uses_the_signed_side_of_the_real_axis(kern, dtype) -> None:
+    code = LoopyExecutor(target="opencl").emit_code(kern)
+    assert "copysign(magnitude, z.imag)" in code
+    cl = pytest.importorskip("pyopencl")
+    try:
+        cl.create_some_context(interactive=False)
+    except cl.Error:
+        pytest.skip("no OpenCL device")
+    values = np.array([
+        complex(-4, -0.0), complex(-4, 0.0), complex(0, -0.0),
+        complex(-0.0, 0.0), complex(4, -0.0), complex(4, 0.0),
+    ], dtype)
+    if dtype == np.complex64:
+        inputs = {"x": np.ones(len(values), np.float32), "z": values,
+                  "y": np.zeros((len(values), 3), np.float32),
+                  "w": np.zeros((len(values), 2), dtype)}
+    else:
+        inputs = {"z": values, "w": np.zeros((len(values), 8), dtype)}
+    LoopyExecutor(target="opencl").run(kern, **inputs)
+    got = inputs["w"][:, 0]
+    expected = np.sqrt(values)
+    assert np.array_equal(got, expected)
+    assert np.array_equal(np.signbit(got.real), np.signbit(expected.real))
+    assert np.array_equal(np.signbit(got.imag), np.signbit(expected.imag))
+
 
 
 def test_a_postcondition_calls_the_functions_the_body_calls() -> None:
