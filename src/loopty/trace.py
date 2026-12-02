@@ -916,7 +916,7 @@ class Tracer:
 
     # {{{ constant tables
 
-    def table(self, values: Any, frame: Any) -> SymArr:
+    def table(self, values: Any, frame: Any, *, stem: str | None = None) -> SymArr:
         """The proxy a constant table is read through, recorded on first use.
 
         The table is named as it is declared, by the global of the module
@@ -934,7 +934,7 @@ class Tracer:
                 return self._table_proxies[name]
         from loopty.table import table_type
 
-        stem = _table_name(values, frame) or "table"
+        stem = stem or _table_name(values, frame) or "table"
         taken = set(self.params) | self.integers | set(self.tables)
 
         def clashes(name: str) -> bool:
@@ -7170,6 +7170,15 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         tracer.array_types[written] = rtype
         tracer.reflections.reserve([written])
 
+    annotation_tables = getattr(kernel, "_annotation_tables", {})
+    if annotation_tables and post_annotation is not None:
+        from loopty.hypotheses import substitute
+
+        renames = {
+            name: Var(tracer.table(values, None, stem=name).name)
+            for name, values in annotation_tables.items()
+        }
+        post_annotation = substitute(post_annotation, renames)
     _TRACERS.append(tracer)
     watching = _CallWatch.start()
     try:

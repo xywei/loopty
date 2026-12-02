@@ -390,6 +390,7 @@ def postcondition_fact(
             inputs.append({"input": label, "outcome": f"not run: {arguments.reason}"})
             continue
         context: dict[str, Any] = dict(arguments)
+        context.update(term.tables)
         arg_types = getattr(kernel, "arg_types", None)
         try:
             sizes = (
