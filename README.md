@@ -1263,9 +1263,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
   through the same offsets; a loop in the body whose trip count is an
   argument (a host loop) is refused, and so are an array made like a ragged
   one, an array made over a union of pieces, which is stored as one box
-  (#208), and an array over a domain of a `Fin[m]` or `Nat` element sort
-  that an earlier call wrote and a later one is given, whose cells no
-  checked point reads yet (#209). A
+  (#208). When a later call consumes a domain array of `Fin[m]` or `Nat`,
+  its check visits each declared point, including those in every union piece.
+  A
   temporary made like a parameter, `Arr.zeros_like(u)`, has `u`'s dtype
   natively, so the compiled program refuses a `u` whose dtype does not hold
   what the compiled temporary holds: `float64` for `Real`, the dtype itself
