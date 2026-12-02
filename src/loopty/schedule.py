@@ -233,8 +233,8 @@ which a hardware axis, ``ilp`` or ``vec`` gives them: each update reads the
 cell, adds and stores, and one can overwrite what the other added. Such a
 step is refused with the pair (:meth:`Schedule._concurrent_updates`) until
 :meth:`Schedule.atomic` makes the array's updates atomic, which on OpenCL
-is loopy's ``AtomicUpdate``. An ``exact`` update keeps its order as an
-``exact`` sum does.
+is loopy's ``AtomicUpdate``. Exact floating-point updates and sums keep
+their order. Fixed-width integer additions preserve every bit in any order.
 
 A witness from the example inputs
 ---------------------------------
@@ -360,6 +360,12 @@ _REPLAYED_AT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
+def _author_namespace() -> dict[str, Any] | None:
+    """The namespace that constructed this schedule or took its last step."""
+    frame = _source_frame()
+    return frame.f_globals if frame is not None else None
+
+
 def _called_at() -> str:
     """``file:line`` of the code that called into loopty, or ``""``.
 
@@ -375,9 +381,15 @@ def _called_at() -> str:
     replayed = _REPLAYED_AT.get()
     if replayed is not None:
         return replayed
+    frame = _source_frame()
+    if frame is None:
+        return ""
+    return f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+
+
+def _source_frame() -> Any:
+    """The user frame responsible for a step, beyond wrappers and replay code."""
     frame: Any = sys._getframe(1)
-    while frame is not None and frame.f_globals.get("__name__") == __name__:
-        frame = frame.f_back
     while frame is not None:
         module = str(frame.f_globals.get("__name__", ""))
         if module == __name__:
@@ -385,12 +397,12 @@ def _called_at() -> str:
             frame = frame.f_back
             continue
         if module.split(".", 1)[0] in ("loopty", "lanky"):
-            return ""
+            return None
         filename = frame.f_code.co_filename
         if not _library_file(filename):
-            return f"{os.path.basename(filename)}:{frame.f_lineno}"
+            return frame
         frame = frame.f_back
-    return ""
+    return None
 
 
 @functools.lru_cache(maxsize=256)
@@ -798,7 +810,9 @@ def _part(mapping: isl.Map, inside: Sequence[str]) -> isl.Map | None:
         part = part.set_dim_name(isl.dim_type.in_, k, name)
     for k, name in enumerate(mine):
         part = part.set_dim_name(isl.dim_type.out, k, name)
-    return part
+    source = map_text_of(mapping)
+    written = None if source is None else source.part(inside, mine)
+    return part if written is None else describe(part, written)
 
 
 def _reindexing(
@@ -1100,7 +1114,7 @@ def _dependences(
                         continue
                     if a_kind == "read" and b_kind == "read":
                         continue
-                    if _updating(a, b, a_array):
+                    if _updating(a, b, a_array, term):
                         continue
                     if len(a_indices) != len(b_indices):
                         continue
@@ -1133,7 +1147,7 @@ def _dependences(
     return tuple(out)
 
 
-def _updating(a: Stmt, b: Stmt, array: str) -> bool:
+def _updating(a: Stmt, b: Stmt, array: str, term: Term) -> bool:
     """Whether ``a`` and ``b`` both update ``array``, in updates that commute.
 
     An update reads and writes no other cell of the array it updates (see
@@ -1141,8 +1155,8 @@ def _updating(a: Stmt, b: Stmt, array: str) -> bool:
     it is that update.
     """
     return (
-        commutes(a)
-        and commutes(b)
+        commutes(a, term)
+        and commutes(b, term)
         and a.assignee.array == b.assignee.array == array
     )
 
@@ -1169,7 +1183,7 @@ def _updates(
     for a in term.stmts:
         for b in term.stmts:
             array = a.assignee.array
-            if not _updating(a, b, array):
+            if not _updating(a, b, array, term):
                 continue
             relation = (
                 _same_cell(
@@ -3244,9 +3258,9 @@ class Step:
     ``old`` and ``new`` are each statement's coordinates before and after the
     step (the layouts, by statement id), ``maps`` the map of each statement
     the step moves as it was written (:class:`loopty.description.MapText`),
-    or ``None`` where isl computed it (the part of a tile over one of its
-    loops), and ``isl_maps`` the maps themselves, whose functional form isl
-    gives as the witness that a step is total. ``order`` and ``tags`` are the
+    or ``None`` where its projection has no independent text. ``isl_maps`` are
+    the maps themselves, whose functional form isl gives as the witness that a step
+    is total. ``order`` and ``tags`` are the
     loop nest after the step. ``parent`` is the schedule the step was taken
     from, and ``substitution`` whether the step computed an array where it is
     read, which changes what the instances read and so the dependences the
@@ -3524,10 +3538,12 @@ class Schedule:
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
+            self._author_namespace = _author_namespace()
             return
         if target is None:
             target = "c"
         self._source = kernel
+        self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
         #: The term the kernel's body traces, which postconditions, cited
@@ -3724,6 +3740,7 @@ class Schedule:
         """A shallow copy; every public method builds one rather than mutating."""
         other = object.__new__(Schedule)
         other.__dict__.update(self.__dict__)
+        other._author_namespace = _author_namespace()
         other._storage_binding = object()
         return other
 
@@ -4541,7 +4558,10 @@ class Schedule:
             # reduction this iname is an iname *of*: two reductions can write
             # one array with different exactness, and consulting the first one
             # found would read the wrong contract.
-            accumulated, exactness = draft.reduction_info[draft.reductions[name]]
+            key = draft.reductions[name]
+            if key in self._term.integer_accumulations:
+                continue
+            accumulated, exactness = draft.reduction_info[key]
             if exactness == "exact":
                 shown = self._shown_array(accumulated)
                 message = (
@@ -4672,6 +4692,8 @@ class Schedule:
         mapping: isl.Map,
         text: str,
         pieces: Mapping[str, isl.Map] | None = None,
+        *,
+        fusion: bool = False,
     ) -> None:
         """Record ``mapping`` as the draft's reindexing, and rename its loops.
 
@@ -4693,8 +4715,9 @@ class Schedule:
         in the kernel before the step and after it, so maps that take a loop
         in common take the same loops to the same new ones, and every
         statement that runs in those loops has to run in all of them and be
-        given a map; anything else is refused, naming the statement. Maps of
-        statements in different loops may take those loops to the same new
+        given a map. A fusion supplies one translation per call, which also
+        moves a statement that shares only some of those loops by its own
+        part. Maps of statements in different loops may take those loops to the same new
         ones, which fuses them (see :meth:`fuse`); each statement then gets
         the new loops in place of its own.
 
@@ -4707,7 +4730,7 @@ class Schedule:
         outputs = _dim_names(mapping, isl.dim_type.out)
         if pieces is not None:
             inputs = _taken_loops(pieces.values(), draft.order)
-            self._check_pieces(draft, pieces, inputs, outputs, text)
+            self._check_pieces(draft, pieces, inputs, outputs, text, fusion=fusion)
         if not inputs:
             raise ValueError(f"{text}: the map names no loop to replace")
         every = [mapping] if pieces is None else list(pieces.values())
@@ -4758,10 +4781,13 @@ class Schedule:
                 # keeps the loops it had, which are no loops of the kernel.
                 continue
             own = mapping if pieces is None else pieces[stmt_id]
-            if pieces is None and len(inside) != len(inputs):
-                part = _part(mapping, inside)
+            own_inputs = _dim_names(own, isl.dim_type.in_)
+            if (pieces is None or fusion) and len(inside) != len(own_inputs):
+                # A preceding fusion may have put a third call in just the
+                # outer loops. Move its instances along those coordinates.
+                part = _part(own, inside)
                 if part is None:
-                    outside = [name for name in inputs if name not in coords]
+                    outside = [name for name in own_inputs if name not in coords]
                     raise ValueError(
                         f"{text}: {self._stmt_shown(stmt_id)} runs in "
                         f"{', '.join(inside)} but not in {', '.join(outside)}, "
@@ -4798,6 +4824,8 @@ class Schedule:
         inputs: Sequence[str],
         outputs: Sequence[str],
         text: str,
+        *,
+        fusion: bool,
     ) -> None:
         """Refuse maps per statement that the statements' loops cannot take.
 
@@ -4868,7 +4896,7 @@ class Schedule:
                     "needs one"
                 )
             outside = [name for name in ins if name not in coords]
-            if outside:
+            if outside and not fusion:
                 mine = [name for name in ins if name in coords]
                 raise ValueError(
                     f"{text}: {self._mapped_shown(stmt_id)} runs in "
@@ -5247,8 +5275,20 @@ class Schedule:
     def affine(self, mapping: Any) -> Schedule:
         """Reindex loops along an injective affine map, checked like every cast.
 
-        ``mapping`` is an isl map, or its text, from loops of the kernel to the
-        loops that replace them, by name::
+        Name the output coordinates with loop handles and write their values
+        using the current loops and sizes::
+
+            schedule.affine({
+                acoustic.loops.a: acoustic.t + acoustic.i,
+                acoustic.loops.b: acoustic.t - acoustic.i,
+            })
+
+        A mapping from calls or written arrays to such coordinate maps moves
+        selected statements independently. Use ``array.writes[0]`` to name
+        one of several writes. Their ``where`` gives the source line. Current
+        loops mentioned by the values or reused as output coordinates are
+        the input dimensions. Other loops keep their position. The original
+        isl map and text forms are also accepted::
 
             schedule.affine("{ [t, i] -> [a, b] : a = t + i and b = t - i }")
 
@@ -5300,6 +5340,11 @@ class Schedule:
         one loopy domain defines, is a ``refuted`` ``buildable`` fact with the
         reason, and the schedule then has no kernel.
         """
+        if isinstance(mapping, Mapping):
+            from loopty.affine_handles import scoped_map
+
+            recorded, pieces, text, recipe = scoped_map(self, mapping)
+            return self._moved(recorded, pieces, text, ("affine", (recipe,), {}))
         try:
             recorded, pieces = _as_maps(mapping)
         except ValueError as exc:
@@ -5334,7 +5379,7 @@ class Schedule:
         """
         mapping = recorded if pieces is None else next(iter(pieces.values()))
         draft = self._draft()
-        self._reindex_into(draft, mapping, text, pieces)
+        self._reindex_into(draft, mapping, text, pieces, fusion=recipe[0] == "fuse")
         inputs = (
             _dim_names(mapping, isl.dim_type.in_)
             if pieces is None
@@ -7847,10 +7892,10 @@ class Schedule:
     def realize(self, handle: Any, tree: bool = True) -> Schedule:
         """Realize an accumulation, optionally as a reduction tree: ``realize(spmv.y)``.
 
-        A tree reassociates, so the result's exactness class drops to
-        ``reassoc`` and the fact records it; over an ``exact`` accumulation the
-        cast is rejected instead, because ``exact`` is a request for the bits and
-        a tree does not give them. The step moves no instance and changes no
+        A floating-point tree needs permission to reassociate and records a
+        ``reassoc`` comparison. An exact floating-point accumulation keeps
+        its source order. Fixed-width integer sums may use a tree with an
+        exact, bitwise comparison. The step moves no instance and changes no
         order, so, as :meth:`atomic`, it records no ``bijective`` or
         ``monotone`` fact of its own (#203).
         """
@@ -7862,7 +7907,8 @@ class Schedule:
             raise ValueError(
                 f"{text}: {handle!r} is not accumulated by {self._handles.name}"
             )
-        if tree and exactness == "exact":
+        floating = self._exactness_of(var, include_integers=False)
+        if tree and floating == "exact":
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and a "
                 "reduction tree reassociates it; ask for the accumulation at "
@@ -7880,7 +7926,7 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
-        if tree:
+        if tree and floating is not None:
             draft.reassoc.add(var)
         return self._commit(draft, text, recipe, cast=False)
 
@@ -7894,9 +7940,9 @@ class Schedule:
         leaves two updates of one cell in no order, or puts them on two work
         items, is refused with the pair, read off an example input where the
         cell is read from an array. After ``atomic(mass_action.y)`` it is
-        accepted, and
-        the sum is reassociated: the result is compared at ``reassoc`` or
-        weaker, as after a reduction tree (:meth:`realize`).
+        accepted. Integer sums keep their bitwise comparison. Floating-point
+        sums are compared at ``reassoc`` or weaker, as after a tree
+        (:meth:`realize`).
 
         On OpenCL each update becomes loopy's ``AtomicUpdate``, a
         compare-and-swap loop, and ``y`` is declared for atomics; the other
@@ -7909,8 +7955,8 @@ class Schedule:
 
         Refused with a ``ValueError`` when nothing updates ``array``, naming
         what each statement that writes it does instead, and with an
-        :class:`IllegalCast` when its accumulation is ``exact``, which asks
-        for the bits of the source's order, as :meth:`realize` refuses a
+        :class:`IllegalCast` when its floating-point accumulation is ``exact`
+        and asks for the bits of the source's order, as :meth:`realize` refuses a
         tree. The step moves no instance, so it records no cast of its own;
         a second ``atomic`` of the same array changes nothing.
         """
@@ -7940,7 +7986,7 @@ class Schedule:
                 f"nothing else of {array}, {array}[...] += v, and atomic makes "
                 "two such updates safe to run at the same time"
             )
-        exact = [stmt.id for stmt in updates if not commutes(stmt)]
+        exact = [stmt.id for stmt in updates if not commutes(stmt, self._term)]
         if exact:
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and "
@@ -7976,24 +8022,29 @@ class Schedule:
         """The arrays whose updates :meth:`atomic` made atomic."""
         return self._atomic
 
-    def _exactness_of(self, var: str) -> str | None:
+    def _exactness_of(self, var: str, *, include_integers: bool = True) -> str | None:
         """The strictest exactness class of any accumulation into ``var``.
 
         ``realize`` is a statement about the whole accumulation into an array,
         so when several reductions write one array it has to answer for all of
         them. Taking the strictest is the conservative join: one ``exact``
-        reduction among a dozen ``approx`` ones still forbids a reduction tree,
+        floating-point reduction among a dozen ``approx`` ones still forbids a tree,
         which is the direction a refusal has to err in. :meth:`tag` asks a
         narrower question and gets a narrower answer, through
         ``_Draft.reduction_info``.
         """
+        exclude = frozenset() if include_integers else self._term.integer_accumulations
         classes: list[str] = []
         for stmt in self._term.stmts:
             if stmt.assignee.array != var:
                 continue
             reductions = reductions_of(stmt.expr)
-            classes.extend(reduction.exactness for reduction in reductions)
-            if not reductions and stmt.kind == "accumulate":
+            classes.extend(
+                reduction.exactness
+                for position, reduction in enumerate(reductions)
+                if f"{stmt.id}:{position}" not in exclude
+            )
+            if not reductions and stmt.kind == "accumulate" and stmt.id not in exclude:
                 classes.append(
                     stmt.exactness or _element_exactness(self._term, var)
                 )
@@ -8520,7 +8571,10 @@ class Schedule:
                 continue
             if concurrent:
                 draft.concurrent.add(dep.array)
-            if concurrent or reordered:
+            if (concurrent or reordered) and (
+                dep.source not in self._term.integer_accumulations
+                or dep.sink not in self._term.integer_accumulations
+            ):
                 draft.reassoc.add(dep.array)
         if offending:
             return self._render_concurrent(text, offending, draft, work)
@@ -10392,6 +10446,40 @@ def _substitution(mapping: isl.Map, domain: Any) -> dict[str, Any]:
     return out
 
 
+def _common_strides(images: isl.Set, hull: isl.BasicSet) -> isl.BasicSet:
+    """Keep each lattice shared by all images at a fixed outer-loop prefix."""
+    from math import gcd
+
+    kind = isl.dim_type.set
+    rank = images.dim(kind)
+    for axis in range(rank):
+        # Inner coordinates cannot establish a stride of an outer loop.
+        inner = rank - axis - 1
+        prefix = images.project_out(kind, axis + 1, inner) if inner else images
+        pieces = [
+            part.to_set().get_stride_info(axis) for part in prefix.get_basic_sets()
+        ]
+        stride = gcd(*(piece.get_stride().to_python() for piece in pieces))
+        if stride <= 1:
+            continue
+        space = isl.LocalSpace.from_space(prefix.get_space())
+        offset = pieces[0].get_offset()
+        difference = isl.Aff.var_on_domain(space, kind, axis) - offset
+        while stride > 1:
+            # Different pieces may be cosets of one larger stride. A point
+            # excluded by that candidate gives an actual displacement that
+            # every common stride must divide. Each retry strictly reduces it.
+            lattice = difference.mod_val(stride).zero_basic_set()
+            missed = prefix.subtract(lattice.to_set())
+            if missed.is_empty():
+                shared = lattice.add_dims(kind, inner) if inner else lattice
+                hull = hull.intersect(shared)
+                break
+            delta = difference.eval(missed.sample_point())
+            stride = gcd(stride, delta.to_python()) if delta.is_int() else 1
+    return hull
+
+
 def _shared_image(
     images: Mapping[str, isl.Set], before: Any, sizes: Sequence[str] = ()
 ) -> tuple[isl.BasicSet, dict[str, Any]]:
@@ -10402,9 +10490,10 @@ def _shared_image(
     loops have to run over every point either statement has. The domain is
     the union of the images when isl coalesces it into one basic set, which
     keeps a lattice both images lie on (the diamond's parity, say) for
-    :func:`_stepped` to step over, and the polyhedral hull of the union
-    otherwise, which only over-approximates. Each instruction whose image is
-    less than that domain gets it back as a predicate, the gist of its image
+    :func:`_stepped` to step over. Otherwise the polyhedral hull is
+    intersected with each stride shared by every image at a fixed prefix.
+    Each instruction whose image is less than that domain gets it back as
+    a predicate, the gist of its image
     in the domain as loopy writes a condition, as the lowering cuts back a
     statement an ``if`` narrows; a gist loopy cannot write is refused rather
     than dropped, since the instruction would then run at points it does not
@@ -10442,14 +10531,14 @@ def _shared_image(
                 f"[{', '.join(known)}] -> "
                 f"{{ : {' and '.join(f'{name} >= 0' for name in known)} }}"
             )
-            shared = union.intersect_params(
-                context.align_params(union.get_space())
-            ).polyhedral_hull()
+            union = union.intersect_params(context.align_params(union.get_space()))
+            shared = union.polyhedral_hull()
         if not shared.is_bounded():
             raise _Inexpressible(
                 f"the new loops run over every point of the images, {union}, "
                 "and no one loopy domain bounds them: their hull is unbounded"
             )
+        shared = _common_strides(union, shared)
     wide = _as_set(shared)
     predicates: dict[str, Any] = {}
     for key, image in images.items():
@@ -10815,6 +10904,14 @@ def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
     if after.n_basic_set() != 1:  # pragma: no cover - a preimage of a basic set
         return None
     (out,) = after.get_basic_sets()
+    if out.dim(isl.dim_type.div):
+        # Reindexing a tiled lattice can leave redundant existential integer
+        # variables. Loopy's scheduler explores them even though they exclude
+        # no integer points. Compare full sets at every parameter value before
+        # giving it the simpler domain.
+        simpler = out.remove_divs()
+        if out.is_equal(simpler):
+            return simpler
     return out
 
 

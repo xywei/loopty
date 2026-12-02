@@ -1277,7 +1277,7 @@ def test_run_proves_the_casts_and_shows_their_lean(
 
 
 #: A tile of two loops, one statement in the first only: the part of the
-#: tile's map over its loop is isl's (#189), so its casts are isl's alone.
+#: tile's map over that loop has its own split equation (#189).
 TILE_PART = """
 from __future__ import annotations
 
@@ -1302,11 +1302,11 @@ tiled = (
 """
 
 
-def test_run_names_a_cast_lean_was_not_asked_about_when_verbose(
+def test_lean_proves_a_cast_through_one_part_of_a_tile(
     lean: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
-    # A cast through the part of a tile isl computed is isl's alone: decided,
-    # and with --verbose a NOT PROVED line says so, and why.
+    # Both the tile and the later interchange include the one-axis statement.
+    # Use the CLI to ask Lean about the same casts a user sees.
     from lanky.oracles.lean import LeanOracle, ProofCache
     from lanky.plugins import registry
 
@@ -1317,16 +1317,16 @@ def test_run_names_a_cast_lean_was_not_asked_about_when_verbose(
             monkeypatch.setattr(oracle, "proofs", ProofCache(str(tmp_path)))
     path = tmp_path / "tile_part.py"
     path.write_text(TILE_PART, encoding="utf-8")
-    assert main(["run", str(path)]) == 0
-    assert "Lean was not asked" not in capsys.readouterr().out
-    assert main(["run", str(path), "--verbose"]) == 0
+    assert main(["run", str(path), "--verbose", "--show-lean"]) == 0
     out = capsys.readouterr().out
-    assert "NOT PROVED scale_rows" in out
-    assert (
-        "isl decided it; Lean was not asked: tile(scale_rows.i, scale_rows.j, 2, "
-        "2) moves s[i] = 2.0 (tile_part.py:12) by the part of its map over the "
-        "loops it runs in, which isl computed"
-    ) in out
+    assert "NOT PROVED scale_rows" not in out
+    rows = [
+        line
+        for line in out.splitlines()
+        if line.startswith("proved") and " lean " in line
+    ]
+    assert any("tile(" in line for line in rows), out
+    assert any("interchange(" in line for line in rows), out
 
 
 @kernel
@@ -1854,6 +1854,19 @@ def test_lean_fails_on_exactly_the_classes_isl_finds_reversed(
             }
             assert failed == wanted, (name, label, sorted(failed), sorted(wanted))
     assert outcomes["legal"] >= 10 and outcomes["refused"] >= 10, outcomes
+
+
+def test_scoped_affine_coordinates_are_independently_proved(lean: Any) -> None:
+    from test_affine_handles import copy_twice
+
+    k = copy_twice
+    coordinates = {k.loops.block: k.i // 4, k.loops.lane: k.i % 4}
+    first, second = k.y.writes
+    divided = Schedule(k).affine({first: coordinates, second: coordinates})
+    shifted = Schedule(k).affine({k.loops.j: k.a0 + k.i})
+    for schedule in (divided, shifted):
+        for fact in schedule.facts():
+            assert lean.establish(fact).status is Status.PROVED, fact.statement
 
 
 def test_a_piecewise_map_is_proved_piece_by_piece(lean: Any) -> None:

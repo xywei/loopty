@@ -83,15 +83,12 @@ one cell before the call and restores the original afterwards, so the pad is
 never mistaken for a result. It is sound exactly because the array is empty: no
 index into it is in bounds, so no generated loop can touch the added cell.
 
-**The limit of the fix.** Only arguments loopy declares *without* a shape are
-padded, which for a lowered term means the flat buffer of a ragged axis and
-nothing else. An argument that has a declared shape is how loopy infers the size
-parameters, and lengthening one would make it infer the wrong size (padding an
-empty `cnt` makes loopy believe `n == 1` and then complain that `off_cnt` should
-have two entries). So a CSR matrix whose rows are all empty runs, and a kernel
-called with *no rows at all* does not: every argument is empty then, including
-the shape-bearing ones, and the call reaches loopy's `TypeError`.
-`tests/test_adversarial.py` covers both, the second as a pinned failure.
+**Declared shapes.** Loopy uses their lengths to infer and check size
+parameters. Once it has checked the original shape, Loopty supplies ctypes'
+typed null pointer, `arg_t()`, at the C call. This also works when a symbolic
+`min(n, m)` reaches zero or a CSR kernel has zero rows. The loop domain has
+no cells to visit. The zero-row regression checks the result still has shape
+`(0,)`.
 
 ## 4. Why `islpy<2026`, and why CI stays on 3.12 and 3.13
 
@@ -277,6 +274,19 @@ its compiler and flags with its own defaults: `gcc -std=c99 -O3 -fPIC`, plus the
 kernel's `options.build_options`, appended in that order. So the compiler is
 whatever `gcc` is on the path: GCC on Linux, clang on macOS. loopty puts
 `-fwrapv` into every kernel's build options on the C target (note 20).
+
+Loopty retains this flag for every C kernel. A result stored as floating
+point can still address memory through signed integer expressions. Their
+intermediates can exceed the signed range even when the final subscript is in
+bounds. The current lowering also relies on wrapping for affine sums and
+products that Loopy simplifies in its index type (note 19).
+
+The original timings used the best of 30 calls to the compiled kernel through
+Loopy's executor. A four-million-cell periodic stencil took 26.5 ms without the
+flag and 30.9 ms with it. A 2000 by 2000 matrix-vector reduction took 6.8 ms
+and 7.2 ms respectively. The elementwise scaled sum and guarded backward
+difference had the same reported times in both builds. These measurements came
+from the setup in [Loopty issue 143](https://github.com/xywei/loopty/issues/143).
 
 **Whether `a * b + c` becomes one fused multiply-add.** GCC's default is
 `-ffp-contract=fast` in the GNU dialects and `off` in a standard one such as
@@ -539,6 +549,15 @@ involves a loop that does not run around all its instructions keep loopy's
 test. A guard that narrows a loop to a congruence (`if i % 2 == 0`) is
 stepped over the same way.
 
+After counting a loop, a tiled domain can still contain redundant existential
+integer variables. The scheduler removes them only when isl proves the two
+sets equal over all integer points and size parameters. The index-4 and
+index-10 Jacobi maps in issue #72 each left three such variables. With Loopy
+2025.2, uncached C generation for their tiles took 0.37 s and 0.20 s
+respectively after the equality check. On the same inputs the earlier code
+reached a 45 s process limit in both cases. Independent congruences that
+exclude points in another dimension are preserved.
+
 **A map per statement.** A time offset between two statements, which diamond
 tiling of the acoustic pair needs, is a map per statement:
 `{ S0[t, i] -> [a, b] : a = t + i and b = t - i; S1[t, i] -> [a, b] : a = t +
@@ -546,7 +565,8 @@ i and b = t - i + 1 }`. isl decides its casts like any other, since an
 instance carries its statement. loopy gives the statements of a loop one
 domain, and the two have to share their loops to interleave, so the rewrite
 keeps one domain for the new loops, the union of the two images when isl
-coalesces it into one basic set and its polyhedral hull otherwise, and
+coalesces it into one basic set and the hull restricted to common strides
+otherwise, and
 predicates each instruction on its own image, as the lowering predicates a
 statement an `if` narrows. In each instruction the old loops are replaced by
 its own statement's inverse. For the acoustic pair the images are the points
@@ -556,10 +576,18 @@ statement's; the code tests which, `if (-1 * a + -1 * b + 2 * ((a + b) / 2) ==
 bit. The length of a ragged row, which an instruction of its own computes in
 the row's loop, moves with the statement whose fiber it bounds.
 
-**The limits of the fix.** Maps whose images leave holes between them, such
-as `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`, run over
-the hull of the union, which the stride above does not see: half its points
-belong to neither statement. The statements of a loop have to move from the
+For `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`,
+the images use residues zero and two of `a + b` modulo four. Both satisfy
+`a + b` even. The shared domain retains that constraint, and the generated
+loop uses `b = 2*b_step - a`. In this example the bounded lattice equals
+the union, so every iteration runs one of the two statements. Loopty checks
+each candidate stride against all source images after projecting away inner
+coordinates. A discarded point gives a displacement that the common stride
+must divide.
+
+**The limits of the fix.** Unions can have holes even inside their common
+lattice. Their instruction guards retain the source domains. The statements
+of a loop have to move from the
 same loops to the same new ones, and two statements of one ragged fiber cannot
 move by different maps, since the fiber is one domain; nor can two fibers of
 one row, since one instruction computes the row's length for both. isl decides
@@ -1582,9 +1610,11 @@ and `inf * I` multiplies the zero real part of `I` by an infinity. A `nan`
 compares unequal to itself, so a kernel holding one is not equal to itself
 as a cache key.
 
-**Local fix.** A table's values are finite, and `table(...)` refuses a `nan`
-or an infinity when it is declared, naming the position; an array holding
-such values is passed instead (#193).
+**Local fix.** A table containing a NaN or infinity stores unsigned words
+in its compiled initializer. Each read restores the original dtype and bits.
+C copies the words into the scalar representation, and OpenCL reinterprets
+the words of each component. The words also preserve NaN payloads in Loopy's
+cache keys.
 
 ## 30. loopy writes a window's remainder as a division, and keeps a private array on the stack
 

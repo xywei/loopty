@@ -2509,7 +2509,7 @@ def reduction_facts(
                         "exactness": stmt.exactness,
                         "op": "update",
                         "inames": list(loops),
-                        "commutes": commutes(stmt),
+                        "commutes": commutes(stmt, term),
                     },
                     where=stmt.where,
                     owner=owner,
@@ -2755,6 +2755,9 @@ def requirement_facts(
             "writer": requirement.writer,
             "offered": [hypothesis.source for hypothesis in requirement.offered],
         }
+        if requirement.flag is not None:
+            provenance["runtime_check"] = True
+            provenance["passed_runtime_checks"] = [identifier]
         if requirement.decided:
             provenance["used"] = [h.source for h in requirement.used]
             statement = requirement.statement
@@ -3078,6 +3081,11 @@ def scoped_in_bounds_facts(
         for name, typ in term.params
         if not isinstance(typ, ArrType) and _integral(typ)
     }
+    guarded = {
+        requirement_id(owner, req.call, req.kind, req.param, module=module, line=line)
+        for req in term.requirements
+        if req.flag is not None
+    }
     stmt_name = _names(term)
     facts: list[Fact] = []
     for scope in term.scopes:
@@ -3152,6 +3160,10 @@ def scoped_in_bounds_facts(
                             "access": text,
                             "statement": stmt.id,
                             "call": scope.call,
+                            "passed_runtime_checks": [
+                                item for item in _rests_on(outcome.used)
+                                if item in guarded
+                            ],
                             "used": [h.source for h in outcome.used],
                         },
                         where=stmt.where,
@@ -3761,6 +3773,19 @@ def _in_cells(indices: Sequence[Any], arrtype: ArrType) -> Any:
 # }}}
 
 
+def evaluation_bounds(
+    term: Term, owner: str = "", *, module: str | None = None, line: int | None = None
+) -> list[Fact]:
+    """The reads Python made in discarded conditions, over their pre-branch paths."""
+    if not term.evaluations:
+        return []
+    observed = dataclasses.replace(
+        term, stmts=term.evaluations, evaluations=(),
+        params=(*term.params, *term.temporaries), temporaries=(),
+    )
+    return in_bounds_facts(observed, owner or term.name, module=module, line=line)
+
+
 def facts_for(
     term: Term,
     owner: str = "",
@@ -3783,6 +3808,7 @@ def facts_for(
     key = {"module": module, "line": line}
     return [
         *in_bounds_facts(term, owner, **key),
+        *evaluation_bounds(term, owner, **key),
         *element_sort_facts(term, owner, **key),
         *layout_facts(term, owner, **key),
         *write_disjointness_facts(term, owner, **key),

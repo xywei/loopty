@@ -270,24 +270,15 @@ def test_a_matrix_of_nothing_but_empty_rows_still_runs() -> None:
     assert np.asarray(out.get("val", arrays["val"].numpy())).size == 0
 
 
-def test_a_kernel_with_no_rows_at_all_fails_on_the_c_target() -> None:
-    """The fully degenerate case is loopy's limit, and is recorded as such.
-
-    With zero rows, *every* argument is empty, including the ones whose length
-    is how loopy infers ``n``. The executor's pad deliberately does not touch
-    those (lengthening one would make loopy infer the wrong size), so the call
-    reaches loopy's own inability to pass an empty array and fails there. This
-    test pins that down rather than leaving it to be discovered: a shape with
-    no rows is not something loopty can run on the C target today, and the
-    failure is loopy's, not a silently wrong answer.
-    """
+def test_a_kernel_with_no_rows_at_all_returns_the_empty_shape() -> None:
+    """Shape-bearing arrays keep their zero length while loopy infers n."""
     arrays = {
         "cnt": Arr.from_numpy(np.array([], dtype=np.int64)),
         "val": Arr.ragged([], values=[]),
         "y": Arr.zeros(0),
     }
-    with pytest.raises(TypeError, match="expected c_"):
-        LoopyExecutor().run(rowsums.trace(), **arrays)
+    out = _run(rowsums.trace(), **arrays)
+    assert np.asarray(out["y"]).shape == (0,)
 
 
 # }}}

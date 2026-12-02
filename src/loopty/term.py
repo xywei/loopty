@@ -352,17 +352,21 @@ class Stmt:
         _check_domains(self.domain, self.loop_domain, f"statement {self.id}")
 
 
-def commutes(stmt: Stmt) -> bool:
+def commutes(stmt: Stmt, term: Term | None = None) -> bool:
     """Whether two of ``stmt``'s updates of one cell may be reordered.
 
     An update (:attr:`Stmt.exactness`) whose class allows a reassociation:
     ``reassoc`` or ``approx``. Two such updates of one cell are no
     dependence of each other (:func:`loopty.flow.dependences`), since either
-    order gives the sum to that class. An ``exact`` update keeps its order,
-    as an ``exact`` reduction keeps its own: ``exact`` asks for the bits of
-    the order the source wrote.
+    order gives the sum to that class. Integral additions give the same bits
+    in every order, including at overflow. When the term provides the types,
+    its integral updates therefore commute even at ``exact``.
     """
-    return stmt.exactness in ("reassoc", "approx")
+    return stmt.exactness in ("reassoc", "approx") or (
+        stmt.exactness == "exact"
+        and term is not None
+        and stmt.id in term.integer_accumulations
+    )
 
 
 def _check_domains(domain: Any, loop_domain: Any, what: str) -> None:
@@ -831,6 +835,19 @@ class Term:
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
     set_aside: tuple[str, ...] = ()
+    #: Conditions Python evaluated whose branches left no use in a statement.
+    #: They read at their source position and write no cell.
+    evaluations: tuple[Stmt, ...] = ()
+
+    @property
+    def omittable_inputs(self) -> frozenset[str]:
+        """Source arguments that may disappear from the checked device signature."""
+        from loopty.flow import statement_accesses
+
+        return frozenset(self.set_aside).union(
+            access[0] for event in self.evaluations
+            for access in statement_accesses(event, self)
+        )
 
     @property
     def param_names(self) -> tuple[str, ...]:
@@ -892,6 +909,38 @@ class Term:
         from loopty.refusal import access_check_sizes
 
         return access_check_sizes(self)
+
+    @cached_property
+    def integer_accumulations(self) -> frozenset[str]:
+        """Updates and sums for which reordering addition preserves every bit.
+
+        An update must both compute and store an integer. A reduction has its
+        own accumulator type even when the surrounding expression is floating
+        point. Its key pairs the statement id with its outermost-first position.
+        """
+        from loopty.contract import native_storage
+        from loopty.promotion import Promotion
+        from loopty.trace import reductions_in
+
+        promotion = Promotion(self)
+        integral = set()
+        for stmt in self.stmts:
+            if stmt.exactness is not None or stmt.kind == "accumulate":
+                array = promotion.arrays.get(stmt.assignee.array)
+                storage = native_storage(array.dtype) if array is not None else None
+                dtype = promotion.types(stmt.expr)[1]
+                if (
+                    storage is not None
+                    and storage.kind in "iu"
+                    and dtype is not None
+                    and dtype.kind in "iu"
+                ):
+                    integral.add(stmt.id)
+            for position, reduction in enumerate(reductions_in(stmt.expr)):
+                dtype = promotion.types(reduction)[1]
+                if reduction.op == "sum" and dtype is not None and dtype.kind in "iu":
+                    integral.add(f"{stmt.id}:{position}")
+        return frozenset(integral)
 
     def offsets_of(self, counts: str) -> str | None:
         """The offsets array the rows over ``counts`` are indexed through.

@@ -1042,6 +1042,36 @@ def test_the_diamond_is_accepted_and_the_stencil_still_computes() -> None:
         assert np.array_equal(out["u"], ht.jacobi_reference(u)), (nt, nx)
 
 
+@pytest.mark.parametrize(
+    ("equations", "factors"),
+    [
+        ("a=3t+2i-7 and b=t+2i", (2, 4)),
+        ("a=3t-i and b=t+3i+5", (3, 4)),
+    ],
+)
+def test_counted_high_index_tiles_generate_without_redundant_divs(equations, factors):
+    step = Schedule(ht.jacobi_term()).affine("{[t,i] -> [a,b]: " + equations + "}")
+    tiled = step.tile(step.loops.a, step.loops.b, *factors)
+    (domain,) = tiled.kernel.default_entrypoint.domains
+    assert tiled.strides and domain.dim(isl.dim_type.div) == 0
+    assert tiled.buildable == (True, "") and emit_code(tiled)
+    for nt, nx in ((5, 8), (6, 9)):
+        u = _jacobi_input(nt, nx)
+        assert np.array_equal(run(tiled, u=u.copy())["u"], ht.jacobi_reference(u))
+
+
+def test_counting_one_axis_preserves_the_other_axis_essential_congruence():
+    from pymbolic import var
+
+    from loopty.schedule import _counted
+
+    original = isl.BasicSet("{[x,y]: 0<=x,y<12 and x mod 2=0 and y mod 3=0}")
+    counted = _counted(original, "x", "counter", 2 * var("counter"))
+    expected = isl.BasicSet("{[counter,y]: 0<=counter<6 and 0<=y<12 and y mod 3=0}")
+    assert counted.is_equal(expected)
+    assert not counted.is_equal(counted.remove_divs())
+
+
 def test_loopy_itself_refuses_the_diamond() -> None:
     # Why the rewrite is loopty's: both of loopy's own affine transforms solve
     # for each old iname with a unit coefficient, and t = (a + b) / 2 has none.
@@ -1381,6 +1411,22 @@ def _row_totals_run(schedule: Schedule) -> np.ndarray:
     return out["y"]
 
 
+def test_a_projected_map_keeps_its_original_bounds_and_bindings() -> None:
+    from loopty.description import MapText, map_text_of
+    from loopty.schedule import _part, _reindexing
+
+    values = ["a0 = 2 * b0 + b1", "0 <= b1 < 2", "a1 = 5 * b2 + b3", "0 <= b3 < 5"]
+    tile = _reindexing(("i", "j"), ("io", "ii", "jo", "ji"), values)
+    second = map_text_of(_part(tile, ("j",)))
+    assert second == MapText(("j",), ("jo", "ji"), ("a0 = 5 * b0 + b1", "0 <= b1 < 5"))
+    # A condition on dropped coordinates can still exclude parameter values.
+    # Independent text for the first axis must preserve that obligation.
+    guarded = MapText(("i", "j"), ("io", "jo"), ("b0 = a0", "b1 = a1", "n = a1"))
+    assert guarded.part(("i",), ("io",)) is None
+    mixed = MapText(("i", "j"), ("io", "jo"), ("b0 = a0 + a1", "b1 = a1"))
+    assert mixed.part(("i",), ("io",)) is None
+
+
 def test_a_statement_in_one_of_two_tiled_loops_is_split_by_its_own_loop() -> None:
     # S0 clears the row and runs in r only; S1 runs in r and in the fiber. A
     # tile is two splits side by side, so S0 takes the split of r and S1 the
@@ -1400,6 +1446,11 @@ def test_a_statement_in_one_of_two_tiled_loops_is_split_by_its_own_loop() -> Non
         "refuted",
     ]
     assert tiled._layout.coords["S0"] == ("r_outer", "r_inner")
+    written = tiled._records[-1].maps["S0"]
+    assert written is not None
+    assert written.inputs == ("r",)
+    assert written.outputs == ("r_outer", "r_inner")
+    assert written.constraints == ("a0 = 2 * b0 + b1", "0 <= b1 < 2")
     # The fiber's bound is read in the row loop, so loopy cannot run j_outer
     # outside r_inner and would pick a nest of its own (#41), which the tile
     # is refused as unbuildable for. Run the tiles with both halves of the

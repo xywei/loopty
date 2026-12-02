@@ -507,7 +507,7 @@ def decide_postcondition(
     whose hypotheses the conjuncts decided before it, and the types of the
     arrays nothing writes (``entry``), match (:func:`theorem_instances`).
     """
-    from loopty.hypotheses import discharge
+    from loopty.hypotheses import discharge, structural_key
     from loopty.obligations import Stated
 
     if term.post is None:
@@ -536,7 +536,11 @@ def decide_postcondition(
     reasons: dict[int, str] = {}
     pending = list(range(len(parts)))
     offered = list(hypotheses)
-    for _round in range(2):
+    instances: dict[Any, Hypothesis] = {}
+    # A new instance may match another theorem even if it decides no
+    # postcondition conjunct by itself. Cap expanding chains of instances.
+    rounds = min(32, 1 + len(parts) + len(theorems))
+    for _round in range(rounds):
         for index in list(pending):
             stated = _claim(parts[index], term)
             if isinstance(stated, str):
@@ -582,13 +586,18 @@ def decide_postcondition(
             for index in sorted(decided)
             if exact(parts[index], reals)
         ]
-        found = theorem_instances(term, theorems, [*available, *entry], hypotheses)
+        found = theorem_instances(
+            term, theorems, [*available, *entry, *instances.values()], hypotheses
+        )
         # a theorem's conclusion is about the reals, and decides a conjunct
         # the floats are claimed of only where the two readings agree
-        found = [instance for instance in found if exact(instance.claim, reals)]
-        if not found:
+        previous = len(instances)
+        for instance in found:
+            if exact(instance.claim, reals):
+                instances.setdefault(structural_key(instance.claim), instance)
+        if len(instances) == previous:
             break
-        offered = [*hypotheses, *found]
+        offered = [*hypotheses, *instances.values()]
     if pending or len(decided) != len(parts):
         missing = [index for index in range(len(parts)) if index not in decided]
         shown = "; ".join(
@@ -626,7 +635,9 @@ def decide_postcondition(
     return Decision(question, tuple(used))
 
 
-def _claim(conjunct: Any, term: Term) -> tuple[Any, Any, dict[str, Any]] | str:
+def _claim(
+    conjunct: Any, term: Term, path_constraints: Sequence[str] = ()
+) -> tuple[Any, Any, dict[str, Any]] | str:
     """A conjunct as isl asks it: its binders' domain, the claim, the cells it reflects.
 
     A universal's binders are the dimensions, each bounded by its sort: a
@@ -651,7 +662,7 @@ def _claim(conjunct: Any, term: Term) -> tuple[Any, Any, dict[str, Any]] | str:
     if isinstance(table, Reflections):
         table.reserve(dims)
     reflected: dict[str, Any] = {}
-    constraints: list[str] = []
+    constraints: list[str] = list(path_constraints)
     bounded: set[str] = set()
     for var, sort in binders:
         # a refinement's propositions are left out: the claim is then asked
@@ -807,6 +818,7 @@ def theorem_instances(
     (:func:`loopty.hypotheses.theorem_instances`), and its families stand for
     the kernel's arrays where :func:`applicable` says they may.
     """
+    from loopty.claim_bounds import checked_reads
     from loopty.hypotheses import linear
     from loopty.hypotheses import theorem_instances as instances_of
 
@@ -832,7 +844,12 @@ def theorem_instances(
         form = linear(expr)
         return form is not None and all(name in integral for name in form[0])
 
-    def fits(array: str, domain: Any, codomain: Any) -> str | None:
+    types = dict(term.params)
+
+    def fits(array: str, domains: tuple[Any, ...], codomain: Any) -> str | None:
+        typ = types.get(array)
+        if not isinstance(typ, ArrType) or typ.ndim != len(domains):
+            return f"{array} does not have the family's {len(domains)} axes"
         return applicable(term, written, array, codomain)
 
     scalars = real_scalars(term)
@@ -845,7 +862,9 @@ def theorem_instances(
         found, _reasons = instances_of(
             theorem, available, fits, nonnegative, integer, real
         )
-        out.extend(found)
+        out.extend(
+            h for h in found if not isinstance(checked_reads(term, h.claim), str)
+        )
     return out
 
 
@@ -953,6 +972,7 @@ class Application:
     conclusion: Any = None
     free: tuple[str, ...] = ()
     unmatched: tuple[str, ...] = ()
+    reads: tuple[Any, ...] = ()
 
 
 def theorem_applications(
@@ -1053,6 +1073,9 @@ def theorem_outcomes(
         | {name for name, _ in term.reflected}
         | (free_in(term.post) if term.post is not None else set())
     )
+    from loopty.claim_bounds import checked_reads
+
+    checked = {}
     out: list[tuple[Any, Application | str]] = []
     for theorem in theorems:
         variables = dict(getattr(theorem, "variables", ()))
@@ -1120,9 +1143,12 @@ def theorem_outcomes(
             # the conclusion is about the reals, and says what the floats
             # hold only where the two readings agree
             free = functions - set(sigma)
-            bound = {sigma[name] for name in functions if name in sigma}
+            bound_reals = {
+                sigma[name] for name in functions
+                if name in sigma and _real(_codomain(variables[name]))
+            }
             conclusion = _apply(goal, sigma, set(sigma) & functions)
-            if not exact(conclusion, reals_too | bound, free):
+            if not exact(conclusion, reals_too | bound_reals, free):
                 return 4, lambda: (
                     f"its conclusion there, {render(conclusion)}, holds of the "
                     f"reals and not of the floats {term.name} computes, which round"
@@ -1142,6 +1168,11 @@ def theorem_outcomes(
                     f"its conclusion there would name {', '.join(sorted(extra))}, "
                     f"which {term.name} does not"
                 )
+            key = structural_key(claim)
+            if key not in checked:
+                checked[key] = checked_reads(term, claim)
+            if isinstance(reason := checked[key], str):
+                return 7, lambda: reason
             return None
 
         def search(
@@ -1211,6 +1242,7 @@ def theorem_outcomes(
                     conclusion,
                     free,
                     tuple(name for k, (name, _) in enumerate(named) if k not in used),
+                    checked[structural_key(claim)],
                 ),
             )
         )
@@ -1530,8 +1562,14 @@ class Applied:
             **extra,
             **cited(guards, (application.theorem,)),
         )
+        parts = [part]
+        for position, read in enumerate(application.reads, start=1):
+            bound = read.obligation(self.term, position)
+            if not isinstance(bound, lanky.Part):
+                return bound
+            parts.append(bound)
         return _obligation(
-            [part],
+            parts,
             rests_on=(getattr(application.theorem, "fact_id", ""),),
         )
 
