@@ -128,7 +128,7 @@ def test_a_hypothesis_prints_what_it_mentions_in_one_order() -> None:
     }
     assert texts == {
         "Hypothesis(claim=True, source='a claim', rests_on=(), "
-        "mentions=frozenset({'C', 'R', 'cnt', 'coeffs', 'x', 'y'}))\n"
+        "mentions=frozenset({'C', 'R', 'cnt', 'coeffs', 'x', 'y'}), stored_arrays=())\n"
         "Hypothesis(claim=True, source='a claim', rests_on=(), "
-        "mentions=frozenset())\n"
+        "mentions=frozenset(), stored_arrays=())\n"
     }
