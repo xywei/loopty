@@ -70,7 +70,7 @@ import numpy as np
 import pymbolic.primitives as prim
 from loopy.symbolic import Reduction as LoopyReduction
 from loopy.symbolic import TypeCast, set_to_cond_expr
-from loopy.target.c import CASTBuilder, CFamilyASTBuilder
+from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
 from loopy.target.c.c_execution import CCompiler
 from loopy.target.c.codegen.expression import (
     CExpressionToCodeMapper,
@@ -341,6 +341,17 @@ class _CText(CExpressionToCodeMapper):
         return self.parenthesize_if_needed(
             " * ".join(parts), enclosing_prec, PREC_PRODUCT
         )
+
+
+class _RealLog2(CMathCallable):
+    """The platform's log2, which has the argument and result types of log."""
+
+    def with_types(self, arg_id_to_dtype: Any, context: Any) -> Any:
+        typed, context = CMathCallable("log").with_types(arg_id_to_dtype, context)
+        return self.copy(
+            arg_id_to_dtype=typed.arg_id_to_dtype,
+            name_in_target=self.name if typed.name_in_target is not None else None,
+        ), context
 
 
 class _CCode(CASTBuilder):
@@ -1333,8 +1344,10 @@ class ExpressionLowerer(Mapper):
         if (
             isinstance(function, prim.Variable)
             and function.name in MATH_FUNCTIONS
-            and len(expr.parameters) == 1
+            and len(expr.parameters) in (1, 2)
         ):
+            if len(expr.parameters) == 2:
+                return self._binary_math(expr, function.name, *expr.parameters)
             return self._math(expr, function.name, expr.parameters[0])
         if (
             isinstance(function, prim.Variable)
@@ -1405,15 +1418,81 @@ class ExpressionLowerer(Mapper):
             return prim.Call(prim.Variable(name), (lowered,))
         compiled = promotion.types(operand)[1]
         target = promotion.types(expr)[1]
-        if compiled is None or compiled.kind == "c" or target is None:
+        if compiled is None or target is None:
+            return prim.Call(prim.Variable(name), (lowered,))
+        if compiled.kind == "c":
+            if name in ("asin", "acos", "atan") and self.lowering.target == "opencl":
+                from loopty.math import _PUBLIC_NAME
+
+                public = _PUBLIC_NAME[name]
+                raise LoweringError(
+                    f"OpenCL has no complex {public}; use the C target for a "
+                    f"complex result or {public}(real(x)) for a real one"
+                )
+            if name in ("log2", "log10"):
+                real_type = np.float32 if target == np.complex64 else np.float64
+                base = 2 if name == "log2" else 10
+                return prim.Quotient(
+                    prim.Call(prim.Variable("log"), (lowered,)),
+                    np.log(real_type(base)),
+                )
             return prim.Call(prim.Variable(name), (lowered,))
         if name == "imag":
             return target.type(0)
         if target != compiled:
             lowered = self._convert(lowered, target)
-        if name in ("real", "conj"):
+        if name in ("real", "conj") or (
+            name in ("floor", "ceil") and target.kind in "biu"
+        ):
             return lowered
+        if name == "log2" and self.lowering.target == "c" and target == np.float32:
+            name = "log2f"
         return prim.Call(prim.Variable(name), (lowered,))
+
+    def _binary_math(self, expr: Any, name: str, left: Any, right: Any) -> Any:
+        """Convert both operands into the dtype of numpy's ufunc loop."""
+        promotion = self.lowering.promotion
+        target = None if promotion is None else promotion.types(expr)[1]
+        if target is None:
+            return prim.Call(prim.Variable(name), (self.rec(left), self.rec(right)))
+        values = []
+        for operand in (left, right):
+            value = self.rec(operand)
+            if promotion.types(operand)[1] != target:
+                value = self._convert(value, target)
+            values.append(value)
+        x, y = values
+        if name == "pow":
+            return prim.Power(x, y)
+        if name not in ("fmin", "fmax"):
+            return prim.Call(prim.Variable(name), (x, y))
+
+        # Numpy's scalar loops preserve the first operand on a tie or two
+        # NaNs, and ignore a single NaN (either component of a complex value).
+        inclusive = "<=" if name == "fmin" else ">="
+        if target.kind == "c":
+            xr, yr = (prim.Call(prim.Variable("real"), (v,)) for v in (x, y))
+            xi, yi = (prim.Call(prim.Variable("imag"), (v,)) for v in (x, y))
+            ordered = prim.LogicalOr((
+                prim.Comparison(xr, inclusive[0], yr),
+                prim.LogicalAnd((
+                    prim.Comparison(xr, "==", yr), prim.Comparison(xi, inclusive, yi),
+                )),
+            ))
+            xnan = prim.LogicalOr((
+                prim.Comparison(xr, "!=", xr), prim.Comparison(xi, "!=", xi),
+            ))
+            ynan = prim.LogicalOr((
+                prim.Comparison(yr, "!=", yr), prim.Comparison(yi, "!=", yi),
+            ))
+            take_x = prim.LogicalOr((
+                ynan, prim.LogicalAnd((prim.LogicalNot(xnan), ordered)),
+            ))
+        else:
+            take_x = prim.Comparison(x, inclusive, y)
+            if target.kind == "f":
+                take_x = prim.LogicalOr((take_x, prim.Comparison(y, "!=", y)))
+        return prim.If(take_x, x, y)
 
     def _integer_power(self, expr: Any, base: Any, exponent: Any) -> prim.Expression:
         """``ipow(x, n)`` of :mod:`loopty.math`: loopy's own integer power.
@@ -3900,6 +3979,9 @@ def lower_generic(
     if target in ("c", None):
         flags = [WRAP_FLAG] if contraction else [WRAP_FLAG, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
+    if "log2" in _called_functions(term):
+        for name in ("log2", "log2f"):
+            kernel = lp.register_callable(kernel, name, _RealLog2(name))
     assumptions = _scalar_assumptions(term, {arg.name for arg in args})
     if assumptions is not None:
         # Not ``if assumptions:``: truthiness on an isl set is ``__len__``,
@@ -4020,7 +4102,7 @@ def _integer_power_call(node: Any) -> bool:
     return (
         isinstance(node, prim.Call)
         and isinstance(node.function, prim.Variable)
-        and node.function.name == "ipow"
+        and node.function.name in ("ipow", "pow")
         and not (
             len(node.parameters) == 2
             and isinstance(node.parameters[1], int | np.integer)

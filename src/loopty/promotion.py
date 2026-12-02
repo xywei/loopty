@@ -104,6 +104,7 @@ from loopty.contract import (
     compiled_storage,
     native_storage,
 )
+from loopty.math import FUNCTIONS as _MATH
 from loopty.term import Access, ArrType, Reduction, Term, subtracted
 
 __all__ = ["Promotion", "Step"]
@@ -237,9 +238,7 @@ def _one_dtype(native: Native) -> np.dtype | None:
 
 #: The functions of :mod:`loopty.math`, which the lowering writes in the type
 #: numpy computes each in (:meth:`loopty.lower.ExpressionLowerer._math`).
-MATH_FUNCTIONS = frozenset(
-    {"sqrt", "exp", "log", "sin", "cos", "real", "imag", "conj"}
-)
+MATH_FUNCTIONS = frozenset(_MATH) - {"ipow"}
 
 
 def _math_compiled(
@@ -1183,8 +1182,10 @@ class Promotion:
             if numpy_function is None
             else _apply(numpy_function, *(native for native, _ in operands))
         )
-        if name in MATH_FUNCTIONS and len(operands) == 1:
-            return native, _math_compiled(name, native, operands[0][1])
+        if name in MATH_FUNCTIONS:
+            if len(operands) == 1:
+                return native, _math_compiled(name, native, operands[0][1])
+            return native, _one_dtype(native)
         widths = [
             _precision(compiled)
             for _, compiled in operands

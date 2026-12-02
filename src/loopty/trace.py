@@ -197,6 +197,15 @@ _NUMPY_NAMES = {
     "log": "log",
     "sin": "sin",
     "cos": "cos",
+    "tan": "tan",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "arcsin": "arcsin",
+    "arccos": "arccos",
+    "arctan": "arctan",
+    "log2": "log2",
+    "log10": "log10",
     "real": "real",
     "imag": "imag",
     "conjugate": "conj",
@@ -211,7 +220,10 @@ _UFUNC_OF_AN_OBJECT = re.compile(
 )
 
 #: What loopty.math has, for a message about a function it has not.
-_MATH_HAS = "sqrt, exp, log, sin, cos, real, imag and conj"
+_MATH_HAS = (
+    "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
+    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag and conj"
+)
 
 
 def _numbers_message(exc: BaseException) -> str | None:
@@ -5259,13 +5271,13 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
         elif isinstance(node, prim.Quotient):
             _refuse_division_by_zero(node, promotion, where)
         elif isinstance(node, prim.Call):
-            _refuse_half_precision(node, promotion, where)
+            _refuse_math_domain(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
         _refuse_unheld_literal(node, promotion, where)
     _refuse_untyped_literals(expr, promotion, where)
 
 
-def _refuse_half_precision(node: prim.Call, promotion: Any, where: str) -> None:
+def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
     """Refuse a function of :mod:`loopty.math` numpy computes in half precision.
 
     numpy computes ``sqrt``, ``log`` and the rest of an integer narrower than
@@ -5273,24 +5285,39 @@ def _refuse_half_precision(node: prim.Call, promotion: Any, where: str) -> None:
     ``int8`` or a truth value, which neither C nor OpenCL C has; a double is
     what ``1.0 *`` the operand asks for.
     """
+    from loopty.math import _PUBLIC_NAME
     from loopty.promotion import MATH_FUNCTIONS, _one_dtype
 
     function = node.function
     if not isinstance(function, prim.Variable) or function.name not in MATH_FUNCTIONS:
         return
-    if len(node.parameters) != 1:
+    if len(node.parameters) not in (1, 2):
         return
+    name = _PUBLIC_NAME.get(function.name, function.name)
+    operand_types = [_one_dtype(promotion.types(p)[0]) for p in node.parameters]
+    operands = [_written(p) for p in node.parameters]
+    shown = f"{name}({', '.join(operands)})"
+    if function.name in ("floor", "ceil", "atan2"):
+        for operand, dtype in zip(operands, operand_types, strict=True):
+            if dtype is not None and dtype.kind == "c":
+                raise TraceError(
+                    f"{shown} at {where}: numpy.{name} requires real operands; "
+                    f"write real({operand}) to use its real part"
+                )
+    if function.name == "pow" and len(node.parameters) == 2:
+        _refuse_negative_power(prim.Power(*node.parameters), promotion, where)
     result = _one_dtype(promotion.types(node)[0])
     if result is None or result.kind != "f" or result.itemsize > 2:
         return
-    (operand,) = node.parameters
-    operand_type = _one_dtype(promotion.types(operand)[0])
-    shown = _written(operand)
-    scaled = f"({shown})" if isinstance(operand, prim.Sum) else shown
+    scaled = [
+        f"1.0 * ({s})" if isinstance(p, prim.Sum) else f"1.0 * {s}"
+        for s, p in zip(operands, node.parameters, strict=True)
+    ]
+    types = " and ".join(_a(dtype) for dtype in operand_types)
     raise TraceError(
-        f"{function.name}({shown}) at {where} is a {result} natively, the type "
-        f"numpy computes it in for {_a(operand_type)}, and the compiled kernel "
-        f"has no {result}; write {function.name}(1.0 * {scaled}) for a double"
+        f"{shown} at {where} is a {result} natively, the type numpy computes it "
+        f"in for {types}, and the compiled kernel has no {result}; "
+        f"write {name}({', '.join(scaled)}) for a double"
     )
 
 
