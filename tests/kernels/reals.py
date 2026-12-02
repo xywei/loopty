@@ -49,3 +49,19 @@ def copied(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]) -> all(
     """Each value negated, which rounds nothing: compared bit for bit."""
     for i in y.dom:
         y[i] = -x[i]
+
+
+@kernel
+def row_thirds(x: Arr[Fin[n], Fin[3], Real], y: Arr[Fin[n], Real]) -> all(
+    y[i] == (x[i, 0] + x[i, 1] + x[i, 2]) / 3 for i in Fin[n]
+):
+    for i in y.dom:
+        y[i] = reduce_sum(W[q] * x[i, q] for q in W.dom)
+
+
+@kernel
+def filtered_rows(x: Arr[Fin[n], Fin[3], Real], y: Arr[Fin[n], Real]) -> all(
+    y[i] == (x[i, 0] + x[i, 1] + x[i, 2]) / 3 for i in Fin[n] if i >= 3
+):
+    for i in y.dom:
+        y[i] = reduce_sum(W[q] * x[i, q] for q in W.dom if q < i)

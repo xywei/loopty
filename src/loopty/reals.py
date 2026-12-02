@@ -31,12 +31,15 @@ the reals: the floats the kernel produces round, which the native runs test.
 So the fact rests on the arrays' ``single-assignment`` facts and on the
 ``trace-faithful`` fact, which says the term is what the body computes, and
 it is worth ``tested``, as a theorem proved under a tested reading is.
+For a claim over a symbolic size, the statement's guarded value equation is
+instantiated at the claimed cell. A finite sum can be written out under that
+binder when it has the same concrete reduction points at every writer instance.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import islpy as isl
@@ -46,6 +49,7 @@ from lanky.ledger import Fact, Status
 from lanky.terms import (
     Abs,
     Comparison,
+    Forall,
     Subscript,
     Var,
     conjuncts,
@@ -231,8 +235,35 @@ def _points(
     return points
 
 
+def _constant_fiber(reduction: Reduction, domain: isl.Set) -> list[dict[str, int]]:
+    """The same finite reduction points at every instance of the writer."""
+    space = isl.dim_type.set
+    names = reduction.domain.get_var_names(space)
+    outer = domain.get_var_names(space)
+    if names != [*outer, *reduction.inames]:
+        raise _Unstated("the sum's enclosing loops differ from the statement's")
+    inner = reduction.domain.project_out(space, 0, len(outer))
+    inner = inner.project_out(isl.dim_type.param, 0, inner.dim(isl.dim_type.param))
+    if not inner.is_bounded():
+        raise _Unstated("the sum has no fixed finite bounds across the enclosing loops")
+    points = _points(inner, {}, reduction.inames)
+    for point in points:
+        fiber = reduction.domain
+        for name, value in point.items():
+            fiber = fiber.fix_val(space, names.index(name), value)
+        where = fiber.project_out(space, len(outer), len(point))
+        if not where.is_equal(domain):
+            raise _Unstated("the sum's points vary across the statement's loops")
+    return points
+
+
 def _expanded(
-    expr: Any, values: dict[str, int], term: Term, read_tables: bool = True
+    expr: Any,
+    values: dict[str, int],
+    term: Term,
+    read_tables: bool = True,
+    *,
+    outer_domain: isl.Set | None = None,
 ) -> Any:
     """``expr`` at ``values``: each sum written out and each table read at its point.
 
@@ -249,9 +280,13 @@ def _expanded(
                 raise _Unstated(f"a {node.op} is no sum of terms")
             # the sum is no pymbolic node, and its body is put at the point
             # with the loops around it
+            points = (
+                _points(node.domain, values, node.inames)
+                if outer_domain is None
+                else _constant_fiber(node, outer_domain)
+            )
             pieces = [
-                walk(substitute(node.body, {**values, **point}))
-                for point in _points(node.domain, values, node.inames)
+                walk(substitute(node.body, {**values, **point})) for point in points
             ]
             if not pieces:
                 return 0
@@ -377,6 +412,73 @@ def _sorts(term: Term) -> dict[str, Any]:
     }
 
 
+def _quantified_claim(
+    claim: Any, prop: Forall, term: Term, written: set[str]
+) -> tuple[Any, Any]:
+    """State the real comparison at a generic point and instantiate its stores there."""
+    from loopty.dataflow import _equation
+    from loopty.hypotheses import _domain_condition, _names, substitute
+    from loopty.obligations import _lanky_obligations
+
+    lanky = _lanky_obligations()
+    # The point is free in the goal and fresh for every input and writer.
+    mapping = {}
+    for var, sort in prop.binders:
+        point = claim.fresh(var.name)
+        conditions = _domain_condition(var, sort, point)
+        if conditions is None:
+            raise _Unstated(f"the quantified index {var.name} has sort {sort}")
+        claim.coords.append(point)
+        claim.hypotheses.extend(
+            substitute(condition, mapping) for condition in conditions
+        )
+        mapping[var.name] = point
+    if prop.guard is not None:
+        claim.hypotheses.append(substitute(prop.guard, mapping))
+    goal = substitute(prop.body, mapping)
+    if not isinstance(goal, prim.Comparison):
+        raise _Unstated(f"{render(goal)} is not a comparison")
+    instances = []
+    for cell in _cells(goal, written):
+        index = cell.index if isinstance(cell.index, tuple) else (cell.index,)
+        for stmt in term.stmts:
+            if stmt.assignee.array != cell.aggregate.name:
+                continue
+            if stmt.kind != "assign" or stmt.guard is not None:
+                raise _Unstated(f"the store to {render(cell)} is not unconditional")
+            indices = stmt.assignee.indices
+            if (
+                len(indices) != len(index)
+                or not all(isinstance(i, prim.Variable) for i in indices)
+                or {i.name for i in indices} != set(stmt.inames)
+                or len(indices) != len(stmt.inames)
+            ):
+                raise _Unstated(
+                    f"the store to {render(cell)} does not use its loop coordinates"
+                )
+            expr = _expanded(stmt.expr, {}, term, outer_domain=stmt.domain)
+            if _names(expr) & written:
+                raise _Unstated(f"the store to {render(cell)} reads a written array")
+            equation = _equation(replace(stmt, expr=expr))
+            if not isinstance(equation, Forall):
+                raise _Unstated(
+                    f"the domain of the store to {render(cell)} cannot be stated"
+                )
+            claim.hypotheses.append(equation)
+            at = {i.name: value for i, value in zip(indices, index, strict=True)}
+            instances.append(
+                (render(equation), tuple(at[name] for name in stmt.inames))
+            )
+    closed = claim.close(at_the_class(term, goal))
+    guards = [render(part) for part in conjuncts(closed.guard)]
+    return closed, lanky.Hints(
+        instances=tuple(
+            lanky.Instance(guards.index(equation), values)
+            for equation, values in instances
+        )
+    )
+
+
 @dataclass(frozen=True)
 class AtTheClass(AfterCall):
     """A postcondition of reals as its fact's term: run natively, proved over the reals.
@@ -407,20 +509,23 @@ class AtTheClass(AfterCall):
         parts = []
         try:
             for k, conjunct in enumerate(conjuncts(self.claim)):
-                if not isinstance(conjunct, prim.Comparison):
-                    raise _Unstated(f"{render(conjunct)} is not a comparison")
                 claim = Claim(term, sorts=sorts)
-                for cell in _cells(conjunct, written):
-                    _array, value = _cell_value(term, cell, written)
-                    claim.hypotheses.append(Comparison(cell, "==", value))
-                goal = at_the_class(term, conjunct)
-                closed = claim.close(goal)
+                if isinstance(conjunct, Forall):
+                    closed, hints = _quantified_claim(claim, conjunct, term, written)
+                else:
+                    if not isinstance(conjunct, prim.Comparison):
+                        raise _Unstated(f"{render(conjunct)} is not a comparison")
+                    for cell in _cells(conjunct, written):
+                        _array, value = _cell_value(term, cell, written)
+                        claim.hypotheses.append(Comparison(cell, "==", value))
+                    closed = claim.close(at_the_class(term, conjunct))
+                    hints = lanky.Hints()
                 parts.append(
                     lanky.Part(
                         f"conjunct_{k}",
                         render(conjunct),
                         closed,
-                        lanky.Hints(),
+                        hints,
                         mathlib=True,
                     )
                 )
