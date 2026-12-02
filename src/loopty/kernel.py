@@ -36,6 +36,7 @@ from __future__ import annotations
 import functools
 import os
 import sys
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import numpy as np
@@ -1347,6 +1348,18 @@ class KernelTheory:
         return ()
 
 
+    def module_facts(self, module: Any) -> tuple:
+        """The casts written here for kernels or terms from another module."""
+        namespace = vars(module)
+        return _cast_facts(
+            (source, schedule)
+            for source, schedule in _public_schedules(namespace)
+            if schedule._author_namespace is namespace
+            and getattr(getattr(source, "fn", None), "__globals__", None)
+            is not namespace
+        )
+
+
 def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
     """The casts of every schedule of ``obj`` its file holds at module level, each once.
 
@@ -1359,24 +1372,39 @@ def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tupl
     by the same id (:meth:`loopty.schedule.Schedule.fact_id`), and each id
     is given once, after the ids in ``taken``, the object's own.
     """
+    namespace = getattr(obj.fn, "__globals__", None) or {}
+    return _cast_facts(
+        ((source, schedule) for source, schedule in _public_schedules(namespace)
+         if source is obj),
+        {(id(obj), fact_id) for fact_id in taken},
+    )
+
+
+def _public_schedules(namespace: dict) -> Iterator[tuple[Any, Any]]:
+    """The source of each publicly bound schedule, including rebuilt schedules."""
     from loopty.schedule import Schedule
 
-    globals_ = getattr(obj.fn, "__globals__", None) or {}
-    seen = set(taken)
-    out: list[Fact] = []
-    for name, value in list(globals_.items()):
-        if name.startswith("_") or not isinstance(value, Schedule):
+    for name, schedule in list(namespace.items()):
+        if name.startswith("_") or not isinstance(schedule, Schedule):
             continue
-        source = value.source
+        source = schedule.source
         while isinstance(source, Schedule):
             source = source.source
-        if source is not obj:
-            continue
-        for fact in value.facts():
-            if fact.id in seen:
-                continue
-            seen.add(fact.id)
-            out.append(fact)
+        yield source, schedule
+
+
+def _cast_facts(
+    schedules: Iterable[tuple[Any, Any]], taken: Iterable[tuple[int, str]] = (),
+) -> tuple:
+    """Preserve genuine id collisions between distinct kernel instances."""
+    seen = set(taken)
+    out: list[Fact] = []
+    for source, schedule in schedules:
+        for fact in schedule.facts():
+            key = id(source), fact.id
+            if key not in seen:
+                seen.add(key)
+                out.append(fact)
     return tuple(out)
 
 

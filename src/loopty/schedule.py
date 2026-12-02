@@ -359,6 +359,12 @@ _REPLAYED_AT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
+def _author_namespace() -> dict[str, Any] | None:
+    """The namespace that constructed this schedule or took its last step."""
+    frame = _source_frame()
+    return frame.f_globals if frame is not None else None
+
+
 def _called_at() -> str:
     """``file:line`` of the code that called into loopty, or ``""``.
 
@@ -374,9 +380,15 @@ def _called_at() -> str:
     replayed = _REPLAYED_AT.get()
     if replayed is not None:
         return replayed
+    frame = _source_frame()
+    if frame is None:
+        return ""
+    return f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+
+
+def _source_frame() -> Any:
+    """The user frame responsible for a step, beyond wrappers and replay code."""
     frame: Any = sys._getframe(1)
-    while frame is not None and frame.f_globals.get("__name__") == __name__:
-        frame = frame.f_back
     while frame is not None:
         module = str(frame.f_globals.get("__name__", ""))
         if module == __name__:
@@ -384,12 +396,12 @@ def _called_at() -> str:
             frame = frame.f_back
             continue
         if module.split(".", 1)[0] in ("loopty", "lanky"):
-            return ""
+            return None
         filename = frame.f_code.co_filename
         if not _library_file(filename):
-            return f"{os.path.basename(filename)}:{frame.f_lineno}"
+            return frame
         frame = frame.f_back
-    return ""
+    return None
 
 
 @functools.lru_cache(maxsize=256)
@@ -3435,10 +3447,12 @@ class Schedule:
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
+            self._author_namespace = _author_namespace()
             return
         if target is None:
             target = "c"
         self._source = kernel
+        self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
         #: The term the kernel's body traces, which postconditions, cited
@@ -3635,6 +3649,7 @@ class Schedule:
         """A shallow copy; every public method builds one rather than mutating."""
         other = object.__new__(Schedule)
         other.__dict__.update(self.__dict__)
+        other._author_namespace = _author_namespace()
         other._storage_binding = object()
         return other
 
