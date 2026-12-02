@@ -670,8 +670,10 @@ def test_a_later_step_puts_an_unrolled_loop_right_by_splitting_it() -> None:
 
 
 def test_backend_simd_tags_require_complete_active_lane_groups():
+    import numpy as np
     from loopy.kernel.data import parse_tag
 
+    from loopty.executor import LoopyExecutor
     from loopty.schedule import _full_simd_lanes, parallel_tag
 
     assert all(parallel_tag(tag) for tag in ("c_vec", "omp_simd"))
@@ -679,6 +681,11 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
     assert _full_simd_lanes(split.kernel.default_entrypoint, "i_inner", 4)
     tail = Schedule(copy8, target="c").split(copy8.i, 3)
     assert not _full_simd_lanes(tail.kernel.default_entrypoint, "i_inner", 3)
+    dynamic = Schedule(copy_n, target="c")
+    partial = dynamic.split(copy_n.i, 4)
+    complete = dynamic.assume(copy_n.n % 4 == 0).split(copy_n.i, 4)
+    assert not _full_simd_lanes(partial.kernel.default_entrypoint, "i_inner", 4)
+    assert _full_simd_lanes(complete.kernel.default_entrypoint, "i_inner", 4)
     for tag in ("c_vec", "omp_simd"):
         try:
             parse_tag(tag)
@@ -688,3 +695,9 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
         else:
             assert split.tag(copy8.i.inner, tag).buildable[0]
             assert not tail.tag(copy8.i.inner, tag).buildable[0]
+            emitted = complete.tag(copy_n.i.inner, tag)
+            assert emitted.buildable == (True, "")
+            values = np.arange(8.0)
+            output = LoopyExecutor().run(emitted, x=values, y=np.zeros_like(values))
+            np.testing.assert_array_equal(output["y"], values)
+            assert not partial.tag(copy_n.i.inner, tag).buildable[0]
