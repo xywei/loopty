@@ -463,7 +463,10 @@ class Arr:
         view = self._shared(type(self))
         if self._offsets is None:
             if offsets is None or self._values.ndim != 1:
-                raise TypeError("a flat buffer needs declared offsets for its rows")
+                raise TypeError(
+                    "this array has no layout to read through: a flat buffer "
+                    "needs declared offsets for its rows"
+                )
             # Hand-written terms also accept a flat buffer and an explicit
             # offsets argument. Its first row can start after padding. Every
             # row still goes through the bounds checks of the declared layout.

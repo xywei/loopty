@@ -20,7 +20,7 @@ from lanky.ledger import Status
 from lanky.prelude import Fin, Real, SumType
 from lanky.terms import Var, evaluate_annotations
 
-from loopty import Arr, Schedule, Sigma, Where, reduce_sum
+from loopty import Arr, Schedule, Sigma, Where, kernel, reduce_sum, table
 from loopty import typing as rules
 from loopty.domain import Polyhedron, Union, index_domain
 from loopty.faithful import KIND
@@ -35,6 +35,22 @@ i, j, n, m = Var("i"), Var("j"), Var("n"), Var("m")
 
 #: The lower triangle, written in this module as a kernel file writes it.
 TRIANGLE = Where[i : Fin[n], j : Fin[n], j < i]
+off_f = table([2.0, 3.0, 5.0])
+
+
+def test_a_packed_offset_argument_keeps_its_name_apart_from_a_constant_table():
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def fill(f: Arr[TRIANGLE, Real]):
+        for i, j in f.dom:
+            f[i, j] = off_f[j % 3]
+
+    packed = Schedule(fill).pack(fill.f)
+    assert packed.lowering.tables == {"f": "off_f_"}
+    storage = Arr.zeros(TRIANGLE, n=4, storage="packed")
+    LoopyExecutor().run(packed, f=storage)
+    assert storage.cells().tolist() == [2.0, 2.0, 3.0, 2.0, 3.0, 5.0]
 
 
 def settled(facts):

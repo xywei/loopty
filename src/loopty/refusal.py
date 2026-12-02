@@ -511,8 +511,8 @@ def refuse_where_native_does(
     points before it (:attr:`RefusedNatively.checks`) and the statement
     (:attr:`RefusedNatively.statement`), for the executor to run the program
     up to the statement's call and raise it once the run has shown that
-    those points passed, before anything a later point says; a statement
-    every run reaches is refused here.
+    those points passed, before anything a later point says. A later call
+    every run reaches likewise keeps the writes before it.
     """
     from loopty.contract import resolve_sizes
     from loopty.promotion import Promotion
@@ -556,20 +556,25 @@ def refuse_where_native_does(
                 checked_values = True
         except _CallRefusal as refusal:
             before = _checks_before(stmt, flags)
-            if not before:
+            if not before and not _has_earlier_call(term, stmt.id):
                 raise
-            if deferred is None:
-                deferred = type(refusal)(
-                    str(refusal).replace(
-                        "stops before it starts",
-                        "stops at the call, since the program's checked points "
-                        "before the call passed, which only the run shows, and "
-                        "keeps what the calls before it wrote, as natively",
-                        1,
-                    )
+            reason = (
+                ", since the program's checked points before the call passed, "
+                "which only the run shows, and "
+                if before
+                else " and "
+            )
+            deferred = type(refusal)(
+                str(refusal).replace(
+                    "stops before it starts",
+                    f"stops at the call{reason}keeps what the calls before it "
+                    "wrote, as natively",
+                    1,
                 )
-                deferred.checks = before
-                deferred.statement = stmt.id
+            )
+            deferred.checks = before
+            deferred.statement = stmt.id
+            break
     if _check_access_values(term, sizes):
         if any(stmt.unnarrowed for stmt in term.stmts):
             # Some non-affine guards already have a source-located static
@@ -648,13 +653,19 @@ def _check_concrete_values(
                 original[...] = checked
         raise
     except RefusedNatively as refusal:
-        if refusal.checks:
+        if refusal.checks or _has_earlier_call(term, refusal.statement):
             return refusal
         raise
     except CheckFailed:
         # The compiled program runs until this checkpoint and reports it.
         pass
     return None
+
+
+def _has_earlier_call(term: Term, statement: str) -> bool:
+    """Whether the program entered a previous call before this statement."""
+    scope = next((s for s in term.scopes if statement in s.statements), None)
+    return scope is not None and term.stmts[0].id not in scope.statements
 
 
 def _checks_before(stmt: Stmt, flags: set[str]) -> frozenset[str]:

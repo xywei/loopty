@@ -23,7 +23,12 @@ the function takes and every subsequent argument lands in the wrong register.
 **Local fix.** `lower._used_names` collects the names the generated code
 mentions (domain parameters, and variables in instructions), and `_arguments`
 declares only those as value arguments. Arrays whose shape mentions an
-undeclared name are then declared with `shape=None`.
+undeclared name are then declared with `shape=None`. A dense array of several
+axes gets explicit row-major strides where their values are available, and
+automatic strides from the caller's buffer on the remaining axes. For a
+non-affine extent such as `n*m`, a reflected loop bound supplies the shape
+when it is already a device argument. At the call, a product extent is checked
+against the other arguments that determine its factors.
 
 **What that costs.** loopy no longer checks the shape of those arrays, and
 loopty does not check it either, so a wrongly sized array is undefined
@@ -673,7 +678,7 @@ was a `decided` cast and a buildable schedule (#63):
 | the same in one row loop, the second sum's body reading the first's row, `y[i]` | `MissingBarrierError`, for `y` | refused: "S1 reads it in a sum, on every work item of l.0" |
 | `s[0]` a sum on `l.0`, then `s[1]` a sum on `l.0` whose body reads `s[0]` | `MissingBarrierError`, for `s` | refused |
 | `a[t + 1, 7]` the sum over `k` on `l.0` of `a[t, k]` | `MissingBarrierError`: "Dependency 'S0 depends on S0_k_transfer' (for variable 'a')" | refused |
-| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: "S0 reads it in a sum, on every work item of l.0; S0 writes it on one work item of l.0" |
+| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: the shared cell is read on item 7 and written on item 0 |
 | `s[1] = s[0] +` a sum on `l.0`, after `s[0]` a sum on `l.0`, with or without a loop on `l.0` between them | builds | legal |
 | spmv's rows on `g.0` | builds | legal |
 
@@ -698,13 +703,23 @@ instance does both and the dependences, which are between two instances, do
 not list it (`schedule._within_instances`). `tests/test_work_items.py` keeps
 each row.
 
-The check is coarser than it could be in three places, all on the side of
-refusing: the body of a sum is taken to read on every work item, though each
-of its reads is on the work item of the sum's loop; the work item a sum's
-statement runs on is taken to be one unknown work item, the same for every
-such statement, though loopy always takes the first; and a schedule without a
-kernel (an `affine` step the kernel rewrite could not write) has no start to
-read off a loop, so only two instances of one loop share a work item there.
+For a local sum on OpenCL, Loopty inspects the actual assignments that
+`loopy.realize_reduction` produces. The final store must retain its assignee
+and run on a local iname whose full domain is a singleton. A direct array
+load in a local sum can also be placed at its reduction index. Every
+generated ancestor that reads its array must have the same subscript,
+predicates, local loop and hardware origin. The supported loop spans a
+constant integer interval at every outer instance.
+
+For `a[t + 1, 0] = reduce_sum(a[t, k] for k in ...)`, the shared cell is
+read at `k = 0` and its writer runs on work item 0. Loopy 2025.2 builds
+this recurrence. Writing cell 7 instead leaves a crossing from work item
+0 to work item 7. Lean's check states the source index equation and
+confirms the crossing at `k = 7`. A direct read of a local sum's result
+by a loop guarded to work item 0 also builds. Other transfer shapes keep
+the conservative body placement. A schedule with no backend kernel still
+has no hardware origins to compare between distinct loops.
+
 
 ## 15. A flat buffer gives loopy no size to read
 
@@ -1440,11 +1455,11 @@ np.uint8(3)`, since pymbolic's `-` negates it in its own type, to
 the negation of `2147483648`, a `long`, so `k[i] + -2147483648` of an
 `int32` `k` was computed in 64 bits; loopty's C target writes it as
 `(-2147483647 - 1)`, and the smallest `int64` as `(-9223372036854775807l -
-1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target does not:
-OpenCL C has no `-fwrapv`, and an OpenCL compiler (PoCL's, for one) folds
-`k[i] + (-2147483647 - 1)` into `k[i] | (-2147483647 - 1)`, which is the sum
-where it cannot overflow, so loopy's literal, a `long`, is left there, with
-which the sum does not overflow. pymbolic builds `x[i] - 0` as `x[i] + 0` and
+1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target uses
+the same signed literal and computes the sum in unsigned arithmetic of the
+appropriate width. Reinterpreting the low bits as signed gives NumPy's
+wrapped sum before any outer operation widens it (#174). pymbolic builds
+`x[i] - 0` as `x[i] + 0` and
 `x[i] - i` as `x[i] + -1 * i`, the integer `0` at `i = 0`, and C's `-0.0 + 0`
 is `0.0` where numpy's `-0.0 - 0` is `-0.0`: a real difference writes a
 subtracted integer zero as `-0.0` in its precision

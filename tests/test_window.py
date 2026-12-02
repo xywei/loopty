@@ -377,10 +377,16 @@ def test_a_window_on_opencl_is_a_shift_register_unless_asked_otherwise() -> None
     on_device = WINDOWS.windowed.retarget("opencl")
     code = emit_code(on_device)
     assert "f_window[0] = f_window[1];" in code
-    assert "f_window[j + -3 * (j / 3)]" in emit_code(
+    modular = (
         Schedule(WINDOWS.burgers, target="opencl", sizes={"n": 16})
         .fuse(WINDOWS.burgers.flux.j, WINDOWS.burgers.divergence.i, shift=1)
         .contract(WINDOWS.burgers.f, registers=False)
+    )
+    assert repr(modular.windows["f"].placement) == "lambda j: j % 3"
+    modular_code = emit_code(modular)
+    assert "f_window[0] = f_window[1];" not in modular_code
+    assert any(
+        "f_window[" in line and "j / 3" in line for line in modular_code.splitlines()
     )
     # back on the C target the window is addressed modulo again
     assert "f_window[j + -3 * (j / 3)]" in emit_code(on_device.retarget("c"))
@@ -661,6 +667,9 @@ def test_a_window_one_short_is_refused_with_the_window_that_fits() -> None:
         )
     with pytest.raises(IllegalCast) as caught:
         sized.contract(example.weak_derivative.v, lambda e, a, b: b % 3)
+    counter = caught.value.fact.term.lean_obligation().counterexample
+    assert counter is not None and counter.part == "read_0"
+    assert counter.point["m_0_s"] == caught.value.witness[1][1]["b"]
     # each pass's statement, shortened, at the names the source gives its loops
     assert (
         f"w[e, a, b] = reduce_sum(...) ({where(example.along_s, 'w[e, a, b] =')}) "
@@ -669,6 +678,26 @@ def test_a_window_one_short_is_refused_with_the_window_that_fits() -> None:
         "slot 0, after the same statement at e=0, a=0, b=3 stored v[0, 0, 3] "
         "there"
     ) in str(caught.value)
+
+
+def test_window_slot_witness_recovers_a_sum_coordinate_on_another_row():
+    from loopty.obligations import _cast_classes, _window_pair_point
+
+    example = load(ROOT / "examples" / "sum_factorization.py")
+    schedule = example.contracted
+    classes = _cast_classes(schedule._first(), schedule._records)
+    read_write, = (
+        c for c in classes if c.kind == "window" and c.first[3] == "sum"
+    )
+    values = _window_pair_point(
+        read_write,
+        {"e_0": 0, "a_0": 0, "b_0": 0},
+        {"e": 1, "a": 0, "b": 2},
+        {"n": 4, "ne": 2},
+        (("sum_index",), ()),
+    )
+    # Distinct logical rows share slot 2 only at this reduction index.
+    assert values == {"sum_index": 2}
 
 
 def test_a_second_reader_further_back_widens_the_window() -> None:

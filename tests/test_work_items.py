@@ -125,6 +125,11 @@ def test_a_stencil_step_on_two_work_items_is_refused(plain_opencl, axis) -> None
     assert fact.provenance["detail"] == (
         f"a raw dependence on u joins two work items of {axis}"
     )
+    counterexample = fact.term.lean_obligation().counterexample
+    assert counterexample.part.endswith("_work_item")
+    assert (counterexample.point["i_a"], counterexample.point["i_b"]) == (
+        source["i"], sink["i"]
+    )
 
 
 @pytest.mark.parametrize("axis", ["g.0", "l.0"])
@@ -546,10 +551,11 @@ def test_a_sum_that_reads_what_a_sum_stored_is_refused(
     with pytest.raises(IllegalCast) as caught:
         on_loops(schedule, tags)
     message = str(caught.value)
-    assert (
-        "the write is on one work item of l.0, once its sum on l.0 is done; the "
-        "read is in a sum, on every work item of l.0, and nothing"
-    ) in message, message
+    assert "the write is on work item 0 of l.0" in message
+    if fn is running_sums:
+        assert "the read of the shared cell runs on work item 7 of l.0" in message
+    else:
+        assert "the read is in a sum, on every work item of l.0" in message
     (source_id, _), (sink_id, _), _ = caught.value.witness
     assert (source_id, sink_id) == pair
     fact = caught.value.fact
@@ -576,8 +582,8 @@ def test_a_sum_over_the_cell_its_statement_writes_is_refused(plain_opencl):
         "tag(total_into_its_own_array.k, 'l.0') illegal: a[7] = "
         "reduce_sum(a[k] for k in a.dom) "
         f"({where(total_into_its_own_array, 'a[7] =')}) reads a[7], overwritten "
-        "by the same statement on another work item: the read is in a sum, on "
-        "every work item of l.0; the write is on one work item of l.0, once its "
+        "by the same statement on another work item: the read of the shared cell "
+        "runs on work item 7 of l.0; the write is on work item 0 of l.0, once its "
         "sum on l.0 is done, and nothing in a kernel orders two work items "
         "through global memory"
     )
@@ -863,3 +869,71 @@ def test_sumpys_gpu_schedule_of_l2p_names_only_the_files_loops() -> None:
 
 
 # }}}
+
+
+@kernel
+def sum_the_previous_row(a: Arr[Fin[4], Fin[8], Real]):
+    for t in a.dom:
+        if t + 1 < a.dom.size:
+            a[t + 1, 0] = reduce_sum(a[t, k] for k in a.dom[t])
+
+
+@kernel
+def read_local_result_at_zero(
+    x: Arr[Fin[8], Real], y: Arr[Fin[1], Real], z: Arr[Fin[8], Real]
+):
+    y[0] = reduce_sum(x[j] for j in x.dom)
+    for i in z.dom:
+        if i == 0:
+            z[i] = y[0]
+
+
+def test_the_realized_transfer_and_result_use_the_first_item(plain_opencl) -> None:
+    from loopty.reduction_endpoints import BodyAxis, local_reduction_endpoints
+
+    source = Schedule(sum_the_previous_row, target="opencl")
+    tagged = plain_opencl.tag_inames(source.kernel, {"k": "l.0"})
+    found = local_reduction_endpoints(
+        tagged, source._lowering.insn_ids, {"S0": {"l.0"}}
+    )
+    assert found.writers == {("S0", "l.0"): 0}
+    assert found.body_axes == {("S0", "a", "l.0"): BodyAxis("k", 1, 2, 0, 0, 7)}
+    accepted = source.tag(sum_the_previous_row.k, "l.0")
+    assert all(f.status.value == "decided" for f in accepted.facts()
+               if f.kind in {"bijective", "monotone"})
+    code = loopy_says(plain_opencl, source.kernel, {"k": "l.0"})
+    assert accepted.buildable[0] and "lid(0)" in code
+
+    src = read_local_result_at_zero
+    one = Schedule(src, target="opencl").tag({src.j: "l.0", src.i: "l.0"})
+    assert all(f.status.value == "decided" for f in one.facts()
+               if f.kind in {"bijective", "monotone"})
+
+
+def test_a_reduction_writer_and_body_are_validated_separately(plain_opencl) -> None:
+    from loopty.reduction_endpoints import inspect_reductions
+
+    source = Schedule(sum_the_previous_row, target="opencl")
+    tagged = plain_opencl.tag_inames(source.kernel, {"k": "l.0"})
+    original = tagged.default_entrypoint
+    actual = plain_opencl.realize_reduction(tagged).default_entrypoint
+    ids = source._lowering.insn_ids
+    axis = {"S0": {"l.0"}}
+
+    def inspected(change):
+        insns = [change(i) for i in actual.instructions]
+        altered = actual.copy(instructions=insns)
+        return inspect_reductions(original, altered, ids, axis)
+
+    writer = actual.id_to_insn["S0"]
+    local = next(name for name in writer.within_inames if actual.iname_tags(name))
+    wrong_writer = inspected(
+        lambda insn: insn.copy(within_inames=(insn.within_inames - {local}) | {"k"})
+        if insn.id == writer.id else insn
+    )
+    assert not wrong_writer.writers and wrong_writer.body_axes
+    wrong_body = inspected(
+        lambda insn: insn.copy(within_inames=(insn.within_inames - {"k"}) | {local})
+        if "k" in insn.within_inames and "a" in insn.read_dependency_names() else insn
+    )
+    assert wrong_body.writers and not wrong_body.body_axes
