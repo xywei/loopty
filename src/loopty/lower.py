@@ -1947,7 +1947,8 @@ class Lowering:
     value argument to the ``(array, piece)`` whose start it holds, for a piece
     of a union whose start is not a term of the sizes (see
     :meth:`_Builder.piece_base`); the executor computes that too, in the
-    array's layout.
+    array's layout. ``temporary_sizes`` maps each flat temporary to its
+    physical capacity argument, computed from that same layout at call time.
 
     ``checks`` maps the flag of each checked point of a program to what a
     failure raises (:attr:`loopty.term.Term.checks`). A flag is a one-cell
@@ -3126,7 +3127,7 @@ class _Builder:
 def _storage_plan(
     term: Term, layouts: Mapping[str, str] | None
 ) -> dict[str, str]:
-    """The layout of every array over a domain: ``"box"`` unless ``layouts`` says.
+    """Each domain array's layout, with scheduled choices overriding declarations.
 
     ``layouts`` may name only arrays over a domain, and only a layout of
     :data:`loopty.domain.STORAGES`; anything else is refused, since a dense or
@@ -3890,8 +3891,29 @@ def lower_generic(
         if not isinstance(stmt, Stmt):  # pragma: no cover - defensive
             raise LoweringError(f"not a statement: {stmt!r}")
         mine = _statement_domains(stmt, ragged_bounds, cuts[stmt.id])
+        target_name = stmt.assignee.array
+        target_type = builder.arr_types.get(target_name)
+        zeroes_union = (
+            stmt.id == f"{target_name}.zeros" and target_type is not None
+            and isinstance(target_type.domain, Union)
+        )
         own_domains[_sanitize(stmt.id)] = list(mine)
-        domains.extend(mine)
+        if zeroes_union:
+            # Independently sized pieces need not form one convex loop.
+            # All extent parameters are nonnegative for a valid allocation.
+            # Keep the exact pieces as instruction predicates inside a bounded
+            # hull, including where one of them is empty.
+            for points in mine:
+                loop = points
+                if points.n_basic_set() > 1:
+                    for size in target_type.domain.extent_names():
+                        pos = loop.find_dim_by_name(isl.dim_type.param, size)
+                        if pos >= 0:
+                            loop = loop.lower_bound_val(isl.dim_type.param, pos, 0)
+                    loop = isl.Set.from_basic_set(loop.convex_hull())
+                domains.append(loop)
+        else:
+            domains.extend(mine)
 
         if stmt.kind not in ("assign", "accumulate"):
             raise LoweringError(
@@ -3910,12 +3932,7 @@ def lower_generic(
         # A reduction's plan is looked up by the statement it is lowered in;
         # see _Builder.plan_reductions.
         builder.statement = stmt.id
-        target_name = stmt.assignee.array
-        target_type = builder.arr_types.get(target_name)
-        if (
-            stmt.id == f"{target_name}.zeros" and target_type is not None
-            and isinstance(target_type.domain, Union)
-        ):
+        if zeroes_union:
             # The compiler-generated initialization visits all pieces in one
             # logical statement. Each piece has its own base and row table.
             piece, *rest = (expr(index) for index in stmt.assignee.indices)

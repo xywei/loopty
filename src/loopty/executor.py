@@ -54,6 +54,7 @@ disagreement prints them always.
 
 from __future__ import annotations
 
+import math
 import re
 import warnings
 from collections.abc import Iterator, Mapping
@@ -347,7 +348,9 @@ def _call_arguments(
     for name, length in lowering.temporary_sizes.items():
         layout = layouts[name]
         shape = layout.storage_shape(lowering.storage[name])
-        out[length] = int(np.prod(shape, dtype=np.int64))
+        # An empty logical domain visits no cells. One inert physical slot
+        # lets the C wrapper and OpenCL allocator accept the same buffer.
+        out[length] = max(1, math.prod(shape))
         table = lowering.tables.get(name)
         if table is not None:
             out[table] = _as_numpy(layout.table(), dtypes.get(table))

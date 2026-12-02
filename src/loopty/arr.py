@@ -270,8 +270,8 @@ class Arr:
         A kernel's declared domain is ``kernel.arg_types[name].domain``.
 
         In a program's body it makes an array of the program's own, a
-        temporary of its term, stored boxed, of the shape given: a size is a
-        number, or a size of an array the program is passed,
+        temporary of its term with the given shape and storage. A size is a
+        number or a size of an array the program is passed,
         ``Arr.zeros(TRIANGLE, n=x.dom.size)``, which is ``x``'s length
         natively too (see :mod:`loopty.compose`).
         """

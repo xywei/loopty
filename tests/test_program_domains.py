@@ -7,7 +7,8 @@ as isl sets in the program's sizes. An array the program makes may be over a
 domain too, made like an argument over one, ``Arr.zeros_like(L)``, or of a
 declared shape, ``Arr.zeros(TRIANGLE, n=x.dom.size)``, whose sizes are read
 off the program's arrays. It is a temporary of the lowered kernel, stored
-boxed, zeroed where the program makes it, and its edges have definedness
+in its declared or scheduled layout, zeroed where the program makes it,
+and its edges have definedness
 facts as a dense one's do.
 """
 
@@ -22,9 +23,10 @@ from lanky.prelude import Fin, Real
 from lanky.terms import Var
 
 from lines import where
-from loopty import Arr, Schedule, TraceError, kernel, program, reduce_sum
+from loopty import Arr, Schedule, Sigma, TraceError, kernel, program, reduce_sum
 from loopty.executor import LoopyExecutor
 from loopty.faithful import KIND
+from loopty.interpret import interpret
 from loopty.oracle import IslOracle
 from loopty.schedule import IllegalCast
 
@@ -343,7 +345,9 @@ def test_program_allocates_and_zeros_union_temporaries(storage, target) -> None:
     def fill_and_sum(x, e):
         tmp = Arr.zeros(pieces, n=x.dom.size, storage=storage)
         two_halves(x, tmp)
-        both_halves(tmp, e)
+        copy = Arr.zeros_like(tmp)
+        two_halves(x, copy)
+        both_halves(copy, e)
 
     @program
     def sum_zeros_like(x, u, e):
@@ -351,6 +355,7 @@ def test_program_allocates_and_zeros_union_temporaries(storage, target) -> None:
         tmp = Arr.zeros_like(u)
         both_halves(tmp, e)
 
+    assert dict(fill_and_sum.term.temporary_storage).get("copy", "box") == storage
     for n in (0, 3):
         def arguments():
             return {"x": Arr.from_numpy(np.arange(1.0, n + 1)), "e": Arr.zeros(1)}
@@ -365,7 +370,90 @@ def test_program_allocates_and_zeros_union_temporaries(storage, target) -> None:
             args["e"][0] = -1
             plan = Schedule(obj, target=target)
             LoopyExecutor(target=target).run(plan, **args)
-            assert args["e"][0] == expected
+            assert args["e"][0] == expected, (
+                obj.__name__, n, LoopyExecutor(target=target).emit_code(plan)
+            )
+
+
+@kernel
+def unequal_parts(
+    x: Arr[Fin[n], Real], y: Arr[Fin[m], Real],  # noqa: F821
+    parts: Arr[Fin[n] + Fin[m], Real], e: Arr[Fin[1], Real],  # noqa: F821
+):
+    for i in x.dom:
+        parts[0, i] = x[i]
+    for j in y.dom:
+        parts[1, j] = y[j]
+    for k in e.dom:
+        e[k] = (
+            reduce_sum(parts[0, i] for i in x.dom)
+            - reduce_sum(parts[1, j] for j in y.dom)
+        )
+
+
+@pytest.mark.parametrize("storage", ["box", "packed"])
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_domain_temporary_with_pieces_of_different_lengths(storage, target):
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    pieces = unequal_parts.arg_types["parts"].domain
+
+    @program
+    def composed(x, y, e):
+        parts = Arr.zeros(pieces, n=x.dom.size, m=y.dom.size, storage=storage)
+        unequal_parts(x, y, parts, e)
+
+    for n, m in ((2, 5), (4, 1), (0, 3), (3, 0)):
+        x, y = np.arange(n) + 3.0, np.arange(m) + 7.0
+        inputs = {"x": Arr.from_numpy(x), "y": Arr.from_numpy(y), "e": Arr.zeros(1)}
+        LoopyExecutor(target=target).run(composed, **inputs)
+        assert inputs["e"][0] == x.sum() - y.sum()
+
+
+STRICT_SIGMA = Sigma[Var("i") : Fin[Var("n")], Fin[Var("i")]]
+
+
+@kernel
+def sigma_pair_sums(
+    x: Arr[Fin[n], Real], f: Arr[STRICT_SIGMA, Real], e: Arr[Fin[n], Real]  # noqa: F821
+):
+    for i, j in f.dom:
+        f[i, j] = x[i] + x[j]
+    for p in e.dom:
+        e[p] = reduce_sum(f[p, q] for q in f.dom[p])
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_temporary_clamps_negative_box_extents_and_schedules_packed(target) -> None:
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+
+    @program
+    def sigma(x, e):
+        f = Arr.zeros(STRICT_SIGMA, n=x.dom.size)
+        sigma_pair_sums(x, f, e)
+
+    boxed = Schedule(sigma, target=target)
+    packed = boxed.pack(sigma.f)
+    assert boxed.lowering.storage["f"] == "box"
+    assert packed.lowering.storage["f"] == "packed"
+    assert "f" in boxed.lowering.temporary_sizes
+    assert "f" in packed.lowering.tables
+    for n in (0, 1, 4):
+        x = np.arange(1.0, n + 1)
+        expected = np.array([sum(x[i] + x[j] for j in range(i)) for i in range(n)])
+        for schedule in (boxed, packed):
+            args = {"x": Arr.from_numpy(x), "e": Arr.zeros(n)}
+            LoopyExecutor(target=target).run(schedule, **args)
+            np.testing.assert_array_equal(args["e"].numpy(), expected)
 
 
 def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:

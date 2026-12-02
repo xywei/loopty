@@ -2381,15 +2381,23 @@ class _Composer:
             )
         from loopty.domain import Union
 
-        if not isinstance(mine.domain, Union) and not isinstance(theirs.domain, Union):
-            for (_a, first), (_b, second) in zip(
-                mine.domain.binders, theirs.domain.binders, strict=True
-            ):
-                renamed = dict(zip(mine.domain.names, theirs.domain.names, strict=True))
-                first = self.resolve(rename_expr(first, renamed, {}))
-                second = self.resolve(second)
-                if not _same(first, second):
-                    self.equate(first, second)
+        lefts = mine.domain.pieces if isinstance(mine.domain, Union) else (mine.domain,)
+        rights = (
+            theirs.domain.pieces
+            if isinstance(theirs.domain, Union) else (theirs.domain,)
+        )
+        if type(mine.domain) is type(theirs.domain) and len(lefts) == len(rights):
+            for left, right in zip(lefts, rights, strict=True):
+                renamed = dict(zip(left.names, right.names, strict=True))
+                for (_a, first), (_b, second) in zip(
+                    left.binders, right.binders, strict=True
+                ):
+                    first = self.resolve(rename_expr(first, renamed, {}))
+                    second = self.resolve(second)
+                    if set(_names_in((first, second))) & set(right.names):
+                        continue
+                    if not _same(first, second):
+                        self.equate(first, second)
             mine = _rename_type(mine, {}, self.resolved)
             theirs = _rename_type(theirs, {}, self.resolved)
         if not _same_domain(mine.domain, theirs.domain):
@@ -2508,6 +2516,13 @@ class _Composer:
             if requirement.flag is not None and requirement.array in self.made:
                 self.stored_wide(requirement.array, self.made[requirement.array])
         resolved = self.resolved
+        packed = set()
+        for name, made in self.made.items():
+            source = made.value.like
+            if made.storage == "packed" or (
+                source is not None and source.name in packed
+            ):
+                packed.add(name)
         return Term(
             name=self.program,
             params=tuple((name, _rename_type(t, {}, resolved)) for name, t in params),
@@ -2528,9 +2543,7 @@ class _Composer:
             where=self.recorder.where,
             temporaries_like=tuple(self.inherits),
             temporary_storage=tuple(
-                (name, made.storage)
-                for name, made in self.made.items()
-                if name in self.types and made.storage != "box"
+                (name, "packed") for name, _typ in temporaries if name in packed
             ),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
