@@ -615,7 +615,7 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 | `vec` on a row loop that reads a ragged row's length, or around a sum on `l.0` | `TypeError` from inside loopy (an `AssertionError`, or OpenCL that does not compile, for some kernels) | refused |
 | `ilp` or `ilp.seq` on a row loop that reads a ragged row's length | builds, and the fiber's loop compares its variable with an array: the C run crashes | refused: the code is wrong |
 | `vec` or `ilp` on a ragged fiber | "Domain number 1 has a data-dependent parameter" | refused |
-| `l.0` on a dense loop between a ragged row and its fiber | the same | refused |
+| `l.0` on a dense loop between a ragged row and its fiber | builds with a private row length per work item | builds |
 
 **Cause.** loopy's rules, each met at its own stage of code generation.
 
@@ -649,9 +649,11 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 * `check_for_data_dependent_parallel_bounds` refuses any concurrent loop
   (`ConcurrentTag`: `g.*`, `l.*`, `ilp`, `vec`) in a domain that names a
   temporary as a parameter, and a ragged row's length is one. The lowering
-  defines a dense loop between the row and its fiber in one domain with the
-  fiber (`[r, nl_cnt_r] -> { [i, j] }`), so that loop is refused too although
-  its own extent is known.
+  gives intervening dense loops their own domain before the first loop
+  bounded by that length. For `r, i, j`, this yields a dense loop over
+  `i` and a fiber over `j` with `r`, `i` and the row length as parameters.
+  A hardware axis on `i` gives each owner a private copy of the immutable
+  row length. It can then run the `j` loop for its own output cell.
 
 **Local fix.** `schedule._unbuildable_reason` asks each, read off the kernel's
 own instructions, tags and domains after every step, and refuses with the
@@ -662,9 +664,10 @@ that `retarget("opencl")` removes; the design's spmv device schedule, written
 for `"c"` so that the demo needs no device, keeps its ragged-fiber reason.
 
 **The limit of the fix.** Still a table, not a model of loopy: a schedule the
-check passes can fail for a reason nobody has met. The dense loop between a
-row and its fiber could be given a domain of its own by the lowering, which
-would make it a loop a device can run; that is not done.
+check passes can fail for a reason nobody has met. Replicating a row
+length requires an invariant read, one scalar writer and the same hardware
+axis for all uses. Mutable counts or a shared allocation require their own
+placement checks.
 
 **Work items.** One more class was about the casts rather than the target.
 The casts dropped a loop on `g.*` or `l.*` from the order they check, as they

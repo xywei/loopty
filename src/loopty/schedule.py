@@ -1885,6 +1885,84 @@ def _statement_of(draft: _Draft, insn_id: str) -> str | None:
     return statements.get(insn_id)
 
 
+def _replicate_row_lengths(kernel: Any, initializers: Mapping[str, str]) -> Any:
+    """Give each hardware owner its copy of an invariant, private row length."""
+    if not initializers:
+        return kernel
+    entry = kernel.default_entrypoint
+    temp = dict(entry.temporary_variables)
+    written = entry.get_written_variables()
+    hardware = {
+        name: axis
+        for name, iname in entry.inames.items()
+        for tag in iname.tags
+        if (axis := _grid_axis(tag, name)) is not None
+    }
+    if not hardware:
+        return kernel
+    replacements = {}
+    for param, iid in initializers.items():
+        writer = entry.id_to_insn.get(iid)
+        variable = temp.get(param)
+        if (
+            not isinstance(writer, lp.Assignment)
+            or variable is None
+            or entry.writer_map().get(param) != {iid}
+            or writer.assignee != prim.Variable(param)
+            or variable.shape != ()
+            or variable.address_space not in (lp.auto, lp.AddressSpace.PRIVATE)
+            or writer.predicates
+            or writer.read_dependency_names() & written
+        ):
+            continue
+        bounded = {
+            name
+            for domain in entry.domains
+            if param in domain.get_var_names(isl.dim_type.param)
+            for name in domain.get_var_names(isl.dim_type.set)
+        }
+        users = [
+            insn
+            for insn in entry.instructions
+            if insn.id != iid
+            and (
+                iid in insn.depends_on
+                or param in insn.read_dependency_names()
+                or bounded.intersection(insn.within_inames)
+                or bounded.intersection(insn.reduction_inames())
+            )
+        ]
+        if not users:
+            continue
+        shared = frozenset.intersection(*(insn.within_inames for insn in users))
+        owned = {hardware[n] for n in writer.within_inames if n in hardware}
+        add = set()
+        for name in sorted((shared & hardware.keys()) - writer.within_inames):
+            domain = entry.domains[entry.get_home_domain_index(name)]
+            enclosing = set(domain.get_var_names(isl.dim_type.param))
+            if (
+                hardware[name] in owned
+                or enclosing & temp.keys()
+                or not writer.within_inames <= enclosing
+            ):
+                continue
+            add.add(name)
+            owned.add(hardware[name])
+        if add:
+            replacements[iid] = writer.copy(within_inames=writer.within_inames | add)
+            temp[param] = variable.copy(address_space=lp.AddressSpace.PRIVATE)
+    if not replacements:
+        return kernel
+    return kernel.with_kernel(
+        entry.copy(
+            instructions=[
+                replacements.get(insn.id, insn) for insn in entry.instructions
+            ],
+            temporary_variables=temp,
+        )
+    )
+
+
 def _instruction_text(draft: _Draft, insn_id: str) -> str:
     """An instruction of the kernel, in the words of the term."""
     statement = _statement_of(draft, insn_id)
@@ -1998,15 +2076,10 @@ def _ragged_reason(draft: _Draft) -> str | None:
     ``ilp`` or ``vec``) in a domain that names a temporary as a parameter
     (``check_for_data_dependent_parallel_bounds``), and a ragged row's length
     is such a temporary: it is assigned inside the row loop and bounds the
-    fiber. Two loops are caught by that, and asked in turn. A ragged fiber
-    itself, whose extent is the row's length: a hardware axis there cannot be
-    launched, since the number of work items is not known when the kernel
-    starts, and ``ilp`` and ``vec`` are refused alike. And a loop between the
-    row and its fiber (``i`` in ``for r: for i in x.dom: for j in
-    val.dom[r]``), which is not ragged at all and which the lowering defines in
-    one domain with the fiber, ``[r, nl_cnt_r] -> { [i, j] }``: loopy reads
-    its domain, not its extent, and refuses it the same way. The second is
-    read off the kernel's domains, as loopy reads them.
+    fiber. A hardware axis on the fiber cannot be launched, since its size
+    is unknown until the row has been read. A schedule transformation can
+    also put a dense loop into a domain with a temporary parameter. Check
+    the actual domains after checking the source data-dependent loops.
     """
     concurrent = {name for name, tag in draft.tags.items() if _concurrent(tag)}
     inside = sorted(concurrent & draft.data_dependent)
@@ -4587,6 +4660,9 @@ class Schedule:
         draft.tags.update(zeros)
         draft.kernel = _transformed(
             draft.kernel, lp.tag_inames, {**dict(inames), **zeros}
+        )
+        draft.kernel = _transformed(
+            draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
         if any(str(value).split(".")[0] in ("ilp", "vec") for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)

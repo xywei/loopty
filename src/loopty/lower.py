@@ -1938,6 +1938,7 @@ class Lowering:
     tables: dict[str, str] = field(default_factory=dict)
     bases: dict[str, tuple[str, int]] = field(default_factory=dict)
     checks: dict[str, str] = field(default_factory=dict)
+    row_length_inits: dict[str, str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -3441,7 +3442,8 @@ def _depth_cuts(
 
     A statement bounded by a ragged row length is cut after the row loop as
     well, because the length is assigned inside it (``ragged_bounds``, see
-    :func:`_statement_domains`). Every cut is then passed on to each statement
+    :func:`_statement_domains`). Dense loops before the first loop the length
+    bounds get their own stretch. Every cut is then passed on to each statement
     that has the loops up to it and more loops beyond: two statements that
     share the loops ``r`` and ``i``, one of which goes on into a fiber of row
     ``r``, have to be cut alike after ``r``, or the one cut there defines ``r``
@@ -3464,6 +3466,24 @@ def _depth_cuts(
         rows = _ragged_rows(stmt, ragged_bounds or {})
         if rows and max(rows.values()) < len(stmt.inames) - 1:
             cuts[stmt.id].add(max(rows.values()))
+        if rows:
+            full = _domain_over(stmt.domain, stmt.inames)
+            for param, row in rows.items():
+                if row + 2 >= len(stmt.inames):
+                    continue
+                position = full.find_dim_by_name(isl.dim_type.param, param)
+                first_bound = next(
+                    (
+                        axis
+                        for axis in range(row + 1, len(stmt.inames))
+                        if bounds_dimension(full, axis, position)
+                    ),
+                    None,
+                )
+                if first_bound is not None and first_bound > row + 1:
+                    # The intervening dense axes can launch from their own
+                    # range. Only the fiber needs the per-row scalar.
+                    cuts[stmt.id].update((row, first_bound - 1))
     changed = True
     while changed:
         changed = False
@@ -3556,7 +3576,10 @@ def _statement_domains(
         # A row length whose row is not one of these loops at all is forgotten
         # too: no loop around this statement assigns it.
         stretch = _forget_params(
-            stretch, [param for param in present if rows.get(param, start) >= start]
+            stretch, [
+                param for param in present
+                if rows.get(param, start) >= start or not _names_param(stretch, param)
+            ],
         )
         out.append(_domain_over(stretch, inames[start : end + 1]))
         start = end + 1
@@ -4130,6 +4153,7 @@ def lower_generic(
         tables=dict(builder.tables),
         bases=dict(builder.bases),
         checks=dict(term.checks),
+        row_length_inits=count_ids,
     )
 
 
