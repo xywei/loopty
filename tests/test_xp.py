@@ -59,3 +59,49 @@ def test_array_expression_runs_natively_and_compiled(tmp_path, function, inputs)
         else:
             program(**args, result=output)
         np.testing.assert_allclose(np.asarray(output).reshape(expected.shape), expected)
+
+
+def test_maximum_keeps_nans_and_the_sign_of_equal_zero(tmp_path):
+    from lanky.check import import_path
+
+    def row_max(xp, u):
+        return xp.max(u, axis=1)
+
+    data = np.array([[2.0, np.nan, 1.0], [0.0, -0.0, -0.0], [-1.0, -2.0, -3.0]])
+    path = tmp_path / "maximum_rows.py"
+    path.write_text(program_source(row_max, u=data))
+    program = import_path(str(path)).row_max
+    for compiled in (False, True):
+        result = Arr.zeros(3)
+        args = dict(u=Arr.from_numpy(data), result=result)
+        if compiled:
+            LoopyExecutor().run(Schedule(program, target="c"), **args)
+        else:
+            program(**args)
+        np.testing.assert_equal(np.asarray(result), np.max(data, axis=1))
+        assert np.signbit(np.asarray(result)[1])
+
+
+def test_shared_symbolic_extent_can_change_between_invocations(tmp_path):
+    import pytato as pt
+    from lanky.check import import_path
+
+    def blend(xp, u, weights):
+        return (u + weights) * u
+
+    n = pt.make_size_param("n")
+    u = pt.make_placeholder("u", (n, 2), np.float64)
+    weights = np.array([1.0, -2.0])
+    path = tmp_path / "symbolic_blend.py"
+    path.write_text(program_source(blend, u=u, weights=weights))
+    program = import_path(str(path)).blend
+    for length in (1, 4):
+        data = np.arange(2 * length, dtype=float).reshape(length, 2)
+        result = Arr.zeros((length, 2))
+        LoopyExecutor().run(
+            Schedule(program, target="c"),
+            u=Arr.from_numpy(data),
+            weights=Arr.from_numpy(weights),
+            result=result,
+        )
+        np.testing.assert_equal(np.asarray(result), blend(np, data, weights))
