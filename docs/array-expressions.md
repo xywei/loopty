@@ -76,3 +76,30 @@ accepts negative indices down to `-len(u)`. The generated kernel interprets
 the index array as NumPy's platform-sized signed indices and adds the axis
 length to a negative value once. Values outside the resulting extent raise
 `IndexError` on native and compiled calls.
+
+## The hexahedron weak gradient
+
+The entire three-dimensional weak gradient takes four array expressions.
+The first multiplies every metric entry by the field. The next two contract
+its r and s axes, and the last contracts the t axis and sums the three
+reference directions into each physical component. The generated program
+exposes the three intermediates as `weighted`, `r_pass`, and `s_pass`.
+[Array source](../examples/array_weak_gradient.py) · [Handwritten passes and dense reference](../examples/hexahedra.py)
+
+From the repository root, this writes the specialized program for one
+order-three element. It uses the same factor tables as the handwritten example.
+
+```python
+from pathlib import Path
+from examples import array_weak_gradient, hexahedra
+from loopty.xp import program_source
+
+data = hexahedra.inputs(elements=1)["weak_grad"]
+arrays = {name: data[name].numpy() for name in ("G", "u", "Fr", "Fs", "Ft")}
+source = program_source(array_weak_gradient.weak_gradient, **arrays)
+Path("weak_gradient.py").write_text(source)
+```
+
+The regression compares all three gradient components with the independent
+dense Kronecker operator on the same input, first with NumPy and then with
+the generated program running natively, in C, and on OpenCL.

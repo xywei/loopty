@@ -223,3 +223,30 @@ def test_integer_gathers_wrap_negative_values_once_and_refuse_outside(
                 _ = u[indices]
             with pytest.raises(IndexError):
                 execute(**args)
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+def test_weak_gradient_einsums_match_the_hexahedron_reference(tmp_path, target):
+    from pathlib import Path
+
+    from lanky.check import import_path
+
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    hexahedra = import_path(str(examples / "hexahedra.py"))
+    source = import_path(str(examples / "array_weak_gradient.py")).weak_gradient
+    data = hexahedra.inputs(elements=1)
+    expected, _div = hexahedra.dense(data)
+    arrays = {
+        name: data["weak_grad"][name].numpy() for name in ("G", "u", "Fr", "Fs", "Ft")
+    }
+    np.testing.assert_allclose(source(np, **arrays), expected, rtol=1e-13, atol=1e-13)
+    path = tmp_path / "weak_gradient.py"
+    path.write_text(program_source(source, **arrays))
+    generated = import_path(str(path)).weak_gradient
+    assert {"weighted", "r_pass", "s_pass"} <= set(dict(generated.term.temporaries))
+    assert len(generated.term.scopes) == 4
+    result = Arr.zeros(expected.shape)
+    runner(generated, target)(
+        **{name: Arr.from_numpy(value) for name, value in arrays.items()}, result=result
+    )
+    np.testing.assert_allclose(result.numpy(), expected, rtol=1e-13, atol=1e-13)
