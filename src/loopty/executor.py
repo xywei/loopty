@@ -58,6 +58,7 @@ import re
 import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -454,6 +455,42 @@ def _check_assumptions(obj: Any, term: Any, supplied: dict[str, Any]) -> None:
             )
 
 
+def _check_allocations(term: Term, supplied: Mapping[str, Any]) -> None:
+    """Check each allocation in source order and run its prefix on failure."""
+    from loopty.contract import made_extents, made_fibers, resolve_sizes
+    from loopty.interpret import interpret
+
+    sizes = resolve_sizes(dict(term.params), supplied)
+    fibers = {}
+    for fiber in term.fibers:
+        fibers.setdefault(fiber.made, []).append(fiber)
+    for name, typ in term.temporaries:
+        try:
+            made_fibers(fibers.get(name, ()), sizes)
+            made_extents(((name, typ),), sizes)
+        except (ValueError, IndexError):
+            # The failed allocation cannot appear even as an unused compiled
+            # buffer. Replay the preceding source operations on the caller's
+            # arrays. A checked point or arithmetic failure there takes priority.
+            born = next((s for s in term.stmts if s.id == f"{name}.zeros"), None)
+            if born is not None:
+                stmts = tuple(s for s in term.stmts if s.order[0] < born.order[0])
+                if stmts:
+                    written = {s.assignee.array for s in stmts}
+                    prefix = replace(
+                        term,
+                        stmts=stmts,
+                        temporaries=tuple(
+                            t for t in term.temporaries if t[0] in written
+                        ),
+                        requirements=tuple(
+                            r for r in term.requirements if r.flag in written
+                        ),
+                    )
+                    interpret(prefix, supplied)
+            raise
+
+
 class LoopyExecutor:
     """The executor loopty registers under ``lanky.executors``.
 
@@ -509,9 +546,9 @@ class LoopyExecutor:
         arithmetic beside a numpy integer whose type does not hold it, is
         refused before anything is compiled
         (:func:`loopty.refusal.refuse_where_native_does`, #153), or, for a
-        program's call after a checked point, once the run has shown the
-        point passed: where it failed, the point's error is raised, as
-        natively. Such a run is of the program stopped where it reaches the
+        program's later call, after the preceding calls' writes and checked
+        points. Where a checked point failed, its error is raised, as natively.
+        Such a run is of the program stopped where it reaches the
         call (:func:`loopty.compose.stopped_at`, #176), so that the caller's
         arrays hold what the calls before it wrote, as natively, and not what
         the refused call and the calls after it computed.
@@ -532,20 +569,13 @@ class LoopyExecutor:
             _entry_offsets(term, lowering),
             written=lowering.results,
         )
-        if term.temporaries:
-            # A program's own array whose length the sizes make negative,
-            # which numpy refuses natively when the program makes it, or
-            # whose length is read off a fiber the sizes leave out.
-            from loopty.contract import made_extents, made_fibers, resolve_sizes
-
-            sizes = resolve_sizes(dict(term.params), supplied)
-            made_fibers(term.fibers, sizes)
-            made_extents(term.temporaries, sizes)
         # The differential runs on copies; this run writes in place.
         writeable_outputs(dict(term.params), supplied, lowering.results)
         inherited_storage(term.array_types, term.temporaries_like, supplied)
         checked_storage(term, supplied)
         _check_assumptions(obj, term, supplied)
+        if term.temporaries:
+            _check_allocations(term, supplied)
         from loopty.refusal import naming_the_fix, refuse_where_native_does
 
         refused = refuse_where_native_does(term, supplied)
