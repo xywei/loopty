@@ -2660,8 +2660,9 @@ def _privatized_reason(draft: _Draft) -> str | None:
 
     Both were measured on loops over ``Fin[8]``; over ``Fin[n]`` the loop has
     no length to unroll or vectorize by, which :func:`_unroll_reason` says
-    first. A sequential sum in a ``vec`` loop builds on OpenCL; on C it is
-    :func:`_target_reason`'s.
+    first. In an OpenCL sequential sum loopy emits an undeclared vector loop
+    variable if the summand uses it. A lane-independent sum can broadcast.
+    On C the vector accumulator itself is :func:`_target_reason`'s.
     """
     if draft.kernel is None:
         return None
@@ -2727,6 +2728,24 @@ def _privatized_reason(draft: _Draft) -> str | None:
                 f"along it. Leave {draft.show(vectorized[0])} sequential, or "
                 "unroll it (unr) instead"
             )
+        if vectorized and draft.target == "opencl" and insn.reduction_inames():
+            from loopy.symbolic import Reduction as LoopyReduction
+            from loopy.symbolic import get_dependencies
+
+            from loopty.lower import walk
+
+            for node in walk(insn.expression):
+                if not isinstance(node, LoopyReduction):
+                    continue
+                for name in vectorized:
+                    if name in get_dependencies(node.expr):
+                        return (
+                            f"the sum in {_instruction_text(draft, insn.id)} "
+                            f"reads the vec loop {draft.show(name)} in its summand. "
+                            "loopy emits the update with that loop variable "
+                            "undeclared in OpenCL. Leave the loop sequential, "
+                            "or unroll it (unr)"
+                        )
     return None
 
 
@@ -2895,8 +2914,7 @@ def _target_reason(draft: _Draft) -> str | None:
             f"the loop {draft.show(loops[0])} is tagged vec, and loopy keeps a "
             f"temporary written inside it, the accumulator of the sum in {what}, "
             "as a vector along it; the C target has no vector types to declare "
-            f"it with. Leave {draft.show(loops[0])} sequential, unroll it (unr), "
-            "or retarget to opencl"
+            f"it with. Leave {draft.show(loops[0])} sequential, or unroll it (unr)"
         )
     return None
 

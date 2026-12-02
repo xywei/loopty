@@ -3639,6 +3639,20 @@ def _window_refusal(
 # }}}
 
 
+def verdict_summary(facts: Sequence[Any]) -> str:
+    """Group reported statuses by their decider, in ledger order."""
+    counts: dict[tuple[str, str], int] = {}
+    for fact in facts:
+        key = (fact.status.value, fact.decided_by or "-")
+        counts[key] = counts.get(key, 0) + 1
+    if len(counts) == 1:
+        ((status, by),) = counts
+        return f"all {status} by {by}"
+    return ", ".join(
+        f"{count} {status} by {by}" for (status, by), count in counts.items()
+    )
+
+
 def prove(fact: Any) -> Any:
     """``fact`` as Lean leaves it, where a Lean oracle is registered and available.
 
