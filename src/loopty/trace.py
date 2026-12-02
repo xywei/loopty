@@ -4535,10 +4535,10 @@ class SymArr:
 
     def _view_of(self, key: Any, where: str) -> SymArr | None:
         """The view ``key`` names, or ``None`` when it names one cell or is refused."""
-        if self.type.domain is not None:
-            return None
         parts = _index_tuple(key)
         if len(parts) == 1 and isinstance(parts[0], SymArr):
+            if self.type.domain is not None:
+                return None
             return _GatherView(self, parts[0], where)
         if _whole_key(key) or not 0 < len(parts) < self.ndim:
             return None
@@ -4839,13 +4839,21 @@ class _RowView(SymArr):
             # a row of a row is a row of the array: T[e][a] is T[e, a]
             prefix = (*base.prefix, *prefix)
             base = base.base
-        rest = base.ndim - len(prefix)
-        axes = tuple(base.axis_bound(len(prefix) + k, prefix) for k in range(rest))
-        super().__init__(
-            f"{base.name}[{_key_text(_key_of(prefix))}]",
-            ArrType(axes=axes, dtype=base.type.dtype, ragged=(False,) * rest),
-            base.tracer,
-        )
+        name = f"{base.name}[{_key_text(_key_of(prefix))}]"
+        domain = base.type.domain
+        if domain is None:
+            rest = base.ndim - len(prefix)
+            axes = tuple(base.axis_bound(len(prefix) + k, prefix) for k in range(rest))
+            typ = ArrType(axes=axes, dtype=base.type.dtype, ragged=(False,) * rest)
+        else:
+            for axis, index in enumerate(prefix):
+                base.check_domain_index(axis, index, f"{name} at {where}")
+            if isinstance(domain, Union):
+                fiber = domain.pieces[prefix[0]].fiber_domain(prefix[1:])
+            else:
+                fiber = domain.fiber_domain(prefix)
+            typ = ArrType(axes=(), dtype=base.type.dtype, ragged=(), domain=fiber)
+        super().__init__(name, typ, base.tracer)
         self.base = base
         self.prefix = tuple(prefix)
         self.where = where
@@ -6610,6 +6618,11 @@ class _MaskedArr(Arr):
                 value.flags.writeable = False
             return _MaskedArr(value)
         read_in = self.__dict__.get("_read_in")
+        if isinstance(value, Arr):
+            view = mask_writes(value)
+            if read_in is not None:
+                read_elements_as(view, read_in)
+            return view
         if read_in is not None and isinstance(value, np.generic):
             return read_in.type(value)
         return value

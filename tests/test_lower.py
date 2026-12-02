@@ -15,7 +15,7 @@ import textwrap
 
 import numpy as np
 import pytest
-from lanky.prelude import Nat, Real
+from lanky.prelude import Int, Nat, Real
 from lanky.terms import max_ as maximum
 from lanky.terms import min_ as minimum
 
@@ -76,6 +76,28 @@ def clipped_extent(
 ):
     for i in y.dom:
         y[i] = x[i]
+
+
+def test_the_c_signature_keeps_unused_scalars_in_their_abi_positions() -> None:
+    from loopty.executor import LoopyExecutor, emit_code
+
+    @kernel
+    def copy_with_metadata(
+        revision: Nat, x: Arr[Fin[n], Real], tag: Int, y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = x[i] + 1
+
+    code = emit_code(copy_with_metadata)
+    signature = next(
+        line for line in code.splitlines() if "void copy_with_metadata(" in line
+    )
+    assert signature.index("revision") < signature.index("*") < signature.index("tag")
+    assert signature.index("tag") < signature.rindex("*")
+    result = LoopyExecutor().run(
+        copy_with_metadata, revision=3, x=np.array([1.0, 2.0]), tag=-4, y=np.zeros(2)
+    )
+    np.testing.assert_array_equal(result["y"], [2, 3])
 
 
 def test_symbolic_min_and_max_size_the_loops_and_storage() -> None:

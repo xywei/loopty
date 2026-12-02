@@ -1400,10 +1400,13 @@ interface can change in a minor release; the CHANGELOG says when one does.
   the loop. The ledger includes that cell's bounds and the compiled kernel
   computes its count in the outer loop (#194).
 - A kernel called inside another's loops (`loopty.calls`) is given whole
-  arrays, rows of dense, ragged and table arrays, the cells an index row
-  picks, scalars and functions; a row of an array over a domain is not
-  passed (a whole one is), and the cells a gather picks are a copy natively,
-  so a called kernel does not write them (#205). Two arguments over one array
+  arrays, rows, the cells an index row picks, scalars and functions.
+  A row of a domain keeps its original coordinates. For a lower triangle,
+  a kernel can pass `L[i]` and `i` to a callee taking
+  `row: Arr[Where[j: Fin[n], j < r], Real]` and `r: Fin[n]`.
+  Iterating `row.dom` visits the fiber and writing a point updates `L`
+  in either boxed or packed storage. A gather is a read-only copy (#205).
+  Two arguments over one array
   the callee writes have to be two rows of it, decided at every call; a
   whole array and a part of it are refused, and so is an argument that
   reads an array the callee writes, since natively it is read once, when

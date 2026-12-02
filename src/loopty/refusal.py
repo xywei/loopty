@@ -524,6 +524,7 @@ def refuse_where_native_does(
     checked_values = False
     needs_values: set[str] = set()
     for call in term.calls:
+        _check_domain_rows(term, call, sizes)
         _converted(term, call, promotion, sizes)
     for stmt in term.stmts:
         loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
@@ -1117,6 +1118,34 @@ def _read_fits(
     return not array.size or (
         int(array.min()) >= int(info.min) and int(array.max()) <= int(info.max)
     )
+
+
+def _check_domain_rows(term: Term, call: Any, sizes: Mapping[str, int]) -> None:
+    """Check row selection itself, even when the callee never reads the row."""
+    from loopty.flow import access_relation
+
+    types = dict(term.params)
+    types.update(term.temporaries)
+    for arg in call.arguments:
+        if arg.kind != "row":
+            continue
+        typ = types.get(arg.array)
+        if not isinstance(typ, ArrType) or typ.domain is None:
+            continue
+        valid = typ.domain.leading(len(arg.prefix)).isl_set()
+        for points in call.paths or (call.domain,):
+            reached = access_relation(call.inames, points, arg.prefix).range()
+            outside = reached.subtract(valid)
+            for k, name in enumerate(outside.get_var_names(isl.dim_type.param)):
+                if name in sizes:
+                    outside = outside.fix_val(isl.dim_type.param, k, int(sizes[name]))
+            if not outside.is_empty():
+                raise IndexError(
+                    f"{term.name} cannot establish that {arg.spelled}, the row "
+                    f"passed to {call.callee} at {call.where}, is a row of "
+                    f"{arg.array} at these sizes. Iterate these axes of "
+                    f"{arg.array}.dom or guard the call with their constraints"
+                )
 
 
 def _converted(
