@@ -1598,10 +1598,12 @@ on the inputs it runs.
   again when `g` is substituted. A smaller window identifies the moved
   reader and the write that reused its slot. Other stored conversions,
   register shifts, and wider source fragments still need correspondence rules.
-  A substitution through two
-  intermediates, one computed from the other, is refused, unless the first
-  is computed from arrays nothing in the program writes (grudge's `v.n`
-  from the normals, in `examples/advection.py`): substitute one of them.
+  Two dense one-axis floating-point intermediates with pointwise producers
+  can be substituted in either order. The final consumer keeps the original
+  input versions and each intermediate's stored precision. A later write of
+  an input waits for that consumer. A write between its required producer
+  and consumer is refused with both instances and the cell. The wider
+  read-only case used for grudge's `v.n` remains available.
 - **Some facts are isl's alone** ([docs/lean-checks.md](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md#what-stays-isls)).
   Where Lean is installed, a cast through the part of a tile isl computes
   stays `decided isl`: loopty states it for isl only, and `lanky check
