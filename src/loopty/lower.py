@@ -4219,7 +4219,7 @@ def lower_generic(
     contraction = allows_contraction(term)
     preambles = () if contraction else _no_contraction_preambles(target)
     kernel = lp.make_kernel(
-        [to_named_set(domain) for domain in merged],
+        [_backend_domain(domain) for domain in merged],
         _distinguish_scalars(insns),
         args,
         target=target_for(target),
@@ -4377,6 +4377,16 @@ def _written_as_product(power: prim.Power) -> bool:
     """Whether loopy writes a power without a call: exponent ``0``, ``1`` or ``2``."""
     exponent = power.exponent
     return isinstance(exponent, int | float | np.number) and exponent in (0, 1, 2)
+
+
+def _backend_domain(domain: isl.Set) -> Any:
+    # Keep a convex iteration domain convex through loopy's bounds generation.
+    # The disjoint cases of i < min(n, m) otherwise acquire a nonconvex gist.
+    if domain.n_basic_set() > 1:
+        hull = domain.simple_hull().to_set()
+        if hull.is_equal(domain):
+            domain = hull
+    return to_named_set(domain)
 
 
 def _no_assumptions(domains: Sequence[isl.Set]) -> isl.BasicSet:
