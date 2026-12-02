@@ -1281,6 +1281,42 @@ def _writer_pieces(
 # {{{ inside one kernel, a cell stored once, and read after its store
 
 
+def final_store_obligation(
+    term: Term, writers: Sequence[Stmt], guards: Mapping[str, Any], verdict: Any,
+) -> Any:
+    """Every candidate instance precedes no later source store of its cell."""
+    parts = []
+    depth = flow.instance_space_depth(term)
+    for writer in writers:
+        if writer.id not in guards:
+            continue
+        for other in writers:
+            claim = Claim(term)
+            x = claim.coordinates(writer.inames, "selected")
+            y = claim.coordinates(other.inames, "other")
+            try:
+                for stmt, coords in ((writer, x), (other, y)):
+                    domain = _described(stmt.domain, f"the loops of {stmt.id}")
+                    claim.hypotheses.append(domain.predicate(coords))
+            except Unstatable as exc:
+                return _declined(str(exc))
+            claim.hypotheses.append(_renamed(guards[writer.id], writer.inames, x))
+            claim.hypotheses.append(_equal(
+                [_renamed(i, writer.inames, x) for i in writer.assignee.indices],
+                [_renamed(i, other.inames, y) for i in other.assignee.indices],
+            ))
+            earlier = lexicographically_before(
+                _source_time(writer, depth, x), _source_time(other, depth, y)
+            )
+            goal = not earlier if isinstance(earlier, bool) else LogicalNot(earlier)
+            parts.append(_lanky_obligations().Part(
+                f"final_{writer.id}_{other.id}",
+                f"{other.id} cannot overwrite the selected cell of {writer.id}",
+                claim.close(goal),
+            ))
+    return _obligation(parts)
+
+
 def single_assignment_obligation(
     term: Term,
     array: str,

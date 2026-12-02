@@ -55,10 +55,11 @@ the native runs found, in its provenance, and a native run that refutes it
 still refutes it: the term and the body would then disagree, which the
 ``trace-faithful`` fact is about, and a counterexample is the stronger word.
 
-What is not done: a cell stored twice, as a loop that overwrites a running
-value does, needs the last store before each read, which is isl's ``lexmax``
-of the stores before it; an array with such a cell has no equations here,
-and its postcondition stays tested.
+For repeated ordinary stores at affine addresses, last-store facts select
+the instances whose source times are maximal among stores to the same cell.
+The value equations hold on those pieces. Each piece has a separate Lean
+obligation against every possible later source writer. Reads of arrays with
+multiple versions require their value at read time and are left out here.
 """
 
 from __future__ import annotations
@@ -223,10 +224,15 @@ def _stored(
     written = list(dict.fromkeys(stmt.assignee.array for stmt in term.stmts))
     facts: dict[str, Fact] = {}
     why: dict[str, str] = {}
+    final_pieces: dict[str, dict[str, Any]] = {}
     for array in written:
         found = _single_assignment(term, array)
         if isinstance(found, str):
-            why[array] = found
+            last = _final_stores(term, array, owner, call, module, line)
+            if last is None:
+                why[array] = found
+            else:
+                facts[array], final_pieces[array] = last
             continue
         question, writers, places = found
         readers = list(dict.fromkeys(stmt.id for stmt, *_ in places))
@@ -280,27 +286,27 @@ def _stored(
         array = stmt.assignee.array
         if array not in facts:
             continue
-        accessed = {
-            name: kind
-            for name, _indices, kind, _inames, _domain in flow.statement_accesses(
-                stmt, term
-            )
-        }
+        accesses = list(flow.statement_accesses(stmt, term))
+        accessed = {name for name, *_ in accesses}
         reads = {
-            name
-            for name, kind in accessed.items()
+            name for name, _, kind, _, _ in accesses
             if kind == "read" and name in written
         }
-        if not reads <= set(facts):
+        if reads & final_pieces.keys() or not reads <= set(facts):
             # what it read may have been stored over since
             continue
-        equation = _equation(stmt)
+        guard = True
+        if array in final_pieces:
+            if stmt.id not in final_pieces[array]:
+                continue
+            guard = final_pieces[array][stmt.id]
+        equation = _equation(stmt, guard)
         if equation is None:
             continue
         needs = [array, *sorted(reads - {array})]
         mentions = {array, *reads}
         if call is not None:
-            mentions |= set(accessed)
+            mentions |= accessed
         equations.append(
             Hypothesis(
                 claim=equation,
@@ -414,6 +420,80 @@ def _single_assignment(term: Term, array: str) -> tuple[Any, list[Stmt], list] |
     return question, writers, places
 
 
+def _final_stores(
+    term: Term, array: str, owner: str, call: str | None,
+    module: str | None, line: int | None,
+) -> tuple[Fact, dict[str, Any]] | None:
+    """Find source instances that store each cell's last value."""
+    from loopy.symbolic import set_to_cond_expr
+
+    from loopty.obligations import (
+        Stated,
+        _affine,
+        _both,
+        _time_map,
+        final_store_obligation,
+        stated_writers,
+    )
+
+    writers = [stmt for stmt in term.stmts if stmt.assignee.array == array]
+    if (
+        any(stmt.kind != "assign" for stmt in writers)
+        or len(stated_writers(term, writers)) != len(writers)
+        or any(not _affine(i) for stmt in writers for i in stmt.assignee.indices)
+        or any(description_of(stmt.domain) is None for stmt in writers)
+        or term.reflected
+    ):
+        return None
+    depth = flow.instance_space_depth(term)
+    accesses = [
+        flow.access_relation(stmt.inames, stmt.domain, stmt.assignee.indices)
+        for stmt in writers
+    ]
+    times = [_time_map(stmt, stmt.inames, depth) for stmt in writers]
+    guards = {}
+    has_overwrite = False
+    conflicts = isl.UnionSet("{ }")
+    for stmt, write, time in zip(writers, accesses, times, strict=True):
+        later = time.apply_range(isl.Map.lex_lt(time.get_space().range()))
+        overwritten = isl.Set.empty(write.domain().space)
+        for other_write, other_time in zip(accesses, times, strict=True):
+            mine, theirs = _both(write, other_write.reverse())
+            same = mine.apply_range(theirs)
+            same, ordered = _both(same, later.apply_range(other_time.reverse()))
+            bad = same.intersect(ordered).domain()
+            overwritten, bad = _both(overwritten, bad)
+            overwritten = overwritten.union(bad)
+        domain, overwritten = _both(write.domain(), overwritten)
+        has_overwrite |= not overwritten.is_empty()
+        final = domain.subtract(overwritten).coalesce()
+        if final.is_empty():
+            continue
+        # Give Lean the candidate in source coordinates. Simplify only under
+        # the original domain, which each equation and Lean part also state.
+        extra = final.gist(domain)
+        guards[stmt.id] = True if extra.plain_is_universe() else set_to_cond_expr(extra)
+        conflicts = conflicts.union(
+            final.intersect(overwritten).set_tuple_name(stmt.id).to_union_set()
+        )
+    if not guards or not has_overwrite:
+        return None
+    fact = Fact(
+        id=fact_id("last-store", owner, module=module, line=line,
+                   detail=array if call is None else f"{call}:{array}"),
+        kind="last-store",
+        statement=f"each selected store into {array} is its cell's last source writer",
+        term=Empty(
+            conflicts,
+            description=f"selected stores into {array} overwritten later",
+            lean=Stated(partial(final_store_obligation, term, writers, guards)),
+        ),
+        status=Status.DECIDED, decided_by="isl", owner=owner, where=writers[0].where,
+        provenance={"array": array, "writers": list(guards)},
+    )
+    return fact, guards
+
+
 def _reading_time(stmt: Stmt, inames: Sequence[str], depth: int) -> Any:
     """``{ [loops] -> [time] }``: when a read over ``inames`` of ``stmt`` is made.
 
@@ -434,7 +514,7 @@ def _reading_time(stmt: Stmt, inames: Sequence[str], depth: int) -> Any:
     return full.project_out(isl.dim_type.in_, len(inames), inner)
 
 
-def _equation(stmt: Stmt) -> Any:
+def _equation(stmt: Stmt, final_guard: Any = True) -> Any:
     """The value equation of one statement: the cell it stores is what it stores there.
 
     ``all(off[r + 1] == off[r] + cnt[r] for r with <its domain>)``, a
@@ -451,6 +531,10 @@ def _equation(stmt: Stmt) -> Any:
         guard = described.predicate(coords)
     except Unstatable:
         return None
+    if final_guard is not True:
+        from loopty.description import conjunction
+
+        guard = conjunction([guard, final_guard])
     indices = tuple(stmt.assignee.indices)
     cell = Subscript(
         Var(stmt.assignee.array), indices[0] if len(indices) == 1 else indices
