@@ -99,6 +99,7 @@ import sys
 import sysconfig
 import threading
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import (
     BuiltinFunctionType,
@@ -6578,6 +6579,12 @@ def _integer_store_message(value: Any, where: str) -> str:
     )
 
 
+#: An observer for the writes of one native ledger sample, including nested calls.
+_native_write: ContextVar[Callable[[np.ndarray], None] | None] = ContextVar(
+    "loopty_native_write", default=None
+)
+
+
 class _MaskedArr(Arr):
     """An :class:`~loopty.arr.Arr` sharing its buffers: the native run's view.
 
@@ -6592,6 +6599,8 @@ class _MaskedArr(Arr):
         """
         _refuse_integer_truth(self.numpy().dtype, value, sys._getframe(1))
         super().__setitem__(key, value)
+        if (observe := _native_write.get()) is not None:
+            observe(self.numpy())
 
     def __getitem__(self, key: Any) -> Any:
         """Read, in the dtype :func:`read_elements_as` gave the view, if any.
@@ -6648,6 +6657,8 @@ class _MaskedArray(np.ndarray):
         """Write; an integer written into a bool array is refused."""
         _refuse_integer_truth(self.dtype, value, sys._getframe(1))
         super().__setitem__(key, value)
+        if (observe := _native_write.get()) is not None:
+            observe(self)
 
 
 def mask_writes(value: Any) -> Any:
