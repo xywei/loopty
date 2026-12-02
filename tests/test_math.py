@@ -153,10 +153,10 @@ def numpys_sqrt(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
 
 
 @kernel
-def numpys_tanh(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
-    """numpy's tanh, which loopty.math has not."""
+def numpys_cbrt(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    """numpy's cbrt, which loopty.math has not."""
     for i in y.dom:
-        y[i] = np.tanh(x[i])
+        y[i] = np.cbrt(x[i])
 
 
 @kernel
@@ -471,9 +471,9 @@ def test_a_functions_value_compares_in_a_guard() -> None:
     ("kern", "message"),
     [
         (
-            numpys_tanh,
-            r"numpy.tanh of a traced value at test_math.py:\d+: .* loopty.math "
-            r"has sqrt, exp, log, sin, cos, real, imag and conj, .* and no tanh",
+            numpys_cbrt,
+            r"numpy.cbrt of a traced value at test_math.py:\d+: .* loopty.math "
+            r"has sqrt, .* and no cbrt",
         ),
         (
             pythons_sqrt,

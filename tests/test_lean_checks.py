@@ -1542,6 +1542,37 @@ def copies_a_local_sum(
         z[i] = y[0]
 
 
+def test_lean_checks_the_body_index_and_writer_of_the_realized_local_sum(lean):
+    from loopty import IllegalCast, Schedule
+    from test_work_items import (
+        read_local_result_at_zero,
+        running_sums,
+        sum_the_previous_row,
+        total_into_its_own_array,
+    )
+
+    for src in (read_local_result_at_zero, sum_the_previous_row):
+        s = Schedule(src, target="opencl")
+        tags = (
+            {src.j: "l.0", src.i: "l.0"}
+            if src is read_local_result_at_zero else {src.k: "l.0"}
+        )
+        scheduled = s.tag(tags)
+        (fact,) = [f for f in scheduled.facts() if f.kind == "monotone"]
+        assert lean.establish(fact).status is Status.PROVED
+    for src in (total_into_its_own_array, running_sums):
+        sizes = {"nt": 4} if src is running_sums else {}
+        s = Schedule(src, target="opencl", sizes=sizes)
+        with pytest.raises(IllegalCast) as caught:
+            s.tag(src.k, "l.0")
+        fact = caught.value.fact
+        ob = fact.term.lean_obligation()
+        assert ob.counterexample.point["k_read"] == 7
+        assert set(fact.term.refusal.items) == {0, 7}
+        answer = lean.establish(fact).provenance["lean_counterexample"]
+        assert "Lean confirmed" in answer
+
+
 def test_crossing_supplies_the_actual_hidden_starts_and_sum_result(lean, monkeypatch):
     from loopty import schedule as scheduling
     from test_work_items import total_into_its_own_array
@@ -1823,6 +1854,19 @@ def test_lean_fails_on_exactly_the_classes_isl_finds_reversed(
             }
             assert failed == wanted, (name, label, sorted(failed), sorted(wanted))
     assert outcomes["legal"] >= 10 and outcomes["refused"] >= 10, outcomes
+
+
+def test_scoped_affine_coordinates_are_independently_proved(lean: Any) -> None:
+    from test_affine_handles import copy_twice
+
+    k = copy_twice
+    coordinates = {k.loops.block: k.i // 4, k.loops.lane: k.i % 4}
+    first, second = k.y.writes
+    divided = Schedule(k).affine({first: coordinates, second: coordinates})
+    shifted = Schedule(k).affine({k.loops.j: k.a0 + k.i})
+    for schedule in (divided, shifted):
+        for fact in schedule.facts():
+            assert lean.establish(fact).status is Status.PROVED, fact.statement
 
 
 def test_a_piecewise_map_is_proved_piece_by_piece(lean: Any) -> None:

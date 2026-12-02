@@ -198,6 +198,15 @@ _NUMPY_NAMES = {
     "log": "log",
     "sin": "sin",
     "cos": "cos",
+    "tan": "tan",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "arcsin": "arcsin",
+    "arccos": "arccos",
+    "arctan": "arctan",
+    "log2": "log2",
+    "log10": "log10",
     "real": "real",
     "imag": "imag",
     "conjugate": "conj",
@@ -212,7 +221,10 @@ _UFUNC_OF_AN_OBJECT = re.compile(
 )
 
 #: What loopty.math has, for a message about a function it has not.
-_MATH_HAS = "sqrt, exp, log, sin, cos, real, imag and conj"
+_MATH_HAS = (
+    "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
+    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag and conj"
+)
 
 
 def _numbers_message(exc: BaseException) -> str | None:
@@ -1410,14 +1422,21 @@ class Tracer:
             raise _EmptyPath
         if self._empty_with(self._said(index, not value)):
             return
-        self._literals.append(
-            (index, value, tuple(id(loop) for loop in self.loops), where, term)
-        )
         if _arrays_read(self.conditions[index][0]):
             # Where it went on the path among the statements, for what a
             # write after it does to those under it (_refuse_stale_conditions).
             parent = self.loops[-1].key if self.loops else None
             self._run.children.setdefault(parent, []).append(("cond", index))
+            before = self.path()
+            place = self.site("evaluation")
+            key = (place, index, tuple(answer[:2] for answer in before))
+            self._run.evaluations[key] = _Evaluated(
+                index, before, tuple(self.loops), where
+            )
+            self._run.children[parent].append(("evaluation", key))
+        self._literals.append(
+            (index, value, tuple(id(loop) for loop in self.loops), where, term)
+        )
 
     def _said(self, index: int, value: bool) -> Any:
         """Condition ``index``, or its negation, as a guard says it here.
@@ -1813,7 +1832,9 @@ class Tracer:
         self._refuse_closed_choices(finals)
         self._refuse_stale_conditions(final_of, finals)
         self._refuse_held_reads()
-        orders = self._orders(final_of, finals)
+        erased = self._erased_evaluations(finals)
+        orders, eval_orders = self._orders(final_of, finals, erased)
+        self.evaluations = self._evaluation_stmts(erased, eval_orders)
         ranked = sorted(range(len(finals)), key=lambda final: orders[final])
         ids = {final: f"S{rank}" for rank, final in enumerate(ranked)}
         stmts: list[Stmt] = []
@@ -1858,6 +1879,58 @@ class Tracer:
                             "again. Copy the value into a separate array before "
                             "the write and use that saved cell"
                         )
+
+    def _erased_evaluations(self, finals: Sequence[Any]) -> dict[Any, _Evaluated]:
+        """Conditions whose reads disappeared when the branches were joined."""
+        retained: set[tuple] = set()
+        for record, entry in finals:
+            loops = tuple(loop.iname for loop in record.loops)
+            path = tuple(answer[:2] for answer in entry.path)
+            for position, (index, _answer) in enumerate(path):
+                retained.add((index, loops, path[:position]))
+            for index in entry.chosen:
+                retained.add((index, loops, path))
+        erased: dict[Any, _Evaluated] = {}
+        for run in self._done:
+            for key, event in run.evaluations.items():
+                loops = tuple(loop.iname for loop in event.loops)
+                path = tuple(answer[:2] for answer in event.path)
+                if (event.index, loops, path) not in retained:
+                    erased.setdefault(key, event)
+        return erased
+
+    def _evaluation_stmts(
+        self, events: Mapping[Any, _Evaluated], orders: Mapping[Any, tuple[int, ...]]
+    ) -> tuple[Stmt, ...]:
+        """Rebuild each discarded test over the path *before* Python asked it."""
+        stmts: list[Stmt] = []
+        saved = self.loops, self.building
+        try:
+            for key in sorted(events, key=orders.__getitem__):
+                event = events[key]
+                condition = self.conditions[event.index][0]
+                self.loops = list(event.loops)
+                self.building = self.guard_of(event.path)
+                stmts.append(Stmt(
+                    id=f"G{len(stmts)}",
+                    inames=self.inames,
+                    domain=self.domain(),
+                    assignee=Access("", ()),
+                    expr=lower_reductions(condition, self, where=event.where),
+                    kind="evaluate",
+                    guard=self.building,
+                    where=event.where,
+                    order=orders[key],
+                    loop_domain=(
+                        self.loop_domain() if self.building is not None else None
+                    ),
+                    path=self.path_sets(event.path),
+                    unnarrowed=self.unnarrowed(),
+                    text=f"if {_shown(condition)}",
+                ))
+        finally:
+            self.loops, self.building = saved
+        return tuple(stmts)
 
     def _merged(self, entries: Sequence[_Entry], select: bool = True) -> list[_Entry]:
         """``entries`` joined two at a time until no two join.
@@ -2106,8 +2179,9 @@ class Tracer:
                         )
 
     def _orders(
-        self, final_of: Mapping[tuple[int, int], int], finals: Sequence[Any]
-    ) -> dict[int, tuple[int, ...]]:
+        self, final_of: Mapping[tuple[int, int], int], finals: Sequence[Any],
+        evaluations: Mapping[Any, _Evaluated],
+    ) -> tuple[dict[int, tuple[int, ...]], dict[Any, tuple[int, ...]]]:
         """The position of each joined statement in the loop tree of the source.
 
         Each run met its loops and statements in source order, and each loop
@@ -2120,13 +2194,12 @@ class Tracer:
             for parent, children in run.children.items():
                 seen: list[Any] = []
                 for kind, ident in children:
-                    if kind == "cond":
+                    if kind == "cond" or (
+                        kind == "evaluation" and ident not in evaluations
+                    ):
                         continue
-                    child = (
-                        ("loop", ident)
-                        if kind == "loop"
-                        else ("stmt", final_of[(number, ident)])
-                    )
+                    joined = final_of[(number, ident)] if kind == "stmt" else ident
+                    child = (kind, joined)
                     if child not in seen:
                         seen.append(child)
                 sequences.setdefault(parent, []).append(seen)
@@ -2134,16 +2207,22 @@ class Tracer:
         for parent, runs in sequences.items():
             for place, child in enumerate(_interleaved(runs)):
                 position[(parent, child)] = place
-        orders: dict[int, tuple[int, ...]] = {}
-        for final, (record, _entry) in enumerate(finals):
-            parent = record.loops[-1].key if record.loops else None
-            chain = [position[(parent, ("stmt", final))]]
+
+        def ordered(loops, child) -> tuple[int, ...]:
+            parent = loops[-1].key if loops else None
+            chain = [position[(parent, child)]]
             while parent is not None:
                 above = self._loop_parents[parent]
                 chain.append(position[(above, ("loop", parent))])
                 parent = above
-            orders[final] = tuple(reversed(chain))
-        return orders
+            return tuple(reversed(chain))
+
+        return (
+            {i: ordered(record.loops, ("stmt", i))
+             for i, (record, _) in enumerate(finals)},
+            {key: ordered(event.loops, ("evaluation", key))
+             for key, event in evaluations.items()},
+        )
 
     def _joined_calls(
         self, final_of: Mapping[tuple[int, int], int], ids: Mapping[int, str],
@@ -2359,6 +2438,14 @@ def _overwrites_held(use: _ReadUse, writer: Stmt, between: bool) -> bool:
 
 
 @dataclass
+class _Evaluated:
+    index: int
+    path: tuple[tuple[int, bool, Any], ...]
+    loops: tuple[_Loop, ...]
+    where: str
+
+
+@dataclass
 class _Run:
     """What one run of the body recorded.
 
@@ -2370,6 +2457,7 @@ class _Run:
 
     records: list[_Record] = dataclasses.field(default_factory=list)
     held_uses: list[_ReadUse] = dataclasses.field(default_factory=list)
+    evaluations: dict[Any, _Evaluated] = dataclasses.field(default_factory=dict)
     calls: list[_CallRecord] = dataclasses.field(default_factory=list)
     children: dict[Any, list[tuple[str, Any]]] = dataclasses.field(default_factory=dict)
     binders: list[Binder] = dataclasses.field(default_factory=list)
@@ -5267,13 +5355,13 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
         elif isinstance(node, prim.Quotient):
             _refuse_division_by_zero(node, promotion, where)
         elif isinstance(node, prim.Call):
-            _refuse_half_precision(node, promotion, where)
+            _refuse_math_domain(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
         _refuse_unheld_literal(node, promotion, where)
     _refuse_untyped_literals(expr, promotion, where)
 
 
-def _refuse_half_precision(node: prim.Call, promotion: Any, where: str) -> None:
+def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
     """Refuse a function of :mod:`loopty.math` numpy computes in half precision.
 
     numpy computes ``sqrt``, ``log`` and the rest of an integer narrower than
@@ -5281,24 +5369,39 @@ def _refuse_half_precision(node: prim.Call, promotion: Any, where: str) -> None:
     ``int8`` or a truth value, which neither C nor OpenCL C has; a double is
     what ``1.0 *`` the operand asks for.
     """
+    from loopty.math import _PUBLIC_NAME
     from loopty.promotion import MATH_FUNCTIONS, _one_dtype
 
     function = node.function
     if not isinstance(function, prim.Variable) or function.name not in MATH_FUNCTIONS:
         return
-    if len(node.parameters) != 1:
+    if len(node.parameters) not in (1, 2):
         return
+    name = _PUBLIC_NAME.get(function.name, function.name)
+    operand_types = [_one_dtype(promotion.types(p)[0]) for p in node.parameters]
+    operands = [_written(p) for p in node.parameters]
+    shown = f"{name}({', '.join(operands)})"
+    if function.name in ("floor", "ceil", "atan2"):
+        for operand, dtype in zip(operands, operand_types, strict=True):
+            if dtype is not None and dtype.kind == "c":
+                raise TraceError(
+                    f"{shown} at {where}: numpy.{name} requires real operands; "
+                    f"write real({operand}) to use its real part"
+                )
+    if function.name == "pow" and len(node.parameters) == 2:
+        _refuse_negative_power(prim.Power(*node.parameters), promotion, where)
     result = _one_dtype(promotion.types(node)[0])
     if result is None or result.kind != "f" or result.itemsize > 2:
         return
-    (operand,) = node.parameters
-    operand_type = _one_dtype(promotion.types(operand)[0])
-    shown = _written(operand)
-    scaled = f"({shown})" if isinstance(operand, prim.Sum) else shown
+    scaled = [
+        f"1.0 * ({s})" if isinstance(p, prim.Sum) else f"1.0 * {s}"
+        for s, p in zip(operands, node.parameters, strict=True)
+    ]
+    types = " and ".join(_a(dtype) for dtype in operand_types)
     raise TraceError(
-        f"{function.name}({shown}) at {where} is a {result} natively, the type "
-        f"numpy computes it in for {_a(operand_type)}, and the compiled kernel "
-        f"has no {result}; write {function.name}(1.0 * {scaled}) for a double"
+        f"{shown} at {where} is a {result} natively, the type numpy computes it "
+        f"in for {types}, and the compiled kernel has no {result}; "
+        f"write {name}({', '.join(scaled)}) for a double"
     )
 
 
@@ -7393,6 +7496,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         reflected=tracer.reflections.items(),
         tables=tuple(tracer.tables.items()),
         calls=tuple(tracer.calls),
+        evaluations=tracer.evaluations,
         result=None if result is None else result.name,
         binders=_binders_of(tracer),
         callsites=tuple(
