@@ -40,6 +40,7 @@ __all__ = [
     "Expression",
     "ExplicitProduct",
     "Fiber",
+    "FiberSelector",
     "Hypothesis",
     "Reduction",
     "Requirement",
@@ -197,6 +198,20 @@ def subtracted(expr: Any, position: int) -> bool:
         and position > 0
         and position == len(expr.children) - 1
     )
+
+
+class FiberSelector(prim.If):
+    """A source coordinate if it selects an existing row, or the empty row -1.
+
+    A selected fiber visits exactly the same points after this normalization.
+    The sentinel bounds generated loops even for an out-of-range uint64 row.
+    """
+
+    @classmethod
+    def at(cls, index: Any, extent: Any) -> FiberSelector:
+        return cls(prim.LogicalAnd((
+            prim.Comparison(index, ">=", 0), prim.Comparison(index, "<", extent),
+        )), index, -1)
 
 
 @dataclass(frozen=True)

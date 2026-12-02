@@ -474,7 +474,10 @@ class Kernel(_Decorated):
         finally:
             for name, copy in declared.items():
                 # A storage copy is of an array the body only reads.
-                if name not in stored and (written is None or name in written):
+                if (
+                    name not in stored and (written is None or name in written)
+                    and copy.numpy() is not bound[name].numpy()
+                ):
                     bound[name].load(copy.storage, copy.numpy(), copy.domain)
 
     def _written_parameters(self) -> set[str] | None:
@@ -495,15 +498,11 @@ class Kernel(_Decorated):
     def _over_declared_domains(
         self, bound: dict[str, Any], stored: dict[str, Any]
     ) -> dict[str, Arr]:
-        """Copies over the declared domain of the arrays built over another one.
+        """Run the declared binders on arrays constructed over equivalent points.
 
-        One for every argument over a domain that is not the declared domain
-        at the call's sizes, holding the same values at the same points (the
-        contract checked the points) in the argument's own storage, and taken
-        from its storage copy when it has one (``stored``, see
-        :meth:`_storage_copies`). The body runs on the copy, so its loops and
-        sizes are the declared domain's, and :meth:`__call__` writes the copy
-        back into the argument.
+        The boundary checked the points. When their physical layouts agree, a
+        view shares the argument's buffer, including any storage conversion in
+        ``stored``. A different layout needs a copy and writeback.
         """
         from loopty.contract import resolve_sizes
 
@@ -526,9 +525,9 @@ class Kernel(_Decorated):
                 and value.storage == storage
             ):
                 continue
-            out[name] = Arr.from_cells(
-                typ.domain, value.cells(), storage=storage, **needed
-            )
+            fixed = typ.domain.fixed(needed)
+            # Run the declared binders even when the physical buffer is shared.
+            out[name] = Arr._over(fixed, storage, value.stored(storage, fixed))
         return out
 
     def _storage_copies(

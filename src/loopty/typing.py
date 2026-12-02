@@ -132,7 +132,7 @@ import islpy as isl
 import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import FinType, Nat
-from lanky.terms import init_args, render, structurally_equal
+from lanky.terms import Var, init_args, render, structurally_equal
 
 from loopty import flow
 from loopty.obligations import (
@@ -147,8 +147,8 @@ from loopty.obligations import (
 )
 from loopty.oracle import Empty, Monotone, Subset
 from loopty.source import Named
-from loopty.term import Argument, ArrType, Term, commutes
-from loopty.trace import reductions_in
+from loopty.term import Argument, ArrType, FiberSelector, Term, commutes
+from loopty.trace import accesses_in, reductions_in
 
 __all__ = [
     "AfterCall",
@@ -307,6 +307,32 @@ def _justified_by_type(
     return ", ".join(reasons) if reasons else None
 
 
+def _fiber_access(
+    inames: tuple[str, ...], domain: isl.Set, indices: tuple[Any, ...],
+    cells: isl.Set, selectors: dict[str, Any],
+) -> isl.Map | None:
+    """Read one instance's immutable selector at the same point as its fiber.
+
+    Only a successful subset proof uses this identification. A different
+    selector or an unproved access remains eligible for a concrete check.
+    Dependence maps between different iterations keep their usual widening.
+    """
+    here = [
+        (name, selectors[name]) for name in domain.get_var_names(isl.dim_type.param)
+        if name in selectors
+    ]
+    if not here:
+        return None
+    coordinates = tuple(
+        next((Var(name) for name, expr in here if structurally_equal(expr, index)),
+             index)
+        for index in indices
+    )
+    relation = flow.access_relation(inames, domain, coordinates)
+    reached, available = _align_both(relation.range(), cells)
+    return relation if reached.is_subset(available) else None
+
+
 def in_bounds_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None,
     include_temporaries: bool = False,
@@ -377,6 +403,12 @@ def in_bounds_facts(
     # access reaches are two isl sets that get compared, so both have to call
     # ``cnt[r]`` by the parameter the statement domains already use.
     reflections = term.reflections
+    written = {stmt.assignee.array for stmt in term.stmts}
+    selectors = {
+        name: expr.then for name, expr in term.reflected
+        if isinstance(expr, FiberSelector)
+        and all(access.array not in written for access in accesses_in(expr))
+    }
     families = _rewritten_layouts(term)
     stmt_name = _names(term)
     facts: list[Fact] = []
@@ -494,15 +526,23 @@ def in_bounds_facts(
             try:
                 widened = False
                 reached = None
+                described = flow.cell_set(arrtype, indices, reflections=reflections)
                 for place_indices, inames, domain in places:
                     relation = flow.access_relation(inames, domain, place_indices)
+                    if selectors and arrtype.domain is not None and _is_widened(
+                        relation, place_indices
+                    ):
+                        matched = _fiber_access(
+                            inames, domain, place_indices, described, selectors
+                        )
+                        if matched is not None:
+                            relation = matched
                     widened = widened or _is_widened(relation, place_indices)
                     part = relation.range()
                     if reached is not None:
                         reached, part = _align_both(reached, part)
                         part = reached.union(part).coalesce()
                     reached = part
-                described = flow.cell_set(arrtype, indices, reflections=reflections)
                 reached, cells = _align_both(reached, described)
                 reached = flow.assume_sizes(reached, sizes)
                 cells = flow.assume_sizes(cells, sizes)
@@ -2370,6 +2410,19 @@ def write_disjointness_facts(
             ),
             sizes,
         )
+        if not collisions.is_empty() and flow.fiber_parameters(term, stmt.domain):
+            facts.append(Fact(
+                id=identifier, kind="disjoint-writes", statement=statement,
+                term=None, status=Status.ASSUMED, where=stmt.where, owner=owner,
+                provenance={
+                    "statement": stmt.id, "array": footprint.array,
+                    "kind": footprint.kind, "native": True,
+                    "reason": "different instances can select different rows; "
+                              "native writes check whether their cells coincide",
+                },
+                rests_on=layouts.get(footprint.array, ()),
+            ))
+            continue
         if footprint.input_cells is not None and collisions.is_empty():
             facts.append(Fact(
                 id=identifier, kind="disjoint-writes", statement=statement,

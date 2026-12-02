@@ -59,6 +59,13 @@ def S(name: str, *indices: object) -> prim.Subscript:
     """
     return prim.Subscript(prim.Variable(name), tuple(indices))
 
+# The fiber image has two disjoint intervals. The source visits fibers in
+# order, but loopy cannot represent their image as one basic domain.
+RAGGED_FIBER_WITH_GAP = (
+    "{ [r, j] -> [q, k] : q = r + 3 and "
+    "((j < 2 and k = j + r) or (j >= 2 and k = j + r + 8)) }"
+)
+
 REAL = np.dtype(np.float64)
 INT = np.dtype(np.int32)
 

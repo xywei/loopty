@@ -54,3 +54,56 @@ def test_selected_residences_check_actual_slots_and_producer_versions():
     ):
         with pytest.raises(InvalidStorageEvidence):
             check_residence(expected, changed)
+
+
+def test_last_write_for_a_producer_with_an_extra_modular_axis():
+    def relation(text):
+        return isl.Map("[n] -> { " + text + " }")
+
+    domain = "0 <= cell < n and 0 <= lane < 3 and lane <= cell and (lane-cell) mod 3=0"
+    write = "[cell,lane] -> "
+    read = "[cell] -> "
+    observation = Residence(
+        relation(write + "[cell] : " + domain),
+        relation(write + "[lane] : " + domain),
+        relation(write + "[cell,0] : " + domain),
+        relation(read + "[cell,1] : 2 <= cell < n"),
+        (
+            relation(
+                read
+                + "[lane] : 2 <= cell < n and 0 <= lane < 3 and (lane-cell-1) mod 3=0"
+            ),
+        ),
+        3,
+    )
+    check_residence((relation(read + "[cell-2] : 2 <= cell < n"),), observation)
+
+
+def test_observed_arithmetic_and_storage_types_are_bound_to_the_source():
+    import loopy as lp
+    import numpy as np
+
+    checked = WINDOWS.fused.contract(
+        WINDOWS.burgers.f, lambda j: j % 3, registers=False
+    )
+    (cp,) = checked._storage_checkpoints
+    unit = cp.result.kernel
+    entry = unit.default_entrypoint
+    storage = cp.result.evidence.storage_name
+    for index in (0, 1):
+        instructions = list(entry.instructions)
+        insn = instructions[index]
+        instructions[index] = insn.copy(expression=insn.expression * 2)
+        changed = unit.with_kernel(entry.copy(instructions=instructions))
+        with pytest.raises(InvalidStorageEvidence, match="scalar operations"):
+            compare_sequential_window(cp, changed, storage)
+    temporary = entry.temporary_variables[storage]
+    changed = unit.with_kernel(
+        entry.copy(
+            temporary_variables={
+                storage: temporary.copy(dtype=lp.to_loopy_type(np.float32))
+            }
+        )
+    )
+    with pytest.raises(InvalidStorageEvidence, match="stored value type"):
+        compare_sequential_window(cp, changed, storage)

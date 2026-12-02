@@ -129,7 +129,15 @@ from lanky.terms import Extremum, init_args
 from loopty.description import Description, Disjunct, describe, description_of
 from loopty.idx import Reflections
 from loopty.names import check_names
-from loopty.term import Access, ArrType, Stmt, Term, commutes, count_param_names
+from loopty.term import (
+    Access,
+    ArrType,
+    FiberSelector,
+    Stmt,
+    Term,
+    commutes,
+    count_param_names,
+)
 
 __all__ = [
     "Footprint",
@@ -456,7 +464,14 @@ def domain_set(
                     tuple(name for name in dict.fromkeys(parameters) if name in nonneg),
                 ),
             ),
-            reflected=tuple(reflected.items()),
+            reflected=tuple(
+                (name, expr.then if isinstance(expr, FiberSelector) else expr)
+                for name, expr in table.items() if name in free
+            ),
+            fibers=tuple(sorted(
+                (name, inames.index(axis)) for name, axis in table.fibers
+                if name in free and axis in inames
+            )),
         ),
     )
 
@@ -1172,12 +1187,28 @@ def direct_bounds(stmt: Stmt, term: Term) -> list[DirectBound]:
                 k for k in range(first, len(names))
                 if bounds_dimension(domain, k, position)
             ]
+            described = description_of(domain)
+            axes = (
+                [axis for selector, axis in described.fibers
+                 if selector == name and first <= axis < len(names)]
+                if described is not None else []
+            )
+            bounded = sorted(set(bounded).union(axes))
             if not bounded:
                 continue
             start = bounded[0]
             inames = tuple(n for n in names[:start] if n is not None)
             guard = stmt.guard if start >= len(stmt.inames) else None
             outer = loops_outside(domain, start)
+            if axes:
+                # The selector is read before the conditions on its value are
+                # known, even when no iteration of this row will run.
+                before = description_of(outer)
+                outer = outer.drop_constraints_involving_dims(
+                    isl.dim_type.param, position, 1
+                )
+                if before is not None:
+                    describe(outer, before.without_selector(name))
             if guard is not None and len(inames) == len(stmt.inames):
                 outer = outer.intersect(stmt.domain.align_params(outer.get_space()))
             out.append(DirectBound(
@@ -1266,6 +1297,22 @@ def _lift(n_inames: int, n_prefix: int) -> isl.Map:
     return isl.Map(f"{{ [{source}] -> [{target}] }}")
 
 
+def fiber_parameters(term: Term, domain: isl.Set) -> tuple[str, ...]:
+    """Parameters whose selected row may differ at a different instance."""
+    return tuple(
+        name for name, value in term.reflected if isinstance(value, FiberSelector)
+        and domain.find_dim_by_name(isl.dim_type.param, name) >= 0
+    )
+
+
+def independent_fibers(term: Term, domain: isl.Set) -> isl.Set:
+    """Allow a distinct selector for each instance in a dependence comparison."""
+    for name in fiber_parameters(term, domain):
+        position = domain.find_dim_by_name(isl.dim_type.param, name)
+        domain = domain.project_out(isl.dim_type.param, position, 1)
+    return domain
+
+
 def footprints(term: Term) -> tuple[Footprint, ...]:
     """Every read, write and accumulation of every statement in ``term``.
 
@@ -1289,6 +1336,8 @@ def footprints(term: Term) -> tuple[Footprint, ...]:
         pad = _align(pad_map(len(stmt.inames), index, depth), stmt.domain.get_space())
         into_instances = pad.reverse()
         for array, indices, kind, inames, domain in statement_accesses(stmt, term):
+            domain = independent_fibers(term, domain)
+
             def padded(at: Sequence[Any]) -> isl.Map:
                 relation = access_relation(inames, domain, at)
                 extra = len(inames) - len(stmt.inames)
@@ -1459,6 +1508,13 @@ def definedness(
                 )
                 if writing:
                     continue
+            if fiber_parameters(term, domain):
+                unlisted(
+                    stmt, writing, f"{named(stmt.id)} selects a row at each instance"
+                )
+                if writing:
+                    continue
+                domain = independent_fibers(term, domain)
             guard = unstated(stmt)
             if guard:
                 unlisted(
@@ -1806,7 +1862,7 @@ def schedule_of(term: Term) -> isl.Map:
         piece = isl.Map(
             f"{{ [{', '.join(dims)}] -> [{', '.join(time)}] }}"
         )
-        instances = instance_domain(stmt, index, depth)
+        instances = independent_fibers(term, instance_domain(stmt, index, depth))
         piece = piece.intersect_domain(_align(instances, piece.get_space()))
         if union is None:
             union = piece
