@@ -431,7 +431,7 @@ class _Run:
         known = self._known()
         members = [
             self.member(index, stmt, known)
-            for index, stmt in enumerate(self.term.stmts)
+            for index, stmt in enumerate((*self.term.stmts, *self.term.evaluations))
         ]
         if limit is not None:
             # The domains no array bounds have their points fixed by the sizes,
@@ -805,6 +805,8 @@ class _Run:
             if stmt.guard is not None and not self.truth(stmt.guard, point):
                 return
             value = self.value(stmt.expr, point)
+            if stmt.kind == "evaluate":
+                return
             indices = [self.index(i, point) for i in stmt.assignee.indices]
             self.arrays[stmt.assignee.array][_key(indices)] = value
             if self.current is not None:

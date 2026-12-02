@@ -3652,6 +3652,21 @@ def lower_generic(
     _refuse_reserved_names(term)
     _refuse_free_name_sorts(term)
     _refuse_colliding_ids(term)
+    if term.evaluations:
+        from lanky.ledger import Status
+
+        from loopty.oracle import IslOracle
+        from loopty.typing import evaluation_bounds
+
+        oracle = IslOracle()
+        for fact in evaluation_bounds(term):
+            answer = oracle.establish(fact) or fact
+            if answer.status not in (Status.DECIDED, Status.PROVED):
+                raise LoweringError(
+                    f"the unused condition at {fact.where} still evaluates its "
+                    f"array reads. {fact.statement} is {answer.status.value}. "
+                    "Guard the index before reading it"
+                )
     builder = _Builder(term, target, layouts)
     _refuse_packed_without_interval_rows(term, builder)
     _refuse_bounds_over_reduction_binders(term, builder)
@@ -4382,7 +4397,7 @@ def _arguments(
     # docs/loopy-notes.md, note 1.
     # An array a math step left unread is set aside: the schedule takes it, as
     # the kernel does, and the compiled run neither declares nor passes it.
-    aside = set(term.set_aside)
+    aside = term.omittable_inputs
     untouched = [
         name
         for name, typ in term.params

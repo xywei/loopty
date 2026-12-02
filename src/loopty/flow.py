@@ -690,7 +690,8 @@ def source_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
     out: list[_Access] = []
     written = stmt.assignee
     kind = "acc" if stmt.kind == "accumulate" else "write"
-    out.append((written.array, written.indices, kind, stmt.inames, stmt.domain))
+    if stmt.kind != "evaluate":
+        out.append((written.array, written.indices, kind, stmt.inames, stmt.domain))
     # The right-hand side first, so that the order the rules see is the order
     # the source reads in; then the assignee's own subscripts and the guard.
     guard_domain = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain

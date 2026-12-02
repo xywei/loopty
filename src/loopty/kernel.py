@@ -1145,6 +1145,7 @@ class Program(_Decorated):
         else:
             out.extend(rules.requirement_facts(term, self.qualname, **key))
             out.extend(rules.scoped_in_bounds_facts(term, self.qualname, **key))
+            out.extend(rules.evaluation_bounds(term, self.qualname, **key))
             out.extend(rules.layout_facts(term, self.qualname, **key))
             out.extend(rules.definedness_facts(term, self.qualname, **key))
             observed: list[Any] | None = None if term.post is None else []

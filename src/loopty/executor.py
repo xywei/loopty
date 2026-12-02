@@ -311,8 +311,9 @@ def _call_arguments(
     out: dict[str, np.ndarray] = {}
     declared = {arg.name for arg in lowering.kernel.default_entrypoint.args}
     aside = False
+    omittable = term.omittable_inputs
     for name, value in supplied.items():
-        if name in term.set_aside and name not in declared:
+        if name in omittable and name not in declared:
             # a math step left it unread, and the compiled code takes no such
             # argument (loopty.term.Term.set_aside)
             aside = True
