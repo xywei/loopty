@@ -225,6 +225,31 @@ def test_integer_gathers_wrap_negative_values_once_and_refuse_outside(
                 execute(**args)
 
 
+def test_elementary_calls_match_numpy_at_broadcasted_indices(tmp_path):
+    from lanky.check import import_path
+
+    def elementary(xp, u, v):
+        a = xp.arctan2(u, v) + xp.arcsin(u) - xp.arccos(u)
+        b = xp.sinh(u) + xp.cosh(u) - xp.tanh(u) + xp.tan(u)
+        c = xp.log2(v) - xp.log10(v) + xp.floor(v) + xp.ceil(u)
+        return xp.fmin(a, b) + xp.fmax(b, c) + xp.power(u, 2.0)
+
+    u = np.array([[-0.7], [0.4]])
+    v = np.array([0.25, 1.5, 3.0])
+    path = tmp_path / "elementary_calls.py"
+    path.write_text(program_source(elementary, u=u, v=v))
+    program = import_path(path).elementary
+    ref = elementary(np, u, v)
+    for compiled in (False, True):
+        result = Arr.zeros(ref.shape)
+        args = dict(u=Arr.from_numpy(u), v=Arr.from_numpy(v), result=result)
+        if compiled:
+            LoopyExecutor().run(Schedule(program, target="c"), **args)
+        else:
+            program(**args)
+        np.testing.assert_allclose(np.asarray(result), ref, rtol=1e-14, atol=1e-14)
+
+
 @pytest.mark.parametrize("target", ["native", "c", "opencl"])
 def test_weak_gradient_einsums_match_the_hexahedron_reference(tmp_path, target):
     from pathlib import Path
@@ -250,3 +275,26 @@ def test_weak_gradient_einsums_match_the_hexahedron_reference(tmp_path, target):
         **{name: Arr.from_numpy(value) for name, value in arrays.items()}, result=result
     )
     np.testing.assert_allclose(result.numpy(), expected, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("name", ["fmin", "fmax"])
+def test_math_extrema_preserve_nan_and_zero_selection(tmp_path, name):
+    from lanky.check import import_path
+
+    def extreme(xp, x, y):
+        return getattr(xp, name)(x, y)
+
+    x = np.array([-0.0, 0.0, np.nan, 1.0])
+    y = np.array([0.0, -0.0, 2.0, np.nan])
+    path = tmp_path / "extreme.py"
+    path.write_text(program_source(extreme, x=x, y=y))
+    expected = extreme(np, x, y)
+    for target in ("native", "c"):
+        output = Arr.zeros(expected.shape)
+        runner(import_path(path).extreme, target)(
+            x=Arr.from_numpy(x),
+            y=Arr.from_numpy(y),
+            result=output,
+        )
+        np.testing.assert_equal(output.numpy(), expected)
+        np.testing.assert_equal(np.signbit(output.numpy()), np.signbit(expected))

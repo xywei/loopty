@@ -8,12 +8,74 @@ from __future__ import annotations
 
 import inspect
 import keyword
+import linecache
 import math
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pymbolic.primitives as prim
+
+from loopty.math import _PUBLIC_NAME, FUNCTIONS
+
+# Integer repeated multiplication (ipow) has no NumPy namespace equivalent.
+_MATH = {_PUBLIC_NAME.get(name, name) for name in FUNCTIONS if name != "ipow"}
+
+
+def _math_call(name, *operands):
+    import pytato as pt
+    from constantdict import constantdict
+    from pytato.utils import (
+        get_shape_after_broadcasting,
+        update_bindings_and_get_broadcasted_expr,
+    )
+
+    operation = getattr(np, name)
+    if not any(isinstance(x, pt.Array) for x in operands):
+        return operation(*operands)
+    # Select NumPy's dtype with the original distinction between arrays,
+    # zero-dimensional arrays and weak Python scalars.
+    samples = [
+        np.ones((1,) if x.shape else (), dtype=x.dtype)
+        if isinstance(x, pt.Array)
+        else x
+        for x in operands
+    ]
+    dtype = operation(*samples).dtype
+    _dtype_name(dtype)
+    shape = get_shape_after_broadcasting(operands)
+    bindings = {}
+    arguments = tuple(
+        update_bindings_and_get_broadcasted_expr(x, f"in_{i}", bindings, shape)
+        for i, x in enumerate(operands)
+    )
+    if name in ("fmin", "fmax"):
+        left, right = arguments
+        better = "<" if name == "fmin" else ">"
+        # On a tie NumPy chooses the right operand, even for signed zero.
+        expression = prim.If(
+            prim.Comparison(right, "!=", right),
+            left,
+            prim.If(prim.Comparison(left, better, right), left, right),
+        )
+    elif name in ("real", "conj") or name in ("floor", "ceil") and dtype.kind in "iub":
+        expression = arguments[0]
+    elif name == "imag":
+        expression = 0
+    elif name in ("power", "pow"):
+        expression = prim.Power(*arguments)
+    else:
+        expression = prim.Call(prim.Variable(f"loopty.math.{name}"), arguments)
+    return pt.IndexLambda(
+        shape,
+        dtype,
+        expression,
+        constantdict(bindings),
+        constantdict(),
+        axes=tuple(pt.Axis(frozenset()) for _ in shape),
+        tags=frozenset(),
+    )
 
 
 def _identifier(name):
@@ -135,8 +197,11 @@ def _expression(expr, bindings, indices):
     if isinstance(expr, prim.If):
         return f"({read(expr.then)} if {read(expr.condition)} else {read(expr.else_)})"
     if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
-        name = expr.function.name.removeprefix("pytato.c99.")
-        if name in {"sin", "cos", "exp", "log", "sqrt"}:
+        name = expr.function.name.removeprefix("loopty.math.").removeprefix(
+            "pytato.c99."
+        )
+        name = _PUBLIC_NAME.get(name, name)
+        if name in _MATH:
             return f"lm.{name}({', '.join(map(read, expr.parameters))})"
     if isinstance(expr, Reduce) and isinstance(expr.op, SumReductionOperation):
         inner = dict(indices)
@@ -311,6 +376,8 @@ def program_source(function, /, **examples):
             return pt.sum(value, axis=axis, **kwargs)
 
         def __getattr__(self, key):
+            if key in _MATH or key == "power":
+                return partial(_math_call, key)
             return getattr(pt, key)
 
     namespace = Namespace()
@@ -359,7 +426,9 @@ def program_source(function, /, **examples):
         target = "result" if node is root else label
         if node in locations:
             filename = Path(function.__code__.co_filename).name
-            code.append(f"# {name}.{label} at {filename!r} line {locations[node]}")
+            line = locations[node]
+            original = linecache.getline(function.__code__.co_filename, line).strip()
+            code.append(f"# {name}.{label} at {filename!r} line {line}: {original}")
         args = [f"arg_{i}: {_annotation(dep)}" for i, dep in enumerate(deps)]
         args.append(f"out: {_annotation(node)}")
         code.extend(["@kernel", f"def {label}_kernel({', '.join(args)}):"])
