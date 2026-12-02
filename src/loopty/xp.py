@@ -1,4 +1,4 @@
-"""Translate concrete-shape array expressions to inspectable Loopty programs.
+"""Translate array expressions to inspectable Loopty programs.
 
 An array function takes its namespace as a first argument and runs eagerly with
 NumPy. Pass it to :func:`program_source` to trace the same function with pytato.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import keyword
 import math
+import string
 import sys
 from pathlib import Path
 
@@ -75,17 +76,36 @@ def _shape(array):
     return tuple(extents) or (1,)
 
 
-def _annotation(array):
-    axes = ", ".join(f"Fin[{n}]" for n in _shape(array))
+def _annotation(array, positive=None):
+    positive = positive or {}
+    axes = ", ".join(f"Fin[{positive.get(n, n)}]" for n in _shape(array))
     return f"Arr[{axes}, {_dtype_name(array.dtype)}]"
 
 
-def _expression(expr, bindings, indices):
+def _named_extents(arrays):
+    sizes = {}
+    for name, array in arrays:
+        for index, extent in enumerate(_shape(array)):
+            if isinstance(extent, str):
+                sizes.setdefault(extent, f"{name}.dense_extent({index})")
+    return sizes
+
+
+def _reduction_extent(lo, hi, sizes):
+    if lo == 0:
+        if isinstance(hi, int | np.integer):
+            return str(int(hi))
+        if isinstance(hi, prim.Variable) and hi.name in sizes:
+            return sizes[hi.name]
+    raise TypeError("a reduction needs zero-based concrete or named bounds")
+
+
+def _expression(expr, bindings, indices, sizes):
     from pytato.reductions import SumReductionOperation
     from pytato.scalar_expr import Reduce, TypeCast
 
     def read(value):
-        return _expression(value, bindings, indices)
+        return _expression(value, bindings, indices, sizes)
 
     if isinstance(expr, bool | int | float | np.number | np.bool_):
         if not math.isfinite(expr):
@@ -98,6 +118,8 @@ def _expression(expr, bindings, indices):
     if isinstance(expr, prim.Variable):
         if expr.name in indices:
             return indices[expr.name]
+        if expr.name in sizes:
+            return sizes[expr.name]
         return f"{bindings[expr.name]}[0]"
     if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
         coords = ", ".join(read(i) for i in expr.index_tuple) or "0"
@@ -142,17 +164,16 @@ def _expression(expr, bindings, indices):
         inner = dict(indices)
         loops = []
         for name, (lo, hi) in expr.bounds.items():
-            if lo != 0 or not isinstance(hi, int | np.integer):
-                raise TypeError("a reduction needs concrete zero-based bounds")
+            extent = _reduction_extent(lo, hi, sizes)
             var = f"reduce_axis_{len(inner)}"
             inner[name] = var
-            loops.append(f" for {var} in Fin[{int(hi)}]")
-        summand = _expression(expr.inner_expr, bindings, inner)
+            loops.append(f" for {var} in Fin[{extent}]")
+        summand = _expression(expr.inner_expr, bindings, inner, sizes)
         return f"reduce_sum({summand}{''.join(loops)})"
     raise TypeError(f"unsupported array expression {type(expr).__name__}")
 
 
-def _gather(node, access, bindings, indices):
+def _gather(node, access, bindings, indices, sizes):
     from pytato import Array
 
     # Pytato deliberately gives out-of-range gathers unspecified behavior and
@@ -166,9 +187,8 @@ def _gather(node, access, bindings, indices):
                 raise TypeError("a gather needs an integer array and a concrete axis")
             if isinstance(key, prim.Remainder):
                 key = key.numerator
-            keys.append(
-                f"gather_index({_expression(key, bindings, indices)}, {int(size)})"
-            )
+            index = _expression(key, bindings, indices, sizes)
+            keys.append(f"gather_index({index}, {int(size)})")
         else:
             if isinstance(value, int | np.integer) and isinstance(
                 size, int | np.integer
@@ -177,28 +197,31 @@ def _gather(node, access, bindings, indices):
                     raise IndexError(
                         f"index {value} out of bounds for axis of size {size}"
                     )
-            keys.append(_expression(key, bindings, indices))
+            keys.append(_expression(key, bindings, indices, sizes))
     return f"{bindings[access.aggregate.name]}[{', '.join(keys)}]"
 
 
-def _maximum(expr, bindings, indices, output):
+def _maximum(expr, bindings, indices, sizes, output):
     """Use the next maximum on equality, and keep the first observed NaN."""
     first = dict(indices)
     inner = dict(indices)
     loops = []
     for name, (lo, hi) in expr.bounds.items():
-        if lo != 0 or not isinstance(hi, int | np.integer) or hi <= 0:
-            raise ValueError("maximum requires a nonempty concrete reduction axis")
+        if isinstance(hi, int | np.integer) and hi <= 0:
+            raise ValueError("maximum requires a nonempty reduction axis")
+        extent = _reduction_extent(lo, hi, sizes)
         axis = f"reduce_axis_{len(inner)}"
         first[name] = "0"
         inner[name] = axis
-        loops.append(f"for {axis} in Fin[{int(hi)}]:")
+        loops.append(f"for {axis} in Fin[{extent}]:")
     indent = "        "
-    lines = [f"{indent}{output} = {_expression(expr.inner_expr, bindings, first)}"]
+    lines = [
+        f"{indent}{output} = {_expression(expr.inner_expr, bindings, first, sizes)}"
+    ]
     for loop in loops:
         lines.append(indent + loop)
         indent += "    "
-    value = _expression(expr.inner_expr, bindings, inner)
+    value = _expression(expr.inner_expr, bindings, inner, sizes)
     lines.append(f"{indent}value = {value}")
     lines.append(
         f"{indent}{output} = value if value >= {output} or value != value else {output}"
@@ -292,14 +315,46 @@ def program_source(function, /, **examples):
         n.startswith("array_node_") for n in symbols
     ):
         raise ValueError("a size parameter collides with a program declaration")
-    extents = {
-        shape[0]: f"{key}.dom.size"
-        for key, value in inputs.items()
-        if (shape := _shape(value)) and isinstance(shape[0], str)
-    }
+    extents = _named_extents(inputs.items())
+
+    def axis_reduction(value, axis, kind):
+        # Pytato's einsum lowering already represents symbolic bounds as public
+        # SizeParam bindings. Reuse it when its sum/amax wrappers require a
+        # concrete size. The max then uses the same bounds with its own operator.
+        if value.ndim == 0 and isinstance(axis, int | np.integer) and axis in (-1, 0):
+            return value
+        axes = (
+            tuple(range(value.ndim))
+            if axis is None
+            else np.lib.array_utils.normalize_axis_tuple(axis, value.ndim)
+        )
+        if not axes:
+            return value
+        if all(isinstance(value.shape[i], int | np.integer) for i in axes):
+            reduction = pt.sum if kind == "sum" else pt.amax
+            return reduction(value, axis=axes)
+        if kind == "max" and any(
+            isinstance(value.shape[i], int | np.integer) and value.shape[i] == 0
+            for i in axes
+        ):
+            raise ValueError("maximum requires a nonempty reduction axis")
+        labels = string.ascii_letters[: value.ndim]
+        if value.ndim > len(labels):
+            raise ValueError("an array reduction supports at most 52 axes")
+        kept = "".join(label for i, label in enumerate(labels) if i not in axes)
+        node = to_index_lambda(pt.einsum(f"{labels}->{kept}", value))
+        if kind == "sum":
+            return node
+        return node.copy(
+            expr=Reduce(node.expr.inner_expr, MaxReductionOperation(), node.expr.bounds)
+        )
 
     class Namespace:
-        max = staticmethod(pt.amax)
+        @staticmethod
+        def max(value, axis=None, **kwargs):
+            if kwargs:
+                return pt.amax(value, axis=axis, **kwargs)
+            return axis_reduction(value, axis, "max")
 
         @staticmethod
         def sum(value, axis=None, dtype=None, **kwargs):
@@ -308,7 +363,9 @@ def program_source(function, /, **examples):
             accumulator = np.sum(np.empty(0, dtype=value.dtype), dtype=dtype).dtype
             if accumulator != value.dtype:
                 value = value.astype(accumulator)
-            return pt.sum(value, axis=axis, **kwargs)
+            if kwargs:
+                return pt.sum(value, axis=axis, **kwargs)
+            return axis_reduction(value, axis, "sum")
 
         def __getattr__(self, key):
             return getattr(pt, key)
@@ -334,17 +391,26 @@ def program_source(function, /, **examples):
     def visit(node):
         if node in values and node is not root:
             return values[node]
+        expr = None
+        arguments = {}
+        size_symbols = {}
         if node in values:
             # The function returned one input: preserve the copy into result.
             deps = [node]
-            bindings = {}
         else:
             index_lambda = to_index_lambda(node)
-            bindings = {
-                key: visit(value)
-                for key, value in sorted(index_lambda.bindings.items())
-            }
-            deps = list(dict.fromkeys(index_lambda.bindings.values()))
+            expr = index_lambda.expr
+            array_bindings = {}
+            for key, item in sorted(index_lambda.bindings.items()):
+                if isinstance(item, pt.SizeParam):
+                    size_symbols[key] = item.name
+                else:
+                    array_bindings[key] = item
+            deps = list(dict.fromkeys(array_bindings.values()))
+            for dep in deps:
+                visit(dep)
+            dep_names = {dep: f"arg_{i}" for i, dep in enumerate(deps)}
+            arguments = {key: dep_names[item] for key, item in array_bindings.items()}
         label = f"array_node_{len(steps)}"
         variable = local_names.get(node)
         if (
@@ -360,29 +426,39 @@ def program_source(function, /, **examples):
         if node in locations:
             filename = Path(function.__code__.co_filename).name
             code.append(f"# {name}.{label} at {filename!r} line {locations[node]}")
-        args = [f"arg_{i}: {_annotation(dep)}" for i, dep in enumerate(deps)]
-        args.append(f"out: {_annotation(node)}")
+        # A Nat plus one makes the seed read at zero valid at every accepted
+        # size, including calls with no output rows. NumPy refuses a max of an
+        # empty axis even when no row would run.
+        positive = {}
+        if isinstance(expr, Reduce) and isinstance(expr.op, MaxReductionOperation):
+            for _lo, hi in expr.bounds.values():
+                if isinstance(hi, prim.Variable) and hi.name in size_symbols:
+                    dim = size_symbols[hi.name]
+                    positive[dim] = f"array_node_{dim}_minus_one + 1"
+        args = [f"arg_{i}: {_annotation(dep, positive)}" for i, dep in enumerate(deps)]
+        args.append(f"out: {_annotation(node, positive)}")
         code.extend(["@kernel", f"def {label}_kernel({', '.join(args)}):"])
         axes = [f"axis_{i}" for i in range(len(_shape(node)))]
         indices = {f"_{i}": axis for i, axis in enumerate(axes)}
         keys = ", ".join(axes)
         code.append(f"    for {keys} in out.dom:")
-        if node in values:
+        if expr is None:
             code.append(f"        out[{keys}] = arg_0[{keys}]")
         else:
-            dep_names = {values[dep]: f"arg_{i}" for i, dep in enumerate(deps)}
-            arguments = {key: dep_names[value] for key, value in bindings.items()}
-            expr = index_lambda.expr
+            named = _named_extents(
+                [(f"arg_{i}", dep) for i, dep in enumerate(deps)] + [("out", node)]
+            )
+            sizes = {key: named[dimension] for key, dimension in size_symbols.items()}
             if isinstance(expr, Reduce) and isinstance(expr.op, MaxReductionOperation):
-                code.extend(_maximum(expr, arguments, indices, f"out[{keys}]"))
+                code.extend(_maximum(expr, arguments, indices, sizes, f"out[{keys}]"))
             else:
                 if isinstance(
                     node,
                     (AdvancedIndexInContiguousAxes, AdvancedIndexInNoncontiguousAxes),
                 ):
-                    value = _gather(node, expr, arguments, indices)
+                    value = _gather(node, expr, arguments, indices, sizes)
                 else:
-                    value = _expression(expr, arguments, indices)
+                    value = _expression(expr, arguments, indices, sizes)
                 code.append(f"        out[{keys}] = {value}")
         code.append("")
         steps.append((label, target, node, [values[dep] for dep in deps]))
@@ -403,7 +479,7 @@ def program_source(function, /, **examples):
             for axis in _shape(node):
                 if isinstance(axis, str) and axis not in extents:
                     raise TypeError(
-                        f"temporary size {axis} needs an input with that leading extent"
+                        f"temporary size {axis} needs a matching input extent"
                     )
                 dims.append(extents.get(axis, str(axis)))
             shape = "(" + ", ".join(dims) + ",)"

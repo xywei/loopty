@@ -128,7 +128,7 @@ from lanky.terms import (
     structurally_equal,
 )
 
-from loopty.arr import Arr, ArrSpec
+from loopty.arr import Arr, ArrSpec, extent_axis
 from loopty.bytecode import for_targets, loops_back
 from loopty.description import describe, description_of
 from loopty.domain import Polyhedron, Union, index_domain
@@ -4463,6 +4463,12 @@ class SymArr:
     def ndim(self) -> int:
         """Number of index axes."""
         return self.type.ndim
+
+    def dense_extent(self, axis: int) -> Any:
+        """The same rectangular shape query as on a concrete array."""
+        if self.type.domain is not None or any(self.type.ragged):
+            raise TypeError("dense_extent needs a rectangular dense array")
+        return self.type.axes[extent_axis(axis)]
 
     def point_rank(self, prefix: Sequence[Any]) -> int:
         """The axes available after choosing a union piece."""

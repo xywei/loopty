@@ -39,17 +39,17 @@ integer accumulator, and a sum of narrow unsigned values uses its unsigned
 counterpart. An explicit `dtype` chooses the accumulator.
 
 Operations include elementwise arithmetic, basic slices, broadcasting,
-reshape, transpose, comparisons, where, elementary functions, and maximum/sum/einsum
-reductions with zero-based concrete limits. A scalar occupies one array cell.
+reshape, transpose, comparisons, where, elementary functions, and maximum, sum
+and einsum reductions with zero-based concrete or named limits. A scalar occupies one array cell.
 Sum reductions follow the generated Loopty iteration order. Pytato is needed
 only at generation time. Tests compare a heat stencil, a batched derivative
 matrix contraction, a broadcast conditional and a scalar sum against NumPy
 through both native Loopty and compiled C execution.
 
 A shared Pytato size parameter keeps a dimension symbolic in the generated
-annotations. To allocate a temporary with that dimension, the translator
-reads it from an input with the same leading extent. For example, this
-program accepts different row counts across invocations:
+annotations. A temporary can read the dimension from any dense input axis,
+including an inner axis when there are zero rows. For example, this program
+accepts different row counts across invocations:
 
 ```python
 import pytato as pt
@@ -66,10 +66,16 @@ Path("blend_program.py").write_text(program_source(blend, u=u, weights=weights))
 
 The generated program exposes `scaled` as a temporary and `scaled_kernel`
 as its producer. Source comments record the array function and line when
-Python profiling hooks are available. Maximum reductions require a nonempty
-concrete reduction axis. The maximum propagates NaNs and selects the later
-value for equal signed zeros in traversal order.
+Python profiling hooks are available.
 
+A contraction such as `xp.einsum("ij,j->i", matrix, vector)` can share
+a named column count between its inputs. The generated reduction binds that
+extent, and mismatched input lengths raise `ValueError` before the result is
+written. An empty sum produces zero. A maximum requires each reduced axis
+to have at least one element. Its kernel encodes a symbolic nonempty axis
+as a natural size plus one, so empty reductions raise `ValueError` even
+when the output also has zero elements. Maxima propagate NaNs and select the
+later value for equal signed zeros in traversal order.
 
 An integer array can gather from a concrete axis. For example, `u[indices]`
 accepts negative indices down to `-len(u)`. The generated kernel interprets

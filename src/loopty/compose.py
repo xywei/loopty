@@ -605,6 +605,12 @@ class ProgramValue:
         """``Arr.zeros_like(self)``, under tracing: a new array of the program."""
         return self._recorder.make(self, frame, dtype)
 
+    def dense_extent(self, axis: int) -> Var:
+        """An axis length for Arr.zeros, available even across empty outer axes."""
+        from loopty.arr import extent_axis
+
+        return Var(f"{_DENSE_EXTENT}:{self.name}:{extent_axis(axis)}")
+
     def _refuse(self, what: str) -> NoReturn:
         program = self._recorder.name
         which = (
@@ -683,6 +689,7 @@ class ProgramValue:
 #: ``@size:x:0,2`` for ``x.dom[0][2].size``. No identifier starts with it, so
 #: it is no size's name.
 _SIZE_OF = "@size"
+_DENSE_EXTENT = "@extent"
 
 
 def size_of(name: str, index: tuple[int, ...] = ()) -> Var:
@@ -1468,6 +1475,20 @@ class _Composer:
             )
         exprs = {}
         for found in _names_in(value):
+            if found.startswith(_DENSE_EXTENT + ":"):
+                _tag, array, axis = found.split(":")
+                typ = self.types.get(array)
+                if not isinstance(typ, ArrType) or typ.domain is not None or any(
+                    typ.ragged
+                ):
+                    raise TraceError("dense_extent needs a rectangular dense array")
+                axes = _rename_type(typ, {}, self.resolved).axes
+                if int(axis) >= len(axes):
+                    raise TraceError(
+                        f"{array}.dense_extent({axis}) asks for a missing axis"
+                    )
+                exprs[found] = axes[int(axis)]
+                continue
             if not found.startswith(_SIZE_OF + ":"):
                 raise TraceError(
                     f"{self.program} gives Arr.zeros at {made.where} a size "

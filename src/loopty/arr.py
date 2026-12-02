@@ -61,6 +61,15 @@ def _for_names(frame: Any) -> tuple[str, ...] | None:
         return None
 
 
+def extent_axis(axis: int) -> int:
+    """The nonnegative axis number used by a rectangular shape query."""
+    if not isinstance(axis, int | np.integer) or isinstance(axis, bool | np.bool_):
+        raise TypeError("a dense axis number must be an integer")
+    if axis < 0:
+        raise IndexError("a dense axis number must be nonnegative")
+    return int(axis)
+
+
 class LayoutError(IndexError):
     """A row of a ragged array read through a layout that puts it off its buffer.
 
@@ -706,6 +715,12 @@ class Arr:
             return tuple(int(s) for s in self._values.shape)
         counts = self.counts
         return (int(counts.size), int(counts.max()) if counts.size else 0)
+
+    def dense_extent(self, axis: int) -> int:
+        """Length of a dense logical axis, even when an earlier axis is empty."""
+        if self._domain is not None or self._offsets is not None:
+            raise TypeError("dense_extent needs a rectangular dense array")
+        return self._values.shape[extent_axis(axis)]
 
     @property
     def dtype(self) -> np.dtype:

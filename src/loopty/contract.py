@@ -1899,21 +1899,23 @@ def check_arguments(
     ragged_arguments(types, supplied, offsets_args, deferred_counts)
     sizes_not_negative(types, supplied)
     sizes = resolve_sizes(types, supplied)
-    # A compiled array with a product extent can be declared by its reflected
-    # bound, or without a shape. Tie that bound to the caller's other axes
-    # whenever they determine it, before the body can touch the buffer.
-    from loopty.idx import is_affine
-
+    # A contraction may simply ignore the tail of a longer input natively
+    # when its reduction binder gets its length from another input. Enforce the
+    # same declared extent on each occurrence before either run touches a cell.
     for name, typ in types.items():
         if isinstance(typ, ArrType) and typ.domain is None and name in supplied:
             for expr, extent in _axis_extents_of(supplied[name], typ):
-                if not is_affine(expr):
+                if isinstance(expr, int | np.integer):
+                    expected = int(expr)
+                elif isinstance(expr, prim.Variable):
+                    expected = sizes.get(expr.name)
+                else:
                     expected = _evaluate_bound(expr, sizes)
-                    if expected is not None and extent != expected:
-                        raise ValueError(
-                            f"{name} has extent {extent} on its axis {expr}, "
-                            f"which the other arguments give extent {expected}"
-                        )
+                if expected is not None and extent != expected:
+                    raise ValueError(
+                        f"shape mismatch: {name} has extent {extent} on its "
+                        f"axis {expr}, which the declaration gives extent {expected}"
+                    )
     domain_arguments(types, supplied, sizes)
     extents = axis_extents(types, supplied)
     element_types(types, supplied, sizes, extents)

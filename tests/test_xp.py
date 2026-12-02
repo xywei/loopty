@@ -250,3 +250,94 @@ def test_weak_gradient_einsums_match_the_hexahedron_reference(tmp_path, target):
         **{name: Arr.from_numpy(value) for name, value in arrays.items()}, result=result
     )
     np.testing.assert_allclose(result.numpy(), expected, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+@pytest.mark.parametrize("kind", ["sum", "einsum", "max"])
+def test_runtime_reduction_extents_and_empty_axes(tmp_path, target, kind):
+    import pytato as pt
+    from lanky.check import import_path
+
+    def contraction(xp, u):
+        scaled = -u
+        if kind == "einsum":
+            return xp.einsum("ij->i", scaled)
+        if kind == "max":
+            return xp.max(scaled, axis=-1)
+        return xp.sum(scaled, axis=-1)
+
+    rows = pt.make_size_param("rows")
+    cols = pt.make_size_param("cols")
+    arg = pt.make_placeholder("u", (rows, cols), np.float64)
+    path = tmp_path / f"runtime_{kind}.py"
+    path.write_text(program_source(contraction, u=arg))
+    body = import_path(str(path)).contraction
+    execute = runner(body, target)
+    for shape in [(2, 3), (3, 2), (0, 3), (2, 0), (0, 0)]:
+        data = np.arange(np.prod(shape), dtype=float).reshape(shape)
+        result = Arr.zeros(shape[0])
+        if kind == "max" and not shape[1]:
+            with pytest.raises(ValueError):
+                contraction(np, data)
+            with pytest.raises(ValueError, match="never negative"):
+                execute(u=Arr.from_numpy(data), result=result)
+        else:
+            execute(u=Arr.from_numpy(data), result=result)
+            np.testing.assert_equal(result.numpy(), contraction(np, data))
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+def test_symbolic_contraction_rejects_a_mismatched_shared_extent(tmp_path, target):
+    import pytato as pt
+    from lanky.check import import_path
+
+    def matvec(xp, matrix, vector):
+        return xp.einsum("ij,j->i", matrix, vector)
+
+    rows = pt.make_size_param("rows")
+    cols = pt.make_size_param("cols")
+    path = tmp_path / "dynamic_matvec.py"
+    path.write_text(
+        program_source(
+            matvec,
+            matrix=pt.make_placeholder("matrix", (rows, cols), np.float64),
+            vector=pt.make_placeholder("vector", (cols,), np.float64),
+        )
+    )
+    execute = runner(import_path(str(path)).matvec, target)
+    matrix = np.arange(6.0).reshape(2, 3)
+    vector = np.arange(3.0)
+    result = Arr.zeros(2)
+    execute(matrix=Arr.from_numpy(matrix), vector=Arr.from_numpy(vector), result=result)
+    np.testing.assert_equal(result.numpy(), matvec(np, matrix, vector))
+    result.numpy().fill(-5)
+    for length in (2, 4):
+        with pytest.raises(ValueError, match="shape mismatch"):
+            execute(
+                matrix=Arr.from_numpy(matrix),
+                vector=Arr.from_numpy(np.arange(length, dtype=float)),
+                result=result,
+            )
+        np.testing.assert_equal(result.numpy(), [-5, -5])
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+def test_two_symbolic_sum_binders_keep_the_numpy_accumulator(tmp_path, target):
+    import pytato as pt
+    from lanky.check import import_path
+
+    def plane_sum(xp, u):
+        return xp.sum(u, axis=(-2, -1))
+
+    rows = pt.make_size_param("rows")
+    cols = pt.make_size_param("cols")
+    path = tmp_path / "plane_sum.py"
+    path.write_text(
+        program_source(plane_sum, u=pt.make_placeholder("u", (2, rows, cols), np.int8))
+    )
+    execute = runner(import_path(str(path)).plane_sum, target)
+    for shape in [(2, 2, 3), (2, 0, 3), (2, 3, 0)]:
+        data = np.full(shape, 100, dtype=np.int8)
+        result = Arr.zeros(2, dtype=np.int64)
+        execute(u=Arr.from_numpy(data), result=result)
+        np.testing.assert_equal(result.numpy(), plane_sum(np, data))
