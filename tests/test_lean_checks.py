@@ -1445,6 +1445,20 @@ def test_every_refused_cast_is_proved_false_at_isls_pair(lean: Any) -> None:
         assert fact.provenance["lean_refuted_by"] in ("decide", "omega"), label
 
 
+def test_typed_physical_accesses_rest_on_separately_proved_layout_facts(lean):
+    from loopty import IslOracle
+    from test_typed_layouts import add_coefficients
+
+    oracle = IslOracle()
+    facts = {f.id: f for f in add_coefficients.facts()}
+    uses = [f for f in facts.values() if f.kind in ("in-bounds", "disjoint-writes")]
+    assert len(uses) == 3
+    for fact in uses:
+        (dep,) = fact.rests_on
+        assert lean.establish(oracle.establish(facts[dep])).status is Status.PROVED
+        assert lean.establish(oracle.establish(fact)).status is Status.PROVED
+
+
 def test_rectangular_layout_proves_and_refutes_actual_physical_coordinates(lean):
     from loopty import IslOracle
     from test_layout_buffers import carried, dof_rows

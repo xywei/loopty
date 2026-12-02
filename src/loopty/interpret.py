@@ -406,7 +406,7 @@ class _Run:
                     f"fix no {', '.join(missing)}"
                 )
             sizes = {size: int(self.sizes[size]) for size in needed}
-            storage = dict(self.term.temporary_storage).get(name, "box")
+            storage = dict(self.term.temporary_storage).get(name, typ.layout or "box")
             return Arr.zeros(typ.domain, dtype=dtype, storage=storage, **sizes)
         try:
             shape = tuple(int(evaluate(axis, dict(self.sizes))) for axis in typ.axes)

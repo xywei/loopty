@@ -438,6 +438,7 @@ class Kernel(_Decorated):
         )
         stored, widened = self._storage_copies(bound)
         declared = self._over_declared_domains(bound, stored)
+        written = self._written_parameters() if declared else set()
         copies = {**stored, **declared, **self._scalar_copies(bound)}
         code = self.fn.__code__
         names = code.co_varnames[: code.co_argcount]
@@ -473,7 +474,7 @@ class Kernel(_Decorated):
         finally:
             for name, copy in declared.items():
                 # A storage copy is of an array the body only reads.
-                if name not in stored:
+                if name not in stored and (written is None or name in written):
                     bound[name].load(copy.storage, copy.numpy(), copy.domain)
 
     def _written_parameters(self) -> set[str] | None:
@@ -518,10 +519,15 @@ class Kernel(_Decorated):
                 sizes = resolve_sizes(self.arg_types, bound)
             needed = {size: sizes[size] for size in typ.domain.size_names()}
             given = value.domain
-            if given.domain == typ.domain and given.sizes == needed:
+            storage = typ.layout or value.storage or "box"
+            if (
+                given.domain == typ.domain
+                and given.sizes == needed
+                and value.storage == storage
+            ):
                 continue
             out[name] = Arr.from_cells(
-                typ.domain, value.cells(), storage=value.storage or "box", **needed
+                typ.domain, value.cells(), storage=storage, **needed
             )
         return out
 

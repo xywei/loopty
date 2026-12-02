@@ -361,12 +361,16 @@ def in_bounds_facts(
     types = dict(term.params)
     if include_temporaries:
         types.update(term.temporaries)
+    else:
+        types.update((name, typ) for name, typ in term.temporaries if typ.layout is not None)
     types.update(
         (name, table_type(values, for_indices=True)) for name, values in term.tables
     )
     sizes = flow.size_names(term)
     sorts = _element_sort_ids(term, owner, module=module, line=line)
-    layouts = layout_fact_ids(term, owner, module=module, line=line)
+    layouts = layout_fact_ids(
+        term, owner, module=module, line=line, need="layout-in-bounds"
+    )
     # One table for the whole term: the cells an array has and the cells an
     # access reaches are two isl sets that get compared, so both have to call
     # ``cnt[r]`` by the parameter the statement domains already use.
@@ -1219,14 +1223,22 @@ def _rewritten_layouts(term: Term) -> dict[str, dict[str, Any]]:
 
 
 def layout_fact_ids(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term, owner: str, *, module: str | None = None, line: int | None = None,
+    need: str | None = None
 ) -> dict[str, tuple[str, ...]]:
-    """The ids of the layout facts the facts about each ragged array rest on.
+    """Dependencies of logical accesses on ragged or declared physical layouts.
 
     By array, for every ragged array laid out over a family the term
     rewrites (see :func:`layout_facts`); an array not listed rests on none.
     """
-    out: dict[str, tuple[str, ...]] = {}
+    kinds = (need,) if need else ("layout-in-bounds", "layout-one-for-one")
+    out = {
+        name: tuple(
+            f.id for f in typ.layout.facts() if f.kind in kinds
+        )
+        for name, typ in (*term.params, *term.temporaries)
+        if isinstance(typ, ArrType) and typ.layout is not None
+    }
     for counts, family in _rewritten_layouts(term).items():
         identifier = fact_id("layout", owner, module=module, line=line, detail=counts)
         for array in family["arrays"]:
@@ -2155,7 +2167,9 @@ def write_disjointness_facts(
     """
     labels = instance_labels(term)
     sizes = flow.size_names(term)
-    layouts = layout_fact_ids(term, owner, module=module, line=line)
+    layouts = layout_fact_ids(
+        term, owner, module=module, line=line, need="layout-one-for-one"
+    )
     by_statement = {stmt.id: stmt for stmt in term.stmts}
     sums = accumulating(term)
     stmt_name = _names(term)
@@ -3830,7 +3844,14 @@ def facts_for(
     """
     owner = owner or term.name
     key = {"module": module, "line": line}
+    declared = dict.fromkeys(
+        typ.layout
+        for _, typ in (*term.params, *term.temporaries)
+        if isinstance(typ, ArrType) and typ.layout is not None
+    )
     return [
+        *(fact for layout in declared for fact in layout.facts()
+          if fact.kind in ("layout-in-bounds", "layout-one-for-one")),
         *in_bounds_facts(term, owner, **key),
         *evaluation_bounds(term, owner, **key),
         *element_sort_facts(term, owner, **key),
