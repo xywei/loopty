@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import islpy as isl
+import numpy as np
 import pymbolic.primitives as prim
 
 from loopty.backend_evidence import InvalidStorageEvidence
@@ -111,6 +112,50 @@ def _accesses(entry, instruction, array, *, write=False):
     )
 
 
+def _value_operation(expr, storage):
+    """Keep grouping and literal types; address relations are checked separately."""
+    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+        name = expr.aggregate.name
+        return ("stage",) if name == storage else ("input", name)
+    if isinstance(expr, prim.Sum | prim.Product):
+        return type(expr), tuple(
+            _value_operation(arg, storage) for arg in expr.children
+        )
+    if isinstance(expr, prim.Quotient):
+        return (
+            prim.Quotient,
+            _value_operation(expr.numerator, storage),
+            _value_operation(expr.denominator, storage),
+        )
+    if isinstance(expr, np.generic):
+        return expr.dtype.str, expr.tobytes()
+    if type(expr) is int:
+        return int, expr
+    if type(expr) is float:
+        return float, expr.hex()
+    raise UnsupportedInput(f"unsupported scalar window operation {type(expr).__name__}")
+
+
+def check_window_values(
+    source, actual, source_storage, actual_storage, writers, readers
+):
+    """Compare the stored type, public interface and arithmetic of both endpoints."""
+    if source.args != actual.args:
+        raise InvalidStorageEvidence("materialization changed the argument interface")
+    if (
+        source.temporary_variables[source_storage].dtype
+        != actual.temporary_variables[actual_storage].dtype
+    ):
+        raise InvalidStorageEvidence("materialization changed the stored value type")
+    for original, transformed in (writers, readers):
+        if _value_operation(original.expression, source_storage) != _value_operation(
+            transformed.expression, actual_storage
+        ):
+            raise InvalidStorageEvidence(
+                "materialization changed the scalar operations"
+            )
+
+
 def compare_sequential_window(checkpoint, candidate, storage_name):
     """Check ordinary Burgers-style window reads on actual lowered instructions.
 
@@ -118,7 +163,7 @@ def compare_sequential_window(checkpoint, candidate, storage_name):
     input. Its candidate's value accesses then identify that writer's logical
     coordinate, independently of its output address. Source and candidate have
     one producer and one consumer in a common loop; at each point the producer
-    precedes the consumer. Execution order, arithmetic, and conversion evidence
+    precedes the consumer. Execution order and target-level floating-point effects
     are separate from this address comparison.
     """
     source = checkpoint.request.kernel.default_entrypoint
@@ -136,6 +181,13 @@ def compare_sequential_window(checkpoint, candidate, storage_name):
 
     sw, sr = endpoints(source, logical)
     aw, ar = endpoints(actual, storage_name)
+    if any(
+        isinstance(node, prim.Subscript) and node.aggregate.name != storage
+        for reader, storage in ((sr, logical), (ar, storage_name))
+        for node in _walk(reader.expression)
+    ):
+        raise UnsupportedInput("requires a consumer reading only the staged array")
+    check_window_values(source, actual, logical, storage_name, (sw, aw), (sr, ar))
     names = sw.read_dependency_names() & source.arg_dict.keys()
     inputs = [name for name in names if _accesses(source, sw, name)]
     if len(inputs) != 1:

@@ -77,3 +77,33 @@ def test_last_write_for_a_producer_with_an_extra_modular_axis():
         3,
     )
     check_residence((relation(read + "[cell-2] : 2 <= cell < n"),), observation)
+
+
+def test_observed_arithmetic_and_storage_types_are_bound_to_the_source():
+    import loopy as lp
+    import numpy as np
+
+    checked = WINDOWS.fused.contract(
+        WINDOWS.burgers.f, lambda j: j % 3, registers=False
+    )
+    (cp,) = checked._storage_checkpoints
+    unit = cp.result.kernel
+    entry = unit.default_entrypoint
+    storage = cp.result.evidence.storage_name
+    for index in (0, 1):
+        instructions = list(entry.instructions)
+        insn = instructions[index]
+        instructions[index] = insn.copy(expression=insn.expression * 2)
+        changed = unit.with_kernel(entry.copy(instructions=instructions))
+        with pytest.raises(InvalidStorageEvidence, match="scalar operations"):
+            compare_sequential_window(cp, changed, storage)
+    temporary = entry.temporary_variables[storage]
+    changed = unit.with_kernel(
+        entry.copy(
+            temporary_variables={
+                storage: temporary.copy(dtype=lp.to_loopy_type(np.float32))
+            }
+        )
+    )
+    with pytest.raises(InvalidStorageEvidence, match="stored value type"):
+        compare_sequential_window(cp, changed, storage)
