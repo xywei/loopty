@@ -539,6 +539,15 @@ involves a loop that does not run around all its instructions keep loopy's
 test. A guard that narrows a loop to a congruence (`if i % 2 == 0`) is
 stepped over the same way.
 
+After counting a loop, a tiled domain can still contain redundant existential
+integer variables. The scheduler removes them only when isl proves the two
+sets equal over all integer points and size parameters. The index-4 and
+index-10 Jacobi maps in issue #72 each left three such variables. With Loopy
+2025.2, uncached C generation for their tiles took 0.37 s and 0.20 s
+respectively after the equality check. On the same inputs the earlier code
+reached a 45 s process limit in both cases. Independent congruences that
+exclude points in another dimension are preserved.
+
 **A map per statement.** A time offset between two statements, which diamond
 tiling of the acoustic pair needs, is a map per statement:
 `{ S0[t, i] -> [a, b] : a = t + i and b = t - i; S1[t, i] -> [a, b] : a = t +

@@ -10729,6 +10729,14 @@ def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
     if after.n_basic_set() != 1:  # pragma: no cover - a preimage of a basic set
         return None
     (out,) = after.get_basic_sets()
+    if out.dim(isl.dim_type.div):
+        # Reindexing a tiled lattice can leave redundant existential integer
+        # variables. Loopy's scheduler explores them even though they exclude
+        # no integer points. Compare full sets at every parameter value before
+        # giving it the simpler domain.
+        simpler = out.remove_divs()
+        if out.is_equal(simpler):
+            return simpler
     return out
 
 
