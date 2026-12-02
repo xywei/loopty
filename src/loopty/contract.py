@@ -76,7 +76,8 @@ has no imaginary part, and an entry of ``Bool`` stored as a number is ``0`` or
 (:func:`native_scalar`), and :func:`scalar_parameters` asks it the same two
 questions.
 
-Nothing here checks array *shapes* against each other; see
+Non-affine dense extents are checked when the other axes determine their
+factors. For the other limits on checking array shapes against each other see
 ``docs/loopy-notes.md`` for why lowering has to declare some arrays without
 one, and the README's status list for the consequence. One thing about a shape
 is checked, because the facts rest on it: an axis written ``Fin[n + 1]`` is
@@ -688,7 +689,8 @@ def integral_range(sort: Any) -> tuple[int, int]:
 def compiled_storage(sort: Any) -> np.dtype | None:
     """The dtype the compiled run stores ``sort`` in, or ``None`` for no sort.
 
-    ``Real`` is double precision, ``Nat`` and ``Int`` are
+    ``Real`` is double precision, and ``Complex`` a pair of them,
+    ``complex128``; ``Nat`` and ``Int`` are
     :data:`INTEGRAL_STORAGE`, 64 bits, an index type such as ``Fin[m]`` is
     :data:`INDEX_STORAGE`, 32 bits, ``Bool`` is a byte (OpenCL takes no
     ``bool`` argument), and a numpy dtype or scalar type is itself. Python's
@@ -715,6 +717,8 @@ def compiled_storage(sort: Any) -> np.dtype | None:
     name = getattr(sort, "name", None)
     if name == "Real":
         return np.dtype(np.float64)
+    if name == "Complex":
+        return np.dtype(np.complex128)
     if name in ("Nat", "Int"):
         return INTEGRAL_STORAGE
     if name == "Bool":
@@ -816,8 +820,8 @@ def native_storage(sort: Any) -> np.dtype | None:
 
     * a numpy dtype or scalar type names a storage and is itself:
       ``np.float32`` rounds, and ``np.complex128`` keeps an imaginary part;
-    * ``Real``, exact or not, and ``float`` are ``float64``, and ``complex``
-      is ``complex128``;
+    * ``Real``, exact or not, and ``float`` are ``float64``, and
+      ``Complex`` and ``complex`` are ``complex128``;
     * ``Bool`` and ``bool`` are ``bool``. The compiled temporary is a byte,
       which holds a truth value as a bool does; natively ``~``, ``&`` and
       ``|`` are logical only on a bool (bitwise on an integer, refused on a
@@ -842,7 +846,7 @@ def native_storage(sort: Any) -> np.dtype | None:
         return np.dtype(np.int64)
     if base is float or getattr(base, "name", None) == "Real":
         return np.dtype(np.float64)
-    if base is complex:
+    if base is complex or getattr(base, "name", None) == "Complex":
         return np.dtype(np.complex128)
     return None
 
@@ -1374,6 +1378,8 @@ def element_types(
     copy as a negative number, and ``2**32 + 5`` of a ``Fin[m]`` would run
     natively as it is and be ``5`` compiled.
     """
+    from loopty.idx import Distinct
+
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
     extents = axis_extents(types, supplied) if extents is None else extents
     for name, typ in types.items():
@@ -1463,6 +1469,19 @@ def element_types(
                     "loopty discharges an indirection through this array as in "
                     "bounds *by type*, with no check in the generated code, so the "
                     "element type has to hold of the data that is passed in"
+                )
+        if isinstance(_base_sort(typ.dtype), Distinct):
+            if any(typ.ragged) and not (isinstance(value, Arr) and value.is_ragged):
+                raise ValueError(
+                    f"{name} declares distinct ragged indices: pass an Arr.ragged "
+                    "so its row layout is checked along with its values"
+                )
+            values, counts = np.unique(flat, return_counts=True)
+            repeated = values[counts > 1]
+            if repeated.size:
+                raise ValueError(
+                    f"{name} declares {typ.dtype}, but index {repeated[0]} occurs "
+                    "in more than one cell"
                 )
         if integral_sort(typ.dtype):
             low, high = integral_range(typ.dtype)
@@ -1848,6 +1867,21 @@ def check_arguments(
     ragged_arguments(types, supplied, offsets_args)
     sizes_not_negative(types, supplied)
     sizes = resolve_sizes(types, supplied)
+    # A compiled array with a product extent can be declared by its reflected
+    # bound, or without a shape. Tie that bound to the caller's other axes
+    # whenever they determine it, before the body can touch the buffer.
+    from loopty.idx import is_affine
+
+    for name, typ in types.items():
+        if isinstance(typ, ArrType) and typ.domain is None and name in supplied:
+            for expr, extent in _axis_extents_of(supplied[name], typ):
+                if not is_affine(expr):
+                    expected = _evaluate_bound(expr, sizes)
+                    if expected is not None and extent != expected:
+                        raise ValueError(
+                            f"{name} has extent {extent} on its axis {expr}, "
+                            f"which the other arguments give extent {expected}"
+                        )
     domain_arguments(types, supplied, sizes)
     extents = axis_extents(types, supplied)
     element_types(types, supplied, sizes, extents)

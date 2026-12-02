@@ -17,7 +17,7 @@ import islpy as isl
 import lanky
 import numpy as np
 import pytest
-from lanky import theorem
+from lanky import claim
 from lanky.ledger import Ledger, Status
 from lanky.prelude import Fin, Fn, Int, Nat, Real
 from lanky.terms import (
@@ -215,8 +215,8 @@ def test_a_theorem_is_instantiated_at_the_arrays_its_hypotheses_match() -> None:
     post = Hypothesis(_scan_post(), "scan", ("postcondition:x",), frozenset({"off"}))
     seen = []
 
-    def applicable(array, domain, codomain):
-        seen.append((array, str(domain), str(codomain)))
+    def applicable(array, domains, codomain):
+        seen.append((array, tuple(map(str, domains)), str(codomain)))
         return None
 
     found, reasons = theorem_instances(
@@ -228,7 +228,8 @@ def test_a_theorem_is_instantiated_at_the_arrays_its_hypotheses_match() -> None:
         "forall a in Fin(n + 1), b in Fin(n + 1) where a <= b. off[a] <= off[b]"
     )
     assert instance.rests_on == (travel.scan_monotone.fact_id, "postcondition:x")
-    assert ("off", "Fin(n + 1)", "Nat") in seen and ("cnt", "Fin(n)", "Nat") in seen
+    assert ("off", ("Fin(n + 1)",), "Nat") in seen
+    assert ("cnt", ("Fin(n)",), "Nat") in seen
 
     # A binding the families' sorts refuse is no instance, and says why.
     found, reasons = theorem_instances(
@@ -241,7 +242,7 @@ def test_a_theorems_family_is_checked_against_its_sorts_in_the_programs_names() 
     # bounded's f ranges over Fin[m], and its hypothesis binds m to the k of
     # the program's perm: the family's codomain is Fin(k) there, not Fin(m),
     # which would compare equal with an element sort the program calls m.
-    @theorem
+    @claim
     def bounded(
         n: Nat,  # noqa: F821
         m: Nat,  # noqa: F821
@@ -264,13 +265,13 @@ def test_a_theorems_family_is_checked_against_its_sorts_in_the_programs_names() 
     )
     seen = []
 
-    def applicable(array, domain, codomain):
-        seen.append((array, str(domain), str(codomain)))
+    def applicable(array, domains, codomain):
+        seen.append((array, tuple(map(str, domains)), str(codomain)))
         return None
 
     found, reasons = theorem_instances(bounded, [entry], applicable, lambda e: True)
     assert reasons == []
-    assert seen == [("perm", "Fin(n)", "Fin(k)")]
+    assert seen == [("perm", ("Fin(n)",), "Fin(k)")]
     (instance,) = found
     assert render(instance.claim) == "forall i in Fin(n). perm[i] <= k"
 
@@ -279,7 +280,7 @@ def test_a_sum_in_a_theorem_runs_over_the_programs_size() -> None:
     # total's n is the program's k: its sum runs over Fin(k). Left at Fin(n),
     # it would be over a size the program does not have, or one it spells n
     # and means otherwise (#239).
-    @theorem
+    @claim
     def total(
         n: Nat,  # noqa: F821
         m: Int,  # noqa: F821
@@ -304,7 +305,7 @@ def test_a_theorems_variable_in_a_power_is_never_the_programs_of_its_spelling() 
     # off holding the program's m**2 is not that, and gives no instance,
     # where read as the program's m it gave off[i] >= perm[i], false at k = 5
     # and m = 0 (#239).
-    @theorem
+    @claim
     def squares(
         n: Nat,  # noqa: F821
         m: Int,  # noqa: F821
@@ -630,14 +631,14 @@ def test_a_theorem_over_naturals_is_no_hypothesis_about_written_offsets() -> Non
     )
 
 
-def test_uses_takes_theorems_and_refuses_an_id() -> None:
+def test_uses_takes_claims_and_refuses_an_id() -> None:
     with pytest.raises(TypeError, match="states nothing a program can instantiate"):
 
-        @program(uses=["theorem:travel.scan_monotone@73"])
+        @program(uses=["claim:travel.scan_monotone@73"])
         def by_id(cnt, off):
             travel.scan(cnt, off)
 
-    with pytest.raises(TypeError, match="uses=None names no theorem"):
+    with pytest.raises(TypeError, match="uses=None names no claim"):
 
         @program(uses=None)
         def by_none(cnt, off):
@@ -678,7 +679,16 @@ def test_a_flat_access_is_in_bounds_where_the_scan_was_called() -> None:
         if fact.provenance["requirement"] == "element"
     ]
     assert element.status is Status.ASSUMED
-    assert ledger().support(scoped).under == (element.id,)
+    assert element.provenance["runtime_check"]
+    assert scoped.provenance["passed_runtime_checks"] == [element.id]
+    support = ledger().support(scoped)
+    if hasattr(Status, "CHECKED"):
+        assert support.under == ()
+        assert ledger().support(element).effective is Status.CHECKED
+        # The other premise, the scan postcondition, has native test evidence.
+        assert support.effective is Status.TESTED
+    else:
+        assert support.under == (element.id,)
     fact = LoopyExecutor().differential(
         travel.flat, Schedule(travel.flat), travel.example_inputs()["flat"]
     )
@@ -1290,7 +1300,7 @@ def test_a_requirement_decided_under_an_axiom_is_checked_all_the_same() -> None:
     assert any(
         h.source.startswith("scan_monotone_cited at") for h in requirement.used
     )
-    assert "the axiom scan_monotone_cited is assumed on its citation" in (
+    assert "the cited claim scan_monotone_cited is assumed on its source" in (
         requirement.reason
     )
     assert term.checks
@@ -1307,3 +1317,46 @@ def test_a_requirement_decided_under_an_axiom_is_checked_all_the_same() -> None:
 
 
 # }}}
+
+
+def test_requirement_prerequisites_have_readable_labels_without_changing_identity():
+    from lanky.ledger import Fact
+
+    from loopty.typing import requirement_facts
+
+    requirements = requirement_facts(travel.flat.term, "flat")
+    requirement = next(f for f in requirements if f.provenance["param"] == "off")
+    result = Fact(
+        "dependent", "in-bounds", "access is in bounds", owner="flat",
+        status=Status.DECIDED, rests_on=(requirement.id,),
+    )
+    found = Ledger([requirement, result])
+    label = requirement.provenance["label"]
+    assert label == "flat.weigh_flat: layout off"
+    assert f"decided under {label}" in found.render()
+    assert found.support(result).effective is Status.ASSUMED
+    assert found.to_dicts()[-1]["under"] == [requirement.id, *requirement.rests_on]
+
+
+def test_nested_program_citations_apply_only_inside_the_enclosing_call():
+    @program
+    def wrapped(cnt, off, x, y):
+        travel.picked(cnt, off, x, y)
+
+    @program
+    def beside(cnt, off, x, y, off2, y2):
+        wrapped(cnt, off, x, y)
+        travel.picked_alone(cnt, off2, x, y2)
+
+    nested, sibling = beside.term.requirements
+    assert nested.decided and nested.flag is None
+    assert travel.scan_monotone_int.fact_id in {
+        identifier for h in nested.used for identifier in h.rests_on
+    }
+    assert not sibling.decided and sibling.flag is not None
+    assert all(
+        travel.scan_monotone_int.fact_id not in h.rests_on for h in sibling.offered
+    )
+    inputs = travel.example_inputs()["picked"]
+    fact = LoopyExecutor().differential(wrapped, Schedule(wrapped), inputs)
+    assert fact.status is Status.TESTED, fact.provenance

@@ -62,19 +62,20 @@ from typing import Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
-from lanky.terms import Abs, evaluate, init_args, render
+from lanky.terms import Abs, Extremum, evaluate, init_args, render
 
 from loopty.arr import Arr
 from loopty.contract import (
     CONVERSIONS,
     convert_scalar,
+    counts_family,
     native_copy,
     native_scalar,
     native_storage,
     read_storage,
     resolve_sizes,
 )
-from loopty.flow import bounds_dimension
+from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.math import integer_power
 from loopty.names import check_names, rename
 from loopty.term import (
@@ -232,6 +233,8 @@ class Touch:
     cell: tuple[Any, ...]
     kind: str
     value: Any = None
+    # The source subscript identifies one of several reads of the same array.
+    indices: tuple[Any, ...] | None = field(default=None, compare=False, repr=False)
 
 
 def _storage(value: Any, typ: ArrType, written: bool) -> Arr:
@@ -324,11 +327,10 @@ class _Run:
                         self.read_as[name] = want
             else:
                 self.scalars[name] = native_scalar(typ, value)
-        for name, (counts, offsets) in declared_layout(
-            term.params, term.offsets
-        ).items():
+        layouts = declared_layout(term.params, term.offsets)
+        for name, (counts, offsets) in layouts.items():
             array = self.arrays[name]
-            if array.is_ragged:
+            if array.is_ragged or offsets is not None:
                 self.arrays[name] = array.through(
                     self.arrays.get(counts) if counts else None,
                     self.arrays.get(offsets) if offsets else None,
@@ -339,6 +341,33 @@ class _Run:
         for name, values in term.tables:
             self.arrays[name] = Arr(values.values)
         self.reflected = dict(term.reflected)
+        # Hand-written terms spell a ragged length as cnt_r without recording
+        # the reflection. Read it from the same live layout as the lowering.
+        families = {
+            counts_family(typ): name for name, typ in term.params
+            if isinstance(typ, ArrType) and any(typ.ragged)
+        }
+        bounds = ragged_bound_params(term) if families else {}
+        for symbol, (counts, iname) in bounds.items():
+            row = prim.Variable(iname)
+            entry = prim.Variable(counts)[row]
+            if symbol in self.reflected and (
+                counts in self.arrays or self.reflected[symbol] != entry
+            ):
+                continue
+            array = families[counts]
+            _count_arg, offsets = layouts.get(array, (None, None))
+            if counts in self.arrays:
+                length = entry
+            elif offsets is not None:
+                starts = prim.Variable(offsets)
+                length = starts[row + 1] - starts[row]
+            elif self.arrays[array].is_ragged:
+                self.arrays[counts] = Arr(self.arrays[array].counts)
+                length = entry
+            else:
+                continue
+            self.reflected[symbol] = length
         #: The arrays the term writes, which a bound can read.
         self.written = written
         #: The work allowed (see :func:`interpret`) and the work done so far.
@@ -429,7 +458,7 @@ class _Run:
         known = self._known()
         members = [
             self.member(index, stmt, known)
-            for index, stmt in enumerate(self.term.stmts)
+            for index, stmt in enumerate((*self.term.stmts, *self.term.evaluations))
         ]
         if limit is not None:
             # The domains no array bounds have their points fixed by the sizes,
@@ -803,15 +832,20 @@ class _Run:
             if stmt.guard is not None and not self.truth(stmt.guard, point):
                 return
             value = self.value(stmt.expr, point)
+            if stmt.kind == "evaluate":
+                return
             indices = [self.index(i, point) for i in stmt.assignee.indices]
             self.arrays[stmt.assignee.array][_key(indices)] = value
             if self.current is not None:
-                self._touched(stmt.assignee.array, indices, "write", value)
+                self._touched(
+                    stmt.assignee.array, indices, "write", value, stmt.assignee.indices
+                )
         finally:
             self.current = None
 
     def _touched(
-        self, array: str, indices: Sequence[Any], kind: str, value: Any
+        self, array: str, indices: Sequence[Any], kind: str, value: Any,
+        subscript: Sequence[Any],
     ) -> None:
         """Log one cell the running instance touched (see :func:`interpret`)."""
         assert self.log is not None and self.current is not None
@@ -819,7 +853,9 @@ class _Run:
             int(index) if isinstance(index, int | np.integer) else index
             for index in indices
         )
-        self.log.append(Touch(*self.current, array, cell, kind, value))
+        self.log.append(
+            Touch(*self.current, array, cell, kind, value, tuple(subscript))
+        )
 
     def _known(self) -> dict[str, Any]:
         """The sizes and the numeric scalars, which a domain may name.
@@ -1079,7 +1115,7 @@ class _Run:
         key = _key(computed)
         value = self.arrays[array][key]
         if self.current is not None:
-            self._touched(array, computed, "read", value)
+            self._touched(array, computed, "read", value, indices)
         read_in = self.read_as.get(array)
         if read_in is not None and isinstance(value, np.generic):
             return read_in.type(value)
@@ -1129,6 +1165,9 @@ class _Run:
         if isinstance(node, prim.If):
             branch = node.then if self.truth(node.condition, env) else node.else_
             return self.value(branch, env)
+        if isinstance(node, Extremum):
+            pick = builtins.min if node.function == "min" else builtins.max
+            return pick(self.value(child, env) for child in node.arguments)
         if isinstance(node, prim.Min | prim.Max):
             pick = builtins.min if isinstance(node, prim.Min) else builtins.max
             return pick(self.value(child, env) for child in node.children)

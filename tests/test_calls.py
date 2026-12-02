@@ -216,9 +216,14 @@ def test_a_kernel_that_writes_is_called_as_a_statement_and_writes_through_the_ro
 def test_the_postcondition_of_a_callee_is_restated_at_every_call() -> None:
     (fact,) = _facts(calls.outer, "postcondition-in-scope")
     assert fact.status is Status.DECIDED and fact.decided_by == "call"
+    assert "postcondition row of symmetric" in fact.term.lean_obligation().declined
     (post,) = _facts(calls.symmetric, "postcondition")
     assert fact.rests_on == (post.id,)
-    assert "M[c, 0, 1] == M[c, 1, 0]" in fact.statement
+    assert (
+        "forall j_0 in Fin(3), k_0 in Fin(3). M[c, j_0, k_0] == M[c, k_0, j_0]"
+        in fact.statement
+    )
+    assert "forall j in Fin(3), k in Fin(3)" in post.statement
     assert fact.statement.startswith(
         "after each call symmetric(u[cell[c]], M[c]) at calls.py:104:"
     )
@@ -308,6 +313,19 @@ def test_a_row_is_in_bounds_wherever_its_guard_keeps_it() -> None:
     calls.shifted(Arr.from_numpy(A), Arr.from_numpy(x), y)
     np.testing.assert_allclose(y.numpy(), [A[1] @ x, A[2] @ x, 0.0])
     assert _faithful(calls.shifted).status is Status.TESTED
+
+
+def test_inlined_storage_facts_name_the_definition_and_call_sites() -> None:
+    term = calls.outer.term
+    call = next(call for call in term.calls if call.callee == "symmetric")
+    (stmt,) = [s for s in term.stmts if s.id in call.statements]
+    facts = [f for f in _facts(calls.outer, "in-bounds")
+             if f.provenance.get("statement") == stmt.id]
+    assert facts
+    for fact in facts:
+        assert fact.where == stmt.where
+        assert stmt.text in fact.statement
+        assert f"symmetric called at {call.where}" in fact.statement
 
 
 def test_a_row_past_the_end_is_refuted_with_the_point() -> None:
@@ -413,7 +431,7 @@ def test_a_callee_that_only_reads_may_be_given_one_array_twice() -> None:
         calls.add_into(shared, shared)
 
 
-def test_a_call_inside_a_sum_over_a_fin_says_its_points_are_unknown() -> None:
+def test_a_call_inside_a_sum_over_a_symbolic_fin_keeps_its_points() -> None:
     @kernel
     def summed(
         A: Arr[Fin[m], Fin[n], Real],  # noqa: F821
@@ -424,8 +442,31 @@ def test_a_call_inside_a_sum_over_a_fin_says_its_points_are_unknown() -> None:
             y[i] = reduce_sum(calls.dot(A[j], x) for j in Fin[y.dom.size])
 
     (row,) = [f for f in _facts(summed) if "row passed" in f.statement]
-    assert row.status is Status.ASSUMED
-    assert "a binder the trace does not bind itself" in row.provenance["reason"]
+    assert _decided(row).status is Status.DECIDED, row.provenance
+    call = summed.term.calls[0]
+    assert call.inames == ("i", "j")
+    assert call.domain.is_equal(
+        isl.Set("[m] -> { [i, j] : 0 <= i < m and 0 <= j < m }")
+    )
+    matrix = np.arange(6.0).reshape(3, 2)
+    x = np.array([2.0, -1.0])
+    y = np.zeros(3)
+    summed(Arr(matrix), Arr(x), Arr(y))
+    np.testing.assert_array_equal(y, (matrix @ x).sum())
+    out = LoopyExecutor().run(summed, A=matrix, x=x, y=np.zeros(3))
+    np.testing.assert_array_equal(out["y"], y)
+
+    @kernel
+    def guarded(
+        A: Arr[Fin[m], Fin[n], Real], x: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[1], Real],
+    ):
+        y[0] = reduce_sum(
+            calls.dot(A[j], x) for j in Fin[A.dom.size + 1] if j < A.dom.size
+        )
+
+    (row,) = [f for f in _facts(guarded) if "row passed" in f.statement]
+    assert _decided(row).status is Status.DECIDED, row.provenance
 
 
 def test_the_argument_facts_are_stated_for_lean_from_the_call() -> None:
@@ -539,13 +580,13 @@ def test_a_rule_writes_nothing_and_returns_its_value() -> None:
         undeclared.term
 
 
-def test_a_claim_about_a_rules_value_is_refused_naming_the_fix() -> None:
+def test_a_rule_can_state_a_postcondition_about_its_inputs() -> None:
     @kernel
     def positive(x: Arr[Fin[n], Real]) -> Real & (x[0] > 0):  # noqa: F821
         return x[0]
 
-    with pytest.raises(TraceError, match="State it as a theorem"):
-        positive.term
+    assert render(positive.term.post) == "x[0] > 0"
+    assert positive(Arr.from_numpy(np.array([2.0]))) == 2.0
 
 
 def test_a_kernel_does_not_call_itself() -> None:
@@ -1019,6 +1060,39 @@ def test_a_rule_under_a_false_guard_is_not_called_natively() -> None:
     assert _decided(fact).status is Status.DECIDED
 
 
+def test_a_call_on_two_paths_proves_its_row_and_scalar_on_the_union() -> None:
+    from loopty.description import description_of
+
+    @kernel
+    def entry(row: Arr[Fin[n], Real], index: Fin[n]) -> Real:  # noqa: F821
+        return row[index]
+
+    @kernel
+    def on_paths(A: Arr[Fin[n], Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            if i < 2 and i == 0:
+                y[i] = 7.0
+            else:
+                y[i] = entry(A[i - 1], i - 1)
+
+    (call,) = on_paths.term.calls
+    assert len(call.paths) == 2
+    assert call.domain.is_equal(isl.Set("[n] -> { [i] : 1 <= i < n }"))
+    assert len(description_of(call.domain).disjuncts) == 2
+    checked = [
+        fact for fact in _facts(on_paths)
+        if fact.kind == "argument" or "row passed" in fact.statement
+    ]
+    assert {fact.kind for fact in checked} == {"argument", "in-bounds"}
+    for fact in checked:
+        assert _decided(fact).status is Status.DECIDED
+        (part,) = fact.term.lean_obligation().parts
+        assert " or " in render(part.term.guard)
+    A = np.arange(9.0).reshape(3, 3)
+    for result in _three_runs(on_paths, {"A": A, "y": np.zeros(3)}, "y"):
+        np.testing.assert_array_equal(result, [7.0, 0.0, 4.0])
+
+
 # }}}
 
 
@@ -1093,6 +1167,28 @@ def test_a_loop_variable_given_for_an_integer_is_a_numpy_integer() -> None:
         f for f in _facts(diagonal, "in-bounds") if f.statement.startswith("A[i, i]")
     ]
     assert _decided(read).status is Status.DECIDED
+
+
+def test_rule_returns_in_its_declared_sort_at_every_call_boundary() -> None:
+    @kernel
+    def single(s: Real) -> np.float32:
+        return s
+
+    @kernel
+    def difference(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = single(x[i]) - x[i]
+
+    x = np.array([0.1, 2.7, 1 / 3])
+    expected = x.astype(np.float32).astype(np.float64) - x
+    for got in _three_runs(difference, {"x": x, "y": np.zeros_like(x)}, "y"):
+        np.testing.assert_array_equal(got, expected)
+    (stmt,) = difference.term.stmts
+    assert "np.float32(x[i])" in render(stmt.expr)
+    direct = single(x[0])
+    assert isinstance(direct, np.float32) and direct == np.float32(x[0])
+    compiled = LoopyExecutor().run(single, s=x[0])
+    assert compiled["result"][0] == direct
 
 
 def test_a_scalar_the_contract_refuses_is_refused_where_it_is_passed() -> None:
@@ -1329,6 +1425,153 @@ def test_one_index_row_two_gathers_read_through_is_one_fact() -> None:
     )
 
 
+@pytest.mark.parametrize("storage", ["box", "packed"])
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_a_domain_row_keeps_its_column_coordinates_and_writes_through(
+    storage, target,
+) -> None:
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+
+    @kernel
+    def add_column(
+        r: Fin[n],  # noqa: F821
+        row: Arr[Where[j : Fin[n], j >= r - 1, j <= r + 1], Real],  # noqa: F821
+    ):
+        for j in row.dom:
+            row[j] = row[j] + j
+
+    @kernel
+    def bands(
+        band: Arr[Where[a : Fin[m], b : Fin[m], b >= a - 1, b <= a + 1], Real],  # noqa: F821
+    ):
+        for i in band.dom:
+            add_column(i, band[i])
+
+    domain = bands.arg_types["band"].domain
+    expected = np.array([j for _, j in domain.fixed({"m": 5}).points()])
+    for compiled in (False, True):
+        val = Arr.zeros(domain, m=5, storage=storage)
+        row = val[3]
+        assert list(row.dom) == [2, 3, 4]
+        assert np.shares_memory(val.numpy(), row.numpy())
+        row[2] = 10
+        assert val[3, 2] == 10
+        row[2] = 0
+        with pytest.raises(IndexError, match="not a point"):
+            row[1]
+        if compiled:
+            plan = Schedule(bands, target=target)
+            if storage == "packed":
+                plan = plan.pack(bands.band)
+            LoopyExecutor(target=target).run(plan, band=val)
+        else:
+            bands(val)
+        np.testing.assert_array_equal(val.cells(), expected)
+    facts = _facts(bands, "in-bounds")
+    assert any("row passed to add_column" in fact.statement for fact in facts)
+    assert all(_decided(fact).status is Status.DECIDED for fact in facts)
+
+
+def test_a_union_piece_row_can_be_empty_or_disconnected() -> None:
+    @kernel
+    def sum_even(
+        r: Fin[n],  # noqa: F821
+        row: Arr[Where[k : Fin[n], k < r, k % 2 == 0], Real],  # noqa: F821
+    ) -> Real:
+        return reduce_sum(row[k] for k in row.dom)
+
+    @kernel
+    def rows(
+        u: Arr[
+            Where[a : Fin[n], j : Fin[n], j < a, j % 2 == 0]  # noqa: F821
+            + Where[b : Fin[n], j : Fin[n], j <= b],  # noqa: F821
+            Real,
+        ],
+        out: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in out.dom:
+            out[i] = sum_even(i, u[0][i])
+
+    domain = rows.arg_types["u"].domain
+    val = Arr.zeros(domain, n=5)
+    val.numpy().fill(-99)
+    for point in val.domain.points():
+        val[point] = point[-1] + 1
+    assert list(val[0, 0].dom) == []
+    assert list(val[0, 4].dom) == [0, 2]
+    assert list(val[1, 4].dom) == list(range(5))
+    for compiled in (False, True):
+        out = Arr.zeros(5)
+        if compiled:
+            LoopyExecutor().run(rows, u=val, out=out)
+        else:
+            rows(val, out)
+        np.testing.assert_array_equal(out.numpy(), [0, 1, 1, 4, 4])
+    for fact in _facts(rows, "in-bounds"):
+        assert _decided(fact).status is Status.DECIDED
+
+
+def test_an_unused_domain_row_is_still_selected_at_the_call() -> None:
+    @kernel
+    def one(row: Arr[Where[k : Fin[4], k % 2 == 0], Real]) -> Real:  # noqa: F821
+        return 1.0
+
+    @kernel
+    def pick(
+        a: Arr[Where[i : Fin[n], j : Fin[4], i >= 1, j % 2 == 0], Real],  # noqa: F821
+        r: Nat,
+        out: Arr[Fin[1], Real],
+    ):
+        if a.dom.size > 1:
+            out[0] = one(a[r]) + a[a.dom.size - 1, 0]
+
+    val = Arr.zeros(pick.arg_types["a"].domain, n=4)
+    for compiled in (False, True):
+        out = Arr.zeros(1)
+        def run(r):
+            if compiled:
+                return LoopyExecutor().run(pick, a=val, r=r, out=out)
+            return pick(val, r, out)
+        run(2)
+        assert out[0] == 1
+        with pytest.raises(IndexError, match="row of"):
+            run(0)
+    (row,) = [f for f in _facts(pick, "in-bounds") if "row passed" in f.statement]
+    assert _decided(row).status is Status.REFUTED
+
+
+def test_a_sigma_fiber_preserves_dependent_extents_for_a_nested_write() -> None:
+    @kernel
+    def fill(row: Arr[Sigma[t : Fin[m], Fin[t + 1]], Real]):  # noqa: F821
+        for k, q in row.dom:
+            row[k, q] = 10 * k + q
+
+    @kernel
+    def fill_layers(
+        x: Arr[Sigma[a : Fin[n], b : Fin[a + 1], Fin[b + 1]], Real],  # noqa: F821
+    ):
+        for a in x.dom:
+            fill(x[a])
+
+    domain = fill_layers.arg_types["x"].domain
+    for storage in ("box", "packed"):
+        val = Arr.zeros(domain, n=3, storage=storage)
+        fill_layers(val)
+        expected = [10 * k + q for _, k, q in val.domain.points()]
+        np.testing.assert_array_equal(val.cells(), expected)
+        val = Arr.zeros(domain, n=3, storage=storage)
+        schedule = Schedule(fill_layers)
+        if storage == "packed":
+            schedule = schedule.pack(fill_layers.x)
+        LoopyExecutor().run(schedule, x=val)
+        np.testing.assert_array_equal(val.cells(), expected)
+
+
 def test_an_array_over_a_domain_is_passed_whole() -> None:
     @kernel
     def row_sum(
@@ -1481,7 +1724,8 @@ def test_a_callees_updates_race_with_a_pair_of_both_loops_until_atomic() -> None
     assert str(caught.value) == (
         "tag({assemble.c.outer: 'g.0', assemble.c.inner: 'l.0'}) illegal: "
         "y[cell[k]] += yl[k] "
-        f"({where(calls.add_local, 'y[cell[k]] +=')}) at c=0, k=2 and at c=1, k=1 both "
+        f"({where(calls.add_local, 'y[cell[k]] +=')}, assemble.add_local called at "
+        f"{where(calls.assemble, 'add_local(')}) at c=0, k=2 and at c=1, k=1 both "
         "update y[3] on the "
         "schedule's example inputs (nc=2, nv=4), "
         "where cell[0, 2] = 3 and cell[1, 1] = 3, and the loop assemble.c.inner on "
@@ -1540,8 +1784,9 @@ def test_an_integer_a_callee_is_given_keeps_its_update_exact() -> None:
     assert (stmt.kind, stmt.exactness) == ("accumulate", "exact")
     kinds = {fact.kind for fact in _facts(tally)}
     assert "exactness" in kinds and "disjoint-writes" not in kinds
-    with pytest.raises(IllegalCast, match="the accumulation into tally.m is exact"):
-        Schedule(tally).atomic(tally.m)
+    schedule = Schedule(tally).atomic(tally.m)
+    assert schedule.reassociated == frozenset()
+    assert schedule.buildable == (True, "")
 
 
 def test_a_window_of_an_array_called_kernels_store_and_read() -> None:

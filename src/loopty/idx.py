@@ -20,7 +20,7 @@ representation at all; :meth:`Layout.to_map` says so with
 helpers give the inverse direction symbolically for the term language.
 
 ``Fin`` belongs to ``lanky.prelude`` and is imported from there: an index type
-is a lanky object, because the same ``Fin[n]`` appears in a theorem's statement
+is a lanky object, because the same ``Fin[n]`` appears in a claim's statement
 and in a kernel's annotation and the two have to be the same thing.
 """
 
@@ -29,16 +29,19 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from numbers import Integral
 from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.prelude import Fin
+from lanky.prelude import Fin as LankyFin
+from lanky.prelude import FinType
 from pymbolic.mapper.dependency import DependencyMapper
 
 from loopty.names import check_names
 
 __all__ = [
+    "Distinct",
     "Fin",
     "Layout",
     "NonAffineLayout",
@@ -56,6 +59,24 @@ __all__ = [
 ]
 
 
+class Distinct(FinType):
+    """Finite index entries that occur at most once in their array."""
+
+    def __class_getitem__(cls, sort: Any) -> Distinct:
+        if not isinstance(sort, FinType):
+            raise TypeError("Distinct takes a finite index sort, such as Fin[n]")
+        return cls(sort.bound)
+
+    def __str__(self) -> str:
+        return f"Distinct[{super().__str__()}]"
+
+    def __eq__(self, other: Any) -> bool:
+        return isinstance(other, Distinct) and super().__eq__(other)
+
+    def __hash__(self) -> int:
+        return hash((Distinct, self.bound))
+
+
 class NonAffineLayout(ValueError):
     """Raised when a layout has no quasi-affine isl representation.
 
@@ -69,6 +90,76 @@ class NonAffineLayout(ValueError):
 
 Expression = Any
 Axis = Any
+
+
+class _TracedFin(FinType):
+    def __iter__(self):
+        """Select the reduction binder or the statement loop at the first point."""
+        import sys
+
+        from lanky.terms import current_trace
+
+        from loopty.trace import _location, _loop_targets, current_tracer
+
+        tracer = current_tracer()
+        if tracer is None:
+            yield from LankyFin[self.bound]
+            return
+        frame = sys._getframe(1)
+        owner = object()
+        binder_trace = current_trace()
+        if binder_trace is not None:
+            try:
+                yield tracer.bind(owner, binder_trace, self, _location(frame))
+            finally:
+                tracer.release(owner)
+            return
+        names = _loop_targets(frame)
+        bound = self.bound
+        guard = tracer.guard()
+        if guard is not None:
+            # Entering a loop in a skipped branch does not evaluate its count.
+            # The bound initializer retains the source evaluation point.
+            bound = prim.If(guard, bound, 0)
+        point = tracer.enter_loop(bound, names[0] if names else None, owner, frame)
+        try:
+            yield point
+        finally:
+            tracer.leave_loop(owner, frame)
+
+
+class Fin:
+    """Build lanky's finite sort, adding statement loops inside a kernel trace."""
+
+    def __class_getitem__(cls, bound: Any) -> FinType:
+        if isinstance(bound, Integral):
+            return LankyFin[int(bound)]
+        from loopty.trace import current_tracer
+
+        if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
+            return _TracedFin(bound)
+        return LankyFin[bound]
+
+
+def translation_offset(
+    expr: Any, axis: str, error: type[ValueError] = ValueError
+) -> int:
+    """Accept only x + integer constants; no modular or scaled index is a shift."""
+
+    def parts(node: Any) -> tuple[int, int]:
+        if isinstance(node, prim.Variable) and node.name == axis:
+            return 1, 0
+        if type(node) is int and -(2**31) <= node < 2**31:
+            return 0, node
+        if isinstance(node, prim.Sum):
+            children = [parts(child) for child in node.children]
+            return sum(x for x, _ in children), sum(k for _, k in children)
+        raise error(f"index {expr} is outside translation of {axis}")
+
+    count, delta = parts(expr)
+    if count != 1:
+        raise error(f"index {expr} does not translate the loop coordinate {axis}")
+    return delta
 
 
 def axis_size(axis: Axis) -> Any:

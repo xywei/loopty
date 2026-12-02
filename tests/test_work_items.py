@@ -125,6 +125,11 @@ def test_a_stencil_step_on_two_work_items_is_refused(plain_opencl, axis) -> None
     assert fact.provenance["detail"] == (
         f"a raw dependence on u joins two work items of {axis}"
     )
+    counterexample = fact.term.lean_obligation().counterexample
+    assert counterexample.part.endswith("_work_item")
+    assert (counterexample.point["i_a"], counterexample.point["i_b"]) == (
+        source["i"], sink["i"]
+    )
 
 
 @pytest.mark.parametrize("axis", ["g.0", "l.0"])
@@ -546,10 +551,11 @@ def test_a_sum_that_reads_what_a_sum_stored_is_refused(
     with pytest.raises(IllegalCast) as caught:
         on_loops(schedule, tags)
     message = str(caught.value)
-    assert (
-        "the write is on one work item of l.0, once its sum on l.0 is done; the "
-        "read is in a sum, on every work item of l.0, and nothing"
-    ) in message, message
+    assert "the write is on work item 0 of l.0" in message
+    if fn is running_sums:
+        assert "the read of the shared cell runs on work item 7 of l.0" in message
+    else:
+        assert "the read is in a sum, on every work item of l.0" in message
     (source_id, _), (sink_id, _), _ = caught.value.witness
     assert (source_id, sink_id) == pair
     fact = caught.value.fact
@@ -576,8 +582,8 @@ def test_a_sum_over_the_cell_its_statement_writes_is_refused(plain_opencl):
         "tag(total_into_its_own_array.k, 'l.0') illegal: a[7] = "
         "reduce_sum(a[k] for k in a.dom) "
         f"({where(total_into_its_own_array, 'a[7] =')}) reads a[7], overwritten "
-        "by the same statement on another work item: the read is in a sum, on "
-        "every work item of l.0; the write is on one work item of l.0, once its "
+        "by the same statement on another work item: the read of the shared cell "
+        "runs on work item 7 of l.0; the write is on work item 0 of l.0, once its "
         "sum on l.0 is done, and nothing in a kernel orders two work items "
         "through global memory"
     )
@@ -756,40 +762,92 @@ def test_a_program_runs_without_the_zeros_no_read_sees(plain_opencl):
     assert "f[lid(0) + 4 * gid(0)] = 2.0 * x[lid(0) + 4 * gid(0)];" in code, code
 
 
-def test_zeros_a_read_sees_on_a_split_loop_are_refused_saying_why(plain_opencl):
-    # Split, doubled_inside stores f[4*i_outer + i_inner], along no loop of
-    # its own, so the zeros, which plus_one reads at f[0], stay on every work
-    # item, and the refusal says why they are there, and how they go.
-    loop = padded_plus_one.doubled_inside.i
-    fused = Schedule(padded_plus_one, target="opencl").fuse(
-        loop, padded_plus_one.plus_one.i
+def test_visible_boundary_zeros_follow_the_split_or_affine_writer(plain_opencl):
+    prog = padded_plus_one
+    i = prog.doubled_inside.i
+    fused = Schedule(prog, target="opencl").fuse(i, prog.plus_one.i)
+    split = fused.split(i, 4).tag({i.outer: "g.0", i.inner: "l.0"})
+    mapped = fused.affine("{[i] -> [block,lane]: i=4*block+lane and 0<=lane<4}")
+    mapped = mapped.tag({prog.loops.block: "g.0", prog.loops.lane: "l.0"})
+    for result in (split, mapped):
+        assert zeros_of(result, "f")
+        assert result.buildable == (True, "") and set(casts(result)) == {"decided"}
+        entry = result.kernel.default_entrypoint
+        zero = entry.id_to_insn[result.lowering.insn_ids["f.zeros"]]
+        writer = entry.id_to_insn["doubled_inside_S0"]
+        assert zero.assignee == writer.assignee
+        assert zero.within_inames == writer.within_inames == frozenset(result.tags)
+        with lp_quiet(plain_opencl):
+            code = plain_opencl.generate_code_v2(result.kernel).device_code()
+        assert code.index("(0.0)") < code.index("2.0 * x") < code.index("+ 1.0")
+
+
+@kernel
+def fill_inside(x: Arr[Fin[n], Fin[m], Real], f: Arr[Fin[n], Fin[m], Real]):  # noqa: F821
+    for r in x.dom:
+        for c in x.dom[r]:
+            if (r > 0) & (c > 0):
+                f[r, c] = 2.0 * x[r, c]
+
+
+@kernel
+def shift_grid(f: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Fin[m], Real]):  # noqa: F821
+    for p in y.dom:
+        for q in y.dom[p]:
+            y[p, q] = f[p, q] + 1.0
+
+
+@program
+def padded_grid(x, y):
+    f = Arr.zeros_like(x)
+    fill_inside(x, f)
+    shift_grid(f, y)
+
+
+def test_visible_boundary_rows_and_columns_follow_each_grid_tile(plain_opencl):
+    k = padded_grid
+    r, c = k.fill_inside.r, k.fill_inside.c
+    fused = Schedule(k, target="opencl").fuse(c, k.shift_grid.q)
+    tiled = fused.tile(r, c, 2, 3).tag(
+        {r.outer: "g.1", c.outer: "g.0", r.inner: "l.1", c.inner: "l.0"}
     )
+    assert zeros_of(tiled, "f")
+    entry = tiled.kernel.default_entrypoint
+    zero = entry.id_to_insn[tiled.lowering.insn_ids["f.zeros"]]
+    writer = entry.id_to_insn["fill_inside_S0"]
+    assert zero.assignee == writer.assignee
+    assert zero.within_inames == writer.within_inames == frozenset(tiled.tags)
+    with lp_quiet(plain_opencl):
+        code = plain_opencl.generate_code_v2(tiled.kernel).device_code()
+    assert "gid(1)" in code and "lid(1)" in code
+
+
+@kernel
+def padded_neighbor(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        if i > 0:
+            y[i] = f[i - 1]
+
+
+@program
+def reads_neighbor(x, y):
+    f = Arr.zeros_like(x)
+    doubled_inside(x, f)
+    padded_neighbor(f, y)
+
+
+def test_a_neighbor_read_still_conflicts_across_split_work_items(plain_opencl):
+    k = reads_neighbor
+    i = k.doubled_inside.i
+    split = Schedule(k, target="opencl").fuse(i, k.padded_neighbor.i).split(i, 4)
+    assert zeros_of(split, "f")
     with pytest.raises(IllegalCast) as caught:
-        fused.split(loop, 4).tag({loop.outer: "g.0", loop.inner: "l.0"})
-    message = str(caught.value)
-    # the zeros, which no line of the file stores, by the array they zero
-    made = where(padded_plus_one, "f = Arr.zeros_like")
-    # the read and the store, by their text and line
-    reading = where(plus_one, "y[i] = f[i] + 1.0")
-    storing = where(doubled_inside, "f[i] = 2.0 * x[i]")
-    assert message.startswith(
-        "tag({padded_plus_one.doubled_inside.i.outer: 'g.0', "
-        "padded_plus_one.doubled_inside.i.inner: 'l.0'}) illegal: the zeros of "
-        f"padded_plus_one.f ({made}) at f["
-    ), message
-    assert (
-        "the first write is in no loop on g.0, so on every work item of it"
-    ) in message
-    assert message.endswith(
-        "nothing in a kernel orders two work items through global memory. The "
-        "zeros padded_plus_one.f is made with run on the work item that stores "
-        "each cell only where every statement that stores padded_plus_one.f "
-        "stores it along a loop of its own on g.0, and none does here; and "
-        f"y[i] = f[i] + 1.0 ({reading}) reads f[0], which f[i] = 2.0 * x[i] "
-        f"({storing}) does not store (at n=1), so the read would see the zeros "
-        "the array was made with, and they are kept: store every cell a call "
-        "reads in a call before it, and they are dropped"
-    ), message
+        split.tag({i.outer: "g.0", i.inner: "l.0"})
+    writer, reader, _sizes = caught.value.witness
+    assert writer[0] in {"doubled_inside.S0", "f.zeros"}
+    assert reader[0] == "padded_neighbor.S0"
+    assert "another work item" in str(caught.value)
+
 
 
 def test_a_call_that_runs_on_every_work_item_is_named_before_the_zeros(
@@ -814,7 +872,7 @@ def test_one_launch_of_the_hexahedra_passes_is_refused_for_its_reads(plain_openc
     # pass along r reads a row the metric stored on other work items. That is
     # the refusal now, where the zeros of w on every work item used to be.
     hexahedra = example("hexahedra")
-    grad = hexahedra.weak_grad
+    grad = hexahedra.passes
     calls = (grad.metric, grad.along_r, grad.along_s, grad.gradient_along_t)
     nodes = {"e": "g.0", "k": "l.2", "j": "l.1", "i": "l.0"}
     every = {
@@ -827,7 +885,7 @@ def test_one_launch_of_the_hexahedra_passes_is_refused_for_its_reads(plain_openc
     assert " writes w[" in message
     assert f" read by v[q, e, k, j, i] = reduce_sum(...) ({along_r}) at q=" in message
     assert (
-        "the loops weak_grad.metric.i and weak_grad.along_r.i on l.0 run them on "
+        "the loops passes.metric.i and passes.along_r.i on l.0 run them on "
         "work items"
     ) in message
     assert "zeros" not in message
@@ -865,3 +923,71 @@ def test_sumpys_gpu_schedule_of_l2p_names_only_the_files_loops() -> None:
 
 
 # }}}
+
+
+@kernel
+def sum_the_previous_row(a: Arr[Fin[4], Fin[8], Real]):
+    for t in a.dom:
+        if t + 1 < a.dom.size:
+            a[t + 1, 0] = reduce_sum(a[t, k] for k in a.dom[t])
+
+
+@kernel
+def read_local_result_at_zero(
+    x: Arr[Fin[8], Real], y: Arr[Fin[1], Real], z: Arr[Fin[8], Real]
+):
+    y[0] = reduce_sum(x[j] for j in x.dom)
+    for i in z.dom:
+        if i == 0:
+            z[i] = y[0]
+
+
+def test_the_realized_transfer_and_result_use_the_first_item(plain_opencl) -> None:
+    from loopty.reduction_endpoints import BodyAxis, local_reduction_endpoints
+
+    source = Schedule(sum_the_previous_row, target="opencl")
+    tagged = plain_opencl.tag_inames(source.kernel, {"k": "l.0"})
+    found = local_reduction_endpoints(
+        tagged, source._lowering.insn_ids, {"S0": {"l.0"}}
+    )
+    assert found.writers == {("S0", "l.0"): 0}
+    assert found.body_axes == {("S0", "a", "l.0"): BodyAxis("k", 1, 2, 0, 0, 7)}
+    accepted = source.tag(sum_the_previous_row.k, "l.0")
+    assert all(f.status.value == "decided" for f in accepted.facts()
+               if f.kind in {"bijective", "monotone"})
+    code = loopy_says(plain_opencl, source.kernel, {"k": "l.0"})
+    assert accepted.buildable[0] and "lid(0)" in code
+
+    src = read_local_result_at_zero
+    one = Schedule(src, target="opencl").tag({src.j: "l.0", src.i: "l.0"})
+    assert all(f.status.value == "decided" for f in one.facts()
+               if f.kind in {"bijective", "monotone"})
+
+
+def test_a_reduction_writer_and_body_are_validated_separately(plain_opencl) -> None:
+    from loopty.reduction_endpoints import inspect_reductions
+
+    source = Schedule(sum_the_previous_row, target="opencl")
+    tagged = plain_opencl.tag_inames(source.kernel, {"k": "l.0"})
+    original = tagged.default_entrypoint
+    actual = plain_opencl.realize_reduction(tagged).default_entrypoint
+    ids = source._lowering.insn_ids
+    axis = {"S0": {"l.0"}}
+
+    def inspected(change):
+        insns = [change(i) for i in actual.instructions]
+        altered = actual.copy(instructions=insns)
+        return inspect_reductions(original, altered, ids, axis)
+
+    writer = actual.id_to_insn["S0"]
+    local = next(name for name in writer.within_inames if actual.iname_tags(name))
+    wrong_writer = inspected(
+        lambda insn: insn.copy(within_inames=(insn.within_inames - {local}) | {"k"})
+        if insn.id == writer.id else insn
+    )
+    assert not wrong_writer.writers and wrong_writer.body_axes
+    wrong_body = inspected(
+        lambda insn: insn.copy(within_inames=(insn.within_inames - {"k"}) | {local})
+        if "k" in insn.within_inames and "a" in insn.read_dependency_names() else insn
+    )
+    assert wrong_body.writers and not wrong_body.body_axes

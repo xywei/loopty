@@ -1,6 +1,6 @@
 # Notes on loopy and islpy
 
-Thirty-three interactions with loopty's dependencies that cost real debugging
+Thirty-four interactions with loopty's dependencies that cost real debugging
 time, each with the local workaround and the reason it is local. No upstream
 issues were filed: these are notes so that the next person meets the answer
 instead of the symptom.
@@ -24,7 +24,12 @@ the function takes and every subsequent argument lands in the wrong register.
 **Local fix.** `lower._used_names` collects the names the generated code
 mentions (domain parameters, and variables in instructions), and `_arguments`
 declares only those as value arguments. Arrays whose shape mentions an
-undeclared name are then declared with `shape=None`.
+undeclared name are then declared with `shape=None`. A dense array of several
+axes gets explicit row-major strides where their values are available, and
+automatic strides from the caller's buffer on the remaining axes. For a
+non-affine extent such as `n*m`, a reflected loop bound supplies the shape
+when it is already a device argument. At the call, a product extent is checked
+against the other arguments that determine its factors.
 
 **What that costs.** loopy no longer checks the shape of those arrays, and
 loopty does not check it either, so a wrongly sized array is undefined
@@ -41,6 +46,11 @@ same way without also changing how the sizes it determines reach the kernel, so
 `lower.py` refuses such a term with a `LoweringError` naming the parameter. A
 parameter that only exists to determine a size has to be read somewhere, or
 the size has to come from an array that is.
+
+An explicit scalar can likewise be used only during a contract check. The
+in-process C target declares each entry point with the argument order loopy's
+C executor passes through ctypes. This keeps subsequent scalars and pointers
+in their correct positions even when the generated instructions omit a scalar.
 
 ## 2. `pow` without `math.h` on the C target
 
@@ -79,15 +89,12 @@ one cell before the call and restores the original afterwards, so the pad is
 never mistaken for a result. It is sound exactly because the array is empty: no
 index into it is in bounds, so no generated loop can touch the added cell.
 
-**The limit of the fix.** Only arguments loopy declares *without* a shape are
-padded, which for a lowered term means the flat buffer of a ragged axis and
-nothing else. An argument that has a declared shape is how loopy infers the size
-parameters, and lengthening one would make it infer the wrong size (padding an
-empty `cnt` makes loopy believe `n == 1` and then complain that `off_cnt` should
-have two entries). So a CSR matrix whose rows are all empty runs, and a kernel
-called with *no rows at all* does not: every argument is empty then, including
-the shape-bearing ones, and the call reaches loopy's `TypeError`.
-`tests/test_adversarial.py` covers both, the second as a pinned failure.
+**Declared shapes.** Loopy uses their lengths to infer and check size
+parameters. Once it has checked the original shape, Loopty supplies ctypes'
+typed null pointer, `arg_t()`, at the C call. This also works when a symbolic
+`min(n, m)` reaches zero or a CSR kernel has zero rows. The loop domain has
+no cells to visit. The zero-row regression checks the result still has shape
+`(0,)`.
 
 ## 4. Why `islpy<2026`, and why CI stays on 3.12 and 3.13
 
@@ -116,8 +123,9 @@ in `pyproject.toml` and again in `tests/conftest.py` (the second because a `-W`
 on the command line overrides the ini file):
 
 * `'GCCToolchain.copy' is deprecated`. loopy builds its C toolchain with
-  codepy's deprecated `Toolchain.copy` inside `ExecutableCTarget.__init__`,
-  before loopty is handed anything. Unreachable from here.
+  codepy's deprecated `Toolchain.copy` inside `CCompiler.__init__`, which
+  `ExecutableCTarget.__init__` calls, and loopty's C target once per process
+  (note 34). Unreachable from here.
 * `Aff.is_equal with implicit conversion of self to PwAff is deprecated`.
   Raised from `simplify_pw_aff` while loopy generates code for a loop whose
   bound is a piecewise affine expression, which a tiled or split loop always
@@ -272,6 +280,19 @@ its compiler and flags with its own defaults: `gcc -std=c99 -O3 -fPIC`, plus the
 kernel's `options.build_options`, appended in that order. So the compiler is
 whatever `gcc` is on the path: GCC on Linux, clang on macOS. loopty puts
 `-fwrapv` into every kernel's build options on the C target (note 20).
+
+Loopty retains this flag for every C kernel. A result stored as floating
+point can still address memory through signed integer expressions. Their
+intermediates can exceed the signed range even when the final subscript is in
+bounds. The current lowering also relies on wrapping for affine sums and
+products that Loopy simplifies in its index type (note 19).
+
+The original timings used the best of 30 calls to the compiled kernel through
+Loopy's executor. A four-million-cell periodic stencil took 26.5 ms without the
+flag and 30.9 ms with it. A 2000 by 2000 matrix-vector reduction took 6.8 ms
+and 7.2 ms respectively. The elementwise scaled sum and guarded backward
+difference had the same reported times in both builds. These measurements came
+from the setup in [Loopty issue 143](https://github.com/xywei/loopty/issues/143).
 
 **Whether `a * b + c` becomes one fused multiply-add.** GCC's default is
 `-ffp-contract=fast` in the GNU dialects and `off` in a standard one such as
@@ -534,6 +555,15 @@ involves a loop that does not run around all its instructions keep loopy's
 test. A guard that narrows a loop to a congruence (`if i % 2 == 0`) is
 stepped over the same way.
 
+After counting a loop, a tiled domain can still contain redundant existential
+integer variables. The scheduler removes them only when isl proves the two
+sets equal over all integer points and size parameters. The index-4 and
+index-10 Jacobi maps in issue #72 each left three such variables. With Loopy
+2025.2, uncached C generation for their tiles took 0.37 s and 0.20 s
+respectively after the equality check. On the same inputs the earlier code
+reached a 45 s process limit in both cases. Independent congruences that
+exclude points in another dimension are preserved.
+
 **A map per statement.** A time offset between two statements, which diamond
 tiling of the acoustic pair needs, is a map per statement:
 `{ S0[t, i] -> [a, b] : a = t + i and b = t - i; S1[t, i] -> [a, b] : a = t +
@@ -541,7 +571,8 @@ i and b = t - i + 1 }`. isl decides its casts like any other, since an
 instance carries its statement. loopy gives the statements of a loop one
 domain, and the two have to share their loops to interleave, so the rewrite
 keeps one domain for the new loops, the union of the two images when isl
-coalesces it into one basic set and its polyhedral hull otherwise, and
+coalesces it into one basic set and the hull restricted to common strides
+otherwise, and
 predicates each instruction on its own image, as the lowering predicates a
 statement an `if` narrows. In each instruction the old loops are replaced by
 its own statement's inverse. For the acoustic pair the images are the points
@@ -551,10 +582,18 @@ statement's; the code tests which, `if (-1 * a + -1 * b + 2 * ((a + b) / 2) ==
 bit. The length of a ragged row, which an instruction of its own computes in
 the row's loop, moves with the statement whose fiber it bounds.
 
-**The limits of the fix.** Maps whose images leave holes between them, such
-as `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`, run over
-the hull of the union, which the stride above does not see: half its points
-belong to neither statement. The statements of a loop have to move from the
+For `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`,
+the images use residues zero and two of `a + b` modulo four. Both satisfy
+`a + b` even. The shared domain retains that constraint, and the generated
+loop uses `b = 2*b_step - a`. In this example the bounded lattice equals
+the union, so every iteration runs one of the two statements. Loopty checks
+each candidate stride against all source images after projecting away inner
+coordinates. A discarded point gives a displacement that the common stride
+must divide.
+
+**The limits of the fix.** Unions can have holes even inside their common
+lattice. Their instruction guards retain the source domains. The statements
+of a loop have to move from the
 same loops to the same new ones, and two statements of one ragged fiber cannot
 move by different maps, since the fiber is one domain; nor can two fibers of
 one row, since one instruction computes the row's length for both. isl decides
@@ -591,11 +630,12 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 | a sum on `l.0` beside a sequential sum in one statement | "instruction 'S0_j_init' does not use all local hw axes" | refused, the same |
 | `l.auto` | "kernel with automatically-assigned local axes passed to preprocessing" | refused |
 | `vec` on a loop whose statement sums sequentially, target `"c"` | "CFamilyASTBuilder does not understand axis tag" | refused: C has no vector types |
-| the same on OpenCL | builds | buildable |
-| `vec` on a row loop that reads a ragged row's length, or around a sum on `l.0` | `TypeError` from inside loopy (an `AssertionError`, or OpenCL that does not compile, for some kernels) | refused |
+| the same on OpenCL | the accumulator update uses an undeclared loop variable if the summand reads the vector lane | refused in that case. A lane-independent sum broadcasts |
+| `vec` on an eight-row loop around a dense loop and its ragged fiber | emits an `int8` row length as the scalar fiber loop condition. The OpenCL compiler rejects it | refused |
+| `vec` around a sum on `l.0` | `TypeError` from inside loopy | refused |
 | `ilp` or `ilp.seq` on a row loop that reads a ragged row's length | builds, and the fiber's loop compares its variable with an array: the C run crashes | refused: the code is wrong |
 | `vec` or `ilp` on a ragged fiber | "Domain number 1 has a data-dependent parameter" | refused |
-| `l.0` on a dense loop between a ragged row and its fiber | the same | refused |
+| `l.0` on a dense loop between a ragged row and its fiber | builds with a private row length per work item | builds |
 
 **Cause.** loopy's rules, each met at its own stage of code generation.
 
@@ -629,9 +669,11 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 * `check_for_data_dependent_parallel_bounds` refuses any concurrent loop
   (`ConcurrentTag`: `g.*`, `l.*`, `ilp`, `vec`) in a domain that names a
   temporary as a parameter, and a ragged row's length is one. The lowering
-  defines a dense loop between the row and its fiber in one domain with the
-  fiber (`[r, nl_cnt_r] -> { [i, j] }`), so that loop is refused too although
-  its own extent is known.
+  gives intervening dense loops their own domain before the first loop
+  bounded by that length. For `r, i, j`, this yields a dense loop over
+  `i` and a fiber over `j` with `r`, `i` and the row length as parameters.
+  A hardware axis on `i` gives each owner a private copy of the immutable
+  row length. It can then run the `j` loop for its own output cell.
 
 **Local fix.** `schedule._unbuildable_reason` asks each, read off the kernel's
 own instructions, tags and domains after every step, and refuses with the
@@ -642,9 +684,10 @@ that `retarget("opencl")` removes; the design's spmv device schedule, written
 for `"c"` so that the demo needs no device, keeps its ragged-fiber reason.
 
 **The limit of the fix.** Still a table, not a model of loopy: a schedule the
-check passes can fail for a reason nobody has met. The dense loop between a
-row and its fiber could be given a domain of its own by the lowering, which
-would make it a loop a device can run; that is not done.
+check passes can fail for a reason nobody has met. Replicating a row
+length requires an invariant read, one scalar writer and the same hardware
+axis for all uses. Mutable counts or a shared allocation require their own
+placement checks.
 
 **Work items.** One more class was about the casts rather than the target.
 The casts dropped a loop on `g.*` or `l.*` from the order they check, as they
@@ -673,7 +716,7 @@ was a `decided` cast and a buildable schedule (#63):
 | the same in one row loop, the second sum's body reading the first's row, `y[i]` | `MissingBarrierError`, for `y` | refused: "S1 reads it in a sum, on every work item of l.0" |
 | `s[0]` a sum on `l.0`, then `s[1]` a sum on `l.0` whose body reads `s[0]` | `MissingBarrierError`, for `s` | refused |
 | `a[t + 1, 7]` the sum over `k` on `l.0` of `a[t, k]` | `MissingBarrierError`: "Dependency 'S0 depends on S0_k_transfer' (for variable 'a')" | refused |
-| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: "S0 reads it in a sum, on every work item of l.0; S0 writes it on one work item of l.0" |
+| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: the shared cell is read on item 7 and written on item 0 |
 | `s[1] = s[0] +` a sum on `l.0`, after `s[0]` a sum on `l.0`, with or without a loop on `l.0` between them | builds | legal |
 | spmv's rows on `g.0` | builds | legal |
 
@@ -698,13 +741,23 @@ instance does both and the dependences, which are between two instances, do
 not list it (`schedule._within_instances`). `tests/test_work_items.py` keeps
 each row.
 
-The check is coarser than it could be in three places, all on the side of
-refusing: the body of a sum is taken to read on every work item, though each
-of its reads is on the work item of the sum's loop; the work item a sum's
-statement runs on is taken to be one unknown work item, the same for every
-such statement, though loopy always takes the first; and a schedule without a
-kernel (an `affine` step the kernel rewrite could not write) has no start to
-read off a loop, so only two instances of one loop share a work item there.
+For a local sum on OpenCL, Loopty inspects the actual assignments that
+`loopy.realize_reduction` produces. The final store must retain its assignee
+and run on a local iname whose full domain is a singleton. A direct array
+load in a local sum can also be placed at its reduction index. Every
+generated ancestor that reads its array must have the same subscript,
+predicates, local loop and hardware origin. The supported loop spans a
+constant integer interval at every outer instance.
+
+For `a[t + 1, 0] = reduce_sum(a[t, k] for k in ...)`, the shared cell is
+read at `k = 0` and its writer runs on work item 0. Loopy 2025.2 builds
+this recurrence. Writing cell 7 instead leaves a crossing from work item
+0 to work item 7. Lean's check states the source index equation and
+confirms the crossing at `k = 7`. A direct read of a local sum's result
+by a loop guarded to work item 0 also builds. Other transfer shapes keep
+the conservative body placement. A schedule with no backend kernel still
+has no hardware origins to compare between distinct loops.
+
 
 ## 15. A flat buffer gives loopy no size to read
 
@@ -936,11 +989,13 @@ numpy scalar of its sort natively however the caller passed it
 (`contract.native_scalar`, #102), so beside a `float32` it is strong, and the
 operation is planned as numpy computes it.
 
-**What it does not cover.** A result outside 64 bits wraps round compiled,
-and natively wraps or is refused, as numpy does, but for arithmetic of loop
-variables, sizes and literals alone, which is Python's natively and exact:
-`1.0 * i ** 5` past `i = 6208` is a wider number natively, which the
-differential fact reports (#139). numpy converts a Python int beside a numpy
+Loop variables, sizes and Python integer literals compute exactly natively.
+The call checks their growing arithmetic over the concrete loop domain
+before running compiled code. `1.0 * i ** 5` first exceeds int64 at
+`i = 6209`. A call reaching that index raises with its coordinates (#139).
+An array-dependent loop bound still needs differential evidence.
+
+**What it does not cover.** numpy converts a Python int beside a numpy
 integer into the integer's type and refuses one the type does not hold:
 `u[i] + (i - 3)` of a `uint32` `u` at `i = 0`. The compiled run is refused
 too where the call's sizes reach such a point, which isl finds before it
@@ -948,11 +1003,11 @@ starts (`refusal.refuse_where_native_does`, #153), a sum's body where the
 generator's `if` clause holds, which skips the body natively, and a
 program's call after a checked point once the run has shown the point
 passed, since natively the call after a failing point is refused with the
-point's error. It computes it in C's type where isl cannot read the
-arithmetic, the sizes do not fix its loop, or a guard isl does not read
-masks the store (#166). A value stored into a signed integer array that does
-not hold it, a `uint64` past `2**63` into `Int`, is refused natively and
-converted compiled (#159). An affine subscript with no division is computed
+point's error. Integer squares are checked by their exact square-root bounds.
+Conversions whose values or reached points depend on data are checked by
+the source-order term interpreter on private written buffers, including
+ragged row loops, masked stores (#166), and unsigned values stored into
+signed arrays (#159). An affine subscript with no division is computed
 in loopy's 32-bit index type, which `-fwrapv` makes right for its sums and
 products; any other subscript is widened, a sum of loop variables and sizes
 in it included (`x[(i + n) // 2]`, #149, note 23). What the plan leaves in
@@ -1438,11 +1493,11 @@ np.uint8(3)`, since pymbolic's `-` negates it in its own type, to
 the negation of `2147483648`, a `long`, so `k[i] + -2147483648` of an
 `int32` `k` was computed in 64 bits; loopty's C target writes it as
 `(-2147483647 - 1)`, and the smallest `int64` as `(-9223372036854775807l -
-1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target does not:
-OpenCL C has no `-fwrapv`, and an OpenCL compiler (PoCL's, for one) folds
-`k[i] + (-2147483647 - 1)` into `k[i] | (-2147483647 - 1)`, which is the sum
-where it cannot overflow, so loopy's literal, a `long`, is left there, with
-which the sum does not overflow. pymbolic builds `x[i] - 0` as `x[i] + 0` and
+1)` (`operations.NumpyArithmetic.map_constant`). Its OpenCL target uses
+the same signed literal and computes the sum in unsigned arithmetic of the
+appropriate width. Reinterpreting the low bits as signed gives NumPy's
+wrapped sum before any outer operation widens it (#174). pymbolic builds
+`x[i] - 0` as `x[i] + 0` and
 `x[i] - i` as `x[i] + -1 * i`, the integer `0` at `i = 0`, and C's `-0.0 + 0`
 is `0.0` where numpy's `-0.0 - 0` is `-0.0`: a real difference writes a
 subtracted integer zero as `-0.0` in its precision
@@ -1460,12 +1515,15 @@ narrow type keeps its conversion back into it, and is not read (#157). An
 `If`, whose branches C converts to one type, is not planned: a body cannot
 write one, and `abs` of an integer lowers without one; `abs` of a real in a
 guard is one whose branches are of the real's type (note 20). The written
-`-1 * u[i]` of an unsigned `u`, which numpy refuses at every point, is one
-node with `-u[i]`, which it computes, and is read as the second (#168).
+`-1 * u[i]` of an unsigned `u` carries an explicit multiplication in the
+trace. NumPy refuses the negative Python literal in that operation, and the
+trace names the same refusal. Unary `-u[i]` keeps its unsigned wrap (#168).
 loopy maps a subexpression of an instruction to the result of an equal one
 of an earlier instruction (`lp.make_kernel` caches by the expression), and
 pymbolic finds `np.uint64(1)` equal to `np.float64(1.0)`: `-1 * 1ul` in one
-statement was generated as the `-1.0 * 1.0` of another (#170). A term built
+statement was generated as the `-1.0 * 1.0` of another (#170). Loopty now
+identifies such collisions before `make_kernel`, preserves the dtype and exact
+bits of each differing literal, and emits each with its own target type. A term built
 outside a trace, by hand, has no differences, and its sums are read as
 written. A comparison of `abs` of an element traces, on either side
 (`abs(k[i]) > 2`, `127 == abs(c[i])`): since lanky 0.2.0,
@@ -1497,9 +1555,10 @@ the one loopy infers for the difference (`cdouble_cast(z[i])` of a
 and `0` with the imaginary part, and a complex literal by its parts. The
 mapper is the target's, so a schedule retargeted to OpenCL gets it too.
 
-**What it does not cover.** An ordering of complex values (`<`), which numpy
-orders lexicographically and C does not order at all, is not lowered on
-either target, and fails in the compiler (#163).
+Ordering compares the real parts first and breaks ties with the imaginary
+parts, in NumPy's common precision. A NaN in the part being compared makes
+the ordering false. A NaN imaginary part is consulted only on a real tie
+(#163).
 
 ## 27. loopy types an elementary function of an integer, or a complex part of a real, otherwise than numpy
 
@@ -1526,10 +1585,9 @@ neither target has, is refused by the trace, naming `sqrt(1.0 * k[i])`.
 **What it does not cover.** A function of a complex number is the target
 library's (`csqrt`, `clog`, ... on C, pyopencl's `cdouble_sqrt`, ... on
 OpenCL), and numpy computes its own: the two agree to the `approx` tolerance,
-not bit for bit. On the branch cut they can disagree outright: pyopencl's
-`cdouble_sqrt` ignores the sign of a zero imaginary part, so `sqrt` of
-`complex(-4, -0.0)` is `+2j` on OpenCL and `-2j` in numpy and C's `csqrt`,
-and the differential refutes the run (#196). `sqrt`, `real`, `imag` and
+not bit for bit. On the real axis the OpenCL complex square root preserves
+the sign of the imaginary zero, so `sqrt(complex(-4, -0.0))` gives `-2j`
+and the positive-zero input gives `+2j` (#196). `sqrt`, `real`, `imag` and
 `conj` of a real agree bit for bit. loopy's plain OpenCL target has no
 complex functions at all; loopty's OpenCL target is pyopencl's.
 
@@ -1565,9 +1623,11 @@ and `inf * I` multiplies the zero real part of `I` by an infinity. A `nan`
 compares unequal to itself, so a kernel holding one is not equal to itself
 as a cache key.
 
-**Local fix.** A table's values are finite, and `table(...)` refuses a `nan`
-or an infinity when it is declared, naming the position; an array holding
-such values is passed instead (#193).
+**Local fix.** A table containing a NaN or infinity stores unsigned words
+in its compiled initializer. Each read restores the original dtype and bits.
+C copies the words into the scalar representation, and OpenCL reinterprets
+the words of each component. The words also preserve NaN payloads in Loopy's
+cache keys.
 
 ## 30. loopy writes a window's remainder as a division, and keeps a private array on the stack
 
@@ -1750,3 +1810,53 @@ the bits and the reads:
 
 An operand of an inner sum that reads an outer sum's binder stays: an
 instruction cannot run inside another's sum.
+
+## 34. The C target's compiler leaves its build directory in `$TMPDIR`
+
+**Symptom.** Every process that made a C target left a `tmp_loopy*`
+directory in `$TMPDIR` per target, each with the generated `code.c` and the
+built `.so`, and an empty one where nothing was compiled: `loopty run
+examples/l2p.py` left four, `lanky check` on it one, and a smoke test of the
+five demos 136 (#335). They add up with every run, until a shared `/tmp`
+runs out of inodes.
+
+**Cause.** `lp.ExecutableCTarget()` makes a `CCompiler`
+(`loopy/target/c/c_execution.py`), whose `__init__` calls
+`tempfile.mkdtemp(prefix="tmp_loopy")` and keeps the path as `tempdir`.
+codepy builds every kernel of the target there and keeps its cache there,
+keyed by the source and the toolchain's command line. Nothing removes the
+directory. loopty made a target with each kernel it lowers, and so a
+compiler and a directory, whether anything was built or not.
+
+**Local fix.** Every `InProcessCTarget` builds with the one compiler of its
+process, `lower._ProcessCompiler`, a `CCompiler` whose directory the process
+removes when it exits (`atexit`).
+
+- Not earlier. A library a kernel was loaded from stays mapped into the
+  process, so removing its file at exit takes nothing from a kernel still in
+  use; but codepy, building into a cache directory that is gone, waits
+  forever for a lock file it cannot create there.
+- The kernels of every target share codepy's cache in the one directory,
+  which its key makes safe: the command line it hashes holds the kernel's
+  build options. A kernel built twice in a process is compiled once, where
+  each target compiled it again before. For that, the compiler names the
+  source `code.c`, relative, where loopy's `build` names it by its absolute
+  path in the directory: codepy keeps a kernel's source in the entry of its
+  cache by joining the name to the entry, an absolute path joins as itself,
+  and every kernel's source went to one file. A kernel built again after
+  another then failed codepy's check of the source it kept, warned "hash
+  collision in compiler cache" and was compiled again.
+- A forked process makes its own directory on its first build. A build in an
+  application exit handler that runs after cleanup uses a temporary directory
+  for that call.
+- loopy's persistent caches (`preprocess_program`'s, the typed-and-scheduled
+  one) pickle kernels with their targets, and a target with its compiler, so a
+  target read back in a later process would build in the directory of the
+  process that wrote it, which is gone. An `InProcessCTarget` is pickled
+  without its compiler and read back with the reading process's, one pickled
+  by loopty 0.4.0 or before included.
+
+loopy itself is not patched: an `lp.ExecutableCTarget` made outside loopty,
+as the benchmarks' plain-loopy baselines are, still leaves its directory. A
+process that ends without running its exit handlers (a signal, `os._exit`, a
+crash in compiled code) leaves its one directory too.

@@ -122,6 +122,48 @@ def test_run_writes_the_ledger_as_json(tmp_path) -> None:
     assert {"bijective", "monotone", "agreement"} <= kinds
 
 
+def test_run_reports_an_oracle_error_on_an_otherwise_settled_cast(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    from loopty import obligations
+
+    def record_error(fact):
+        return fact.with_status(
+            fact.status, raised=["lean raised ValueError: bad term"]
+        )
+
+    monkeypatch.setattr(obligations, "prove", record_error)
+    assert main(["run", str(write_fixture(tmp_path))]) == 0
+    out = capsys.readouterr().out
+    assert "RAISED scale at " in out
+    assert "  lean raised ValueError: bad term" in out
+
+
+def test_check_names_the_missing_constructor_in_a_postponed_annotation(
+    tmp_path, capsys
+):
+    path = write_fixture(
+        tmp_path,
+        """
+from __future__ import annotations
+def make():
+    from lanky.prelude import Fin, Real
+    from loopty import Arr, kernel
+    @kernel
+    def copy(x: Arr[Fin[4], Real], y: Arr[Fin[4], Real]):
+        for i in y.dom:
+            y[i] = x[i]
+    return copy
+copy = make()
+""",
+    )
+    assert main(["check", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "the annotation of x in make.<locals>.copy uses Arr" in out
+    assert "Import Arr at module level" in out
+    assert "RecursionError" not in out
+
+
 def test_emit_code_prints_the_generated_source(tmp_path, capsys) -> None:
     path = write_fixture(tmp_path)
     assert main(["run", str(path), "--emit-code"]) == 0
@@ -172,6 +214,16 @@ def test_run_and_check_take_show_lean_and_run_verbose() -> None:
     assert parser.parse_args(["run", "f.py", "--show-lean", "tile"]).show_lean == "tile"
     assert parser.parse_args(["check", "f.py", "--show-lean", "u"]).show_lean == "u"
     assert parser.parse_args(["run", "f.py", "--verbose"]).verbose
+
+
+def test_check_takes_proofs_and_steps_as_lanky_check_does() -> None:
+    # --proofs prints the proof lanky found, in Python; --steps the outline of
+    # a proof, as written or as found; loopty check passes both on
+    parser = build_parser()
+    args = parser.parse_args(["check", "f.py", "--proofs", "--steps", "compressed"])
+    assert (args.proofs, args.steps) == ("", "compressed")
+    args = parser.parse_args(["check", "f.py"])
+    assert (args.proofs, args.steps) == (None, None)
 
 
 def test_check_is_an_alias_of_lanky_check(tmp_path, capsys) -> None:
@@ -867,7 +919,7 @@ def test_a_claim_not_in_the_table_that_was_refuted_is_said_to_be(
     out_path = tmp_path / "ledger.json"
     assert main(["run", str(path), "--json", str(out_path)]) == 1
     out = capsys.readouterr().out
-    assert "  y: difference 7 within 2.2e-05 (approx) -> refuted" in out
+    assert "  y: difference 7, allowed 2.2e-05 (approx) -> refuted" in out
     assert "REFUTED" not in out
     facts = json.loads(out_path.read_text(encoding="utf-8"))
     assert {fact["status"] for fact in facts} == {"decided", "tested"}
@@ -1019,7 +1071,8 @@ def test_a_run_of_a_schedule_of_a_schedule_is_compared_with_its_kernel(
     assert main(["run", str(path), "--json", str(out_path)]) == 0
     out = capsys.readouterr().out
     assert "ran double on the c target" not in out
-    assert out.count("  y: difference 0 within 1e-06 (approx) -> tested") == 2
+    line = "  y: difference 0 within 1e-06 of each value (approx) -> tested"
+    assert out.count(line) == 2
     facts = json.loads(out_path.read_text(encoding="utf-8"))
     steps = "[c].split(double.i, 2)"
     agreements = [
@@ -1477,3 +1530,34 @@ def test_run_compiles_a_program_and_names_one_it_cannot(tmp_path, capsys) -> Non
     ]
     assert fact["status"] == "tested"
     assert set(fact["provenance"]["outputs"]) == {"z"}
+
+
+def test_a_run_says_roundoff_in_words_and_its_figures_under_verbose(
+    tmp_path, capsys
+) -> None:
+    """The digits of roundoff are the machine's, so a run prints none by default.
+
+    GitHub's runners measured 6.11e-16 where the pool measured 7.22e-16 for
+    one output of the hexahedra demo, at another cell with another
+    allowance, and a transcript that printed either held on one machine
+    only. The line says ``at roundoff`` and the class's allowance;
+    ``--verbose`` adds the figures, the ones the ledger ``--json`` writes.
+    """
+    native = "        y[...] = 2.0 * x\n"
+    assert native in FIXTURE
+    # the native body rounds once more than the compiled one does
+    body = FIXTURE.replace(native, "        y[...] = 2.0 * x * (1 + 1e-15)\n")
+    path = write_fixture(tmp_path, body)
+    out_path = tmp_path / "ledger.json"
+    assert main(["run", str(path), "--verbose", "--json", str(out_path)]) == 0
+    out = capsys.readouterr().out
+    facts = json.loads(out_path.read_text(encoding="utf-8"))
+    (run,) = [fact for fact in facts if fact["kind"] == "agreement"]
+    detail = run["provenance"]["outputs"]["y"]
+    assert 0 < detail["difference"] < 1e-12 * detail["tolerance"] / 1e-6
+    line = "  y: difference at roundoff within 1e-06 of each value (approx) -> tested"
+    figures = (
+        f"; measured {detail['difference']:.3g} where "
+        f"{detail['tolerance']:.3g} is allowed"
+    )
+    assert line + figures in out.splitlines()

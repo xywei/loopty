@@ -67,6 +67,84 @@ def same_bits(left: np.ndarray, right: np.ndarray) -> bool:
     )
 
 
+@kernel
+def index_fifth(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * i ** 5
+
+
+@kernel
+def index_shift(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * (i << 62)
+
+
+@kernel
+def guarded_index_shift(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = (i << 62) if i < 2 else 0
+
+
+@kernel
+def signed_fifth(x: Arr[Fin[n], Int], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in x.dom:
+        y[i] = 1.0 * x[i] ** 5
+
+
+@pytest.mark.parametrize(("kern", "first"), [(index_fifth, 6209), (index_shift, 2)])
+def test_compiled_index_arithmetic_stops_at_the_first_unrepresentable(kern, first):
+    agrees(kern, lambda: {"y": np.zeros(first)})
+    untouched = np.full(first + 1, -1.0)
+    with pytest.raises(OverflowError, match=rf"signed 64-bit.*at i = {first}"):
+        LoopyExecutor().run(kern, y=untouched)
+    assert np.all(untouched == -1.0)
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar power")
+def test_a_numpy_int64_power_keeps_its_native_overflow():
+    agrees(signed_fifth, lambda: {"x": np.array([6209], np.int64), "y": np.zeros(1)})
+
+
+def test_an_unreachable_index_overflow_does_not_refuse_the_call():
+    agrees(guarded_index_shift, lambda: {"y": np.zeros(4)})
+
+
+@kernel
+def index_half(e: Arr[Fin[k], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        if i < e.dom.size:
+            y[i] = (i + e.dom.size) // 2 + e[i] * np.int64(1)
+
+
+@kernel
+def index_predicate(e: Arr[Fin[k], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        if i < e.dom.size and i + e.dom.size > 5:
+            y[i] = 1 + e[i]
+
+
+@pytest.mark.parametrize("kern", [index_half, index_predicate])
+def test_a_value_or_predicate_sum_exceeding_int32_is_refused(kern):
+    # Only the extent enters the calculation. This view has one backing byte.
+    e = np.broadcast_to(np.array(0, dtype=np.int8), (2**31 - 1,))
+    with pytest.raises(OverflowError, match=r"signed 32-bit.*at i = 1"):
+        LoopyExecutor().run(kern, e=e, y=np.zeros(3, np.int64))
+    agrees(kern, lambda: {"e": np.zeros(8, np.int8), "y": np.zeros(3, np.int64)})
+
+
+def test_correlated_indices_can_cancel_in_an_integer_overflow_check():
+    import islpy as isl
+    from lanky.terms import Var
+
+    from loopty.refusal import _integer_overflow
+
+    i, j = Var("i"), Var("j")
+    points = isl.Set("{ [i,j] : 0 <= i < 2000000000 and j = i }")
+    assert _integer_overflow((i - j) << 62, points, {}) is None
+    assert _integer_overflow((i - j - 2) << 62, points, {}) is None
+    assert _integer_overflow((i - j - 3) << 62, points, {}) is not None
+
+
 # {{{ an integer quotient (#82)
 
 
@@ -2169,6 +2247,22 @@ def above_the_smallest(k: Arr[Fin[n], Int], b: Arr[Fin[n], Bool]):  # noqa: F821
         b[i] = k[i] > -(2**63)
 
 
+@kernel
+def subtract_smallest(k: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in k.dom:
+        y[i] = k[i] - -(2**63)
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar subtract")
+def test_subtract_the_smallest_int64_wraps_as_numpy_does():
+    agrees(subtract_smallest, lambda: {
+        "k": np.array([-(2**63), -1, 0, 1, 2**63 - 1], np.int64),
+        "y": np.zeros(5, np.int64),
+    })
+    for target in ("c", "opencl"):
+        assert "9223372036854775807" in emit_code(subtract_smallest, target=target)
+
+
 def test_the_smallest_int64_is_written_as_c_writes_it():
     # -9223372036854775808 is the negation of 9223372036854775808, which no
     # signed type of C holds: GCC reads it in 128 bits and warns that it is
@@ -2185,18 +2279,45 @@ def test_the_smallest_int64_is_written_as_c_writes_it():
     assert "(-9223372036854775807l - 1)" in emit_code(above_the_smallest)
 
 
-def test_the_smallest_int32_is_left_to_loopy_on_opencl():
-    # OpenCL C has no -fwrapv, and its compilers (PoCL's, for one) fold k[i]
-    # + (-2147483647 - 1) of an int32 k into k[i] | (-2147483647 - 1), which
-    # a sum that cannot overflow is: -1 at k[i] = -1, where numpy wraps round
-    # to 2**31 - 1. loopy's literal, a long, computes that sum without
-    # overflow, which a store into an int32 array takes round as numpy does.
+def test_the_smallest_int32_is_added_modulo_its_width_on_opencl():
     from loopty.lower import _CExpressions, _OpenCLExpressions
 
-    assert _CExpressions.wraps and not _OpenCLExpressions.wraps
-    pytest.importorskip("pyopencl")
+    assert _CExpressions.wraps and _OpenCLExpressions.wraps
     code = emit_code(plus_negations, target="opencl")
-    assert "k[i] + -2147483648" in code and "2147483647 - 1" not in code
+    assert "as_int(" in code and "(-2147483647 - 1)" in code
+
+
+@kernel
+def device_wrapping(
+    k: Arr[Fin[n], np.int32],  # noqa: F821
+    x: Arr[Fin[n], Int],  # noqa: F821
+    y: Arr[Fin[n], Fin[6], Int],  # noqa: F821
+):
+    for i in x.dom:
+        y[i, 0] = k[i] + -(2**31)
+        y[i, 1] = k[i] * k[i]
+        y[i, 2] = x[i] + 1
+        y[i, 3] = x[i] * 3
+        y[i, 4] = x[i] ** 3
+        y[i, 5] = -k[i]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered")
+def test_opencl_signed_arithmetic_wraps_before_widening_or_comparison():
+    from loopy.diagnostic import LoopyError
+
+    cl = pytest.importorskip("pyopencl")
+    try:
+        cl.create_some_context(interactive=False)
+    except (cl.Error, LoopyError):
+        pytest.skip("no OpenCL device")
+    k = np.array([-1, -(2**31), 2**31 - 1, 65536], np.int32)
+    x = np.array([2**63 - 1, -(2**63), 2**62, -65536], np.int64)
+    expected = np.zeros((4, 6), np.int64)
+    actual = np.zeros_like(expected)
+    device_wrapping(k=k, x=x, y=expected)
+    LoopyExecutor(target="opencl").run(device_wrapping, k=k, x=x, y=actual)
+    assert np.array_equal(actual, expected)
 
 
 @kernel
@@ -2293,9 +2414,7 @@ def unsigned_subtrahend(
 ):
     """A ``uint64`` scalar subtracted from a ``uint64``.
 
-    A kernel of its own: in one with ``numpy_subtrahends``'s ``z``, loopy maps
-    ``-1 * np.uint64(1)`` to the ``-1 * np.float64(1.0)`` it met first, which
-    pymbolic finds equal (#170).
+    The mixed-dtype, two-statement case is covered in test_typed_literals.
     """
     for i in u.dom:
         w[i] = u[i] - np.uint64(1)
@@ -2333,6 +2452,44 @@ def test_a_numpy_scalar_subtracted_is_subtracted_as_written():
 
 
 @kernel
+def left_scalars(
+    x: Arr[Fin[n], np.float32],  # noqa: F821
+    a: Arr[Fin[n], np.int8],  # noqa: F821
+    table: Arr[Fin[m], Int],  # noqa: F821
+    product: Arr[Fin[n], Real],  # noqa: F821
+    difference: Arr[Fin[n], Int],  # noqa: F821
+    index: Arr[Fin[n], Int],  # noqa: F821
+    gathered: Arr[Fin[n], Int],  # noqa: F821
+):
+    for i in x.dom:
+        product[i] = np.float64(0.1) * x[i]
+        difference[i] = np.uint8(5) - a[i]
+        index[i] = np.uint8(200) + i
+        gathered[i] = table[np.uint8(200) + i]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in scalar add:RuntimeWarning")
+def test_a_numpy_scalar_on_the_left_keeps_its_dtype():
+    def make() -> dict:
+        return {
+            "x": np.full(57, 3, np.float32),
+            "a": np.full(57, -128, np.int8),
+            "table": np.arange(300, dtype=np.int64),
+            "product": np.zeros(57),
+            "difference": np.zeros(57, np.int64),
+            "index": np.zeros(57, np.int64),
+            "gathered": np.zeros(57, np.int64),
+        }
+
+    native = make()
+    left_scalars(**native)
+    assert native["product"][0] == 0.1 * 3
+    assert native["difference"][0] == 133
+    assert native["index"][-1] == native["gathered"][-1] == 0
+    agrees(left_scalars, make)
+
+
+@kernel
 def broken_off(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
     """A difference, and then a body that raises."""
     for j in x.dom:
@@ -2351,7 +2508,9 @@ def test_a_difference_is_marked_only_in_a_body_being_traced():
     from loopty.trace import _writing_differences
 
     def wrapped() -> tuple:
-        return vars(SymbolicMixin)["__sub__"], vars(SymbolicMixin)["__rsub__"]
+        return tuple(vars(SymbolicMixin).get(name) for name in (
+            "__sub__", "__rsub__", "__array_priority__",
+        ))
 
     own = wrapped()
     i = Var("i")
@@ -2361,11 +2520,16 @@ def test_a_difference_is_marked_only_in_a_body_being_traced():
     with _writing_differences():
         assert type(i - 1) is Difference and type(1 - i) is Difference
         assert type(i + -1) is Add
-        seen: list[type] = []
-        thread = threading.Thread(target=lambda: seen.append(type(i - 1)))
+        assert type((np.int8(5) * i).children[0]) is np.int8
+        seen: list[tuple[type, type]] = []
+
+        def elsewhere() -> None:
+            seen.append((type(i - 1), type((np.int8(5) * i).children[0])))
+
+        thread = threading.Thread(target=elsewhere)
         thread.start()
         thread.join()
-        assert seen == [Add]
+        assert seen == [(Add, int)]
     assert wrapped() == own
     with pytest.raises(RuntimeError, match="broke off"):
         broken_off.trace()
@@ -2611,6 +2775,41 @@ def complex_mixed(
         b[i] = z[i] == x[i]
         if x[i] != z[i]:
             y[i] = 1.0
+
+
+@kernel
+def complex_order(
+    z: Arr[Fin[n], np.complex128],  # noqa: F821
+    w: Arr[Fin[n], np.complex128],  # noqa: F821
+    b: Arr[Fin[n], Fin[5], Bool],  # noqa: F821
+):
+    for i in z.dom:
+        b[i, 0] = z[i] < w[i]
+        b[i, 1] = z[i] <= w[i]
+        b[i, 2] = z[i] > w[i]
+        b[i, 3] = z[i] >= w[i]
+        b[i, 4] = z[i] < 2.0
+
+
+@pytest.mark.filterwarnings("ignore:invalid value encountered")
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_complex_order_is_lexicographic_including_nan_parts(target):
+    code = emit_code(complex_order, target=target)
+    assert ("cimag(" if target == "c" else "cdouble_imag(") in code
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error:
+            pytest.skip("no OpenCL device")
+    nan_imag = complex(0, np.nan)
+    z = np.array([1+2j, 1+3j, 1+2j, nan_imag, nan_imag, complex(np.nan, 1), -np.inf])
+    w = np.array([1+3j, 1+2j, 1+2j, 1, 2j, 1, complex(-np.inf, 3)])
+    expected = np.zeros((len(z), 5), bool)
+    actual = np.zeros_like(expected)
+    complex_order(z=z, w=w, b=expected)
+    LoopyExecutor(target=target).run(complex_order, z=z, w=w, b=actual)
+    assert np.array_equal(actual, expected)
 
 
 def _complex_inputs(kern) -> dict:
@@ -3094,8 +3293,10 @@ def _object_size(x: Arr[Fin[abs], Real], y: Arr[Fin[abs], Real]):  # noqa: F821
 def test_a_name_isl_reads_as_a_keyword():
     # isl's reader takes max, floor and its other keywords as its own
     # whatever their case: a size or a loop variable max failed inside the
-    # trace with "isl_set_read_from_str failed: syntax error".
-    with pytest.raises(TraceError, match="isl's keywords: max"):
+    # trace with "isl_set_read_from_str failed: syntax error". A size max is
+    # refused before isl sees it: an annotation reads max as Python's own,
+    # lanky's, as it reads abs (lanky 0.6).
+    with pytest.raises(TraceError, match="the size max, which is neither a name"):
         kernel(_isl_size).trace()
     with pytest.raises(TraceError, match="isl's keywords: floor"):
         kernel(_isl_scalar).trace()
@@ -3169,6 +3370,46 @@ def test_a_negated_truth_value_is_refused_by_the_trace():
     assert list(native["y"]) == [-1, 0, -1]
     assert list(native["z"]) == [0, 1, -1]
     agrees(negations, fixes)
+
+
+@kernel
+def times_negative_one(u: Arr[Fin[n], np.uint8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in u.dom:
+        y[i] = -1 * u[i]
+
+
+@kernel
+def times_boolean(b: Arr[Fin[n], Bool], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in b.dom:
+        y[i] = -1 * b[i]
+
+
+def test_explicit_multiplication_by_negative_one_has_its_numpy_meaning():
+    with pytest.raises(TraceError, match="Python integer -1 out of bounds for uint8"):
+        times_negative_one.trace()
+    with pytest.raises(OverflowError, match="-1 out of bounds for uint8"):
+        times_negative_one(u=np.array([3], np.uint8), y=np.zeros(1, np.int64))
+    agrees(times_boolean, lambda: {
+        "b": np.array([True, False]), "y": np.zeros(2, np.int64),
+    })
+
+
+@pytest.mark.parametrize(("operation", "fix"), [
+    (lambda k: True - k, "1 - k[i]"),
+    (lambda k: False + k, "0 + k[i]"),
+    (lambda k: k + True, "k[i] + 1"),
+    (lambda k: True * k, "1 * k[i]"),
+    (lambda k: k * np.False_, "k[i] * 0"),
+])
+def test_a_literal_bool_in_arithmetic_names_the_integer_spelling(operation, fix):
+    @kernel
+    def truth_operand(k: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
+        for i in k.dom:
+            y[i] = operation(k[i])
+
+    with pytest.raises(TraceError, match="at test_arithmetic.py:") as refused:
+        truth_operand.trace()
+    assert f"Write '{fix}'" in str(refused.value)
 
 
 # }}}
@@ -3624,6 +3865,97 @@ def summed_with_a_clause_guarded(
 
 
 @kernel
+def repeated_sum_clause(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        if i < 1:
+            y[i] = reduce_sum(a[j] + i * 200 for j in a.dom if i < 1)
+
+
+@kernel
+def implied_sum_clause(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        if i < 1:
+            y[i] = reduce_sum(a[j] + i * 100 for j in a.dom if i < 2)
+
+
+@pytest.mark.parametrize("kern", [repeated_sum_clause, implied_sum_clause])
+def test_a_sum_skips_points_outside_its_python_branch(kern):
+    agrees(kern, lambda: {"a": np.ones(3, np.int8), "y": np.zeros(3, np.int64)})
+
+
+@kernel
+def converted_square(a: Arr[Fin[n], np.int16], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in a.dom:
+        y[i] = a[i] + i * i
+
+
+@kernel
+def stored_unsigned(u: Arr[Fin[n], np.uint64], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in u.dom:
+        y[i] = u[i] * 1
+
+
+@kernel
+def stored_if_read(mask: Arr[Fin[n], Int], y: Arr[Fin[n], np.int8]):  # noqa: F821
+    for i in y.dom:
+        if mask[i] > 0:
+            y[i] = i
+
+
+@kernel
+def ragged_unsigned(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    u: Arr[Fin[n], Fin[cnt], np.uint32],  # noqa: F821
+    y: Arr[Fin[n], Fin[cnt], Int],  # noqa: F821
+):
+    for r in u.dom:
+        for j in u.dom[r]:
+            y[r, j] = u[r, j] + (j - 3)
+
+
+def test_conversions_depending_on_a_product_or_an_array_value():
+    from loopty.refusal import RefusedNatively
+
+    def square(size):
+        return {"a": np.ones(size, np.int16), "y": np.zeros(size, np.int64)}
+
+    agrees(converted_square, lambda: square(182))
+    with pytest.raises(RefusedNatively, match=r"33124 at i = 182"):
+        LoopyExecutor().run(converted_square, **square(183))
+
+    def copy(values):
+        return {"u": np.array(values, np.uint64), "y": np.zeros(len(values), np.int64)}
+
+    agrees(stored_unsigned, lambda: copy([0, 2**63 - 1]))
+    invalid = copy([0, 2**63])
+    with pytest.raises(RefusedNatively, match="i = 1.*too large to convert"):
+        LoopyExecutor().run(stored_unsigned, **invalid)
+    assert not invalid["y"].any()
+
+    def masked(mask):
+        return {"mask": np.array(mask, np.int64), "y": np.full(129, -1, np.int8)}
+
+    agrees(stored_if_read, lambda: masked([1] * 128 + [0]))
+    with pytest.raises(RefusedNatively, match=r"i = 128.*128 out of bounds for int8"):
+        LoopyExecutor().run(stored_if_read, **masked([0] * 128 + [1]))
+
+
+def test_ragged_conversions_use_the_actual_row_lengths():
+    from loopty.refusal import RefusedNatively
+
+    def rows(counts):
+        return {
+            "cnt": np.array(counts, np.int64),
+            "u": Arr.ragged(counts, values=np.ones(sum(counts)), dtype=np.uint32),
+            "y": Arr.ragged(counts, values=np.zeros(sum(counts)), dtype=np.int64),
+        }
+
+    LoopyExecutor().run(ragged_unsigned, **rows([0, 0]))
+    with pytest.raises(RefusedNatively, match=r"r = 1, j = 0.*-3 out of bounds"):
+        LoopyExecutor().run(ragged_unsigned, **rows([0, 2]))
+
+
+@kernel
 def summed_guarded(a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Int]):  # noqa: F821
     """A sum with no clause under a guard: computed at every j."""
     for i in a.dom:
@@ -3662,6 +3994,36 @@ def as_reals(d: Arr[Fin[n], Nat], z: Arr[Fin[n], Real]):  # noqa: F821
     """Every count, as a real: a requirement that d holds naturals."""
     for i in d.dom:
         z[i] = 1.0 * d[i]
+
+
+@program
+def checked_then_unsigned(x, before, u, y):
+    c = Arr.zeros_like(x, dtype=np.int64)
+    truncated(x, c)
+    as_reals(c, before)
+    stored_unsigned(u, y)
+
+
+@pytest.mark.parametrize("first", [-1.0, 2.0])
+def test_a_data_dependent_refusal_preserves_an_earlier_checkpoint(first):
+    from loopty.refusal import RefusedNatively
+
+    data = {
+        "x": Arr.from_numpy(np.array([first])),
+        "before": Arr.from_numpy(np.array([-5.0])),
+        "u": Arr.from_numpy(np.array([2**63], np.uint64)),
+        "y": Arr.from_numpy(np.array([-7], np.int64)),
+    }
+    if first < 0:
+        with pytest.raises(ValueError) as failed:
+            LoopyExecutor().run(checked_then_unsigned, **data)
+        assert not isinstance(failed.value, OverflowError)
+        assert data["before"].numpy().tolist() == [-5.0]
+    else:
+        with pytest.raises(RefusedNatively, match="too large to convert"):
+            LoopyExecutor().run(checked_then_unsigned, **data)
+        assert data["before"].numpy().tolist() == [2.0]
+    assert data["y"].numpy().tolist() == [-7]
 
 
 @program
@@ -3917,3 +4279,78 @@ def test_a_refused_call_after_a_checked_point_keeps_what_ran_before_it() -> None
 
 
 # }}}
+
+
+def test_a_data_dependent_conversion_keeps_earlier_unconditional_writes() -> None:
+    from loopty.refusal import RefusedNatively
+
+    @program
+    def fill_then_convert(x, prior, large, result):
+        shifted_reals(x, prior)
+        stored_unsigned(large, result)
+
+    prior = Arr.zeros(1)
+    result = Arr.from_numpy(np.array([-7], np.int64))
+    with pytest.raises(RefusedNatively, match="too large to convert"):
+        LoopyExecutor().run(
+            fill_then_convert,
+            x=Arr.from_numpy(np.ones(1)),
+            prior=prior,
+            large=Arr.from_numpy(np.array([2**63], np.uint64)),
+            result=result,
+        )
+    assert prior.numpy().tolist() == [2.0]
+    assert result.numpy().tolist() == [-7]
+
+
+def test_unconditional_refusal_preserves_earlier_calls() -> None:
+    from loopty.refusal import RefusedNatively
+
+    @program
+    def shifted_then_refused(u, v, w, y, z):
+        shifted_reals(u, v)
+        runtime_negative(w, y)
+        shifted_reals(v, z)
+
+    def inputs():
+        return dict(
+            u=Arr.from_numpy(np.ones(3)),
+            v=Arr.zeros(3),
+            w=Arr.from_numpy(np.full(3, 7, np.uint32)),
+            y=Arr.from_numpy(np.full(3, -5, np.int64)),
+            z=Arr.zeros(3),
+        )
+
+    expected = inputs()
+    with pytest.raises(OverflowError):
+        shifted_then_refused(**expected)
+    for obj in (
+        shifted_then_refused,
+        shifted_then_refused.term,
+        Schedule(shifted_then_refused),
+    ):
+        args = inputs()
+        with pytest.raises(
+            RefusedNatively, match="keeps what the calls before it wrote"
+        ):
+            LoopyExecutor().run(obj, **args)
+        for name in ("v", "y", "z"):
+            np.testing.assert_array_equal(args[name].numpy(), expected[name].numpy())
+
+
+def test_an_earlier_checked_point_wins_over_a_failed_allocation() -> None:
+    @program
+    def checked_before_short(u, v, z, later):
+        shifted_reals(u, v)
+        c = Arr.zeros_like(u, dtype=np.int64)
+        truncated(u, c)
+        as_reals(c, z)
+        t = Arr.zeros((u.dom.size - 5,))
+        shifted_reals(t, later)
+
+    u = Arr.from_numpy(np.array([-1.0, 2.0, 3.0]))
+    v, z, later = Arr.zeros(3), Arr.zeros(3), Arr.zeros(0)
+    with pytest.raises(ValueError, match="stops before as_reals"):
+        LoopyExecutor().run(checked_before_short, u, v, z, later)
+    np.testing.assert_array_equal(v.numpy(), [0, 3, 4])
+    np.testing.assert_array_equal(z.numpy(), 0)

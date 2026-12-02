@@ -19,7 +19,7 @@ loopy generates the code (C, OpenCL, CUDA).
 loopty is the first plugin for its sister project lanky (a Python-hosted proof
 language over Lean 4; https://github.com/xywei/lanky): loopty's typing rules emit
 facts into lanky's ledger, its isl oracle decides the Presburger ones, and the
-residual obligations become lanky theorems.
+residual obligations become lanky claims.
 
 Status: in development, and honest about it; the README's status list is the
 long form. A decorated kernel runs natively on numpy, traces to a term, states
@@ -44,15 +44,17 @@ import sys
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.3.0"
+__version__ = "0.6.0"
 
 #: The module each top-level name is defined in, imported on first use.
 _EXPORTS = {
     "Access": "loopty.term",
     "Arr": "loopty.arr",
     "ArrType": "loopty.term",
+    "Distinct": "loopty.idx",
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
+    "IllegalRewrite": "loopty.rewriting",
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
     "Program": "loopty.kernel",
@@ -65,6 +67,7 @@ _EXPORTS = {
     "TraceError": "loopty.trace",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
+    "declare_domain": "loopty.domain",
     "facts_for": "loopty.typing",
     "kernel": "loopty.kernel",
     "layout": "loopty.layout",
@@ -91,8 +94,10 @@ __all__ = [
     "Access",
     "ArrType",
     "Arr",
+    "Distinct",
     "Fin",
     "IllegalCast",
+    "IllegalRewrite",
     "IslOracle",
     "Kernel",
     "Program",
@@ -106,6 +111,7 @@ __all__ = [
     "UnbuildableSchedule",
     "Where",
     "__version__",
+    "declare_domain",
     "facts_for",
     "kernel",
     "layout",
@@ -161,13 +167,14 @@ sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
     from loopty.arr import Arr
-    from loopty.domain import Sigma, Where
+    from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
-    from loopty.idx import Fin
+    from loopty.idx import Distinct, Fin
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.layout import layout
     from loopty.oracle import IslOracle
     from loopty.reduction import reduce_sum
+    from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, Stmt, Term

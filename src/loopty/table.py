@@ -34,8 +34,9 @@ A table is copied when it is declared and cannot be written afterwards, by
 the kernel or by anyone: its values are part of the kernel's code, and a
 change after the kernel was compiled would make the native run read numbers
 the compiled one does not. For the same reason it is not an argument: a
-kernel reads it by name, and an array of its values is what is passed. Its
-values are finite, since the compiled code writes each one as a literal.
+kernel reads it by name, and an array of its values is what is passed.
+Tables containing a NaN or infinity store their IEEE bit patterns in the
+compiled kernel, including both components of a complex number.
 
 Natively a table is read as an array is, one value at a time: an index is a
 point of its axis, never counted from the end.
@@ -43,9 +44,16 @@ point of its axis, never counted from the end.
 
 from __future__ import annotations
 
+import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
+from numbers import Integral
 from typing import Any
 
 import numpy as np
+import pymbolic.primitives as prim
+from lanky.prelude import FinType
+from lanky.terms import Var
 
 __all__ = ["Table", "table", "table_type"]
 
@@ -53,9 +61,9 @@ __all__ = ["Table", "table", "table_type"]
 class Table:
     """A constant table a kernel reads; see :func:`table` and the module."""
 
-    __slots__ = ("_array", "_values")
+    __slots__ = ("_array", "_index_sort", "_values", "_words")
 
-    def __init__(self, values: Any, dtype: Any = None) -> None:
+    def __init__(self, values: Any, dtype: Any = None, *, sort: Any = None) -> None:
         from loopty.arr import Arr
 
         array = np.array(values, dtype=dtype, copy=True)
@@ -77,9 +85,25 @@ class Table:
                 "float64, and complex64 and complex128. Pass dtype=np.float32 "
                 "or dtype=np.float64"
             )
-        _refuse_non_finite(array)
+        if sort is not None:
+            if (
+                not isinstance(sort, FinType) or not isinstance(sort.bound, Integral)
+                or array.dtype.kind not in "iu"
+            ):
+                raise TypeError("a table's index sort must be a fixed Fin of integers")
+            low, high = int(array.min()), int(array.max())
+            if low < 0 or high >= int(sort.bound):
+                raise ValueError(
+                    f"table values range from {low} to {high}, outside {sort}"
+                )
+        self._index_sort = sort
         self._values = _frozen(array)
         self._array = Arr(self._values)
+        self._words: np.ndarray | None = None
+        if array.dtype.kind in "fc" and not np.isfinite(array).all():
+            word = np.dtype(f"u{array.real.dtype.itemsize}")
+            shape = (*array.shape, 2) if array.dtype.kind == "c" else array.shape
+            self._words = self._values.view(word).reshape(shape)
 
     # {{{ what it holds
 
@@ -87,6 +111,11 @@ class Table:
     def values(self) -> np.ndarray:
         """The values, a numpy array that cannot be made writeable."""
         return self._values
+
+    @property
+    def words(self) -> np.ndarray | None:
+        """The immutable IEEE words of a table with non-finite values."""
+        return self._words
 
     def numpy(self) -> np.ndarray:
         """The values, read-only, as :meth:`loopty.Arr.numpy` gives an array's."""
@@ -96,6 +125,11 @@ class Table:
     def dtype(self) -> np.dtype:
         """The dtype of the values, which the kernel reads them in."""
         return self._values.dtype
+
+    @property
+    def index_sort(self) -> Any:
+        """The finite index sort verified when the table was declared."""
+        return self._index_sort
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -111,7 +145,8 @@ class Table:
         return len(self._values)
 
     def __repr__(self) -> str:
-        return f"table({self._values.tolist()!r}, dtype=np.{self.dtype.name})"
+        sort = f", sort={self.index_sort}" if self.index_sort is not None else ""
+        return f"table({self._values.tolist()!r}, dtype=np.{self.dtype.name}{sort})"
 
     # }}}
 
@@ -140,6 +175,27 @@ class Table:
         if proxy is not None:
             return proxy[key]
         parts = key if isinstance(key, tuple) else (key,)
+        if any(isinstance(part, prim.ExpressionNode) for part in parts):
+            from loopty.trace import _table_name
+
+            if len(parts) != self.ndim:
+                raise IndexError(
+                    f"a symbolic cell of this table needs {self.ndim} indices"
+                )
+            stem = _table_name(self, sys._getframe(1)) or "table"
+            tables = _ANNOTATION_TABLES.get()
+            if tables is not None:
+                for name, table in tables.items():
+                    if table is self:
+                        return Var(name)[key]
+                name = stem
+                count = 0
+                while name in tables:
+                    count += 1
+                    name = f"{stem}_table_{count}"
+                tables[name] = self
+                stem = name
+            return Var(stem)[key]
         if 0 < len(parts) < self.ndim and all(
             isinstance(part, int | np.integer) and not isinstance(part, bool | np.bool_)
             for part in parts
@@ -178,15 +234,32 @@ class Table:
     # }}}
 
 
-def table(values: Any, dtype: Any = None) -> Table:
+def table(values: Any, dtype: Any = None, *, sort: Any = None) -> Table:
     """A constant table of ``values``, a kernel reads; see :mod:`loopty.table`.
 
-    ``values`` is anything ``numpy.array`` takes, of finite numbers, with at
+    ``values`` is anything ``numpy.array`` takes, of numbers, with at
     least one axis; ``dtype`` is the dtype to hold them in, ``float64`` for
     floats by default, as numpy chooses. The values are copied, and cannot be
-    changed afterwards.
+    changed afterwards. An optional fixed ``sort=Fin[m]`` checks the stored
+    integers against that range so a read can prove an indirect index in bounds.
     """
-    return Table(values, dtype)
+    return Table(values, dtype, sort=sort)
+
+
+_ANNOTATION_TABLES: ContextVar[dict[str, Table] | None] = ContextVar(
+    "loopty_annotation_tables", default=None
+)
+
+
+@contextmanager
+def annotation_tables():
+    """Collect the constant tables read by one symbolic annotation evaluation."""
+    tables: dict[str, Table] = {}
+    token = _ANNOTATION_TABLES.set(tables)
+    try:
+        yield tables
+    finally:
+        _ANNOTATION_TABLES.reset(token)
 
 
 #: The floating and complex dtypes a table may be held in: those C and OpenCL
@@ -212,33 +285,6 @@ def _frozen(array: np.ndarray) -> np.ndarray:
     )
 
 
-def _refuse_non_finite(array: np.ndarray) -> None:
-    """Refuse a table holding a ``nan`` or an infinity, naming the first.
-
-    The lowering writes each value into the kernel's code, and C has no
-    literal for either: loopy writes the macros ``NAN`` and ``INFINITY``,
-    which ``math.h`` defines and loopy does not include, and a complex
-    number as ``re + im * I``, which is ``nan`` in the real part when ``im``
-    is infinite. A ``nan`` also defeats loopy's caches, which compare
-    kernels by their values. Quadrature weights, basis tables and
-    differentiation matrices are finite; a value that is not is passed in an
-    array.
-    """
-    if array.dtype.kind not in "fc":
-        return
-    finite = np.isfinite(array)
-    if finite.all():
-        return
-    index = tuple(int(i) for i in np.argwhere(~finite)[0])
-    at = index[0] if len(index) == 1 else list(index)
-    raise ValueError(
-        f"a table holds finite numbers, and the value at {at} is "
-        f"{array[index].item()!r}: the compiled kernel holds each value of a "
-        "table in its code, where a nan or an infinity is not written as numpy "
-        "holds it. Pass an array holding such values to the kernel instead"
-    )
-
-
 def passed_message(param: str, value: Table) -> str:
     """Why a table is refused as an argument, with the fix: pass its values."""
     return (
@@ -250,13 +296,16 @@ def passed_message(param: str, value: Table) -> str:
     )
 
 
-def table_type(values: Table) -> Any:
+def table_type(values: Table, *, for_indices: bool = False) -> Any:
     """The :class:`loopty.term.ArrType` a table is read by: its shape, its dtype."""
     from loopty.term import ArrType
 
     return ArrType(
         axes=tuple(int(extent) for extent in values.shape),
-        dtype=values.dtype.type,
+        dtype=(
+            values.index_sort if for_indices and values.index_sort is not None
+            else values.dtype.type
+        ),
         ragged=(False,) * values.ndim,
     )
 

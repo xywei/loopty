@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from lanky.ledger import Status
-from lanky.prelude import Int, Real
+from lanky.prelude import Int, Nat, Real
 
 from loopty import (
     Arr,
@@ -35,10 +35,80 @@ pytest.importorskip("loopy")
 
 #: The 3-point rule on the reference triangle, and the P1 basis at its points.
 W = make_table([1 / 6, 1 / 6, 1 / 6])
+PERMUTATION = make_table([2, 0, 1], dtype=np.int16, sort=Fin[3])
 PHI = make_table([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
 Z = make_table([1 + 2j, -0.5j, 3.0])
 SINGLE = make_table([0.1, 0.2, 0.3], dtype=np.float32)
 SHIFT = make_table([2, 0, 1])
+
+
+@kernel
+def sorted_gather(
+    x: Arr[Fin[3], Int], y: Arr[Fin[n], Int],  # noqa: F821
+) -> all(y[q] == x[PERMUTATION[q % 3]] for q in Fin[n]):  # noqa: F821
+    for i in y.dom:
+        y[i] = x[PERMUTATION[i % 3]]
+
+
+@kernel
+def wrong_table(y: Arr[Fin[n], Int]) -> all(  # noqa: F821
+    y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = 0
+
+
+@program
+def wrong_table_program(y) -> all(
+    y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
+):
+    wrong_table(y)
+
+
+def test_immutable_index_sort_is_checked_and_keeps_its_storage_type() -> None:
+    assert PERMUTATION.dtype == np.dtype(np.int16)
+    for values in ([-1, 0], [0, 3]):
+        with pytest.raises(ValueError, match="outside Fin"):
+            make_table(values, sort=Fin[3])
+    with pytest.raises(TypeError, match="fixed Fin of integers"):
+        make_table([0.0, 1.0], sort=Fin[3])
+    (access,) = [
+        fact for fact in sorted_gather.facts()
+        if fact.kind == "in-bounds" and fact.statement.startswith("x[PERMUTATION")
+    ]
+    assert access.status is Status.DECIDED and access.decided_by == "type"
+    result = LoopyExecutor().run(
+        sorted_gather, x=np.array([7, 11, 19]), y=np.zeros(5, np.int64)
+    )
+    assert result["y"].tolist() == [19, 7, 11, 19, 7]
+
+
+@pytest.mark.parametrize("kern", [wrong_table, wrong_table_program])
+def test_a_symbolic_table_read_only_in_a_postcondition_reaches_the_checker(kern):
+    from loopty.faithful import postcondition_fact
+
+    assert dict(kern.term.tables)["PERMUTATION"] is PERMUTATION
+    assert kern.term.post.body.right.aggregate.name == "PERMUTATION"
+    observed = [("example", {}, {"y": Arr.from_numpy(np.zeros(4, np.int64))})]
+    fact = postcondition_fact(kern, kern.term, observed, kern.__name__, "test")
+    assert fact.status is Status.REFUTED, fact.provenance
+
+
+
+def test_a_standalone_theorem_reads_the_same_symbolic_table_access() -> None:
+    from lanky import claim
+    from lanky.plugins import registry
+    from lanky.terms import evaluate
+
+    with registry.collecting():
+
+        @claim
+        def first(q: Fin[3]) -> PERMUTATION[q] == 2:  # noqa: F821
+            """The cell at q contains two."""
+
+    assert first.goal.left.aggregate.name == "PERMUTATION"
+    assert evaluate(first.goal, {"q": 0, "PERMUTATION": PERMUTATION})
+    assert not evaluate(first.goal, {"q": 1, "PERMUTATION": PERMUTATION})
 
 
 # {{{ kernels
@@ -156,7 +226,7 @@ def passes_the_weights(y):
     times(W, y)
 
 
-#: How many terms each cell sums, as a table: a bound no table can give.
+#: How many terms each cell sums.
 COUNTS = make_table([2, 3, 1])
 
 
@@ -165,6 +235,28 @@ def counted(y: Arr[Fin[n], Real]):  # noqa: F821
     """A sum bounded by a value read from a table."""
     for i in y.dom:
         y[i] = reduce_sum(1.0 for j in Fin[COUNTS[i % 3]])
+
+
+@kernel
+def counted_loop(counts: Arr[Fin[3], Nat], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        for j in Fin[counts[i % 3]]:
+            y[i] += 1
+
+
+@kernel
+def guarded_count(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
+    for i in y.dom:
+        if i > 0:
+            y[i] = reduce_sum(1 for j in Fin[counts[i - 1]])
+
+
+@kernel
+def guarded_count_loop(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
+    for i in y.dom:
+        if i > 0:
+            for j in Fin[counts[i - 1]]:
+                y[i] += 1
 
 
 # }}}
@@ -210,17 +302,73 @@ def test_a_table_is_a_read_only_copy_of_its_values() -> None:
         (2.0, ValueError, "at least one axis"),
         ([], ValueError, "at least one value"),
         (["a", "b"], TypeError, "holds numbers"),
-        # The compiled code writes each value as a literal, and C has none
-        # for these: NAN and INFINITY are math.h's, which loopy does not
-        # include, and an infinite imaginary part makes a nan real one.
-        ([1.0, np.nan], ValueError, "finite numbers, and the value at 1 is nan"),
-        ([[1.0, 2.0], [np.inf, 0.0]], ValueError, r"the value at \[1, 0\] is inf"),
-        ([1 + 1j, complex(1.0, -np.inf)], ValueError, "the value at 1 is"),
     ],
 )
 def test_a_table_holds_numbers_along_an_axis(values, error: type, message: str) -> None:
     with pytest.raises(error, match=message):
         make_table(values)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_nonfinite_tables_keep_component_bits_and_nan_payloads(dtype, target) -> None:
+    from loopty.interpret import interpret
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    word = np.dtype(f"u{np.empty((), dtype).real.dtype.itemsize}")
+    real = np.float32 if word.itemsize == 4 else np.float64
+    for payload in (0x123, 0x321):
+        bits = np.array([np.inf, -np.inf, np.nan, -0.0, 1.0, np.nan], real).view(word)
+        bits[2] |= word.type(payload)
+        data = bits.view(real).reshape(3, 2)
+        if np.dtype(dtype).kind == "c":
+            data = np.stack((bits, bits[::-1]), axis=1).view(dtype).reshape(3, 2)
+        constants = make_table(data)
+
+        def copy_values(y):
+            for i in y.dom:
+                for j in y.dom[i]:
+                    y[i, j] = constants[i, j]
+
+        copy_values.__annotations__ = {"y": Arr[Fin[3], Fin[2], dtype]}
+        copy_kernel = kernel(copy_values)
+        native = np.zeros_like(data)
+        copy_kernel(native)
+        interpreted = np.zeros_like(data)
+        interpret(copy_kernel.term, {"y": interpreted})
+        compiled = LoopyExecutor(target=target).run(copy_kernel, y=np.zeros_like(data))
+        for result in (native, interpreted, compiled["y"]):
+            np.testing.assert_array_equal(result.view(word), data.view(word))
+
+
+def test_a_multidimensional_opencl_table_has_a_constant_integer_extent() -> None:
+    values = make_table(np.arange(6, dtype=np.int32).reshape(2, 3))
+
+    @kernel
+    def copy_matrix(y: Arr[Fin[2], Fin[3], np.int32]):
+        for i, j in y.dom:
+            y[i, j] = values[i, j]
+
+    code = emit_code(Schedule(copy_matrix, target="opencl"))
+    declaration = next(line for line in code.splitlines() if "__constant " in line)
+    assert "values[6]" in declaration
+
+
+def test_a_nonfinite_table_read_only_by_a_predicate() -> None:
+    constants = make_table([np.inf, -np.inf, np.nan])
+
+    @kernel
+    def mark(y: Arr[Fin[3], Int]):
+        for i in y.dom:
+            if constants[i] > 0:
+                y[i] = 1
+
+    assert LoopyExecutor().run(mark, y=np.zeros(3, np.int64))["y"].tolist() == [1, 0, 0]
 
 
 def test_the_term_reads_each_table_by_the_name_the_body_gives_it() -> None:
@@ -370,18 +518,45 @@ def test_a_table_is_no_argument() -> None:
     assert list(y.numpy()) == [1.0, 2.0, 3.0]
 
 
-def test_a_bound_read_from_a_table_is_refused_when_traced() -> None:
-    # It traced, and the compiled run failed with loopy's "value argument
-    # 'nl_COUNTS_i_3' was not given and could not be automatically determined".
-    with pytest.raises(TraceError) as caught:
-        counted.trace()
-    message = str(caught.value)
-    assert (
-        "is bounded by COUNTS[i % 3], a value of the constant table COUNTS"
-        in message
-    )
-    assert "test_table.py:" in message
-    assert "counts: Arr[Fin[k], Nat]" in message
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_table_and_argument_bounds_are_computed_inside_their_outer_loop(target) -> None:
+    from loopty.interpret import interpret
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    for kern, arguments, wanted, source in (
+        (counted, {}, [2, 3, 1, 2, 3, 1], "COUNTS"),
+        (counted_loop, {"counts": np.array([2, 0, 3])}, [2, 0, 3, 2, 0, 3], "counts"),
+        (guarded_count, {"counts": np.array([0, 4])}, [0, 0, 4], "counts"),
+        (guarded_count_loop, {"counts": np.array([0, 4])}, [0, 0, 4], "counts"),
+    ):
+        dtype = np.float64 if kern is counted else np.int64
+
+        def make():
+            return {**arguments, "y": np.zeros(len(wanted), dtype)}
+
+        native = make()
+        kern(**native)
+        np.testing.assert_array_equal(native["y"], wanted)
+        np.testing.assert_array_equal(interpret(kern.term, make())["y"], wanted)
+        schedule = Schedule(kern, target=target)
+        result = LoopyExecutor(target=target).run(schedule, **make())["y"]
+        np.testing.assert_array_equal(result, wanted)
+        inits = [
+            insn for insn in schedule.kernel.default_entrypoint.instructions
+            if insn.id.endswith("_init")
+        ]
+        assert len(inits) == 1
+        assert inits[0].within_inames == {"i"}
+        bounds = [
+            fact for fact in kern.facts()
+            if fact.kind == "in-bounds" and source + "[" in fact.statement
+        ]
+        assert bounds
 
 
 def test_a_compiled_run_writes_no_read_only_array() -> None:
@@ -481,7 +656,6 @@ def test_a_table_is_named_apart_from_a_reflected_parameter() -> None:
     # The first loop's bound n * m is reflected as nl_n_m when its statement
     # is recorded; the table read after it took the same name, and the two
     # were one name in the term and in the generated code.
-    # (A loop over Fin[n * m] does not run compiled, table or none: #197.)
     tables = dict(flattened.term.tables)
     reflected = dict(flattened.term.reflected)
     assert "nl_n_m" in reflected
@@ -505,3 +679,9 @@ def test_a_table_is_named_apart_from_a_reflected_parameter() -> None:
         code = lp.generate_code_v2(unchecked).device_code()
     assert "static double nl_n_m_table[3] = { 10.0, 20.0, 30.0 };" in code
     assert "z[k] = nl_n_m_table[k];" in code
+    inputs = {"x": np.zeros((2, 3)), "y": np.zeros(6), "z": np.zeros(3)}
+    result = LoopyExecutor().run(flattened, **inputs)
+    np.testing.assert_array_equal(result["y"], np.ones(6))
+    np.testing.assert_array_equal(result["z"], [10, 20, 30])
+    with pytest.raises(ValueError, match="y has extent 5"):
+        LoopyExecutor().run(flattened, x=inputs["x"], y=np.zeros(5), z=inputs["z"])

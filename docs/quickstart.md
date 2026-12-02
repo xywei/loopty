@@ -18,11 +18,13 @@ uv sync --group dev
 ```
 
 loopty resolves lanky from `../lanky`, so the two checkouts have to be
-siblings. That is also what CI does.
+siblings. That is also what CI does. In a clone of a release's tag, with
+loopty and lanky installed from PyPI as the README's
+[Run it](../README.md#run-it) says, run the commands below without `uv run`.
 
 ## The sparse product
 
-`examples/spmv.py` holds two kernels, one theorem and one program. The kernel
+`examples/spmv.py` holds two kernels, one claim and one program. The kernel
 worth reading is four lines:
 
 ```python
@@ -80,7 +82,7 @@ device schedule: Schedule(spmv, target='c').on_groups(spmv.r).split(spmv.j, 32).
   decided  isl  the accumulation into spmv.y is reassociated by on_items(spmv.j.inner), so its result is compared at 'reassoc'
   reason: the parallel tag on spmv.j.inner sits inside a loop whose bound comes from an array (a ragged fiber), and loopy will not put a hardware axis in a domain with a data-dependent parameter. Parallelize an enclosing loop with a size known at launch instead, such as the rows of a CSR product
 
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 No loopy is involved in the first four lines: `@kernel` is inert, so the body
@@ -92,12 +94,15 @@ and not 3.
 The schedule at the bottom of the file is built at import time, and building it
 is what checks it. `split(spmv.j, 2)` cuts a row's entries into pieces and
 `realize(spmv.y, tree=True)` sums the pieces separately, which reassociates a
-floating-point accumulation. That is why the last line compares at `1.48e-06`
-rather than at zero: the tolerance comes from the `reassoc` fact, not from a
+floating-point accumulation. That is why the last line allows `1e-06` rather
+than zero: the tolerance comes from the classes the types and the `reassoc`
+fact state, the weakest of them, `approx` for a `Real` output, not from a
 number somebody picked. It is a per-element tolerance,
 `eps_class * (|expected| + 1)`, so it is the accuracy claimed for *that* cell of
-`y` and does not grow when the matrix does; the printed pair names the element
-that came closest to its own allowance.
+`y` and does not grow when the matrix does. The difference is said in words
+every machine prints alike, `0` here, or `at roundoff`, since the digits of
+roundoff are the processor's; `loopty run --verbose` adds the figures, those of
+the element that came closest to its own allowance.
 
 The second schedule printed is the design's device schedule, and it is the
 interesting failure. Every cast is `decided`: putting the rows on work groups
@@ -174,9 +179,10 @@ Read the `BY` column.
   exactness class of the reduction, read off what it sums; `realize` is what
   lowers it to `reassoc`, and that lowering is the fact that later licenses the
   tolerance in the differential run.
-- `property-test` established the theorem. In a checkout with `lanky[lean]`
-  installed this row reads `proved lean` instead. loopty does not pull the Lean
-  extra, so a plain `uv sync --group dev` here gives the tested row.
+- `property-test` established the claim `scan_monotone`. In a checkout with
+  `lanky[lean]` installed this row reads `proved lean` instead. loopty does not
+  pull the Lean extra, so a plain `uv sync --group dev` here gives the tested
+  row.
 - `interpreter` tested the last fact of each kernel and of the program, the
   only one about the trace itself: every other row is about the term tracing
   recorded, and this one asks whether that term is the body. The term is run
@@ -202,7 +208,7 @@ Read the `BY` column.
   the call `solve` makes. It rests on `scan`'s own fact,
   `postcondition:spmv.scan@69`, and is worth what that is worth. The id names
   `scan`'s definition, the module `spmv` that the file's path gives it, and
-  line 69, as lanky names a theorem's, so a program that calls a `scan` of
+  line 69, as lanky names a claim's, so a program that calls a `scan` of
   another file rests on that file's fact, whatever it imported it as, and
   never on a kernel of its own file that happens to share the name. A later
   call of the program may assume it too: `examples/travel.py` has programs
@@ -217,11 +223,11 @@ Read the `BY` column.
 ```console
 $ uv run loopty run examples/spmv.py
 spmv: Schedule(spmv, target='c').split(spmv.j, 2).realize(spmv.y, tree=True)
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 scan: Schedule(scan, target='c')
   off: difference 0 within 0 (exact) -> tested
 solve: Schedule(solve, target='c')
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
   off: difference 0 within 0 (exact) -> tested
 
 STATUS   BY     WHERE        OWNER  STATEMENT
@@ -339,7 +345,7 @@ accepted: Schedule(jacobi, target='c').skew(jacobi.i, by=jacobi.t).tile(jacobi.t
   decided  isl  tile(jacobi.t, jacobi.i, 8, 8) renames the instances of jacobi one for one
   decided  isl  the order after tile(jacobi.t, jacobi.i, 8, 8) runs every dependence of jacobi forward
 
-  u: difference 0 within 1e-06 (approx) -> tested
+  u: difference 0 within 1e-06 of each value (approx) -> tested
   the native run matches the hand-written sweep: True
 ```
 
@@ -387,7 +393,7 @@ WITHOUT LEAN: 9 rows are not proved. To have Lean prove what it can: pip install
 ```console
 $ uv run loopty run examples/stencil_skew.py
 jacobi: Schedule(jacobi, target='c').skew(jacobi.i, by=jacobi.t).tile(jacobi.t, jacobi.i, 8, 8)
-  u: difference 0 within 1e-06 (approx) -> tested
+  u: difference 0 within 1e-06 of each value (approx) -> tested
 ...
 5 facts: 4 decided, 1 tested
 ```
@@ -420,7 +426,7 @@ schedule: Schedule(transpose, target='c').split(transpose.i, 2).interchange(tran
   decided  isl  interchange(transpose.i.outer, transpose.j, transpose.i.inner) renames the instances of transpose one for one
   decided  isl  the order after interchange(transpose.i.outer, transpose.j, transpose.i.inner) runs every dependence of transpose forward
 ...
-  b: difference 0 within 1e-06 (approx) -> tested
+  b: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 `Fin[n*m]` normalizes to `Fin[n] x Fin[m]`, a layout is an isl map from index
@@ -439,6 +445,16 @@ built over the kernel's declared domain, with its sizes by name and a layout:
 
 ```python
 TRIANGLE = pairs.arg_types["f"].domain
+f = Arr.zeros(TRIANGLE, n=6, storage="packed")
+```
+
+A standalone declaration can use the same binders before a kernel exists.
+`declare_domain` evaluates its function in Lanky's symbolic name scope.
+
+```python
+from loopty import Fin, Where, declare_domain
+
+TRIANGLE = declare_domain(lambda: Where[i: Fin[n], j: Fin[n], j < i])
 f = Arr.zeros(TRIANGLE, n=6, storage="packed")
 ```
 
@@ -526,6 +542,25 @@ The same file applies firedrake's quadrature rule to an integrand,
   witness. `examples/wavefront_acoustic.py` does both for a pair of
   statements, where the tiling is refused until each statement gets a map of
   its own, named on its tuple: `S0[t, i] -> ...; S1[t, i] -> ...`.
+- Compare two traversals of the same acoustic diamond tiles. In
+  `source_order_diamond_schedule`, `tile_image` takes the coordinates for
+  each write, the tile sizes, and `within=(t, i)`. Adjacent inner iterations
+  then access neighboring array elements. Run
+  `python examples/wavefront_acoustic.py --bench --nt 256 --nx 65536 --tile-side 32 --repeats 5`.
+  The benchmark checks both fields against the untiled output before timing
+  each compiled variant on fresh inputs.
+
+  | Time levels × points | Two fields | Untiled | Wavefront | Diamond along (a, b) | Diamond along (t, i) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 128 × 8192 | 16 MiB | 1.03 ms | 1.20 ms | 8.58 ms | 2.03 ms |
+  | 256 × 65536 | 256 MiB | 39.56 ms | 41.79 ms | 168.57 ms | 63.65 ms |
+
+  These are best-of-five warm compiled calls on one CPU thread per experiment,
+  using the same CPU class, C compiler (GCC 16.2), Loopy 2025.2, and 32 × 32
+  diamond tiles for both rows. The wavefront used 8 × 128 tiles. The second
+  problem occupied eight times the last-level cache available to a core.
+  Keeping source order sped up the diamond traversal by 2.65× there. The
+  wavefront and untiled kernels both finished sooner.
 - In `examples/pairs.py`, change the column's condition from `k > p` to
   `k >= p` and re-check. `f[k, p]` now reaches the diagonal, which is a cell of
   the box and not of the triangle, and the fact is `refuted` with the witness
@@ -537,7 +572,7 @@ The same file applies firedrake's quadrature rule to an integrand,
   pyopencl. `--target` *retargets* every schedule in the file, re-checking each
   cast against the new target, and says by name which ones it could not; it
   does not quietly run a C-pinned schedule on C and call it a device run.
-- Write a theorem for an obligation that came back `assumed`, and install
+- Write a claim for an obligation that came back `assumed`, and install
   `lanky[lean]` to try to prove it.
 
 ## Where things are
@@ -568,7 +603,7 @@ transcripts, are in [device-runs.md](device-runs.md) and under
 debugging time, and the local workarounds for them, are in
 [loopy-notes.md](loopy-notes.md).
 
-All eighteen demos, with every console block regenerated mechanically by
+All nineteen demos, with every console block regenerated mechanically by
 `scripts/refresh_example_outputs.py`, are in
 [../examples/README.md](../examples/README.md). The blocks in *this* file come
 from the same script, some of them elided where marked with `...`; run the
@@ -576,4 +611,4 @@ commands if you want the whole thing.
 
 The ledger, the statuses and the oracle protocol belong to
 [lanky](https://github.com/xywei/lanky); its own quickstart walks through a file
-of theorems.
+of claims.

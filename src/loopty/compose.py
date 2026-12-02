@@ -168,7 +168,7 @@ from loopty.contract import (
     sort_bound,
     storage_wanted,
 )
-from loopty.description import describe, description_of
+from loopty.description import conjunction, describe, description_of
 from loopty.flow import NonAffine, domain_set, expr_text, free_names
 from loopty.hypotheses import (
     discharge,
@@ -193,6 +193,7 @@ from loopty.term import (
     Scope,
     Stmt,
     Term,
+    declared_layout,
 )
 from loopty.trace import TraceError
 
@@ -761,6 +762,7 @@ class _Call:
     kernel: Any
     bound: dict[str, Any]
     where: str
+    uses: tuple[Any, ...]
 
 
 @dataclass
@@ -823,6 +825,7 @@ class _Done:
     arrays: dict[str, str]
     written: set[str]
     wants: list[_Want]
+    uses: tuple[Any, ...]
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
 
@@ -836,6 +839,19 @@ class _Recorder:
         self.params = tuple(ProgramValue(self, name) for name in names)
         self.events: list[_Call | _Made] = []
         self.taken: set[str] = set(names)
+        self.uses = program.uses
+
+    def nested(self, program: Any, args: tuple, kwargs: dict) -> Any:
+        """Record calls with the citations of their enclosing programs."""
+        enclosing = self.uses
+        inherited = {theorem.fact_id for theorem in enclosing}
+        self.uses = (
+            *enclosing, *(t for t in program.uses if t.fact_id not in inherited)
+        )
+        try:
+            return program.fn(*args, **kwargs)
+        finally:
+            self.uses = enclosing
 
     def call(self, kernel: Any, args: tuple, kwargs: dict, frame: Any) -> None:
         """Record a kernel call, by parameter name, instead of running it."""
@@ -861,7 +877,7 @@ class _Recorder:
                 f"{self.name} calls {kernel.__name__} at {where} without "
                 f"{', '.join(missing)}"
             )
-        self.events.append(_Call(kernel, bound, where))
+        self.events.append(_Call(kernel, bound, where, self.uses))
 
     def declare(
         self, shape: Any, frame: Any, dtype: Any, storage: str, sizes: dict[str, Any]
@@ -1077,7 +1093,7 @@ def _own_names(term: Term) -> list[str]:
         return found
 
     sets: list[Any] = []
-    for stmt in term.stmts:
+    for stmt in (*term.stmts, *term.evaluations):
         for iname in stmt.inames:
             add(iname)
         sets.append(stmt.domain)
@@ -1145,7 +1161,7 @@ def _theorem_standing(theorem: Any) -> str | None:
 
         fact = theorem.fact()
         if fact.is_axiom:
-            why: str | None = f"the axiom {name} is assumed on its citation"
+            why: str | None = f"the cited claim {name} is assumed on its source"
         elif fact.rests_on:
             why = (
                 f"{name} rests on {', '.join(fact.rests_on)}, whose status the "
@@ -1225,8 +1241,13 @@ class _Composer:
             "module": getattr(program, "module", None),
             "line": getattr(program, "line", None),
         }
-        #: The theorems the program cites, offered as hypotheses.
-        self.uses: tuple[Any, ...] = tuple(getattr(program, "uses", ()))
+        #: Resolve support by id even when the citation came from a nested call.
+        self.citations = {
+            theorem.fact_id: theorem
+            for event in recorder.events
+            if isinstance(event, _Call)
+            for theorem in event.uses
+        }
         #: The callee each restated postcondition is the postcondition of, by
         #: the restatement's id, and why each fact a decision rests on is not
         #: at least ``tested`` (``None`` when it is), by id.
@@ -1618,6 +1639,9 @@ class _Composer:
             param: Var(names[param]) for param, _typ in term.params if param in names
         }
         claimed.update(exprs)
+        for name, values in term.tables:
+            names[name] = self.table_name(name, values)
+            claimed[name] = Var(names[name])
         if term.post is not None:
             # A name the postcondition leaves free that is neither a
             # parameter nor a size of the callee has no value natively, and
@@ -1630,18 +1654,6 @@ class _Composer:
             param: _rename_type(typ, names, exprs) for param, typ in term.params
         }
 
-        for name, values in term.tables:
-            # A table is the callee's own, and the program's under a name of
-            # its own: the same one for the same table read by two calls, and
-            # another for another table its callee happens to name alike.
-            mine = next(
-                (known for known, held in self.tables.items() if held is values),
-                None,
-            )
-            if mine is None:
-                mine = self.fresh(name)
-                self.tables[mine] = values
-            names[name] = mine
         for name in _own_names(term):
             if name not in names and name not in exprs:
                 names[name] = self.fresh(name)
@@ -1653,7 +1665,7 @@ class _Composer:
         start = self.blocks
         stmts: list[Stmt] = []
         top = 0
-        for stmt in term.stmts:
+        for stmt in (*term.stmts, *term.evaluations):
             order = _order(stmt)
             top = max(top, order[0] + 1)
             stmts.append(
@@ -1730,6 +1742,7 @@ class _Composer:
             arrays=dict(arrays),
             written={stmt.assignee.array for stmt in stmts},
             wants=wants,
+            uses=call.uses,
             binders=binders,
             callsites=callsites,
         )
@@ -1862,28 +1875,29 @@ class _Composer:
                 offsets = term.offsets_of(size.name)
                 if offsets is not None and offsets in arrays:
                     offsets_of.setdefault(offsets, (owner, size.name))
+        from loopty.idx import Distinct
+
         wants: list[_Want] = []
         for param, typ in term.params:
             if not isinstance(typ, ArrType):
                 continue
             name = arrays[param]
             writer = self.last_writer.get(name)
+            if isinstance(typ.dtype, Distinct):
+                layout = declared_layout(term.params, term.offsets).get(param, ())
+                origins = [name, *(arrays[item] for item in layout if item in arrays)]
+                changed = any(item in self.last_writer for item in origins)
+                if changed or name in self.made:
+                    self.refuse(
+                        call, f"{param} requires distinct indices from {name}, whose "
+                        "values or layout come from an earlier write. Make the calls "
+                        "separately so the contract checks uniqueness at entry"
+                    )
             if writer is None:
                 if param in offsets_of:
                     self.read_through.add(name)
                 continue
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
-            if typ.domain is not None and (
-                isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
-            ):
-                self.refuse(
-                    call,
-                    f"it is given {name}, which {writer} writes, an array over "
-                    f"{typ.domain} whose elements are {element}: what its "
-                    f"contract checks of them, natively, at the call, is not "
-                    "yet checked between the calls of a program. Call "
-                    f"{term.name} on its own, outside the program",
-                )
             if param in counts:
                 owner = counts[param]
                 self.refuse(
@@ -2226,6 +2240,14 @@ class _Composer:
             for k, ((_binder, bound), (_other, other)) in enumerate(
                 zip(first.binders, second.binders, strict=True)
             ):
+                if bool(set(first.names).intersection(_names_in(bound))) != bool(
+                    set(second.names).intersection(_names_in(other))
+                ):
+                    # A predicate can restrict a rectangular bound to the
+                    # same rows as a dependent one. An index coordinate
+                    # cannot settle a program size. Compare the exact sets
+                    # once the remaining size equations have been solved.
+                    continue
                 out.append(
                     (param, k, rename_expr(bound, renamed, exprs), False, other, False)
                 )
@@ -2505,7 +2527,10 @@ class _Composer:
                 "nothing anybody sees, and comparing it with the native one "
                 "would compare nothing; write the result into a parameter"
             )
-        stmts, requirements, scopes, flags = self.travel()
+        post = self.postcondition()
+        stmts, requirements, scopes, flags, exit_hypotheses = self.travel(
+            post is not None
+        )
         for requirement in requirements:
             if requirement.flag is not None and requirement.array in self.made:
                 self.stored_wide(requirement.array, self.made[requirement.array])
@@ -2514,8 +2539,11 @@ class _Composer:
             name=self.program,
             params=tuple((name, _rename_type(t, {}, resolved)) for name, t in params),
             sizes=tuple(sorted(self.sizes)),
-            stmts=tuple(self.resolved_stmt(stmt) for stmt in stmts),
-            post=self.postcondition(),
+            stmts=tuple(self.resolved_stmt(s) for s in stmts if s.kind != "evaluate"),
+            evaluations=tuple(
+                self.resolved_stmt(s) for s in stmts if s.kind == "evaluate"
+            ),
+            post=post,
             reflected=tuple(
                 (name, self.resolve(expr)) for name, expr in self.reflected
             ),
@@ -2528,6 +2556,7 @@ class _Composer:
             temporaries_like=tuple(self.inherits),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
+            exit_hypotheses=exit_hypotheses,
             deferred_offsets=tuple(self.deferred),
             fibers=tuple(
                 dataclasses.replace(
@@ -2551,6 +2580,15 @@ class _Composer:
             ),
         )
 
+    def table_name(self, name: str, values: Any) -> str:
+        """Share one term name for the same immutable table across calls and claims."""
+        for known, held in self.tables.items():
+            if held is values:
+                return known
+        mine = self.fresh(name)
+        self.tables[mine] = values
+        return mine
+
     def postcondition(self) -> Any:
         """The program's return annotation, in the sizes still standing, or ``None``.
 
@@ -2564,13 +2602,21 @@ class _Composer:
         claim = annotations.get("return")
         if claim is None:
             return None
+        renames = {}
+        for name, values in getattr(self.declared, "_annotation_tables", {}).items():
+            renames[name] = Var(self.table_name(name, values))
+        if renames:
+            claim = substitute(claim, renames)
         return self.resolve_claim(claim)
 
     # {{{ facts that travel
 
     def travel(
-        self,
-    ) -> tuple[list[Stmt], list[Requirement], list[Scope], list[tuple[str, ArrType]]]:
+        self, keep_exit: bool,
+    ) -> tuple[
+        list[Stmt], list[Requirement], list[Scope], list[tuple[str, ArrType]],
+        tuple[Hypothesis, ...],
+    ]:
         """The statements in order, each call's requirements decided or checked.
 
         The events are walked in order, keeping the hypotheses that hold
@@ -2609,7 +2655,7 @@ class _Composer:
                         valid.append(zeros_held)
                     written.add(name)
                 continue
-            offered, notes = self.offered(valid, written)
+            offered, notes = self.offered(valid, written, slot.uses)
             types_here: list[Hypothesis] = []
             for want in slot.wants:
                 requirement, checks = self.requirement(slot, want, offered, notes)
@@ -2651,7 +2697,8 @@ class _Composer:
                     stmt, order=(stmt.order[0] + shift, *stmt.order[1:])
                 )
                 stmts.append(self.guarded(moved, flags))
-                ids.append(stmt.id)
+                if stmt.kind != "evaluate":
+                    ids.append(stmt.id)
             # What held when the call started holds of the arrays it reads
             # throughout, and of those it writes only until it writes them.
             scopes.append(
@@ -2692,7 +2739,13 @@ class _Composer:
                         mentions=frozenset(self.arrays_in(claim)),
                     )
                 )
-        return stmts, requirements, scopes, flag_types
+        # A refuted or unchecked callee contract cannot establish an exit claim.
+        # Programs without a return claim never need this proof search.
+        exit_hypotheses = (
+            tuple(h for h in valid if not self.weakly_supported([h]))
+            if keep_exit else ()
+        )
+        return stmts, requirements, scopes, flag_types, exit_hypotheses
 
     def weakly_supported(self, used: Sequence[Hypothesis]) -> list[str]:
         """Why the facts ``used`` rest on are not all at least ``tested``.
@@ -2748,9 +2801,8 @@ class _Composer:
                     f"computes, on which its postcondition was tested, is {status}"
                 )
             return f"the postcondition of {kernel.__name__} is {status}"
-        for theorem in self.uses:
-            if theorem.fact_id == identifier:
-                return _theorem_standing(theorem)
+        if identifier in self.citations:
+            return _theorem_standing(self.citations[identifier])
         return f"{identifier} is a fact whose status the program does not know"
 
     @staticmethod
@@ -2831,8 +2883,33 @@ class _Composer:
         ``body`` maps the cell, ``array[c0, c1]``, to the proposition about it.
         """
         typ = self.program_type(array)
-        if not isinstance(typ, ArrType) or typ.domain is not None:
+        if not isinstance(typ, ArrType):
             return None
+        if typ.domain is not None:
+            from loopty.domain import Union, dimension_names
+
+            shape = typ.domain
+            pieces = shape.pieces if isinstance(shape, Union) else (shape,)
+            clauses = []
+            for position, piece in enumerate(pieces):
+                names = dimension_names(
+                    piece.ndim, self.taken | set(piece.size_names())
+                )
+                coords = tuple(Var(name) for name in names)
+                binders = tuple(
+                    (coord, FinType(piece.axis_bound(coords[:k])))
+                    for k, coord in enumerate(coords)
+                )
+                mapping = dict(zip(piece.names, coords, strict=True))
+                constraints = tuple(substitute(c, mapping) for c in piece.constraints)
+                guard = conjunction(constraints) if constraints else None
+                at = (position, *coords) if isinstance(shape, Union) else coords
+                cell = Subscript(Var(array), at[0] if len(at) == 1 else at)
+                clauses.append(Forall(binders, body(cell), guard))
+            claim = conjunction(clauses)
+            return Hypothesis(
+                claim, source=source, mentions=frozenset({array, *mentions})
+            )
         names = [f"c{k}" for k in range(len(typ.axes))]
         binders = []
         for k, (axis, ragged) in enumerate(zip(typ.axes, typ.ragged, strict=True)):
@@ -2909,16 +2986,16 @@ class _Composer:
         )
 
     def offered(
-        self, valid: Sequence[Hypothesis], written: set[str]
+        self, valid: Sequence[Hypothesis], written: set[str], uses: Sequence[Any]
     ) -> tuple[list[Hypothesis], list[str]]:
         """The hypotheses at a call, and why a cited theorem gave none.
 
         ``valid`` and the types of what nothing has written yet, then each
-        theorem the program cites, instantiated at them
+        theorem the enclosing programs cite, instantiated at them
         (:func:`loopty.hypotheses.theorem_instances`). A family of a theorem
         stands for a program array only where the array's cells are points of
-        the family's sort when the call is made: an array of one axis as long
-        as the family's domain, whose element sort the program's contract
+        the family's sort when the call is made: a dense array with the same
+        index domains as the family, whose element sort the program's contract
         checks on entry and nothing has written since, or a family of
         ``Int``.
         """
@@ -2926,22 +3003,27 @@ class _Composer:
         out = list(base)
         notes: list[str] = []
 
-        def applicable(array: str, domain: Any, codomain: Any) -> str | None:
+        def applicable(
+            array: str, domains: tuple[Any, ...], codomain: Any
+        ) -> str | None:
             typ = self.program_type(array) if array in self.types else None
             if (
                 not isinstance(typ, ArrType)
                 or typ.domain is not None
-                or len(typ.axes) != 1
-                or typ.ragged[0]
+                or len(typ.axes) != len(domains)
+                or any(typ.ragged)
             ):
-                return f"{array} is no array of one dense axis"
-            if not isinstance(domain, FinType) or not _same(
-                self.resolve(domain.bound), typ.axes[0]
-            ):
-                return (
-                    f"{array} has {_shown(typ.axes[0])} cells, and the family it "
-                    f"would stand for ranges over {domain}"
-                )
+                if len(domains) == 1:
+                    return f"{array} is no array of one dense axis"
+                return f"{array} does not have the family's {len(domains)} dense axes"
+            for axis, domain in zip(typ.axes, domains, strict=True):
+                if not isinstance(domain, FinType) or not _same(
+                    self.resolve(domain.bound), axis
+                ):
+                    return (
+                        f"{array} has {_shown(axis)} cells along an axis, and the "
+                        f"family it would stand for ranges over {domain}"
+                    )
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
             if not integral_sort(element):
                 return f"the elements of {array} are not integers"
@@ -2976,9 +3058,18 @@ class _Composer:
                 for name, coefficient in names.items()
             )
 
-        for theorem in self.uses:
+        integers = set(self.sizes) | {
+            name for name, kind in self.kinds.items()
+            if kind == "scalar" and integral_sort(self.program_type(name))
+        }
+
+        def integer(expr: Any) -> bool:
+            form = linear(expr)
+            return form is not None and set(form[0]) <= integers
+
+        for theorem in uses:
             instances, reasons = theorem_instances(
-                theorem, base, applicable, nonnegative
+                theorem, base, applicable, nonnegative, integer=integer
             )
             out.extend(instances)
             if not instances:
@@ -3008,15 +3099,20 @@ class _Composer:
         where = slot.where
         checks: list[tuple[str, tuple[str, ...], isl.Set, Any]] = []
         if want.kind in ("element", "nat"):
-            dims = tuple(self.fresh("i") for _ in typ.axes)
-            bounds = [
-                Subscript(Var(axis.name), Var(dims[k - 1])) if ragged else axis
-                for k, (axis, ragged) in enumerate(
-                    zip(typ.axes, typ.ragged, strict=True)
-                )
-            ]
+            from loopty.domain import Union
+
+            dims = tuple(self.fresh("i") for _ in range(typ.ndim))
             table = self.reflections(dims)
-            domain = domain_set(dims, bounds, reflections=table)
+            if typ.domain is not None:
+                domain = typ.domain.isl_set(dims)
+            else:
+                bounds = [
+                    Subscript(Var(axis.name), Var(dims[k - 1])) if ragged else axis
+                    for k, (axis, ragged) in enumerate(
+                        zip(typ.axes, typ.ragged, strict=True)
+                    )
+                ]
+                domain = domain_set(dims, bounds, reflections=table)
             index = tuple(Var(d) for d in dims)
             cell = Subscript(Var(array), index[0] if len(index) == 1 else index)
             if want.kind == "element":
@@ -3042,7 +3138,21 @@ class _Composer:
                 what = f"the elements of {array} are naturals"
                 failure = f"an element of {array} is not a natural"
             goal = holds(cell)
-            checks.append((f"{slot.label}.check.{want.param}", dims, domain, breaks))
+            stem = f"{slot.label}.check.{want.param}"
+            if isinstance(typ.domain, Union):
+                # A physical union read chooses its piece with an integer.
+                # Compile one check loop per piece; the proof above still
+                # quantifies over the full union including the piece axis.
+                for position, piece in enumerate(typ.domain.pieces):
+                    names = tuple(self.fresh("i") for _ in range(piece.ndim))
+                    suffix = tuple(Var(k) for k in names)
+                    mapping = dict(zip(dims, (position, *suffix), strict=True))
+                    checks.append((
+                        f"{stem}.piece{position}", names, piece.isl_set(names),
+                        substitute(breaks, mapping),
+                    ))
+            else:
+                checks.append((stem, dims, domain, breaks))
             found = self.cells_hypothesis(array, holds, "", set())
             claimed = found.claim if found is not None else goal
             used = set(domain.get_var_names(isl.dim_type.param))

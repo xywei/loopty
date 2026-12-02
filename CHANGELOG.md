@@ -6,6 +6,438 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Label call-requirement prerequisites with their call, kind and parameter;
+  retain their full fact IDs and unresolved prerequisites in JSON.
+
+- Retain storage-phase checkpoints and expose opt-in `Schedule.storage_facts()`
+  with structural replay, snapshot invalidation and explicit prerequisites.
+  Input-lowering correspondence remains unresolved; final scheduling is outside
+  this check.
+
+- Fix independent Lean statements for private-window device casts: storage
+  conflicts require order only between owners that may share storage. Reads
+  still require the work item that produced their value.
+- Isolate current window lowering behind an internal request/result boundary
+  and independently check modulo rewrites against actual input/output kernels.
+  Register shifts and subsequent scheduling are outside this correspondence check.
+- Add experimental scoped storage plans. Current loopy lowers the single-window
+  subset; unsupported stage graphs, routing and memory requests fail explicitly.
+
+## [0.6.0] - 2026-10-18
+
+The demos read as engineers write checks, in lanky 0.6's claims. A claim is
+`@claim`, and its body, where it has one, is its proof: a loop over the
+points of its conclusion, `for n in line_taylor.conclusion.domain:`, with
+each step an `assert` and its reason after it, `by(...)`, and each case
+closed with `yield by(...)`. Conditions several claims share are named once,
+`@condition`, and the claims that hold under them are written in a `with`
+block; a row that applies such a claim says what it holds under. Kernels
+and schedules cite claims as they cited theorems: `@kernel(uses=[...])`,
+`@program(uses=[...])` and `Schedule.rewrite(..., by=...)` are spelled as
+before.
+
+### Breaking
+
+- **Requires lanky 0.6.0**, which refuses lanky 0.5's `@theorem`,
+  `@axiom(cite=...)` and its proofs, each with the line to write. A file of
+  kernels that cites a claim changes its decorators and its proofs, and
+  nothing else:
+
+  | lanky 0.5, in a loopty file | lanky 0.6 |
+  |---|---|
+  | `from lanky import theorem`, `@theorem` | `from lanky import claim`, `@claim` |
+  | `@axiom(cite=...)` | `@claim(cite=...)` |
+  | the same conditions restated in each theorem | `@condition`, and the claims in a `with name as (...):` block |
+  | `def claim(a, b): ...` and `return claim` | `for a, b in name.conclusion.domain:`, each case closed with `yield by(...)` |
+  | `x.equals(y, by=f).equals(z, by=g)` | `assert x == y == z, by(f, g)` |
+  | `return recurrence, claim(n - 1)` | `yield by(name.conclusion[n - 1])`, after the step's `assert` |
+  | a hypothesis at a point, `pde(a - 2, b)` | `pde[a - 2, b]` |
+  | `@kernel(uses=[t])`, `rewrite(..., by=t)` | unchanged |
+
+- **The demos' spelling.** `layer_potential.py` states its one assumption
+  once, `@condition away_from_zero` (`alpha`, the center less the source, is
+  not zero), and writes `line_taylor` and `reciprocal_taylor` in `with
+  away_from_zero as (alpha, beta, nonzero):`; `advection.py` does the same
+  for `inverse_mass_inward` and `lift_inward` under `inverse_of_the_mass`
+  (`M^-1 M` is the identity). The written proofs, `compressed_taylor` in
+  `l2p.py` and `line_taylor`, `reciprocal_taylor` and `log_of_the_modulus`
+  in `layer_potential.py`, are loops and `assert` steps. Every other claim
+  of the demos, tests and docs is `@claim`.
+- **Rows and messages say claim.** A row a cited claim decides reads
+  `decided` by `claim` (0.5: `theorem`), and every message that named a
+  theorem names a claim: `uses= of the kernel names claims`, `by= takes
+  claims`, `the cited claim scan_monotone_cited is assumed on its source`.
+  A claim's fact id is lanky's, `claim:module.name@line` (0.5:
+  `theorem:...`), so a `uses=` that named one by its id names it so. The
+  kinds of loopty's own facts, `by-theorem` among them, are unchanged.
+
+### Changed
+
+- **A row that applies a claim held under a condition says so**, after the
+  claim's name, as lanky's own rows do, and does not list the condition's
+  named conditions again: `single_layer adds line_taylor's a(n) for n in
+  1..5, under away_from_zero, for every a with first_term and ode, read over
+  the complex numbers`; `by on_the_triangle_of_a_harmonic_table under
+  harmonic, for every D with stored: ...`; `rewrite(rhs,
+  by=inverse_mass_inward), under inverse_of_the_mass: over the reals, ...`.
+  What Lean is handed is unchanged: the condition's parts are hypotheses of
+  the claim as it was proved.
+- **A size spelled like a builtin lanky reads** is refused by its name. lanky
+  0.6 reads `max` and `min` in an annotation as its own, as it reads `abs`,
+  so `Arr[Fin[max], Real]` is refused as `the type of x has the size max,
+  which is neither a name nor a number`, where 0.5 refused it as one of
+  isl's keywords.
+- **What the docs say a check prints with Mathlib is what it prints**
+  (#351): examples/README.md's `layer_potential.py` paragraph has the
+  ledger's count and the proof line of each of its three written proofs,
+  and names the file for `--steps`; the README's `l2p.py` excerpt has
+  `compressed_taylor`'s proof line; and the README's table says that
+  `inverse_mass_inward` and `lift_inward` are tested, as their rows have
+  read since 0.5, while each step they license is proved.
+
+## [0.5.0] - 2026-10-18
+
+The math and the computation live in one file, and the file proves both.
+A schedule step can rewrite what a kernel computes by a theorem,
+`Schedule(k).rewrite(k.out, by=theorem, keep=(...))`, and the passes it
+derives are checked like every other step; the demos write their proofs in
+Python with lanky 0.5.0 and prove facts they used to assume. Code written
+for 0.4 runs unchanged; a run's line words its measured difference anew.
+
+- **Math steps** (#348): `rewrite(..., by=theorem)` rewrites a statement by a
+  cited identity, `keep=(...)` stores the sums of tables it reads, once, and an
+  array the step leaves unread is set aside; a step may rest on a condition
+  on tables (`Mi` is `M`'s inverse), tested at the tables' digits.
+- **The demos prove more of what they claim**: `compressed_taylor`,
+  `line_taylor` and others are proved by written proofs, `volume` and `lift`
+  are derived from grudge's matrices, and `mass_ffc` cites `element_mass`.
+- **Postconditions by a cited theorem** are credited only where both sides
+  match by algebra, and a cited theorem is restated from the text Lean
+  proved of it.
+- **A run leaves no `tmp_loopy*` directory behind** (#335, #336).
+
+Requires lanky 0.5.0.
+
+### Added
+
+- **A math step under a condition on a table** (#342, #285). The inverse
+  mass cancels the mass only where the two tables are each other's
+  inverse, a property of the tables a run is given. A theorem says so with
+  a hypothesis about table cells, `inverse: all(sum(Mi[p, c] * M[c, p] for c
+  in Fin[n]) == 1 for p in Fin[n]) & all(... == 0 ... if p != q)`; at the
+  kernel it is a condition on tables, a row tested at the tables' digits
+  and a hypothesis of the Lean part. A condition is on tables where it
+  reads only constant tables, or reads arrays at no loop of the statement
+  and no sum around the match. Its equations are read at the tables'
+  digits: each value is the exact one to 15 digits (6 for `float32`), so a
+  sum of products of `k` of them is within `k` units of its 15th digit,
+  relative to the sum of their sizes; `np.linalg.inv`'s inverse passes, and
+  a table off by `1e-9` is refuted, naming the equation and the allowance.
+  The draws that compare a rewrite keep the example's tables and draw the
+  rest (`sample_arguments(..., fixed=...)`).
+- **Sums of tables, computed once.** Where the theorems' right sides are no
+  one nest of passes, or the theorems need conditions on data or tables,
+  `keep=("D", "L")` stores the sums of tables the rewritten statement reads,
+  in the order it reads them, each over the indices it reads, in a statement
+  of its own before the rewritten one and outside every loop of it; the
+  statement reads `D[i, r]` where the sum was. Each theorem's step stays a
+  row, and reading the kept tables is one more, proved by unfolding them;
+  the kept tables have handles, `derived.D`.
+- **An array a math step leaves unread is set aside**
+  (`Term.set_aside`): once the inverse mass cancels the mass, `M` is read
+  nowhere, and the schedule still takes it, as the kernel does, while the
+  compiled code neither declares nor passes it. The C target refused such a
+  kernel before (`docs/loopy-notes.md`, note 1).
+- **A postcondition by a cited theorem, under conditions on the kernel's
+  tables.** `@kernel(uses=[element_mass])`: where the theorem concludes, of
+  what the kernel stores with its tables left as cells, the left side of
+  each conjunct of the postcondition, its hypotheses at those tables are
+  rows tested at the tables' digits, and the postcondition reads `..., by
+  element_mass`, proved by Lean over the reals from them, the theorem and
+  what the kernel stores (`loopty.reals.ByTheorem`).
+- **`examples/advection.py` derives `volume` and `lift` from grudge's
+  operator.** `weak_rhs` is `inverse_mass(v . weak_local_grad(u) -
+  face_mass(flux))` as the math says it, dense, and `derived =
+  Schedule(weak_rhs).rewrite(weak_rhs.rhs, by=(inverse_mass_inward,
+  lift_inward), keep=("D", "L"))` reads "weak_rhs, with rhs rewritten by the
+  inverse mass pushed inward and the lift pushed inward, keeping D and L".
+  The two theorems take `M^-1 M` the identity as their hypothesis `inverse`
+  and conclude what `volume` and `lift` compute; `weak_rhs` stores each
+  direction's field with its axis last, so one theorem matches all three
+  directions and one all six faces. `python` runs `derived` compiled against
+  `volume` and `lift` at order 3.
+- **`examples/assembly.py`'s `mass_ffc` cites `element_mass`**, now stated
+  of tables that are the rule (`tabulated`): FFC's 15-digit tables are a
+  condition on the tables, tested at their digits, and the postcondition is
+  the theorem's conclusion.
+
+- **The demos write their proofs.** `examples/l2p.py`'s `compressed_taylor`
+  proves itself as a textbook does: the claim at `(a, b)` is what is stored
+  where `a < 2`, and otherwise a chain, `R[a, b]` equals `-R[a - 2, b + 2]`
+  by the recurrence, `-D[a - 2, b + 2]` by the claim at `(a - 2, b + 2)`,
+  and `D[a, b]` by the PDE. `examples/layer_potential.py`'s `line_taylor`
+  names the recurrence on the way and cites it with the claim at `n - 1`,
+  and takes the names of the proof interface's design: the family `a`, the
+  hypotheses `nonzero` and `first_term`. Its `log_of_the_modulus`, which
+  lanky's search does not prove alone, is proved by its body, a chain of two
+  links that cite `log_of_a_power` and `modulus_squared` from `lanky.known`;
+  the two facts are rows of the file's ledger, marked with their module. The
+  bodies are lanky's chains, which `lanky check` traces and Lean checks:
+  with Mathlib each row says `by its proof, ...` and what the proof is, and
+  `lanky check --steps` prints its outline, a row per step at its line.
+  Without Lean, each link is drawn, and the proof reads `NOT CHECKED` with
+  why.
+
+- **The demos prove and derive more of what they claim** (the user,
+  2026-10-16).
+  - `examples/layer_potential.py`'s double layer is tied to a theorem
+    (#281). `reciprocal_taylor` gives the line-Taylor coefficients of `alpha
+    / (alpha + tau * beta)`, the powers of `-beta / alpha`, proved by its
+    body, the induction `line_taylor` writes. `double_layer` cites it, and
+    its ledger reads `double_layer adds reciprocal_taylor's b(n) for n in
+    0..5, for every b with nonzero, first_term and ode, read over the complex
+    numbers`, proved by Lean with Mathlib, a term at a time.
+  - `examples/hexahedra.py`'s `weak_div` is the divergence as grudge's
+    `weak_local_div` says it, a dense kernel with the metric terms summed
+    into the flux first. `factored_div` derives its passes by the rewrite
+    that derives `weak_grad`'s, `rewrite(weak_div.div, by=sum_factorization,
+    keep=("r_pass", "s_pass"))`. The passes written by hand are
+    `div_passes`, which `benchmarks/hexahedra.py` times.
+  - `examples/advection.py` and `examples/assembly.py` say why no kernel
+    cites their theorems yet: each would take a condition on a table (#285,
+    #342).
+  - The coverage in `docs/lean-checks.md` counts them: of 1638 facts isl
+    decides, Lean proves 1574, and with Mathlib all 1600 that are not
+    refuted on purpose. The 27 more of `examples/hexahedra.py` are the
+    derived divergence's, all proved; the one more of
+    `examples/layer_potential.py` is `double_layer`'s series, which needs
+    Mathlib.
+
+- **The theorem matcher's higher-order rule**, shared with lanky
+  (`lanky.matching.higher_order_value`). With `higher_order=True`, a
+  theorem's family applied to the variables its own sums bind matches a
+  term of the program as a function of them, `f` in `sum(f[k] for k in
+  Fin[n])` against `sum(x[k] * y[k] for k in Fin[m])` binding `k ↦ x[k] *
+  y[k]`, and the theorem in the program's terms applies the function. A
+  family is still bound to an array where it can be, and the rule is off by
+  default: the one-statement `weak_grad` kernel of the design is its first
+  use.
+
+- **Math steps: `Schedule(k).rewrite(k.out, by=theorem)`.** A schedule step
+  that changes what a statement computes by an identity, citing the theorem
+  that makes it exact. Wherever what `out` stores contains the theorem's left
+  side, the schedule computes its right side; `by=(f, g)` applies theorems in
+  order, each to what the one before left. The kernel's body stays the math
+  as written and the reference (`Schedule.traced`), and the schedule compiles
+  the rewritten term (`Schedule.term`), lowered as any other. A theorem's
+  variable binds only a term of its sort, so `conjugate_form`'s complex
+  `alpha` binds `c[t] - y[s]` and never the order `k` a sum writes out. Each
+  step is a row of the ledger: exact over the reals or the complex numbers
+  where the theorem's conditions hold, proved by Lean with Mathlib (the
+  theorem restated and rewritten into the goal under the sums too) and tested
+  on drawn inputs without it; each condition is a row by its kind and its
+  statement, decided by isl on indices and tested on the example inputs for
+  data over the statement's own instances (one claim two statements need is a
+  row of each, naming the statement); the output's class
+  is `approx`; and the compiled schedule is compared with the native kernel,
+  measured on the example inputs and on drawn ones, with a note, not a
+  failure, where inputs of extreme magnitude leave the float range the
+  rewrite keeps. A rewrite after a cast, a theorem stated the other way round
+  or found nowhere, a left side that is a bare variable and an exact output
+  are refused, each naming the fix (`IllegalRewrite`).
+  `examples/layer_potential.py` computes the single layer as sumpy does,
+  `as_sumpy_computes`, from kernels that say the math as written, and
+  `line_taylor` applies to them directly. A step's part names its theorem as
+  a citation, so lanky restates it from the text the theorem's command
+  proved, as the parts below are; `log_of_the_modulus`, proved by its
+  written proof after the kernels' facts are established, is restated from
+  its text when its proof is checked.
+
+- **Passes derived from the math: `rewrite(..., keep=(...))` and
+  `into=`.** `keep=("r_pass", "s_pass")` stores the sums a theorem's right
+  side nests in arrays of the schedule's own, innermost first, each over the
+  loops it reads; the matches one written-out sum gave, one per term, are
+  folded back into one nest over the sum's binder. The kept arrays and their
+  loops have handles, `factored.r_pass` and `factored.r_pass.c`, which
+  `fuse` and `contract` take. The row says what the passes leave: the
+  kernel's statement, proved by Lean as a program's postcondition is, by
+  unfolding what the passes store and rewriting with the theorem at each
+  direction's tables; the kept arrays' accesses are in bounds, their writes
+  distinct and each cell stored before it is read, decided by isl.
+  `into=passes` compiles a program the file has, which takes the kernel's
+  arguments, and proves it leaves the kernel's statement the same way. A
+  rewrite that nests sums and keeps none says on its compared row that each
+  cell still adds every term, and names `keep=`. `examples/hexahedra.py`'s
+  `weak_grad` is now the dense kernel, as grudge's `weak_local_grad` says
+  it, and `factored`, `fused` and `contracted` derive the passes from it;
+  the four-call program is `passes`, and its schedules `passes_fused` and
+  `passes_contracted`.
+
+- **lanky's `Complex` is an element type**, stored as `complex128`, as `Real`
+  is stored as `float64`: `Arr[Fin[nt], Complex]`.
+
+### Changed
+
+- **A run says what it measured in words every machine prints alike.** The
+  digits of roundoff are the processor's: numpy picks its summation loops by
+  the processor, and the BLAS its kernels, so the pool measured `7.22e-16`
+  beside an allowance of `1.01e-06` for the hexahedra demo's factored
+  `grad`, where GitHub's runners measured `6.11e-16` beside `1.36e-06`, at
+  another cell. A run's line now says the difference as `0`, `at roundoff`
+  (within what the `reassoc` class allows, the room another order of the
+  same arithmetic needs), or only that it is within the allowance, beside
+  the class's allowance, the same for every cell:
+
+  ```
+    grad: difference at roundoff within 1e-06 of each value (approx) -> tested
+  ```
+
+  The allowance is relative, as the line says and the compared row of a
+  rewrite already said (`within 1e-06 of each value`): a cell of `1e9` is
+  allowed about `1e3` (Codex on #344 and #348). An `exact` output reads
+  `within 0 (exact)`. `loopty run --verbose` adds the figures, those of the cell that came
+  closest to its allowance (`; measured 7.22e-16 where 1.01e-06 is
+  allowed`), and the ledger `--json` writes has them as before. A
+  disagreement prints the figures of its cell always:
+  `y: difference 7, allowed 2.2e-05 (approx) -> refuted`. A rewrite's
+  compared row says `(measured at roundoff)` where it said `(measured 8e-16
+  of the largest)`, with the figure in its provenance. The demos print a run
+  as `loopty run` does, through `loopty.executor.differences(fact)`, and
+  `hexahedra.py`'s first line states the bound it checks, `to 1e-13 of the
+  largest value`, in place of the difference the BLAS sets.
+
+- **lanky 0.5.0 is the floor**, the lanky release that ships `lanky.known`,
+  whose two facts `layer_potential.py`'s proof of `log_of_the_modulus`
+  cites. It is not on PyPI yet: until it is, CI's released-lanky job says so
+  in a notice and skips its steps, and the release PR relocks `uv.lock`
+  against the published lanky. Only a floor no release meets skips it: the
+  probe resolves lanky alone and skips where the resolver says no release
+  of lanky is at the floor, so a release whose Python requirement or
+  dependencies do not fit still fails the job (Codex on #344 and #348).
+
+### Fixed
+
+- **A postcondition is credited to a theorem the kernel cites only where the
+  theorem concludes it** (Codex on #347 and #348). The theorem's equation was
+  matched by its left side alone, against what the kernel stores, so a
+  postcondition with another right side read `..., by <theorem>` and rested
+  on the theorem and its conditions on the tables. The right side at the same
+  binding now has to be the postcondition's too, by algebra: both are read as
+  polynomials with rational coefficients in the cells, the names and every
+  subterm that is no polynomial (`abs(...)`, a quotient by a variable), its
+  inside read the same way, and the two polynomials have to be one. So
+  `element_mass`'s `abs(J) * 2 / 24` is `mass_ffc`'s `abs(jacobian(x)) /
+  12`, while `abs(x)` is not `x`, `abs(z)**2` is not `z*z`, `x / x` is not
+  `1`, and `x * (1 + 1e-13)` is not `x`; a claim of a sixth of the sum times
+  `1 + 1e-8`, true only to the approx tolerance, is the kernel's own claim,
+  tested on the runs. Draws, tried first, let each of these through.
+
+- **With Mathlib, Lean proves `mass_ffc`'s postcondition by `element_mass`
+  again**, as it proved the closed form before the theorem was cited. Each
+  part was given to `linarith` alone, which reads a table's value times an
+  input as an atom, and found no proof, so the row read `tested` and
+  `tests/test_lean_checks.py` failed on `assembly.py` with Mathlib. The
+  part's equations, what the kernel stores and the theorem's conditions at
+  its tables, are now rewritten with in turn, and `ring` closes it.
+
+- A compiled kernel with an array a rewrite set aside is passed the sizes
+  that array alone carried: `x: Arr[Fin[m], Real]` read only as `x[j] * 0`
+  is set aside, the sum over `Fin[m]` still runs, and loopy had no shape to
+  read `m` off (Codex on #348).
+
+- A sum of tables that reads one index on axes of two extents, `A[i, q] *
+  B[i, q]` with `A` of `n` rows and `B` of `k`, is not kept as a table: the
+  kept table ran over the first array's axis and read the other past its end.
+  Nor is one with an index that mixes its binder with a loop around it,
+  `T[q + i]`, which left `i` free in the table (Codex on #348).
+
+- A kept sum of tables keeps the sum's own type, the one its tables promote
+  to: complex tables under `real(...)` in a real output stay complex,
+  `float64` tables in a `float32` output stay `float64`, and `float32`
+  tables in a `float64` output stay `float32`, as the sum accumulated before
+  it was kept; it took the output's element type, and lost the imaginary
+  part or changed the rounding before the arithmetic around it ran. A kept
+  sum with more indices than spare letters names its loops `p1`, `q1`, and
+  so on, where it raised `StopIteration` (Codex on #348).
+
+- The draws that compare a rewrite take a table kept as it is with the sizes
+  its axes determine, `n` from a `Fin[n + 1]` axis of 6 cells as a call
+  solves it; only a bare `Fin[n]` fixed a size, and the other arrays were
+  drawn at a size of their own (Codex on #348).
+
+- An array a rewrite set aside, as `M` once the inverse mass cancels it,
+  stays aside through a later rewrite of the same schedule, which reads it
+  no more; the later step worked the arrays out again from the term before
+  it, which no longer names `M`, and its lowering took `M` for an argument
+  the code needs (Codex on #347 and #348).
+
+- **The transcripts' check passes on GitHub's runners and on the pool
+  alike.** The six lines #341 elided as a stopgap, the measured differences
+  of the hexahedra runs and the single layer's compared row, are back, in
+  the words above, and `refresh_example_outputs.py --check` no longer
+  depends on the machine that made the documents.
+
+- The transcripts in `examples/README.md` show lanky's shorter `NOT CHECKED`
+  line, a clause where the `WITHOUT LEAN` line above it already says what is
+  missing: `NOT CHECKED log_of_the_modulus at layer_potential.py:240: without
+  Lean, each step of its proof was tested at drawn points instead (lines 247
+  and 248).` (lanky#179).
+
+- **A cited theorem is restated from the text Lean proved of it.** A theorem
+  applied to a kernel's postcondition, the theorem and identities of a
+  series row, and the theorems a program's postcondition unfolds through are
+  hypotheses of the part loopty states for Lean, and were printed again from
+  the theorem's term: a printer that dropped a condition of the theorem
+  would have handed the part a hypothesis that proves anything (a theorem
+  restated without its recurrence proves that any offsets that start at
+  zero increase). Each part now names those hypotheses as citations, and
+  lanky's Lean oracle restates each from the `as_cited` text the theorem's
+  own command proved, before any variable of the part, and refuses a part
+  whose citation is not the theorem's statement. A theorem with no proved
+  text, an axiom or one only tested, is restated as before, and the row
+  says so. Needs the lanky of the same name; against lanky 0.4.0 the parts
+  are what they were. Each citation is lanky's one record of a fact cited,
+  `lanky.citations.Citation(theorem, hypothesis=position)`, the theorem at
+  the hypothesis that restates it (`loopty.obligations.cited`); a lanky of
+  before it gets `lanky.obligations.Citation`, as it did.
+
+- **A run leaves no `tmp_loopy*` directory behind (#335).** loopy 2025.2's C
+  compiler makes a directory in `$TMPDIR` with each C target and never
+  removes it, and loopty made a target with each kernel: `loopty run
+  examples/l2p.py` left four, `lanky check` on it one, empty, and the five
+  demos 136. Every C target of a process now builds with one compiler, whose
+  directory the process removes when it exits, and a kernel built twice in a
+  process is compiled once. A target loopy's persistent caches read back
+  builds with the compiler of the process reading it. loopy is not patched;
+  note 34 in `docs/loopy-notes.md` has the details.
+
+## [0.4.0] - 2026-10-16
+
+Kernels read as numpy users write them, and schedules name what they move by
+where the file defines it. This release breaks code written for 0.3; the
+migration tables are under Breaking.
+
+- **Scoped handles.** Every schedule step takes handles instead of strings:
+  `fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box)`,
+  `contract(l2p.R)`, `on_groups(l2p.unpack.box)`, `split(k.t, 16)` with
+  `k.t.outer` and `k.t.inner`, `atomic(mass_action.y)`,
+  `assume(mass_action.nc % 4 == 0)`. Names cannot clash after a fusion, a
+  handle follows its loop through every step, and refusals, ledger rows and
+  schedules print the same paths (#304).
+- **Plain `if`/`else` and one-line loop nests.** A traced body may branch on a
+  traced condition (`if`, `elif`, `else`, `and`, `or`, `not`, conditional
+  expressions); loopty traces each branch and joins them. `for box, a, b in
+  R.dom:` is a loop nest in one line. `with when` is removed (#319).
+- **Statements named by their text and line**, never by an id, in every row
+  and refusal (#316).
+- **Loop-invariant operands of a sum** are computed once, before the sum
+  (#270, #309).
+- Fixes to layouts and upstream rows, programs, device lowering, tests and the
+  ledger (#308, #311, #312, #318, #325, #326, #330, #332), and the docs as a
+  PyPI user meets them (#303, #329).
+
+Requires lanky 0.4.0.
+
 A schedule names what it moves by where the file defines it. Every step
 takes handles, paths from the kernel or program it schedules, and no step
 takes a string any more: `l2p.R` is the table the program `l2p` makes,
@@ -435,6 +867,15 @@ for box, a, b in R.dom:
   (`its integer k would be s, which is no integer of fill's`); a conclusion
   that rounds; a refuted postcondition; or the exception. A theorem that
   decides a conjunct of the postcondition, or gives a row, has none.
+- `docs/device-runs/device_demos.py` runs spmv's split and realize on the
+  device again. After the agreement row it ran the schedule once more on
+  inputs from `examples/spmv.py`'s `_reset`, which the example has never
+  had, so the case failed with an `AttributeError` after its device run had
+  agreed. It now runs on the same seeded matrix afresh.
+- The source distribution ships `benchmarks/`. `tests/test_benchmarks.py`
+  runs the hexahedra and advection drivers there without a device, so the
+  suite run from an unpacked sdist, as a downstream packager runs it, failed
+  those 15 tests for the files it left out (0.3.0's sdist too).
 
 ## [0.3.0] - 2026-10-15
 

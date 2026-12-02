@@ -62,7 +62,25 @@ _MODULES: dict[str, Any] = {}
 
 
 def _path(name: str) -> Path:
+    _needs_this_lanky(name)
     return EXAMPLES / f"{name}.py"
+
+
+#: The demos that cite a fact of ``lanky.known``, which lanky has after 0.4.0.
+CITES_LANKY_KNOWN = frozenset({"layer_potential"})
+
+
+def _needs_this_lanky(name: str) -> None:
+    """Skip a demo that cites ``lanky.known`` where the lanky installed has none.
+
+    CI also tests loopty against the released lanky, which has no library of
+    known facts yet; ``layer_potential.py``'s proof of ``log_of_the_modulus``
+    cites two of them.
+    """
+    import importlib.util
+
+    if name in CITES_LANKY_KNOWN and importlib.util.find_spec("lanky.known") is None:
+        pytest.skip(f"{name}.py cites lanky.known, which this lanky does not have")
 
 
 def _invoke(name: str, verb: str) -> tuple[Any, list[dict]]:
@@ -177,7 +195,9 @@ KERNELS = {
         "gradient_along_t",
         "divergence_along_t",
         "weak_grad",
+        "passes",
         "weak_div",
+        "div_passes",
         "metric_along_r",
         "contravariant_along_r",
     },
@@ -188,6 +208,7 @@ KERNELS = {
         "volume",
         "lift",
         "lift_on_faces",
+        "weak_rhs",
         "advection_rhs",
         "folded_rhs",
         "surface",
@@ -215,6 +236,11 @@ KERNELS = {
 #: offsets they give, and an input the body refuses says nothing either way.
 REFUSES_DRAWS = {("travel", "weigh"), ("travel", "flat")}
 
+#: Kernels whose drawn inputs are too large for the interpreter: advection's
+#: dense operator adds n**6 terms at every node, which at the drawn sizes is
+#: more than the interpreter runs; its example inputs are one small element.
+TOO_LARGE_TO_DRAW = {("advection", "weak_rhs")}
+
 
 @pytest.mark.parametrize("name", NAMES)
 def test_every_kernel_of_a_demo_computes_what_its_body_computes(name: str) -> None:
@@ -234,6 +260,14 @@ def test_every_kernel_of_a_demo_computes_what_its_body_computes(name: str) -> No
             assert len(outcomes) == 4
             assert all(
                 outcome == "agreed" or outcome.startswith("skipped: the body raised")
+                for outcome in outcomes
+            ), outcomes
+            continue
+        if (name, fact["owner"]) in TOO_LARGE_TO_DRAW:
+            assert len(outcomes) == 4
+            assert all(
+                outcome == "agreed"
+                or outcome.startswith("skipped: too large to interpret")
                 for outcome in outcomes
             ), outcomes
             continue
@@ -730,6 +764,23 @@ def test_the_offset_diamond_tiles_the_pair_and_agrees_bit_for_bit() -> None:
             assert np.array_equal(out["velocity"], want_velocity), (nt, nx)
 
 
+@pytest.mark.parametrize(("nt", "nx", "side"), ((5, 8, 4), (6, 9, 7)))
+def test_acoustic_source_order_diamond_preserves_both_fields(nt, nx, side):
+    from loopty.executor import LoopyExecutor
+
+    wave = _module("wavefront_acoustic")
+    tiled = wave.source_order_diamond_schedule(nt, nx, side)
+    rng = np.random.default_rng(100 * nt + nx)
+    pressure = rng.standard_normal((nt, nx))
+    velocity = rng.standard_normal((nt, nx))
+    expected = wave.reference(pressure, velocity)
+    out = LoopyExecutor().run(
+        tiled, pressure=pressure.copy(), velocity=velocity.copy(), courant=wave.COURANT
+    )
+    for field, values in zip(("pressure", "velocity"), expected, strict=True):
+        np.testing.assert_array_equal(out[field], values)
+
+
 # }}}
 
 
@@ -1034,6 +1085,25 @@ def test_the_storage_layouts_demo_refutes_the_wrong_nesting() -> None:
 # {{{ hexahedra
 
 
+def test_deeper_hexahedra_fusion_after_metric_reports_the_reversed_access() -> None:
+    from loopty import IllegalCast, Schedule
+
+    passes = _module("hexahedra").passes
+    first = Schedule(passes).fuse(passes.metric.j, passes.along_r.j)
+    with pytest.raises(IllegalCast) as caught:
+        first.fuse(passes.along_r.i, passes.along_s.i)
+    refusal = caught.value
+    assert refusal.fact.kind == "monotone"
+    (producer, _), (consumer, _), _sizes = refusal.witness
+    assert (producer, consumer) == ("along_r.S0", "along_s.S0")
+    message = str(refusal)
+    assert "v[" in message
+    # metric.k and along_r.k now name the same fused loop.
+    accepted = f"fuse({passes.metric.k!r}, {passes.along_s.k!r})"
+    assert accepted in message
+    assert first.fuse(passes.metric.k, passes.along_s.k).buildable[0]
+
+
 def test_the_hexahedra_demo_decides_its_layouts_and_its_programs() -> None:
     result, facts = _invoke("hexahedra", "check")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1055,10 +1125,13 @@ def test_the_hexahedra_demo_decides_its_layouts_and_its_programs() -> None:
         ("as_row_major", "layout-same", "tested"),
     ]
     # every intermediate a program makes is read where its producer stored it
+    # (and the dense kernels' w, and the arrays their schedules keep)
     defined = [fact for fact in facts if fact["kind"] == "definedness"]
     assert {fact["owner"] for fact in defined} == {
         "weak_grad",
+        "passes",
         "weak_div",
+        "div_passes",
         "metric_along_r",
         "contravariant_along_r",
     }
@@ -1068,13 +1141,13 @@ def test_the_hexahedra_demo_decides_its_layouts_and_its_programs() -> None:
     posts = {
         fact["owner"]: fact for fact in facts if fact["kind"] == "postcondition"
     }
-    assert set(posts) == {"weak_grad", "weak_div"}
+    assert set(posts) == {"passes", "div_passes"}
     for post in posts.values():
         assert (post["status"], post["decided_by"]) in (
             ("tested", "native"),
             ("proved", "lean"),
         ), post
-    assert posts["weak_grad"]["statement"].startswith(
+    assert posts["passes"]["statement"].startswith(
         "forall x in Fin(3), e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n). "
         "grad[x, e, k, j, i] == sum(Ft[3*x + d, k, c]*Fs[3*x + d, j, b]"
     )
@@ -1083,12 +1156,13 @@ def test_the_hexahedra_demo_decides_its_layouts_and_its_programs() -> None:
         (fact["owner"], fact["statement"].split(" stores")[0])
         for fact in facts
         if fact["kind"] == "single-assignment"
+        and fact["owner"] not in ("weak_grad", "weak_div")
     ]
     assert stored == [
-        ("weak_grad", call)
+        ("passes", call)
         for call in ("metric", "along_r", "along_s", "gradient_along_t")
     ] + [
-        ("weak_div", call)
+        ("div_passes", call)
         for call in ("contravariant", "along_r", "along_s", "divergence_along_t")
     ]
     # nothing in the file is left to an assumption
@@ -1179,10 +1253,10 @@ def test_the_hexahedra_theorem_holds_at_exact_matrices() -> None:
     for k in range(n):
         for j in range(n):
             for i in range(n):
-                claim = module.sum_factorization(
+                # a claim called at values answers True or False (lanky 0.6)
+                assert module.sum_factorization(
                     n=n, Fr=Fr, Fs=Fs, Ft=Ft, u=u, k=k, j=j, i=i
-                )
-                assert claim.holds, (k, j, i)
+                ), (k, j, i)
 
 
 @pytest.mark.parametrize("order", [1, 2, 3, 4, 5, 6])
@@ -1203,23 +1277,97 @@ def test_the_hexahedra_demo_refuses_the_deeper_fusion_and_keeps_the_windows() ->
     result, _ = _invoke("hexahedra", "python")
     assert result.returncode == 0, result.stdout + result.stderr
     out = result.stdout
-    assert "the passes are the dense Kronecker operators: True" in out
+    assert (
+        "the dense kernels and the passes are the dense Kronecker operators, "
+        "to 1e-13 of the largest value: True"
+    ) in out
+    assert "the divergence, derived the same way: Schedule(weak_div" in out
     # each pass's statement by its text and line, at the names its loops have
     module = _module("hexahedra")
     along_r = where(module.along_r, "v[q, e, k, j, i] = reduce_sum(")
     along_s = where(module.along_s, "vs[q, e, k, j, i] = reduce_sum(")
     assert (
-        "refused: fuse(weak_grad.along_r.i, weak_grad.along_s.i) illegal: "
+        "refused: fuse(passes.along_r.i, passes.along_s.i) illegal: "
         f"v[q, e, k, j, i] = reduce_sum(...) ({along_r}) at q="
     ) in out
     assert f"read by vs[q, e, k, j, i] = reduce_sum(...) ({along_s}) at q=" in out
     assert (
-        "fuse(weak_grad.along_r.k, weak_grad.along_s.k) runs every dependence" in out
+        "fuse(passes.along_r.k, passes.along_s.k) runs every dependence" in out
     )
     assert "w kept in n cells" in out
     assert "v kept in n*n cells" in out
     assert "grad: difference" in out and "-> tested" in out
     assert out.count("all decided by isl") == 3
+
+
+def test_the_hexahedra_demo_derives_the_passes_from_the_dense_kernel() -> None:
+    """``factored``, ``fused`` and ``contracted``: design 1.4, the passes from the math.
+
+    The rewrite by ``sum_factorization`` keeps the pass along r and the pass
+    along s, folded over the three directions into one nest each; the row
+    says what the passes leave in ``grad``, the kept arrays' facts are
+    decided, and the compiled schedule agrees with the native dense kernel.
+    """
+    module = _module("hexahedra")
+    (rewritten,) = module.factored.rewrites
+    assert [(kept.name, kept.spelled) for kept in rewritten.kept] == [
+        ("r_pass", ("x", "d", "e", "c", "b", "i")),
+        ("s_pass", ("x", "d", "e", "c", "j", "i")),
+    ]
+    facts = module.factored.facts()
+    (row,) = [fact for fact in facts if fact.kind == "rewrite"]
+    assert row.statement == (
+        "rewrite(grad, by=sum_factorization, keep=(r_pass, s_pass)): over the "
+        "reals, the passes leave in grad what weak_grad's statement says, unfolded "
+        "through r_pass and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], "
+        "Ft := Ft[d], u := w[x, d, e], for d = 0, 1 and 2"
+    )
+    assert row.status.value in ("tested", "proved"), row.provenance
+    assert not row.term.lean_obligation().declined
+    kept = [fact for fact in facts if fact.id.split(":")[-3:-2] == ["kept"]]
+    assert kept and {fact.status.value for fact in kept} == {"decided"}
+    (compared,) = [fact for fact in facts if fact.kind == "rewrite-compared"]
+    assert compared.status.value == "tested"
+    assert compared.statement.startswith(
+        "the compiled factored agrees with the native weak_grad in grad at approx"
+    )
+    assert repr(module.contracted) == (
+        "Schedule(weak_grad, target='c').rewrite(weak_grad.grad, "
+        "by=sum_factorization, keep=('r_pass', 's_pass'))"
+        ".fuse(weak_grad.r_pass.c, weak_grad.s_pass.c)"
+        ".contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i))"
+    )
+
+
+def test_the_hexahedra_demo_derives_the_divergences_passes_from_its_math() -> None:
+    """``factored_div``: the divergence's passes, by the gradient's rewrite.
+
+    ``weak_div`` sums the metric terms into the flux along each direction
+    first, ``w[d]``, and applies the direction's Kronecker product to it; the
+    rewrite keeps the two passes over ``(d, e, ...)``, with no ``x``, and the
+    row says what they leave in ``div``.
+    """
+    module = _module("hexahedra")
+    (rewritten,) = module.factored_div.rewrites
+    assert [(kept.name, kept.spelled) for kept in rewritten.kept] == [
+        ("r_pass", ("d", "e", "c", "b", "i")),
+        ("s_pass", ("d", "e", "c", "j", "i")),
+    ]
+    facts = module.factored_div.facts()
+    (row,) = [fact for fact in facts if fact.kind == "rewrite"]
+    assert row.statement == (
+        "rewrite(div, by=sum_factorization, keep=(r_pass, s_pass)): over the "
+        "reals, the passes leave in div what weak_div's statement says, unfolded "
+        "through r_pass and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], "
+        "Ft := Ft[d], u := w[d, e], for d = 0, 1 and 2"
+    )
+    assert row.status.value in ("tested", "proved"), row.provenance
+    assert not row.term.lean_obligation().declined
+    (compared,) = [fact for fact in facts if fact.kind == "rewrite-compared"]
+    assert compared.status.value == "tested"
+    assert compared.statement.startswith(
+        "the compiled factored_div agrees with the native weak_div in div at approx"
+    )
 
 
 def test_the_hexahedra_launches_are_legal_and_build_on_opencl(plain_opencl) -> None:
@@ -1274,12 +1422,70 @@ def test_the_advection_demo_decides_every_access_and_every_launch() -> None:
     # every array a program makes is read where its producer stored it
     defined = [fact for fact in facts if fact["kind"] == "definedness"]
     assert {fact["owner"] for fact in defined} == {
+        "weak_rhs",
         "advection_rhs",
         "folded_rhs",
         "surface",
     }
     assert all(fact["status"] == "decided" for fact in defined), defined
     assert "assumed" not in {fact["status"] for fact in facts}
+
+
+def test_volume_and_lift_are_derived_from_grudges_operator() -> None:
+    """The math-first form (#285, #342): a dense kernel, rewritten by the claims.
+
+    ``M^-1 M`` is the identity only for the tables a run is given: a
+    condition on tables, tested at their digits; ``D`` and ``L``, sums of
+    tables, computed once; the mass, cancelled, set aside.
+    """
+    module = _module("advection")
+    (rewritten,) = module.derived.rewrites
+    assert [kept.name for kept in rewritten.kept] == ["D", "L"]
+    assert rewritten.tables
+    assert module.derived.term.set_aside == ("M",)
+    assert [len(step.matches) for step in rewritten.steps] == [3, 6]
+    _result, facts = _invoke("advection", "check")
+    owned = [
+        fact
+        for fact in facts
+        if fact["owner"] == "weak_rhs" and fact["kind"].startswith("rewrite")
+    ]
+    statements = {fact["kind"]: [] for fact in owned}
+    for fact in owned:
+        statements[fact["kind"]].append(fact)
+    first, second, kept = statements["rewrite"]
+    # both claims hold under the file's condition inverse_of_the_mass, and
+    # their rows say so after the claim's name
+    assert first["statement"].startswith(
+        "rewrite(rhs, by=inverse_mass_inward), under inverse_of_the_mass: over the "
+        "reals, what rhs stores is unchanged wherever"
+    )
+    assert first["statement"].endswith(", in 3 places")
+    assert second["statement"].startswith(
+        "rewrite(rhs, by=lift_inward), under inverse_of_the_mass: "
+    )
+    assert second["statement"].endswith(", in 6 places")
+    assert kept["statement"] == (
+        "keep=(D, L): D and L are computed once, before rhs, over the indices each "
+        "reads, and rhs reads them where their sums were (D in 3 places and L in 6 "
+        "places): what rhs stores is unchanged"
+    )
+    for fact in (first, second, kept):
+        assert fact["status"] in ("tested", "proved"), fact
+    (inverse,) = [
+        fact
+        for fact in statements["rewrite-condition"]
+        if fact["provenance"]["hypothesis"] == "inverse"
+    ]
+    assert inverse["status"] == "tested", inverse
+    assert inverse["statement"].endswith(
+        "which inverse_mass_inward and lift_inward need, at the tables' digits, on "
+        "the example inputs"
+    )
+    assert inverse["id"] in first["rests_on"]
+    assert inverse["id"] in second["rests_on"]
+    (compared,) = statements["rewrite-compared"]
+    assert compared["status"] == "tested", compared
 
 
 @pytest.mark.parametrize("order", [1, 2, 3, 4, 5, 6])
@@ -1382,6 +1588,14 @@ def test_the_advection_demo_refuses_the_deeper_fusion_and_runs_every_split() -> 
     assert "inverse mass and all, to 1e-13 of the largest value: True" in out
     assert "M^-1 M is the identity: True" in out
     assert "the transpose of the face gather on these maps: True" in out
+    assert (
+        "derived: Schedule(weak_rhs, target='c').rewrite(weak_rhs.rhs, "
+        "by=(inverse_mass_inward, lift_inward), keep=('D', 'L'))"
+    ) in out
+    assert (
+        "the compiled derived rhs is volume and lift's, from the same fluxes, to "
+        "1e-13 of the largest value: True"
+    ) in out
     assert (
         "refused: fuse(advection_rhs.upwind.b, advection_rhs.volume.i) illegal: "
         "flux[e, f, a, b] = upwind_flux(...) (advection.py:"
@@ -1580,11 +1794,12 @@ def test_the_assembly_owes_its_sum_and_not_distinct_writes_of_y() -> None:
     assert (update["status"], update["decided_by"]) == ("decided", "type")
 
 
-def test_the_element_mass_is_mass_ffcs_postcondition_to_the_approx_tolerance() -> None:
-    """``|J| (1 + delta_jk) / 24`` from FFC's 15-digit tables: to round-off (#254).
+def test_the_element_mass_is_mass_ffcs_postcondition_by_element_mass() -> None:
+    """``|J| (1 + delta_jk) / 24`` from FFC's 15-digit tables, by element_mass (#342).
 
     Tested on the runs at the approx tolerance; with Mathlib, proved over the
-    reals from what the kernel stores, resting on that and on its trace.
+    reals by element_mass from what the kernel stores, where FE0 and W3 are
+    the rule's tables, a condition tested at their digits.
     """
     _result, facts = _invoke("assembly", "check")
     owned = [fact for fact in facts if fact["owner"] == "mass_ffc"]
@@ -1593,14 +1808,32 @@ def test_the_element_mass_is_mass_ffcs_postcondition_to_the_approx_tolerance() -
         "(A[0, 0] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) - (x[2, 0] - "
         "x[0, 0])*(x[1, 1] - x[0, 1])) / 12 and "
     )
-    assert post["statement"].endswith(") / 24), to the approx tolerance")
+    assert post["statement"].endswith(") / 24), by element_mass")
     assert (post["status"], post["decided_by"]) in (
         ("tested", "native"),
         ("proved", "lean"),
     )
     (stored,) = [fact for fact in owned if fact["kind"] == "single-assignment"]
     (faithful,) = [fact for fact in owned if fact["kind"] == "trace-faithful"]
-    assert set(post["rests_on"]) >= {stored["id"], faithful["id"]}
+    (tabulated,) = [fact for fact in owned if fact["kind"] == "rewrite-condition"]
+    assert tabulated["statement"].startswith("(FE0[0, 0] == 2/3 and FE0[0, 1] == 1/6")
+    assert tabulated["statement"].endswith(
+        "which element_mass needs, at the tables' digits"
+    )
+    assert tabulated["status"] == "tested", tabulated
+    (theorem,) = [
+        fact
+        for fact in facts
+        if fact["owner"] == "element_mass" and fact["kind"] == "claim"
+    ]
+    assert set(post["rests_on"]) >= {
+        stored["id"],
+        faithful["id"],
+        tabulated["id"],
+        theorem["id"],
+    }
+    # cited, so no row says element_mass gives mass_ffc nothing
+    assert not [fact for fact in owned if "which mass_ffc cites" in fact["statement"]]
 
 
 def test_the_assembly_calls_mass_ffc_per_cell_and_has_its_element_mass() -> None:
@@ -1657,7 +1890,7 @@ def test_the_assembly_theorems_are_in_its_ledger() -> None:
     """The rule, the element's mass and the scatter's total: proved with Mathlib."""
     _result, facts = _invoke("assembly", "check")
     claims = {
-        fact["owner"]: fact["status"] for fact in facts if fact["kind"] == "theorem"
+        fact["owner"]: fact["status"] for fact in facts if fact["kind"] == "claim"
     }
     assert set(claims) == {"exact_to_degree_two", "element_mass", "conservation"}
     assert set(claims.values()) <= {"tested", "decided", "proved"}
@@ -1677,7 +1910,7 @@ def test_the_l2p_demo_applies_its_theorem_to_what_reconstruct_stores() -> None:
     assert (post["status"], post["decided_by"]) == ("decided", "isl")
     applied = [fact for fact in facts if fact["kind"] == "by-theorem"]
     assert [(fact["owner"], fact["decided_by"]) for fact in applied] == [
-        ("reconstruct", "theorem")
+        ("reconstruct", "claim")
     ]
     assert applied[0]["statement"].startswith(
         "by on_every_triangle, for every D with pde and stored: "
@@ -1891,35 +2124,31 @@ def test_the_line_taylor_theorem_is_in_the_qbx_ledger_and_not_refuted() -> None:
 
 
 def test_the_qbx_ledger_says_single_layer_adds_line_taylors_terms() -> None:
-    """The theorem and the kernel in one row: its terms are line_taylor's c(n) (#252).
+    """The theorem and the kernel in one row: its terms are line_taylor's a(n) (#252).
 
-    The kernel's ratio is by the conjugate, and ``by_the_conjugate`` says it
-    is the theorem's ``-beta / alpha``: a theorem of its own, tested by the
-    property tester and, with Mathlib, proved.
+    The kernel says the math as written, ``coefficient(-beta / alpha, k)``, so
+    the theorem applies to it directly, with no identity between them.
     """
     _result, facts = _invoke("layer_potential", "check")
-    (identity,) = [
+    (row,) = [
         fact
         for fact in facts
-        if fact["owner"] == "by_the_conjugate" and fact["kind"] == "theorem"
+        if fact["kind"] == "by-theorem" and fact["owner"] == "single_layer"
     ]
-    assert identity["status"] in ("tested", "proved"), identity
-    (row,) = [fact for fact in facts if fact["kind"] == "by-theorem"]
-    assert row["owner"] == "single_layer"
+    # line_taylor holds under away_from_zero, which the row names in place of
+    # the condition's nonzero
     assert row["statement"] == (
-        "single_layer adds line_taylor's c(n) for n in 1..5, for every c with "
-        "away, first and ode, read over the complex numbers"
+        "single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero, "
+        "for every a with first_term and ode, read over the complex numbers"
     )
     assert row["status"] in ("decided", "proved"), row
-    assert row["decided_by"] in ("theorem", "lean"), row
+    assert row["decided_by"] in ("claim", "lean"), row
     provenance = row["provenance"]
     assert provenance["bindings"] == "alpha = c[t] - y[s], beta = z[t] - c[t]"
     assert provenance["orders"] == [1, 2, 3, 4, 5]
+    assert provenance["identities"] == []
     module = _module("layer_potential")
-    assert set(row["rests_on"]) >= {
-        module.line_taylor.fact_id,
-        module.by_the_conjugate.fact_id,
-    }
+    assert module.line_taylor.fact_id in row["rests_on"]
     # where the statement is that adds them
     line = int(row["where"].rsplit(":", 1)[1])
     source = _path("layer_potential").read_text(encoding="utf-8").splitlines()
@@ -1927,10 +2156,81 @@ def test_the_qbx_ledger_says_single_layer_adds_line_taylors_terms() -> None:
     assert "single(c[t] - y[s], z[t] - c[t])" in source[line]
 
 
-def test_the_kernels_ratio_is_the_theorems() -> None:
-    # The kernels add coefficient(ratio, k) with the ratio multiplied out by
-    # the conjugate; the theorem's is -beta / alpha. They agree to rounding,
-    # and the series is log|alpha + beta| to the order's truncation.
+def test_the_qbx_ledger_says_double_layer_adds_reciprocal_taylors_terms() -> None:
+    """The double layer's series tied to a claim (#281): its terms are b(n), from 0.
+
+    ``double`` adds ``(-beta / alpha) ** k`` for ``k`` from 0 to 5, the
+    coefficients of ``alpha / (alpha + tau * beta)``, which
+    ``reciprocal_taylor`` proves for every order by its written proof.
+    """
+    _result, facts = _invoke("layer_potential", "check")
+    (row,) = [
+        fact
+        for fact in facts
+        if fact["kind"] == "by-theorem" and fact["owner"] == "double_layer"
+    ]
+    # reciprocal_taylor holds under away_from_zero, which the row names in place
+    # of the condition's nonzero
+    assert row["statement"] == (
+        "double_layer adds reciprocal_taylor's b(n) for n in 0..5, under "
+        "away_from_zero, for every b with first_term and ode, read over the "
+        "complex numbers"
+    )
+    assert row["status"] in ("decided", "proved"), row
+    provenance = row["provenance"]
+    assert provenance["bindings"] == "alpha = c[t] - y[s], beta = z[t] - c[t]"
+    assert provenance["orders"] == [0, 1, 2, 3, 4, 5]
+    module = _module("layer_potential")
+    assert module.reciprocal_taylor.fact_id in row["rests_on"]
+    (theorem,) = [
+        fact
+        for fact in facts
+        if fact["owner"] == "reciprocal_taylor" and fact["kind"] == "claim"
+    ]
+    # the property tester draws no table over Nat, and Lean proves it with Mathlib
+    assert theorem["status"] in ("assumed", "proved"), theorem
+
+
+def test_the_qbx_ledger_has_sumpys_arithmetic_as_math_steps() -> None:
+    """``as_sumpy_computes``: the conjugate form and the log of the modulus, each a row.
+
+    Each step is exact over the complex numbers wherever ``c[t] - y[s] != 0``
+    (proved by Lean with Mathlib, tested on drawn inputs without it), the
+    condition is tested on the example inputs, the class is approx, and the
+    compiled run agrees with the native one on the example inputs, with a
+    note where the float range moved.
+    """
+    _result, facts = _invoke("layer_potential", "check")
+    single = [fact for fact in facts if fact["owner"] == "single_layer"]
+    steps = [fact for fact in single if fact["kind"] == "rewrite"]
+    assert [fact["statement"] for fact in steps] == [
+        "rewrite(out, by=conjugate_form): over the complex numbers, what out "
+        "stores is unchanged wherever c[t] - y[s] != 0: -(z[t] - c[t]) / (c[t] - "
+        "y[s]) becomes its conjugate form, in 5 places",
+        "rewrite(out, by=log_of_the_modulus): over the complex numbers, what out "
+        "stores is unchanged wherever c[t] - y[s] != 0: log(abs(c[t] - y[s])) "
+        "becomes log(real((c[t] - y[s])*conj(c[t] - y[s]))) / 2, in 1 place",
+    ]
+    for fact in steps:
+        assert fact["status"] in ("tested", "proved"), fact
+    (condition,) = [fact for fact in single if fact["kind"] == "rewrite-condition"]
+    assert condition["statement"] == (
+        "c[t] - y[s] != 0 for every t and every s, which conjugate_form and "
+        "log_of_the_modulus need, on the example inputs"
+    )
+    assert (condition["status"], condition["decided_by"]) == ("tested", "run")
+    compared = [fact for fact in single if fact["kind"] == "rewrite-compared"]
+    assert compared and all(fact["status"] == "tested" for fact in compared)
+    assert compared[0]["statement"].startswith(
+        "the compiled as_sumpy_computes agrees with the native single_layer in out "
+        "at approx"
+    )
+    assert "note: with the inputs scaled by 1e-170" in compared[0]["statement"]
+
+
+def test_the_kernels_series_is_the_theorems() -> None:
+    # The kernels add coefficient(-beta / alpha, k), the theorem's own closed
+    # form, and the series is log|alpha + beta| to the order's truncation.
     module = _module("layer_potential")
     rng = np.random.default_rng(5)
     for alpha, beta in zip(
@@ -1938,8 +2238,6 @@ def test_the_kernels_ratio_is_the_theorems() -> None:
         0.3 * (rng.normal(size=20) + 1j * rng.normal(size=20)),
         strict=True,
     ):
-        ratio = module.ratio(alpha, beta)
-        assert abs(ratio - (-beta / alpha)) <= 1e-15 * abs(beta / alpha) * 4
         closed = sum(
             module.coefficient(-beta / alpha, k) for k in range(1, module.ORDER + 1)
         )
@@ -1953,7 +2251,11 @@ def test_the_kernels_ratio_is_the_theorems() -> None:
 def test_sumpys_tile_is_legal_and_c_cannot_build_its_axes() -> None:
     module = _module("layer_potential")
     tile = module.sumpy_tile("c")
-    casts = [fact for fact in tile.facts() if fact.kind != "buildable"]
+    casts = [
+        fact
+        for fact in tile.facts()
+        if fact.kind != "buildable" and not fact.id.startswith("math:")
+    ]
     assert len(casts) == 8
     assert all(fact.status.value == "decided" for fact in casts)
     buildable, reason = tile.buildable
@@ -1996,8 +2298,17 @@ def test_the_qbx_demo_prints_the_tile_the_fact_and_the_rows() -> None:
     for line in lines:
         assert line.endswith(", within 1e-12 of the largest value -> tested"), line
     assert (
-        "  single_layer adds line_taylor's c(n) for n in 1..5, for every c with "
-        "away, first and ode, read over the complex numbers -> decided"
+        "  single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero, "
+        "for every a with first_term and ode, read over the complex numbers -> decided"
+    ) in out.splitlines()
+    assert (
+        "  double_layer adds reciprocal_taylor's b(n) for n in 0..5, under "
+        "away_from_zero, for every b with first_term and ode, read over the complex "
+        "numbers -> decided"
+    ) in out.splitlines()
+    assert (
+        "as sumpy computes it: rewrite(single_layer.out, by=(conjugate_form, "
+        "log_of_the_modulus))"
     ) in out.splitlines()
     for name in ("green_identity", "jump_S", "jump_D"):
         (line,) = [line for line in out.splitlines() if line.strip().startswith(name)]

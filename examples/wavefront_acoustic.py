@@ -72,14 +72,13 @@ Run this file three ways.
     the kernel.
 
 A fourth, ``python examples/wavefront_acoustic.py --bench``, times the untiled
-and the wavefront-blocked kernels at a larger size. It is a measurement, not a
-test: generated-code quality, problem size and cache hierarchy decide whether
-temporal blocking wins on a particular machine.
+kernel, the wavefront block, and two traversals of the same diamond tiles.
+``--nt``, ``--nx``, ``--tile-side`` and ``--repeats`` set the experiment size.
 """
 
 from __future__ import annotations
 
-import sys
+import argparse
 from time import perf_counter
 
 import numpy as np
@@ -214,7 +213,9 @@ OFFSET_DIAMOND = (
 )
 
 
-def offset_diamond_schedule(nt: int = NT, nx: int = NX) -> Schedule:
+def offset_diamond_schedule(
+    nt: int = NT, nx: int = NX, side: int = 4
+) -> Schedule:
     """The diamond tiling: the offset diamond, then rectangles in ``(a, b)``.
 
     The loops the map makes, which no line of the file binds (it wrote
@@ -224,7 +225,23 @@ def offset_diamond_schedule(nt: int = NT, nx: int = NX) -> Schedule:
     diamond = Schedule(acoustic, target="c", sizes={"nt": nt, "nx": nx}).affine(
         OFFSET_DIAMOND
     )
-    return diamond.tile(acoustic.loops.a, acoustic.loops.b, 4, 4)
+    return diamond.tile(acoustic.loops.a, acoustic.loops.b, side, side)
+
+
+def source_order_diamond_schedule(
+    nt: int = NT, nx: int = NX, side: int = 32
+) -> Schedule:
+    """Tile the offset diamond, then traverse each tile in time and space."""
+    t, i = acoustic.t, acoustic.i
+    p, q = acoustic.loops.p, acoustic.loops.q
+    return Schedule(acoustic, target="c", sizes={"nt": nt, "nx": nx}).tile_image(
+        {
+            acoustic.velocity: {p: t + i, q: t - i},
+            acoustic.pressure: {p: t + i, q: t - i + 1},
+        },
+        {p: side, q: side},
+        within=(t, i),
+    )
 
 
 #: What ``loopty run`` compiles and compares: the wavefront block, the
@@ -241,8 +258,8 @@ def example_inputs() -> dict:
     return initial()
 
 
-def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5) -> int:
-    """Time the untiled and the wavefront-blocked compiled kernels.
+def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5, side: int = 32) -> int:
+    """Time untiled, wavefront, and both inner traversals of equal diamond tiles.
 
     Only the compiled call is timed. :meth:`~loopty.executor.LoopyExecutor.run`
     also builds loopy's executor, finds the compiled code in loopy's cache and
@@ -256,12 +273,16 @@ def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5) -> int:
     """
     from loopty.isl_reading import declining
 
+    if nt < 2 or nx < 3 or repeats < 1 or side < 1:
+        raise ValueError("need nt >= 2, nx >= 3, repeats >= 1 and tile side >= 1")
     sizes = {"nt": nt, "nx": nx}
     variants = {
         "plain": Schedule(acoustic, target="c", sizes=sizes),
         "wavefront": Schedule(acoustic, target="c", sizes=sizes)
         .skew(acoustic.i, by=acoustic.t)
         .tile(acoustic.t, acoustic.i, 8, 128),
+        "diamond (a,b)": offset_diamond_schedule(nt, nx, side),
+        "diamond (t,i)": source_order_diamond_schedule(nt, nx, side),
     }
 
     def arguments() -> dict:
@@ -273,11 +294,19 @@ def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5) -> int:
         }
 
     best = {}
+    expected = None
     for label, schedule in variants.items():
         samples = []
         with declining():
             call = schedule.kernel.executor()
-            call(**arguments())  # compile, or load from loopy's cache
+            warm = arguments()
+            call(**warm)
+            if expected is None:
+                expected = (warm["pressure"], warm["velocity"])
+            else:
+                for field, reference in zip(("pressure", "velocity"), expected):
+                    np.testing.assert_array_equal(warm[field], reference)
+            del warm
             for _ in range(repeats):
                 data = arguments()
                 start = perf_counter()
@@ -285,18 +314,17 @@ def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5) -> int:
                 samples.append(perf_counter() - start)
         best[label] = min(samples)
 
-    print(f"problem: {nt} time levels by {nx} points, best of {repeats}")
-    print(f"plain:     {best['plain']:.6f} s")
-    print(f"wavefront: {best['wavefront']:.6f} s")
+    print(f"problem: {nt} time levels by {nx} points, "
+          f"tile side {side}, best of {repeats}")
+    for label, seconds in best.items():
+        print(f"{label:15} {seconds:.6f} s")
     print(f"plain / wavefront: {best['plain'] / best['wavefront']:.3f}")
-    print("A measurement of this machine at this size, not a property of either")
-    print("schedule and not a promised speedup.")
     return 0
 
 
 def main() -> int:
     """Run the demo: each rejection with its witness, and each accepted run."""
-    from loopty.executor import LoopyExecutor
+    from loopty.executor import LoopyExecutor, differences
 
     data = initial()
     pressure0 = data["pressure"].numpy().copy()
@@ -332,12 +360,8 @@ def main() -> int:
 
     print()
     fact = LoopyExecutor().differential(acoustic, schedule, initial())
-    for name, detail in fact.provenance["outputs"].items():
-        print(
-            f"  {name}: difference {detail['difference']:.3g} within "
-            f"{detail['tolerance']:.3g} ({detail['exactness']}) -> "
-            f"{fact.status.value}"
-        )
+    for line in differences(fact):
+        print(f"  {line}")
     want_pressure, want_velocity = reference(pressure0, velocity0)
     agrees = np.allclose(pressure, want_pressure) and np.allclose(
         data["velocity"].numpy(), want_velocity
@@ -359,12 +383,8 @@ def main() -> int:
         print(f"  {step.status.value:8} {step.decided_by or '-':4} {step.statement}")
     print()
     diamond_fact = LoopyExecutor().differential(acoustic, schedule, initial())
-    for name, detail in diamond_fact.provenance["outputs"].items():
-        print(
-            f"  {name}: difference {detail['difference']:.3g} within "
-            f"{detail['tolerance']:.3g} ({detail['exactness']}) -> "
-            f"{diamond_fact.status.value}"
-        )
+    for line in differences(diamond_fact):
+        print(f"  {line}")
 
     message = str(rejected_diamond_tiling())
     print()
@@ -379,15 +399,21 @@ def main() -> int:
         print(f"  {step.status.value:8} {step.decided_by or '-':4} {step.statement}")
     print()
     tiled_fact = LoopyExecutor().differential(acoustic, schedule, initial())
-    for name, detail in tiled_fact.provenance["outputs"].items():
-        print(
-            f"  {name}: difference {detail['difference']:.3g} within "
-            f"{detail['tolerance']:.3g} ({detail['exactness']}) -> "
-            f"{tiled_fact.status.value}"
-        )
+    for line in differences(tiled_fact):
+        print(f"  {line}")
     statuses = {fact.status.value, diamond_fact.status.value, tiled_fact.status.value}
     return 0 if agrees and statuses == {"tested"} else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(benchmark() if "--bench" in sys.argv else main())
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--bench", action="store_true")
+    parser.add_argument("--nt", type=int, default=128)
+    parser.add_argument("--nx", type=int, default=8192)
+    parser.add_argument("--tile-side", type=int, default=32)
+    parser.add_argument("--repeats", type=int, default=5)
+    options = parser.parse_args()
+    raise SystemExit(
+        benchmark(options.nt, options.nx, options.repeats, options.tile_side)
+        if options.bench else main()
+    )

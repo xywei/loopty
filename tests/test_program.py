@@ -1570,6 +1570,7 @@ def test_a_program_restates_the_postconditions_of_a_program_it_calls() -> None:
     assert wraps_clears.callees() == (clear,)
     (fact,) = restatements(wraps_clears)
     assert fact.statement.startswith("after clear(...) in wraps_clears")
+    assert "postcondition row of clear" in fact.term.lean_obligation().declined
     assert fact.rests_on == (
         postcondition_id(clear.qualname, module=clear.module, line=clear.line),
     )

@@ -233,8 +233,8 @@ which a hardware axis, ``ilp`` or ``vec`` gives them: each update reads the
 cell, adds and stores, and one can overwrite what the other added. Such a
 step is refused with the pair (:meth:`Schedule._concurrent_updates`) until
 :meth:`Schedule.atomic` makes the array's updates atomic, which on OpenCL
-is loopy's ``AtomicUpdate``. An ``exact`` update keeps its order as an
-``exact`` sum does.
+is loopy's ``AtomicUpdate``. Exact floating-point updates and sums keep
+their order. Fixed-width integer additions preserve every bit in any order.
 
 A witness from the example inputs
 ---------------------------------
@@ -301,7 +301,10 @@ from loopty.handles import (
     Call,
     Condition,
     Handle,
+    Kept,
     Loop,
+    LoopExpression,
+    SizeExpression,
     _Index,
     _Several,
     binders_of,
@@ -323,6 +326,7 @@ from loopty.lower import (
 )
 from loopty.named import as_isl, domains_of, to_named, with_domains
 from loopty.obligations import IslOnly
+from loopty.reduction_endpoints import ReductionEndpoints, local_reduction_endpoints
 from loopty.source import Named, as_spelled, instances_text
 from loopty.term import Stmt, Term, commutes
 from loopty.typing import layout_fact_ids
@@ -359,6 +363,12 @@ _REPLAYED_AT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
+def _author_namespace() -> dict[str, Any] | None:
+    """The namespace that constructed this schedule or took its last step."""
+    frame = _source_frame()
+    return frame.f_globals if frame is not None else None
+
+
 def _called_at() -> str:
     """``file:line`` of the code that called into loopty, or ``""``.
 
@@ -374,9 +384,15 @@ def _called_at() -> str:
     replayed = _REPLAYED_AT.get()
     if replayed is not None:
         return replayed
+    frame = _source_frame()
+    if frame is None:
+        return ""
+    return f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+
+
+def _source_frame() -> Any:
+    """The user frame responsible for a step, beyond wrappers and replay code."""
     frame: Any = sys._getframe(1)
-    while frame is not None and frame.f_globals.get("__name__") == __name__:
-        frame = frame.f_back
     while frame is not None:
         module = str(frame.f_globals.get("__name__", ""))
         if module == __name__:
@@ -384,12 +400,12 @@ def _called_at() -> str:
             frame = frame.f_back
             continue
         if module.split(".", 1)[0] in ("loopty", "lanky"):
-            return ""
+            return None
         filename = frame.f_code.co_filename
         if not _library_file(filename):
-            return f"{os.path.basename(filename)}:{frame.f_lineno}"
+            return frame
         frame = frame.f_back
-    return ""
+    return None
 
 
 @functools.lru_cache(maxsize=256)
@@ -797,7 +813,9 @@ def _part(mapping: isl.Map, inside: Sequence[str]) -> isl.Map | None:
         part = part.set_dim_name(isl.dim_type.in_, k, name)
     for k, name in enumerate(mine):
         part = part.set_dim_name(isl.dim_type.out, k, name)
-    return part
+    source = map_text_of(mapping)
+    written = None if source is None else source.part(inside, mine)
+    return part if written is None else describe(part, written)
 
 
 def _reindexing(
@@ -905,6 +923,15 @@ def _as_maps(mapping: Any) -> tuple[Any, dict[str, isl.Map] | None]:
 
 
 @dataclass(frozen=True)
+class _CarriedRead:
+    """The two original read sites that supply a read moved by substitution."""
+
+    producer: str
+    producer_indices: tuple[Any, ...]
+    reader_indices: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
 class _Dep:
     """One dependence: which instances, through which cell of which array.
 
@@ -924,6 +951,7 @@ class _Dep:
     relation: isl.Map
     source_part: str = ""
     sink_part: str = ""
+    carried_read: _CarriedRead | None = None
     #: The placement of a window the two accesses share a slot of, for a
     #: dependence a contraction added (see :meth:`Schedule.contract`): they
     #: touch one slot, not one cell.
@@ -933,6 +961,9 @@ class _Dep:
     #: producer's read, made again at the reader, which no run of the term
     #: makes, so no pair of an input's run is one of its pairs.
     through: str = ""
+    # A sum inside the same instance reports the written cell at both ends.
+    # Keep the actual read expression to select its independent Lean part.
+    within_read: tuple[Any, ...] | None = None
 
     def verbs(self) -> tuple[str, str]:
         """How to say, in the rejection message, what each end did."""
@@ -1019,6 +1050,7 @@ def _same_cell(
     b_indices: Sequence[Any],
     layout: _Layout,
     params: set[str],
+    distinct: frozenset[str] = frozenset(),
 ) -> isl.Map:
     """The pairs of an instance of ``a`` and one of ``b`` that touch one cell.
 
@@ -1047,6 +1079,13 @@ def _same_cell(
     }
     allowed_b = {f"y{k}'" for k in range(len(layout.coords[b.id]))} | params
     constraints = [f"s' = {layout.index(a.id)}", f"s_' = {layout.index(b.id)}"]
+    if distinct:
+        from loopty.flow import index_coordinates
+
+        left_keys, left_at = index_coordinates(a_indices, distinct, a.inames)
+        right_keys, right_at = index_coordinates(b_indices, distinct, b.inames)
+        if left_keys and left_keys == right_keys:
+            a_indices, b_indices = left_at, right_at
     for a_index, b_index in zip(a_indices, b_indices, strict=True):
         left = _index_text(a_index, renaming_a, allowed_a)
         right = _index_text(b_index, renaming_b, allowed_b)
@@ -1086,12 +1125,15 @@ def _dependences(
                         continue
                     if a_kind == "read" and b_kind == "read":
                         continue
-                    if _updating(a, b, a_array):
+                    if _updating(a, b, a_array, term):
                         continue
                     if len(a_indices) != len(b_indices):
                         continue
                     relation = (
-                        _same_cell(a, b, a_indices, b_indices, layout, params)
+                        _same_cell(
+                            a, b, a_indices, b_indices, layout, params,
+                            term.distinct_inputs,
+                        )
                         .intersect_domain(instances)
                         .intersect_range(instances)
                         .intersect(before)
@@ -1119,7 +1161,7 @@ def _dependences(
     return tuple(out)
 
 
-def _updating(a: Stmt, b: Stmt, array: str) -> bool:
+def _updating(a: Stmt, b: Stmt, array: str, term: Term) -> bool:
     """Whether ``a`` and ``b`` both update ``array``, in updates that commute.
 
     An update reads and writes no other cell of the array it updates (see
@@ -1127,8 +1169,8 @@ def _updating(a: Stmt, b: Stmt, array: str) -> bool:
     it is that update.
     """
     return (
-        commutes(a)
-        and commutes(b)
+        commutes(a, term)
+        and commutes(b, term)
         and a.assignee.array == b.assignee.array == array
     )
 
@@ -1155,11 +1197,12 @@ def _updates(
     for a in term.stmts:
         for b in term.stmts:
             array = a.assignee.array
-            if not _updating(a, b, array):
+            if not _updating(a, b, array, term):
                 continue
             relation = (
                 _same_cell(
-                    a, b, a.assignee.indices, b.assignee.indices, layout, params
+                    a, b, a.assignee.indices, b.assignee.indices, layout, params,
+                    term.distinct_inputs,
                 )
                 .intersect_domain(instances)
                 .intersect_range(instances)
@@ -1246,6 +1289,7 @@ def _within_instances(
                         relation=relation.coalesce(),
                         source_part="sum",
                         sink_part="",
+                        within_read=r_indices,
                     )
                 )
     return tuple(out)
@@ -1388,6 +1432,10 @@ class _WorkItems:
     known: frozenset[str]
     hidden: frozenset[str]
     starts: Mapping[str, Any] = field(default_factory=dict)
+    start_parameters: Mapping[str, str] = field(default_factory=dict)
+    result_parameters: Mapping[str, str] = field(default_factory=dict)
+    endpoints: ReductionEndpoints = field(default_factory=ReductionEndpoints)
+    result_items: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def placed(self, part: str, axis: str) -> isl.Map:
         """The work items along ``axis`` of an access made in ``part``.
@@ -1400,12 +1448,48 @@ class _WorkItems:
         return (self.coordinates if part == "" else self.spread)[axis]
 
 
+    def body_item(
+        self, axis: str, array: str, reader: str, read: tuple, writer: str, write: tuple
+    ) -> int | None:
+        return self.endpoints.body_item(
+            axis, array, reader, tuple(_plain(i) for i in read),
+            writer, tuple(_plain(i) for i in write),
+        )
+
+    def body_items(self, dep: _Dep, axis: str) -> tuple[int | None, int | None]:
+        if dep.window is not None or dep.through:
+            return None, None
+        if dep.kind == "war" and dep.source_part == "sum" and dep.sink_part == "":
+            return self.body_item(
+                axis, dep.array, dep.source, dep.within_read or dep.source_indices,
+                dep.sink, dep.sink_indices,
+            ), None
+        if dep.kind == "raw" and dep.sink_part == "sum" and dep.source_part == "":
+            return None, self.body_item(
+                axis, dep.array, dep.sink, dep.sink_indices,
+                dep.source, dep.source_indices,
+            )
+        return None, None
+
+    def placements(self, dep: _Dep, axis: str) -> tuple[isl.Map, isl.Map]:
+        """The source and sink owners where this dependence touches one cell."""
+        first = self.placed(dep.source_part, axis)
+        second = self.placed(dep.sink_part, axis)
+        a, b = self.body_items(dep, axis)
+        if a is not None:
+            first = first.fix_val(isl.dim_type.out, 0, a)
+        if b is not None:
+            second = second.fix_val(isl.dim_type.out, 0, b)
+        return first, second
+
+
 def _work_items(
     layout: _Layout,
     tags: Mapping[str, str],
     kernel: Any,
     taken: set[str],
     sums: Mapping[str, Sequence[str]] | None = None,
+    insn_ids: Mapping[str, str] | None = None,
 ) -> _WorkItems | None:
     """Each instance's work item along every hardware axis, or ``None``.
 
@@ -1487,10 +1571,23 @@ def _work_items(
             known.add(name)
             starts[name] = found[:2]
             expressions[name] = found[2]
+    endpoints = local_reduction_endpoints(kernel, insn_ids or {}, summed)
+    # A backend without evidence for one result retains the shared unknown
+    # for that axis. Mixed confirmed and unconfirmed results cannot establish
+    # that the different statements use the same singleton writer.
+    result_items = {
+        (stmt, axis): item
+        for (stmt, axis), item in endpoints.writers.items()
+        if all(
+            (other, axis) in endpoints.writers
+            for other, axes_here in summed.items() if axis in axes_here
+        )
+    }
     results = {
         axis: fresh("result_" + "".join(c if c.isalnum() else "_" for c in axis))
         for axis in axes
-        if any(axis in mine for mine in summed.values())
+        if any(axis in mine and (stmt, axis) not in result_items
+               for stmt, mine in summed.items())
     }
 
     # Primed names, which no size or loop of a kernel can have, since a
@@ -1508,8 +1605,11 @@ def _work_items(
                 position = layout.coords[stmt_id].index(loops[0])
                 constraints.append(f"h' = x{position}' - ({base})")
             elif after_sums and not loops and axis in summed[stmt_id]:
-                params = (results[axis],)
-                constraints.append(f"h' = {results[axis]}")
+                if (stmt_id, axis) in result_items:
+                    constraints.append(f"h' = {result_items[stmt_id, axis]}")
+                else:
+                    params = (results[axis],)
+                    constraints.append(f"h' = {results[axis]}")
             prefix = f"[{', '.join(params)}] -> " if params else ""
             piece = isl.Map(
                 f"{prefix}{{ [{source}] -> [h'] : {' and '.join(constraints)} }}"
@@ -1533,6 +1633,11 @@ def _work_items(
         known=frozenset(known),
         hidden=frozenset(hidden),
         starts=expressions,
+        start_parameters={name: start[0] for name, start in starts.items()
+                          if name not in known},
+        result_parameters=results,
+        endpoints=endpoints,
+        result_items=result_items,
     )
 
 
@@ -1795,6 +1900,84 @@ def _statement_of(draft: _Draft, insn_id: str) -> str | None:
     return statements.get(insn_id)
 
 
+def _replicate_row_lengths(kernel: Any, initializers: Mapping[str, str]) -> Any:
+    """Give each hardware owner its copy of an invariant, private row length."""
+    if not initializers:
+        return kernel
+    entry = kernel.default_entrypoint
+    temp = dict(entry.temporary_variables)
+    written = entry.get_written_variables()
+    hardware = {
+        name: axis
+        for name, iname in entry.inames.items()
+        for tag in iname.tags
+        if (axis := _grid_axis(tag, name)) is not None
+    }
+    if not hardware:
+        return kernel
+    replacements = {}
+    for param, iid in initializers.items():
+        writer = entry.id_to_insn.get(iid)
+        variable = temp.get(param)
+        if (
+            not isinstance(writer, lp.Assignment)
+            or variable is None
+            or entry.writer_map().get(param) != {iid}
+            or writer.assignee != prim.Variable(param)
+            or variable.shape != ()
+            or variable.address_space not in (lp.auto, lp.AddressSpace.PRIVATE)
+            or writer.predicates
+            or writer.read_dependency_names() & written
+        ):
+            continue
+        bounded = {
+            name
+            for domain in entry.domains
+            if param in domain.get_var_names(isl.dim_type.param)
+            for name in domain.get_var_names(isl.dim_type.set)
+        }
+        users = [
+            insn
+            for insn in entry.instructions
+            if insn.id != iid
+            and (
+                iid in insn.depends_on
+                or param in insn.read_dependency_names()
+                or bounded.intersection(insn.within_inames)
+                or bounded.intersection(insn.reduction_inames())
+            )
+        ]
+        if not users:
+            continue
+        shared = frozenset.intersection(*(insn.within_inames for insn in users))
+        owned = {hardware[n] for n in writer.within_inames if n in hardware}
+        add = set()
+        for name in sorted((shared & hardware.keys()) - writer.within_inames):
+            domain = entry.domains[entry.get_home_domain_index(name)]
+            enclosing = set(domain.get_var_names(isl.dim_type.param))
+            if (
+                hardware[name] in owned
+                or enclosing & temp.keys()
+                or not writer.within_inames <= enclosing
+            ):
+                continue
+            add.add(name)
+            owned.add(hardware[name])
+        if add:
+            replacements[iid] = writer.copy(within_inames=writer.within_inames | add)
+            temp[param] = variable.copy(address_space=lp.AddressSpace.PRIVATE)
+    if not replacements:
+        return kernel
+    return kernel.with_kernel(
+        entry.copy(
+            instructions=[
+                replacements.get(insn.id, insn) for insn in entry.instructions
+            ],
+            temporary_variables=temp,
+        )
+    )
+
+
 def _instruction_text(draft: _Draft, insn_id: str) -> str:
     """An instruction of the kernel, in the words of the term."""
     statement = _statement_of(draft, insn_id)
@@ -1908,15 +2091,10 @@ def _ragged_reason(draft: _Draft) -> str | None:
     ``ilp`` or ``vec``) in a domain that names a temporary as a parameter
     (``check_for_data_dependent_parallel_bounds``), and a ragged row's length
     is such a temporary: it is assigned inside the row loop and bounds the
-    fiber. Two loops are caught by that, and asked in turn. A ragged fiber
-    itself, whose extent is the row's length: a hardware axis there cannot be
-    launched, since the number of work items is not known when the kernel
-    starts, and ``ilp`` and ``vec`` are refused alike. And a loop between the
-    row and its fiber (``i`` in ``for r: for i in x.dom: for j in
-    val.dom[r]``), which is not ragged at all and which the lowering defines in
-    one domain with the fiber, ``[r, nl_cnt_r] -> { [i, j] }``: loopy reads
-    its domain, not its extent, and refuses it the same way. The second is
-    read off the kernel's domains, as loopy reads them.
+    fiber. A hardware axis on the fiber cannot be launched, since its size
+    is unknown until the row has been read. A schedule transformation can
+    also put a dense loop into a domain with a temporary parameter. Check
+    the actual domains after checking the source data-dependent loops.
     """
     concurrent = {name for name, tag in draft.tags.items() if _concurrent(tag)}
     inside = sorted(concurrent & draft.data_dependent)
@@ -2663,8 +2841,9 @@ def _privatized_reason(draft: _Draft) -> str | None:
 
     Both were measured on loops over ``Fin[8]``; over ``Fin[n]`` the loop has
     no length to unroll or vectorize by, which :func:`_unroll_reason` says
-    first. A sequential sum in a ``vec`` loop builds on OpenCL; on C it is
-    :func:`_target_reason`'s.
+    first. In an OpenCL sequential sum loopy emits an undeclared vector loop
+    variable if the summand uses it. A lane-independent sum can broadcast.
+    On C the vector accumulator itself is :func:`_target_reason`'s.
     """
     if draft.kernel is None:
         return None
@@ -2730,6 +2909,24 @@ def _privatized_reason(draft: _Draft) -> str | None:
                 f"along it. Leave {draft.show(vectorized[0])} sequential, or "
                 "unroll it (unr) instead"
             )
+        if vectorized and draft.target == "opencl" and insn.reduction_inames():
+            from loopy.symbolic import Reduction as LoopyReduction
+            from loopy.symbolic import get_dependencies
+
+            from loopty.lower import walk
+
+            for node in walk(insn.expression):
+                if not isinstance(node, LoopyReduction):
+                    continue
+                for name in vectorized:
+                    if name in get_dependencies(node.expr):
+                        return (
+                            f"the sum in {_instruction_text(draft, insn.id)} "
+                            f"reads the vec loop {draft.show(name)} in its summand. "
+                            "loopy emits the update with that loop variable "
+                            "undeclared in OpenCL. Leave the loop sequential, "
+                            "or unroll it (unr)"
+                        )
     return None
 
 
@@ -2898,8 +3095,7 @@ def _target_reason(draft: _Draft) -> str | None:
             f"the loop {draft.show(loops[0])} is tagged vec, and loopy keeps a "
             f"temporary written inside it, the accumulator of the sum in {what}, "
             "as a vector along it; the C target has no vector types to declare "
-            f"it with. Leave {draft.show(loops[0])} sequential, unroll it (unr), "
-            "or retarget to opencl"
+            f"it with. Leave {draft.show(loops[0])} sequential, or unroll it (unr)"
         )
     return None
 
@@ -3153,9 +3349,9 @@ class Step:
     ``old`` and ``new`` are each statement's coordinates before and after the
     step (the layouts, by statement id), ``maps`` the map of each statement
     the step moves as it was written (:class:`loopty.description.MapText`),
-    or ``None`` where isl computed it (the part of a tile over one of its
-    loops), and ``isl_maps`` the maps themselves, whose functional form isl
-    gives as the witness that a step is total. ``order`` and ``tags`` are the
+    or ``None`` where its projection has no independent text. ``isl_maps`` are
+    the maps themselves, whose functional form isl gives as the witness that a step
+    is total. ``order`` and ``tags`` are the
     loop nest after the step. ``parent`` is the schedule the step was taken
     from, and ``substitution`` whether the step computed an array where it is
     read, which changes what the instances read and so the dependences the
@@ -3186,6 +3382,8 @@ class Step:
     #: Where each instance runs on the launch grid after the step
     #: (:func:`_work_items`), or ``None`` when no loop is on a hardware axis.
     work: Any = None
+    #: Statement loops a prioritized reduction runs outside, which give no order.
+    unordered: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, eq=False)
@@ -3224,6 +3422,7 @@ class Window:
     refusal: Any = None
     refuted: bool = False
     private: bool = True
+    versioned: bool = False
 
     @property
     def producer(self) -> Stmt:
@@ -3258,15 +3457,10 @@ class Defined:
     producers: tuple[Stmt, ...]
     readers: tuple[Stmt, ...]
 
-    def lean_obligation(self) -> Any:
-        """How Lean is to check it (see :mod:`lanky.obligations`)."""
+    def written_before(self) -> tuple[list, list, Any]:
+        """Read points, eligible source writers and their strict coverage."""
         from loopty import flow
-        from loopty.obligations import (
-            IslOnly,
-            defined_obligation,
-            stated_writers,
-            written_before,
-        )
+        from loopty.obligations import stated_writers, written_before
 
         term = self.term
         places = [
@@ -3282,6 +3476,14 @@ class Defined:
             found = written_before(term, self.array, writers, places)
         except Exception:  # noqa: BLE001 - a question isl cannot be asked is isl's
             found = None
+        return places, writers, found
+
+    def lean_obligation(self) -> Any:
+        """How Lean is to check it (see :mod:`lanky.obligations`)."""
+        from loopty.obligations import IslOnly, defined_obligation
+
+        term = self.term
+        places, writers, found = self.written_before()
         if found is None:
             return IslOnly(
                 f"a read of {self.array} or its write is one isl cannot list, so "
@@ -3320,6 +3522,17 @@ class _Settled:
     ok: bool
 
 
+@dataclass(frozen=True)
+class _WorkItemRefusal:
+    """A dependence whose two accesses occupy distinct items on this axis."""
+
+    dependence: _Dep
+    witness: tuple
+    axis: str
+    items: tuple[int, int]
+    hidden: Mapping[str, int]
+
+
 @dataclass(frozen=True, eq=False)
 class Cast:
     """The claim of a cast fact, for Lean: the schedule's steps up to this one.
@@ -3330,7 +3543,7 @@ class Cast:
     kernel's term, its source order and its first layout, and ``steps`` are
     every step from there to this one. ``refuted`` says that isl refused the
     cast, and a refused ``monotone`` cast carries the dependence it reverses
-    and isl's pair as ``refusal``, at which Lean proves it false; a refused
+    or runs on two work items, with isl's pair as ``refusal``; a refused
     cast with no such pair is not offered to Lean. Lean states it from those
     (:func:`loopty.obligations.cast_obligation`); isl decided it when the
     step was taken, so the question is not asked again.
@@ -3416,14 +3629,28 @@ class Schedule:
         sizes: dict[str, int] | None = None,
         *,
         _layouts: dict[str, str] | None = None,
+        _term: Term | None = None,
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
+            self._author_namespace = _author_namespace()
             return
         if target is None:
             target = "c"
         self._source = kernel
-        self._term = _term_of(kernel)
+        self._author_namespace = _author_namespace()
+        self._storage_checkpoints: tuple[Any, ...] = ()
+        self._storage_binding = object()
+        #: The term the kernel's body traces, which postconditions, cited
+        #: theorems and ``trace-faithful`` are about (:attr:`traced`), and the
+        #: term the schedule compiles, the same unless a math step rewrote it
+        #: (:meth:`rewrite`, which builds the schedule again from the term it
+        #: leaves, given here).
+        self._traced = _term_of(kernel)
+        self._term = self._traced if _term is None else _term
+        #: The math steps taken, each a :class:`loopty.rewriting.Rewritten`
+        #: with its rows (:meth:`rewrite`).
+        self._rewrites: tuple[Any, ...] = ()
         #: Where the schedule was made, ``Schedule(...)``; see :attr:`where`.
         self._made_at = _called_at()
         #: What the ids of the schedule's facts name the kernel by; see
@@ -3550,6 +3777,7 @@ class Schedule:
         #: the statements it took out of the kernel, which have no instances
         #: and no loops in the schedule any more.
         self._substituted: tuple[str, ...] = ()
+        self._substitution_input: Schedule | None = None
         self._gone: frozenset[str] = frozenset()
         #: The arrays :meth:`contract` keeps in a window, and each window.
         self._windows: dict[str, Window] = {}
@@ -3608,6 +3836,8 @@ class Schedule:
         """A shallow copy; every public method builds one rather than mutating."""
         other = object.__new__(Schedule)
         other.__dict__.update(self.__dict__)
+        other._author_namespace = _author_namespace()
+        other._storage_binding = object()
         return other
 
     def _draft(self) -> _Draft:
@@ -3632,8 +3862,28 @@ class Schedule:
 
     @property
     def term(self) -> Term:
-        """The term being scheduled."""
+        """The term being scheduled, which the schedule compiles.
+
+        The kernel's own term, :attr:`traced`, unless a math step rewrote what
+        an array stores (:meth:`rewrite`): then the term it left.
+        """
         return self._term
+
+    @property
+    def traced(self) -> Term:
+        """The term the kernel's body traces, whatever the math steps rewrote.
+
+        Postconditions, cited theorems and ``trace-faithful`` are about this
+        term, and a rewrite's rows say that :attr:`term` computes what it does
+        over the reals or the complex numbers (:mod:`loopty.rewriting`).
+        """
+        return self.__dict__.get("_traced", self._term)
+
+    @property
+    def rewritten(self) -> frozenset[str]:
+        """The arrays a math step rewrote, compared at ``approx`` (:meth:`rewrite`)."""
+        steps = self.__dict__.get("_rewrites", ())
+        return frozenset(rows.rewritten.array for rows in steps)
 
     @property
     def where(self) -> str:
@@ -3826,6 +4076,9 @@ class Schedule:
         other = self._clone()
         other._examples = dict(arrays)
         other._logged = {}
+        # Example inputs change diagnostics and sampling, not the symbolic
+        # kernel or its transformation evidence. Retargeting also uses this.
+        other._storage_binding = self._storage_binding
         return other
 
     @property
@@ -3971,9 +4224,16 @@ class Schedule:
         return names[0]
 
     def _array(self, handle: Any, text: str) -> str:
-        """The term's array an array handle names: a string is refused naming it."""
+        """The term's array an array handle names: a string is refused naming it.
+
+        An array a math step keeps is one too, ``factored.r_pass``
+        (:meth:`rewrite`).
+        """
         if isinstance(handle, _Several):
             raise ValueError(f"{text}: {handle.message}")
+        if isinstance(handle, Kept):
+            self._own(handle, text)
+            return handle.name
         if not isinstance(handle, Array):
             raise TypeError(self._wanted(handle, text, "array", "array"))
         self._own(handle, text)
@@ -4394,7 +4654,10 @@ class Schedule:
             # reduction this iname is an iname *of*: two reductions can write
             # one array with different exactness, and consulting the first one
             # found would read the wrong contract.
-            accumulated, exactness = draft.reduction_info[draft.reductions[name]]
+            key = draft.reductions[name]
+            if key in self._term.integer_accumulations:
+                continue
+            accumulated, exactness = draft.reduction_info[key]
             if exactness == "exact":
                 shown = self._shown_array(accumulated)
                 message = (
@@ -4423,6 +4686,9 @@ class Schedule:
         draft.tags.update(zeros)
         draft.kernel = _transformed(
             draft.kernel, lp.tag_inames, {**dict(inames), **zeros}
+        )
+        draft.kernel = _transformed(
+            draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
         if any(str(value).split(".")[0] in ("ilp", "vec") for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
@@ -4495,17 +4761,19 @@ class Schedule:
         if iname in self._reductions:
             return self._split_reduction(iname, factor, inner, outer, text, recipe)
         _check_factor(factor)
+        mapping = _reindexing(
+            (iname,),
+            (outer, inner),
+            [f"a0 = {factor} * b0 + b1", f"0 <= b1 < {factor}"],
+        )
+        shared = self._move_visible_zeros(
+            mapping, text, recipe, {iname: (outer, inner)}
+        )
+        if shared is not None:
+            return shared
         draft = self._draft()
         self._check_new_names(draft, (outer, inner), (iname,), text)
-        self._reindex_into(
-            draft,
-            _reindexing(
-                (iname,),
-                (outer, inner),
-                [f"a0 = {factor} * b0 + b1", f"0 <= b1 < {factor}"],
-            ),
-            text,
-        )
+        self._reindex_into(draft, mapping, text)
         position = draft.order.index(iname)
         draft.order[position : position + 1] = [outer, inner]
         draft.children[iname] = (outer, inner)
@@ -4525,6 +4793,8 @@ class Schedule:
         mapping: isl.Map,
         text: str,
         pieces: Mapping[str, isl.Map] | None = None,
+        *,
+        fusion: bool = False,
     ) -> None:
         """Record ``mapping`` as the draft's reindexing, and rename its loops.
 
@@ -4546,8 +4816,9 @@ class Schedule:
         in the kernel before the step and after it, so maps that take a loop
         in common take the same loops to the same new ones, and every
         statement that runs in those loops has to run in all of them and be
-        given a map; anything else is refused, naming the statement. Maps of
-        statements in different loops may take those loops to the same new
+        given a map. A fusion supplies one translation per call, which also
+        moves a statement that shares only some of those loops by its own
+        part. Maps of statements in different loops may take those loops to the same new
         ones, which fuses them (see :meth:`fuse`); each statement then gets
         the new loops in place of its own.
 
@@ -4560,7 +4831,7 @@ class Schedule:
         outputs = _dim_names(mapping, isl.dim_type.out)
         if pieces is not None:
             inputs = _taken_loops(pieces.values(), draft.order)
-            self._check_pieces(draft, pieces, inputs, outputs, text)
+            self._check_pieces(draft, pieces, inputs, outputs, text, fusion=fusion)
         if not inputs:
             raise ValueError(f"{text}: the map names no loop to replace")
         every = [mapping] if pieces is None else list(pieces.values())
@@ -4611,10 +4882,13 @@ class Schedule:
                 # keeps the loops it had, which are no loops of the kernel.
                 continue
             own = mapping if pieces is None else pieces[stmt_id]
-            if pieces is None and len(inside) != len(inputs):
-                part = _part(mapping, inside)
+            own_inputs = _dim_names(own, isl.dim_type.in_)
+            if (pieces is None or fusion) and len(inside) != len(own_inputs):
+                # A preceding fusion may have put a third call in just the
+                # outer loops. Move its instances along those coordinates.
+                part = _part(own, inside)
                 if part is None:
-                    outside = [name for name in inputs if name not in coords]
+                    outside = [name for name in own_inputs if name not in coords]
                     raise ValueError(
                         f"{text}: {self._stmt_shown(stmt_id)} runs in "
                         f"{', '.join(inside)} but not in {', '.join(outside)}, "
@@ -4651,6 +4925,8 @@ class Schedule:
         inputs: Sequence[str],
         outputs: Sequence[str],
         text: str,
+        *,
+        fusion: bool,
     ) -> None:
         """Refuse maps per statement that the statements' loops cannot take.
 
@@ -4721,7 +4997,7 @@ class Schedule:
                     "needs one"
                 )
             outside = [name for name in ins if name not in coords]
-            if outside:
+            if outside and not fusion:
                 mine = [name for name in ins if name in coords]
                 raise ValueError(
                     f"{text}: {self._mapped_shown(stmt_id)} runs in "
@@ -5021,6 +5297,28 @@ class Schedule:
         draft = self._draft()
         outer_first, inner_first = f"{first_name}_outer", f"{first_name}_inner"
         outer_second, inner_second = f"{second_name}_outer", f"{second_name}_inner"
+        if self._has_device_zeros():
+            mapping = _reindexing(
+                (first_name, second_name),
+                (outer_first, outer_second, inner_first, inner_second),
+                [
+                    f"a0 = {first_factor} * b0 + b2",
+                    f"0 <= b2 < {first_factor}",
+                    f"a1 = {second_factor} * b1 + b3",
+                    f"0 <= b3 < {second_factor}",
+                ],
+            )
+            shared = self._move_visible_zeros(
+                mapping,
+                text,
+                recipe,
+                {
+                    first_name: (outer_first, inner_first),
+                    second_name: (outer_second, inner_second),
+                },
+            )
+            if shared is not None:
+                return shared
         self._reindex_into(
             draft,
             _reindexing(
@@ -5055,6 +5353,59 @@ class Schedule:
         for position, iname in zip(positions, wanted, strict=True):
             draft.order[position] = iname
         return self._commit(draft, text, recipe)
+
+    def tile_image(
+        self, coordinates: Mapping, factors: Mapping, *, within: Sequence[Loop]
+    ) -> Schedule:
+        """Tile transformed coordinates and visit each tile in source coordinates.
+
+        The keys of each coordinate map name the new tile loops. Give a
+        positive integer size for each in ``factors``. ``within`` gives the
+        current loops to run inside the tiles, in their existing order. The
+        same source handles, per-call and per-write selectors, legality checks
+        and independent equations are available as for :meth:`affine`.
+        """
+        from loopty.affine_handles import scoped_map
+
+        if not isinstance(coordinates, Mapping) or not isinstance(factors, Mapping):
+            raise TypeError("tile_image takes coordinate and tile-size mappings")
+        inner = tuple(within)
+        coords = {
+            k: dict(v) if isinstance(v, Mapping) else v for k, v in coordinates.items()
+        }
+        sizes = dict(factors)
+        text = f"tile_image({coords!r}, {sizes!r}, within={inner!r})"
+        names = [self._loop(loop, text) for loop in inner]
+        if not names or names != [name for name in self.order if name in names]:
+            raise ValueError(f"{text}: within needs distinct loops in nest order")
+        if not sizes or any(not isinstance(key, Loop) for key in sizes):
+            raise ValueError(f"{text}: tile sizes must name the new tile loops")
+        for size in sizes.values():
+            if not isinstance(size, int) or isinstance(size, bool):
+                raise TypeError(f"{text}: a tile size must be a positive integer")
+            _check_factor(size)
+
+        def tiled(axes: Mapping) -> dict:
+            if not isinstance(axes, Mapping) or axes.keys() != sizes.keys():
+                raise ValueError(f"{text}: each coordinate needs a matching tile size")
+            if axes.keys() & set(inner):
+                raise ValueError(f"{text}: tile and within coordinates share a name")
+            for value in axes.values():
+                if isinstance(value, bool) or not isinstance(
+                    value, (int, Loop, LoopExpression, SizeExpression)
+                ):
+                    raise TypeError(f"{text}: a tile coordinate needs an index")
+            return {k: axes[k] // size for k, size in sizes.items()} | {
+                k: k for k in inner
+            }
+
+        if any(isinstance(v, Mapping) for v in coords.values()):
+            combined = {key: tiled(axes) for key, axes in coords.items()}
+        else:
+            combined = tiled(coords)
+        recorded, pieces, _, _ = scoped_map(self, combined)
+        recipe = ("tile_image", (coords, sizes), {"within": inner})
+        return self._moved(recorded, pieces, text, recipe)
 
     def skew(self, loop: Any, by: Any, factor: int = 1) -> Schedule:
         """Skew a loop by ``factor`` times another, making tiling legal.
@@ -5100,8 +5451,20 @@ class Schedule:
     def affine(self, mapping: Any) -> Schedule:
         """Reindex loops along an injective affine map, checked like every cast.
 
-        ``mapping`` is an isl map, or its text, from loops of the kernel to the
-        loops that replace them, by name::
+        Name the output coordinates with loop handles and write their values
+        using the current loops and sizes::
+
+            schedule.affine({
+                acoustic.loops.a: acoustic.t + acoustic.i,
+                acoustic.loops.b: acoustic.t - acoustic.i,
+            })
+
+        A mapping from calls or written arrays to such coordinate maps moves
+        selected statements independently. Use ``array.writes[0]`` to name
+        one of several writes. Their ``where`` gives the source line. Current
+        loops mentioned by the values or reused as output coordinates are
+        the input dimensions. Other loops keep their position. The original
+        isl map and text forms are also accepted::
 
             schedule.affine("{ [t, i] -> [a, b] : a = t + i and b = t - i }")
 
@@ -5153,6 +5516,11 @@ class Schedule:
         one loopy domain defines, is a ``refuted`` ``buildable`` fact with the
         reason, and the schedule then has no kernel.
         """
+        if isinstance(mapping, Mapping):
+            from loopty.affine_handles import scoped_map
+
+            recorded, pieces, text, recipe = scoped_map(self, mapping)
+            return self._moved(recorded, pieces, text, ("affine", (recipe,), {}))
         try:
             recorded, pieces = _as_maps(mapping)
         except ValueError as exc:
@@ -5172,6 +5540,7 @@ class Schedule:
         text: str,
         recipe: tuple[str, tuple, dict],
         renamed: Mapping[str, str] | None = None,
+        children: Mapping[str, tuple[str, str]] | None = None,
     ) -> Schedule:
         """The step that moves loops along one map, or a map per statement.
 
@@ -5186,8 +5555,12 @@ class Schedule:
         (:attr:`loops`).
         """
         mapping = recorded if pieces is None else next(iter(pieces.values()))
+        if pieces is None and self._has_device_zeros():
+            shared = self._move_visible_zeros(mapping, text, recipe)
+            if shared is not None:
+                return shared
         draft = self._draft()
-        self._reindex_into(draft, mapping, text, pieces)
+        self._reindex_into(draft, mapping, text, pieces, fusion=recipe[0] == "fuse")
         inputs = (
             _dim_names(mapping, isl.dim_type.in_)
             if pieces is None
@@ -5200,7 +5573,9 @@ class Schedule:
                 f"{text}: {', '.join(self._shown(name) for name in tagged)} "
                 "carries a tag; apply the map before tagging the loops it makes"
             )
-        if renamed is not None:
+        if children:
+            draft.children.update(children)
+        elif renamed is not None:
             draft.renamed.update(renamed)
         else:
             draft.made.extend(name for name in outputs if name not in inputs)
@@ -5213,11 +5588,100 @@ class Schedule:
             first = positions[0]
             draft.order = [*kept[:first], *outputs, *kept[first:]]
         self._affine_into(draft, mapping, pieces)
-        if pieces is not None and len(
-            {_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()}
-        ) > 1:
+        if (
+            pieces is not None
+            and len({_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()})
+            > 1
+        ):
             draft.kernel = self._ordered_by_dependences(draft)
         return self._commit(draft, text, recipe)
+
+    def _has_device_zeros(self) -> bool:
+        return (
+            self._target == "opencl"
+            and self._kernel is not None
+            and bool(set(_zeros_ids(self._term)) - self._gone)
+        )
+
+    def _move_visible_zeros(
+        self,
+        mapping: isl.Map,
+        text: str,
+        recipe: tuple,
+        children: Mapping[str, tuple[str, str]] | None = None,
+    ) -> Schedule | None:
+        """Apply the same coordinate map to visible padding and its actual writers.
+
+        A zero's cell coordinates determine its owners only if every actual
+        writer stores along the same distinct loop axes. The resulting union
+        map still has to preserve every original dependence, including reads
+        of a boundary cell written only by initialization.
+        """
+        if not self._has_device_zeros():
+            return None
+        entry = self._kernel.default_entrypoint
+        inputs = _dim_names(mapping, isl.dim_type.in_)
+        description = map_text_of(mapping)
+        if description is None:
+            return None
+        pieces = {}
+        for sid, coords in self._layout.coords.items():
+            if sid in self._gone or not set(inputs).intersection(coords):
+                continue
+            if not set(inputs).issubset(coords):
+                return None
+            pieces[sid] = mapping
+
+        def positions(insn):
+            assignee = getattr(insn, "assignee", None)
+            if not isinstance(assignee, prim.Subscript):
+                return ()
+            index = assignee.index_tuple
+            # Overlapping or indirect store coordinates need an inverse of
+            # their own. A direct dense row has exactly one axis per loop.
+            if any(not isinstance(e, prim.Variable) for e in index):
+                return ()
+            names = tuple(e.name for e in index)
+            if len(set(names)) != len(names) or not set(inputs) <= set(names):
+                return ()
+            return tuple(names.index(i) for i in inputs)
+
+        changed = False
+        for sid, array in _zeros_ids(self._term).items():
+            if sid in self._gone or sid in pieces:
+                continue
+            zero = entry.id_to_insn.get(self._lowering.insn_ids[sid])
+            if not isinstance(getattr(zero, "assignee", None), prim.Subscript):
+                continue
+            writers = [
+                insn
+                for insn in entry.instructions
+                if insn.id != zero.id and array in insn.assignee_var_names()
+            ]
+            axes = {positions(writer) for writer in writers}
+            if len(axes) != 1 or () in axes:
+                continue
+            slots = axes.pop()
+            index = zero.assignee.index_tuple
+            if max(slots) >= len(index) or any(
+                not isinstance(index[i], prim.Variable) for i in slots
+            ):
+                continue
+            own = tuple(index[i].name for i in slots)
+            if len(set(own)) != len(own) or not set(own) <= zero.within_inames:
+                continue
+            piece = mapping
+            for k, name in enumerate(own):
+                piece = piece.set_dim_name(isl.dim_type.in_, k, name)
+            pieces[sid] = describe(piece, dataclasses.replace(description, inputs=own))
+            changed = True
+        if not changed:
+            return None
+        try:
+            result = self._moved(mapping, pieces, text, recipe, children=children)
+        except (IllegalCast, ValueError):
+            return None
+        return result if result._kernel is not None else None
 
     def _ordered_by_dependences(self, draft: _Draft) -> Any:
         """The draft's kernel, its statements ordered as the dependences order them.
@@ -5933,12 +6397,13 @@ class Schedule:
         dependences of the program as it now runs: the reads of the array are
         gone, and the reads that replace them are there. The kernel's
         instructions are ordered by those too
-        (:meth:`_ordered_by_dependences`). A substitution through two arrays,
-        one computed from the other, is refused, unless the first is computed
-        from arrays nothing in the term writes: then its value at a cell is
-        the same wherever it is computed, and nothing is carried through it
-        (grudge's ``v.n`` from the normals, read by the flux, read by the
-        lift, in ``examples/advection.py``). Keeping an array in the
+        (:meth:`_ordered_by_dependences`). Through two dense floating-point
+        intermediates, the reads carry the original producers' versions all
+        the way to their final consumers. Each stored conversion is retained
+        in the independently checked expanded kernel. The wider case of
+        read-only inputs also applies to grudge's ``v.n`` from the normals,
+        read by the flux and then the lift in ``examples/advection.py``.
+        Keeping an array in the
         window of cells that are live at once (:meth:`contract`) is the other
         way of storing it less, and an array is stored one way or the other.
         """
@@ -5993,6 +6458,26 @@ class Schedule:
             }
         )
         if windowed:
+            # Rebuild an immediately preceding modulo window over the reads
+            # this substitution actually moves. Keep its original placement,
+            # including an inferred one-cell window which may now be unsafe.
+            if len(windowed) == 1 and self._steps[-1][0] == "contract":
+                from loopty.storage_evidence import StorageOracle
+
+                if self._storage_checkpoints:
+                    checkpoint = self._storage_checkpoints[-1]
+                    check = StorageOracle().establish(checkpoint.fact(self))
+                    if (
+                        checkpoint.request.array == windowed[0]
+                        and checkpoint.result.evidence is not None
+                        and check.status.value == "decided"
+                    ):
+                        prior = checkpoint.input_schedule
+                        kept = self._steps[-1][1][0]
+                        options = dict(self._steps[-1][2], registers=False)
+                        return prior.substitute(handle).contract(
+                            kept, checkpoint.request.placement, **options
+                        )
             placement = self._windows[windowed[0]].placement
             kept = self._shown_array(windowed[0])
             raise ValueError(
@@ -6032,6 +6517,62 @@ class Schedule:
                 and not self._computed_from_inputs(name)
             }
         )
+        names = {
+            name
+            for kind, name, _indices, _part in _accesses(producer, term)
+            if kind == "read" and name in self._substituted
+        }
+        composed = False
+        if (taken or names) and len(self._substituted) == 1:
+            from loopty.storage_input import (
+                UnsupportedInput,
+                check_substituted_kernel,
+                composed_source,
+            )
+
+            try:
+                check_substituted_kernel(self)
+            except UnsupportedInput:
+                # The previous read-only shortcut has no writable operands
+                # whose versions could move. Keep it for its wider inputs.
+                if taken or through:
+                    raise
+            else:
+                if names and self._steps[-1][0] == "substitute":
+                    # Resolve the downstream producer first. Then all of its
+                    # consumers explicitly read the upstream producer, whose
+                    # original instance is the version each must see.
+                    previous = self._substitution_input
+                    if previous is not None:
+                        earlier = self._steps[-1][1][0]
+                        result = previous.substitute(handle).substitute(earlier)
+                        # Keep the author's steps for display and retargeting.
+                        # The cast records retain the checked version order.
+                        result._steps = (*self._steps, recipe)
+                        result._steps_at = (*self._steps_at, _called_at())
+                        result._history = (*self._history, text)
+                        result._substituted = (*self._substituted, array)
+                        result._examples = self._examples
+                        check_substituted_kernel(result)
+                        return result
+                if taken:
+                    effective = composed_source(term, self._substituted)
+                    readers = [
+                        stmt
+                        for stmt in effective.stmts
+                        if stmt.id not in self._gone
+                        and stmt.id != producer.id
+                        and any(
+                            k == "read" and name == array
+                            for k, name, _, _ in _accesses(stmt, term)
+                        )
+                    ]
+                    if not readers:
+                        raise ValueError(
+                            f"{text}: no composed consumer reads {handle!r}"
+                        )
+                    taken = []
+                    composed = True
         if taken or through:
             how = (
                 f"{self._stmts_shown(taken[:1])} reads {handle!r} and runs no more"
@@ -6047,7 +6588,7 @@ class Schedule:
 
         # the zeros no read sees were dropped where the schedule was made, on
         # the fact a substitution asks, which it rests on as it stands
-        unseen = self._unseen.get(array)
+        unseen = None if composed else self._unseen.get(array)
         fact = unseen or self._definedness_fact(
             [producer], readers, array, text, recipe
         )
@@ -6060,6 +6601,7 @@ class Schedule:
             )
         gone = {stmt.id for stmt in writers}
         staged = self._clone()
+        staged._substitution_input = self
         staged._substituted = (*self._substituted, array)
         staged._gone = self._gone | gone
         # The statements taken out have no instances left, and the loops
@@ -6118,6 +6660,8 @@ class Schedule:
         staged._order = [loop for loop in self._order if loop in live]
         draft = staged._draft()
         if draft.kernel is not None:
+            if composed:
+                draft.kernel = lp.expand_subst(draft.kernel)
             ids = self._lowering.insn_ids
             removed = [
                 ids[stmt.id]
@@ -6135,7 +6679,7 @@ class Schedule:
             if reason is not None:
                 draft.unbuildable = reason
             draft.kernel = staged._ordered_by_dependences(draft)
-        return staged._commit(
+        result = staged._commit(
             draft,
             text,
             recipe,
@@ -6143,11 +6687,89 @@ class Schedule:
             gone=frozenset(gone),
             substituted=(array, producer, tuple(readers)),
         )
+        if composed:
+            check_substituted_kernel(result)
+        return result
 
     @property
     def substituted(self) -> tuple[str, ...]:
         """The arrays :meth:`substitute` computes where they are read, in order."""
         return self._substituted
+
+    def storage(self, value: Any) -> Any:
+        """Build an experimental scoped storage plan without changing this schedule.
+
+        The current backend lowers its single-window subset. Richer stage graphs
+        are inspectable requests and explicitly refused until supported; see
+        :mod:`loopty.storage`.
+        """
+        from loopty.storage import StoragePlan
+
+        return StoragePlan(self, value)
+
+    def materialize(self, plan: Any) -> Schedule:
+        """Validate and apply a storage plan bound to this schedule snapshot."""
+        from loopty.storage import StoragePlan
+
+        if not isinstance(plan, StoragePlan):
+            raise TypeError("materialize takes a plan built by schedule.storage(value)")
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            return plan.apply(self)
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def _align_window_zeros(self, handle: Any) -> Schedule:
+        """Align each retained dense zero with its update, as a checked cast."""
+        from loopty import idx
+        from loopty import window as win
+
+        text = f"initialize each cell of {handle!r} before its update"
+        array = self._array(handle, text)
+        sid = f"{array}.zeros"
+        update = win.point_update(self._term, array)
+        if update is None or sid not in self._layout.coords or sid in self._gone:
+            return self
+        if array in self._atomic:
+            raise win.WindowError(
+                f"{text}: atomic updates require a full array; keep {handle!r} whole"
+            )
+        refuse = f"{text}: the initialization and update need one dense translated axis"
+        if self._kernel is None:
+            raise win.WindowError(refuse)
+        entry = self._kernel.default_entrypoint
+        bindings = []
+        for statement in (sid, update.id):
+            coords = self._layout.coords[statement]
+            insn = entry.id_to_insn.get(self._lowering.insn_ids[statement])
+            lhs = getattr(insn, "assignee", None)
+            if (
+                len(coords) != 1 or not isinstance(lhs, prim.Subscript)
+                or lhs.aggregate != prim.Variable(array) or len(lhs.index_tuple) != 1
+            ):
+                raise win.WindowError(refuse)
+            (axis,) = coords
+            try:
+                offset = idx.translation_offset(lhs.index_tuple[0], axis)
+            except ValueError:
+                raise win.WindowError(refuse) from None
+            bindings.append((axis, offset))
+        (own, zero), (axis, updated) = bindings
+        if own == axis:
+            return self
+        shift = zero - updated
+        move = _reindexing((own,), (axis,), [f"b0 = a0 + ({shift})"])
+        keep = _reindexing((axis,), (axis,), ["b0 = a0"])
+        pieces = {sid: move}
+        for stmt_id, coords in self._layout.coords.items():
+            if axis in coords:
+                if coords != (axis,):
+                    raise win.WindowError(refuse)
+                pieces[stmt_id] = keep
+        return self._moved(
+            move, pieces, text, ("_align_window_zeros", (handle,), {}),
+            renamed={own: axis},
+        )
 
     def contract(
         self,
@@ -6155,6 +6777,7 @@ class Schedule:
         placement: Any = None,
         *,
         registers: bool | None = None,
+        memory: str = "auto",
     ) -> Schedule:
         """Keep an array the program makes in the cells live at once: a window.
 
@@ -6192,13 +6815,16 @@ class Schedule:
           as it does a loop of theirs with a tag that runs its instances in no
           order (``g.0``, ``l.0``, ``ilp``): contract first, and the tag is
           then checked against the window;
-        * every cell any statement reads, a statement that stores the array
-          stored before the read, so no read sees the zeros, which a window
-          does not keep: the ``definedness`` fact, as :meth:`substitute`
-          asks it;
-        * no read sees its slot overwritten: between an instance that stored
-          the cell a read reads and the read, in the order the schedule has
-          now, no instance stores another cell into the same slot. That is
+        * every cell read has an earlier source store. An ordinary assignment
+          can drop unused initial zeros. A single dense pointwise FP64
+          addition keeps the source zero and moves it onto the updating
+          iteration before the addition. The checked cast orders the original
+          reads and writes, and definedness includes the initialization;
+        * no read sees its slot overwritten. For a repeatedly written
+          dense axis, each read selects the last source store at its cell.
+          That store must run before the read, with no intervening write
+          to the same physical slot. Other affine accesses compare every
+          producer with stores of different cells in its slot. That is
           the ``no-clobber`` fact, decided by isl and refuted with the read,
           the cell it reads and the instance that overwrote its slot; Lean
           proves it from loopty's own description (see
@@ -6217,18 +6843,26 @@ class Schedule:
 
         The kernel keeps the array as a temporary of the window's shape,
         ``double f_window[3]`` on the C target, and drops the statement that
-        zeroed it. Two lowerings: modulo addressing, ``f_window[j % 3]``,
-        and, with ``registers=True``, a shift register, whose every access
-        has a constant index, ``f_window[2]`` and ``f_window[0]``, the window
+        zeroed it when no read observes that initialization. The two lowerings
+        use modulo addressing, ``f_window[j % 3]``, and, with ``registers=True``,
+        a shift register. Every access has a constant index, ``f_window[2]``
+        and ``f_window[0]``, the window
         shifted down by one at each step of its loop, which a device keeps in
         registers. ``registers`` is ``True`` by default on OpenCL where the
         window is one along a loop with every access at a fixed distance from
         it, and ``False`` otherwise; asked for where it cannot be, it is a
         ``ValueError`` with the reason. A window whose shape is a size, not a
         number, is a global temporary on OpenCL, and a private one on C.
+        With ``memory="private"``, every work item owns its symbolic row.
+        C uses the row's runtime extent. OpenCL needs a fixed physical array
+        and derives its capacity from checked size assumptions, for example
+        ``assume(program.n <= 8)``. A size supplied only as a diagnostic
+        hint gives no such bound.
         """
         from loopty import window as win
 
+        if memory not in ("auto", "private"):
+            raise ValueError("contract memory must be 'auto' or 'private'")
         array = self._array(handle, f"contract({handle!r})")
         term = self._term
         arrtype = term.array_types.get(array)
@@ -6251,6 +6885,8 @@ class Schedule:
         kwargs: dict[str, Any] = {}
         if registers is not None:
             kwargs["registers"] = registers
+        if memory != "auto":
+            kwargs["memory"] = memory
         recipe = (
             "contract", (handle,) if given is None else (handle, given), kwargs
         )
@@ -6265,23 +6901,26 @@ class Schedule:
                 f"{text}: {handle!r} is kept in a window already, "
                 f"{self._windows[array].placement}"
             )
-        # A substitution moved its producer's reads to where the array it
-        # computes is read, which the reads of the term do not show (#229).
+        # Source expressions are expanded independently of Loopy's rules.
+        # Each resulting read retains the guard, domain and coordinates of
+        # its actual consumer, including its displacement through the producer.
+        composed = False
         for record in self._records:
             if record.substituted is None:
                 continue
-            computed, through, _readers = record.substituted
+            _computed, through, _readers = record.substituted
             if any(
                 kind == "read" and name == array
                 for kind, name, _indices, _part in _accesses(through, term)
             ):
-                raise ValueError(
-                    f"{text}: {record.text} computes {self._shown_array(computed)} "
-                    f"from {handle!r} where it is read, so {handle!r} is read "
-                    f"there too, which a window is not taken over; keep "
-                    f"{handle!r} in a window or compute "
-                    f"{self._shown_array(computed)} where it is read, not both"
-                )
+                from loopty.storage_input import composed_source
+
+                term = composed_source(self._term, self._substituted)
+                composed = True
+                if self._kernel is None or registers is True:
+                    raise ValueError(f"{text}: composed reads require a modulo kernel")
+                registers = False
+                break
         producers, readers = win.preconditions(
             term,
             array,
@@ -6291,6 +6930,10 @@ class Schedule:
             shown=self._shown_array,
             owner=self._handles.name,
         )
+        if any(p.id == f"{array}.zeros" for p in producers):
+            aligned = self._align_window_zeros(handle)
+            if aligned is not self:
+                return aligned.contract(handle, placement, **kwargs)
         statements = {
             *(producer.id for producer in producers),
             *(reader.id for reader in readers),
@@ -6337,7 +6980,7 @@ class Schedule:
             )
 
         # as for a substitution: the zeros dropped where the schedule was made
-        unseen = self._unseen.get(array)
+        unseen = None if composed else self._unseen.get(array)
         fact = unseen or self._definedness_fact(
             producers, readers, array, text, recipe, losing="a window would not"
         )
@@ -6372,10 +7015,25 @@ class Schedule:
         time = _time_map(self._layout, self._order, self._tags, unordered)
         schedule = self._reindex.apply_range(time).intersect_domain(self._origin)
         before = win.earlier(schedule, self._origin)
+        # A dense translated store has one possible writing instance per
+        # statement and cell. Select its last original source time; reuse that
+        # one relation for both the proposed placement and a refusal's fix.
+        selected: list[isl.Map | None] = [None] * len(reads)
+        versioned = (
+            not writes.is_injective() and win.source_offsets(producers) is not None
+        )
+        if versioned:
+            from loopty.flow import schedule_of
+
+            source = schedule_of(term)
+            source, instances = win._aligned(source, self._origin)
+            source = source.intersect_domain(instances)
+            selected = [win.last_writers(read, writes, source) for read in reads]
         if domain is None:
             sizes = tuple(_plain(size) for size in arrtype.axes)
             names = _cell_names(
-                producers, rank, {*term.sizes, *term.param_names, *self._params}
+                [p for p in producers if p.id != f"{array}.zeros"],
+                rank, {*term.sizes, *term.param_names, *self._params},
             )
         else:
             # the box the domain's binders span, which the array is stored in
@@ -6385,8 +7043,8 @@ class Schedule:
         def smallest() -> Any:
             """The window found along the order, or ``None``: none is smaller."""
             pairs = None
-            for read in reads:
-                live = win.live_pairs(read, writes, before)
+            for read, last in zip(reads, selected, strict=True):
+                live = win.live_pairs(read, writes, before, selected=last)
                 if pairs is None:
                     pairs = live
                 else:
@@ -6425,9 +7083,12 @@ class Schedule:
             readers=tuple(readers),
             schedule=self._first(),
             steps=self._records,
-            private=literal,
+            private=literal or memory == "private",
+            versioned=versioned,
         )
-        clobbered = self._clobbered(window, found, reads, writes, before, shown)
+        clobbered = self._clobbered(
+            window, found, reads, writes, before, shown, selected
+        )
         if clobbered is not None and given is not None:
             # the refusal names the fix: the window that keeps every read
             fix = (
@@ -6446,6 +7107,7 @@ class Schedule:
                     writes,
                     before,
                     shown,
+                    selected,
                 )
                 fix = (
                     f"; contract({handle!r}) finds the smallest window that keeps "
@@ -6469,7 +7131,11 @@ class Schedule:
             )
 
         zeros = f"{array}.zeros"
-        gone = {zeros} if zeros in layout.coords and zeros not in self._gone else set()
+        retains_zero = any(stmt.id == zeros for stmt in producers)
+        gone = (
+            {zeros} if not retains_zero and zeros in layout.coords
+            and zeros not in self._gone else set()
+        )
         staged = self._clone()
         staged._windows = {**self._windows, array: window}
         staged._gone = self._gone | gone
@@ -6517,66 +7183,127 @@ class Schedule:
         }
         staged._order = [loop for loop in self._order if loop in live]
         draft = staged._draft()
+        checkpoint = None
+        if composed:
+            draft.kernel = lp.expand_subst(draft.kernel)
         if draft.kernel is not None:
+            from loopty.backend import WindowRequest, lower_window
+            from loopty.storage_evidence import StorageCheckpoint
+            from loopty.storage_input import InputEvidence
+
             ids = self._lowering.insn_ids
-            removed = [ids[stmt_id] for stmt_id in sorted(gone)]
-            entry = draft.kernel.default_entrypoint
-            name = win.window_name(array, set(entry.all_variable_names()))
-            # a window of numbers is each work item's own (see Window.private),
-            # and one of a size is one in global memory for every work item on
-            # OpenCL; on C, which has no work items, a temporary of the kernel
-            space = (
-                lp.AddressSpace.GLOBAL
-                if self._target == "opencl" and not window.private
-                else lp.AddressSpace.PRIVATE
+            request = WindowRequest(
+                kernel=draft.kernel,
+                array=array,
+                removed=tuple(ids[stmt_id] for stmt_id in sorted(gone)),
+                placement=chosen,
+                extents=tuple(extents),
+                private=window.private,
+                target=self._target,
+                registers=registers,
+                producers=tuple(ids[producer.id] for producer in producers),
+                shown={insn: self._stmt_shown(sid) for sid, insn in ids.items()},
+                strides=frozenset(self._strides),
+                nest=tuple(
+                    loop for loop in staged._order
+                    if loop in self._layout.coords[producers[0].id]
+                ),
+                description=shown,
             )
-            register = None
-            if registers or (registers is None and self._target == "opencl"):
-                plan = win.register_plan(
-                    draft.kernel,
-                    array,
-                    [ids[producer.id] for producer in producers],
-                    chosen,
-                    removed,
-                    {insn: self._stmt_shown(stmt_id) for stmt_id, insn in ids.items()},
-                )
-                if not isinstance(plan, str) and plan[0] in self._strides:
-                    plan = (
-                        f"the loop {plan[0]} steps over a lattice, and a shift "
-                        "register shifts once per step of a loop over every value"
+            result = lower_window(request)
+            from loopy.tools import LoopyKeyBuilder
+
+            input_key = LoopyKeyBuilder()(request.kernel)
+            reading = fact_id("trace-faithful", **self._definition)
+            input_record = InputEvidence.capture(self, request, reading)
+            if composed:
+                # An accepted composition binds the effective typed source
+                # to the actual expanded instructions and the modulo rewrite.
+                input_record.verify(self._term, request, self)
+                if result.evidence is None:
+                    raise ValueError(
+                        f"{text}: cannot verify modulo rewrite of moved reads"
                     )
-                if isinstance(plan, str):
-                    if registers:
-                        raise ValueError(f"{shown}: {plan}")
-                else:
-                    register = plan
-            # the loops the window's loop is nested in, outermost first: its
-            # shifts run in each of their steps
-            coords = self._layout.coords[producers[0].id]
-            nest = [loop for loop in staged._order if loop in coords]
-            outer = (
-                nest[: nest.index(register[0])]
-                if register is not None and register[0] in nest
-                else []
+                result.evidence.verify(request, result.kernel)
+            input_id = self._fact_id(
+                "storage-input", self._steps, input_record.key or input_key
             )
-            kernel, reason = win.windowed_kernel(
-                draft.kernel,
-                array,
-                removed,
-                chosen,
-                extents,
-                name,
-                space,
-                register,
-                outer,
+            checkpoint = StorageCheckpoint(
+                request=request,
+                result=result,
+                source=self._term,
+                prerequisites=(
+                    fact.id, no_clobber.id,
+                    reading, input_id,
+                    *self._assumption_ids,
+                ),
+                input_record=input_record, input_schedule=self, input_id=input_id,
+                identifier=self._fact_id(
+                    "storage-correspondence", (*self._steps, recipe),
+                    LoopyKeyBuilder()((
+                        input_key, input_id, result.kernel,
+                        None if result.evidence is None else (
+                            result.evidence.request_key,
+                            result.evidence.schema,
+                            result.evidence.versions,
+                        ),
+                    )),
+                ),
+                where=_called_at() or self._kernel_where(),
+                owner=self._term.name,
             )
-            draft.kernel = kernel
-            if reason is not None:
-                draft.unbuildable = reason
+            draft.kernel = result.kernel
+            if result.reason is not None:
+                draft.unbuildable = result.reason
             draft.kernel = staged._ordered_by_dependences(draft)
-        return staged._commit_storage(
+        out = staged._commit_storage(
             draft, shown, recipe, facts, gone=frozenset(gone), window=window
         )
+        if checkpoint is not None:
+            out._storage_checkpoints = (
+                *out._storage_checkpoints, checkpoint.bind(out),
+            )
+        return out
+
+    def scheduled_facts(self) -> tuple[Any, ...]:
+        """Opt-in evidence for execution order in the actual linearized kernel.
+
+        The first supported fragment is one fused sequential loop carrying a
+        checked modulo window. Its input and caller prerequisites are available
+        from ``storage_facts(include_inputs=True)``.
+        """
+        from lanky.check import establish
+        from lanky.plugins import registry
+
+        from loopty.execution_evidence import SequentialScheduleCheck
+
+        registry.load_entry_points()
+        return (establish(SequentialScheduleCheck.capture(self).fact()),)
+
+    def storage_facts(self, *, include_inputs: bool = False) -> tuple[Any, ...]:
+        """Opt-in facts about retained storage phases, rechecked when requested.
+
+        These complement :meth:`facts`; they do not establish final scheduling
+        or code generation. With ``include_inputs=True``, also check the
+        source-to-input links and expose the caller's argument contracts.
+        Changed snapshots explicitly decline inherited
+        checkpoints; retargeting replays transformations and captures new ones.
+        """
+        from lanky.check import establish
+        from lanky.plugins import registry
+
+        registry.load_entry_points()
+        facts = [
+            establish(checkpoint.fact(self)) for checkpoint in self._storage_checkpoints
+        ]
+        if include_inputs:
+            contracts = {}
+            for checkpoint in self._storage_checkpoints:
+                facts.append(establish(checkpoint.input_fact(self)))
+                caller = checkpoint.caller_fact()
+                contracts[caller.id] = caller
+            facts.extend(contracts.values())
+        return tuple(facts)
 
     @property
     def windows(self) -> dict[str, Any]:
@@ -6614,6 +7341,7 @@ class Schedule:
         writes: isl.Map,
         before: isl.Map,
         text: str,
+        selected: Sequence[isl.Map | None],
     ) -> tuple[Any, tuple, str] | None:
         """The first read whose slot is overwritten before it, or ``None``.
 
@@ -6624,8 +7352,10 @@ class Schedule:
         from loopty import window as win
 
         mapping = window.placement.isl_map()
-        for k, (access, read) in enumerate(zip(found, reads, strict=True)):
-            bad = win.clobbers(read, writes, mapping, before)
+        for k, (access, read, last) in enumerate(
+            zip(found, reads, selected, strict=True)
+        ):
+            bad = win.clobbers(read, writes, mapping, before, selected=last)
             if bad.is_empty():
                 continue
             triple = self._triple_in(bad)
@@ -6659,6 +7389,12 @@ class Schedule:
                 f"{window.array}[{theirs}] there"
                 f"{self._sizes_shown(params)}"
             )
+            if (stored_by, stored) == (writer, other):
+                message = (
+                    f"{text} illegal: {reading} reads {window.array}[{cell}] before "
+                    f"its selected source writer {storing} runs"
+                    f"{self._sizes_shown(params)}"
+                )
             return k, triple, message
         return None
 
@@ -6709,8 +7445,13 @@ class Schedule:
                 statement,
                 status="decided",
                 witness=None,
-                detail="no instance stores another cell into a slot between the "
-                "write of a cell and a read of it",
+                detail=(
+                    "each read sees the last source writer at its cell, with "
+                    "no intervening store to its physical slot"
+                    if window.versioned else
+                    "no instance stores another cell into a slot between the "
+                    "write of a cell and a read of it"
+                ),
                 step=recipe,
                 about=window.array,
                 rests_on=(definedness.id,),
@@ -6723,7 +7464,11 @@ class Schedule:
             statement,
             status="refuted",
             witness=triple,
-            detail="a read sees its slot overwritten by another cell",
+            detail=(
+                "a read misses its last source value in the physical slot"
+                if window.versioned else
+                "a read sees its slot overwritten by another cell"
+            ),
             step=recipe,
             reason=message,
             about=window.array,
@@ -6813,6 +7558,7 @@ class Schedule:
         the casts after it (see :class:`Step`), and the target is asked
         again whether it can build the schedule.
         """
+        unordered = frozenset().union(*draft.outside.values())
         record = Step(
             text=text,
             recipe=recipe,
@@ -6826,6 +7572,7 @@ class Schedule:
             assumptions=self._assumptions,
             gone=gone,
             window=window,
+            unordered=unordered,
         )
         loops = self._moved_loops(draft, text)
         draft.shown = functools.partial(self._shown, loops=loops)
@@ -7140,6 +7887,14 @@ class Schedule:
                         f"the read sees the zeros the array was made with, and "
                         f"{losing}"
                     )
+        if why and verdict.ok is True and len(producers) > 1:
+            # A later write to this cell does not imply that the reader saw
+            # zeros. Ask for a strictly earlier source writer at every read.
+            claim = Defined(self._term, array, tuple(producers), tuple(readers))
+            _places, _writers, found = claim.written_before()
+            if found is not None:
+                why, witness = "", None
+                detail = "every cell read has a strictly earlier source writer"
         return _Definedness(
             status=(
                 "decided" if not why else "assumed" if verdict.ok is None else "refuted"
@@ -7273,6 +8028,7 @@ class Schedule:
                 later = to_producer.apply_range(self._before)
                 earlier = to_producer.apply_range(self._before.reverse())
                 for read, indices, _producer_part in reads:
+                    carried_read = _CarriedRead(producer.id, tuple(indices), tuple(at))
                     moved = tuple(
                         substitute(_plain(index), renaming) for index in indices
                     )
@@ -7297,6 +8053,7 @@ class Schedule:
                                     relation=after,
                                     source_part=part,
                                     sink_part=writer_part,
+                                    carried_read=carried_read,
                                     through=array,
                                 )
                             )
@@ -7313,6 +8070,7 @@ class Schedule:
                                     relation=before.reverse(),
                                     source_part=writer_part,
                                     sink_part=part,
+                                    carried_read=carried_read,
                                     through=array,
                                 )
                             )
@@ -7330,10 +8088,154 @@ class Schedule:
                                         relation=mine.coalesce(),
                                         source_part="sum",
                                         sink_part="",
+                                        carried_read=carried_read,
                                         through=array,
+                                        within_read=moved,
                                     )
                                 )
         return (*kept, *carried), tuple(within)
+
+    # {{{ math steps
+
+    def rewrite(
+        self, where: Any, by: Any, *, keep: Any = None, into: Any = None
+    ) -> Schedule:
+        """Compute what ``where`` stores by a theorem: its left side becomes its right.
+
+        ``Schedule(single_layer).rewrite(single_layer.out, by=conjugate_form)``
+        reads "the single layer, with out rewritten by the conjugate form":
+        wherever what the kernel stores in ``out`` contains the theorem's left
+        side, the schedule computes its right side instead. ``by=(f, g)``
+        applies the theorems in order, each once, to the statement as the one
+        before left it. A theorem is stated as "what the kernel says == what
+        it should compute", and its variables bind terms of their own sorts
+        (:mod:`loopty.rewriting`).
+
+        A math step changes the expression, where a cast changes only the
+        order, so it comes before the loops: one after a cast is refused,
+        with where to put it. The kernel's body stays the math as written
+        and the reference (:attr:`traced`); the schedule compiles the
+        rewritten term (:attr:`term`), lowered as any other.
+
+        Each theorem's step is a row, proved by Lean over the reals or the
+        complex numbers where Mathlib is, and tested on drawn inputs
+        otherwise; each condition the theorem needs at the kernel is a row,
+        decided by isl for indices and tested on the example inputs for
+        data; ``where``'s class is ``approx`` after the step (an ``exact``
+        output is refused); and the compiled schedule is compared with the
+        native kernel, on its example inputs and at magnitude extremes. The
+        rows are made when :meth:`facts` is first asked, never on import.
+        """
+        from loopty.rewriting import IllegalRewrite, Rows, identity_of, rewrite_term
+
+        theorems = tuple(by) if isinstance(by, tuple | list) else (by,)
+        kwargs: dict[str, Any] = {"by": by}
+        if keep is not None:
+            kwargs["keep"] = keep
+        if into is not None:
+            kwargs["into"] = into
+        recipe = ("rewrite", (where,), kwargs)
+        text = _call_text(recipe)
+        array = self._array(where, text)
+        shown = self._shown_array(array)
+        taken = [
+            shown_step
+            for (method, _args, _kwargs), shown_step in zip(
+                self._steps, self._history, strict=False
+            )
+            if method != "rewrite"
+        ]
+        if taken:
+            raise IllegalRewrite(
+                f"{text} comes after {taken[0]}: a math step changes what the "
+                "instances compute, and the steps after it are checked on what it "
+                f"leaves, so it comes before the loops; put rewrite({shown}, ...) "
+                f"before {taken[0]}"
+            )
+        if not theorems:
+            raise IllegalRewrite(f"{text}: by= names no claim")
+        from loopty.tolerance import output_class
+
+        was = output_class(self._term, array, self._reassoc)
+        if was == "exact":
+            raise IllegalRewrite(
+                f"{text}: {shown} is compared exact, bit for bit, and a claim "
+                "rewrites it into another expression, which rounds otherwise; a "
+                "math step is for an output whose class allows it, approx, as "
+                "realize(...) is for one whose sum may be reordered"
+            )
+        identities = [identity_of(theorem, text) for theorem in theorems]
+        rewritten = rewrite_term(self._term, array, identities, text, shown)
+        if keep is not None or into is not None:
+            from loopty.rewriting import structural
+
+            rewritten = structural(
+                rewritten,
+                self._source,
+                keep=keep,
+                into=into,
+                text=text,
+                shown=shown,
+                at=_called_at(),
+            )
+        if rewritten.into is None:
+            from loopty.rewriting import set_aside
+
+            rewritten = dataclasses.replace(
+                rewritten, after=set_aside(self._term, rewritten.after)
+            )
+        out = Schedule(
+            self._source,
+            target=self._target,
+            sizes=dict(self._sizes),
+            _layouts=dict(self._layouts),
+            _term=rewritten.after,
+        )
+        out._traced = self.traced
+        out._made_at = self._made_at
+        out._examples = self._examples
+        out._history = (*self._history, text)
+        out._steps = (*self._steps, recipe)
+        at = _called_at()
+        out._steps_at = (*self._steps_at, at)
+        steps = out._steps
+
+        def identifier(detail: str) -> str:
+            return out._fact_id("math", steps, detail, target=False)
+
+        rows = Rows(
+            rewritten,
+            out,
+            self._source,
+            at or self._kernel_where(),
+            identifier,
+            out._fact_id("math", steps, "compared"),
+        )
+        out._rewrites = (*self.__dict__.get("_rewrites", ()), rows)
+        return out
+
+    @property
+    def rewrites(self) -> tuple[Any, ...]:
+        """The math steps taken, each a :class:`loopty.rewriting.Rewritten`."""
+        return tuple(rows.rewritten for rows in self.__dict__.get("_rewrites", ()))
+
+    def __getattr__(self, name: str) -> Any:
+        """An array a math step kept, and its nest: ``factored.r_pass``, ``.r_pass.c``.
+
+        :meth:`rewrite` with ``keep=`` stores a nested sum in an array of the
+        schedule's own, which no line of the source makes, so its handle is
+        the schedule's. Every other attribute is the class's.
+        """
+        if name.startswith("_"):
+            raise AttributeError(name)
+        steps = self.__dict__.get("_rewrites", ())
+        kept = [kept.name for rows in steps for kept in rows.rewritten.kept]
+        if name in kept:
+            return Kept(self.__dict__["_handles"], (name,), name)
+        hint = f"; the arrays its math steps keep are {_joined(kept)}" if kept else ""
+        raise AttributeError(f"'Schedule' object has no attribute {name!r}{hint}")
+
+    # }}}
 
     def assume(self, condition: Any) -> Schedule:
         """Take ``condition`` of the sizes as given: loopy's ``assume``, checked.
@@ -7478,10 +8380,10 @@ class Schedule:
     def realize(self, handle: Any, tree: bool = True) -> Schedule:
         """Realize an accumulation, optionally as a reduction tree: ``realize(spmv.y)``.
 
-        A tree reassociates, so the result's exactness class drops to
-        ``reassoc`` and the fact records it; over an ``exact`` accumulation the
-        cast is rejected instead, because ``exact`` is a request for the bits and
-        a tree does not give them. The step moves no instance and changes no
+        A floating-point tree needs permission to reassociate and records a
+        ``reassoc`` comparison. An exact floating-point accumulation keeps
+        its source order. Fixed-width integer sums may use a tree with an
+        exact, bitwise comparison. The step moves no instance and changes no
         order, so, as :meth:`atomic`, it records no ``bijective`` or
         ``monotone`` fact of its own (#203).
         """
@@ -7493,7 +8395,8 @@ class Schedule:
             raise ValueError(
                 f"{text}: {handle!r} is not accumulated by {self._handles.name}"
             )
-        if tree and exactness == "exact":
+        floating = self._exactness_of(var, include_integers=False)
+        if tree and floating == "exact":
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and a "
                 "reduction tree reassociates it; ask for the accumulation at "
@@ -7511,7 +8414,7 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
-        if tree:
+        if tree and floating is not None:
             draft.reassoc.add(var)
         return self._commit(draft, text, recipe, cast=False)
 
@@ -7525,9 +8428,9 @@ class Schedule:
         leaves two updates of one cell in no order, or puts them on two work
         items, is refused with the pair, read off an example input where the
         cell is read from an array. After ``atomic(mass_action.y)`` it is
-        accepted, and
-        the sum is reassociated: the result is compared at ``reassoc`` or
-        weaker, as after a reduction tree (:meth:`realize`).
+        accepted. Integer sums keep their bitwise comparison. Floating-point
+        sums are compared at ``reassoc`` or weaker, as after a tree
+        (:meth:`realize`).
 
         On OpenCL each update becomes loopy's ``AtomicUpdate``, a
         compare-and-swap loop, and ``y`` is declared for atomics; the other
@@ -7540,8 +8443,8 @@ class Schedule:
 
         Refused with a ``ValueError`` when nothing updates ``array``, naming
         what each statement that writes it does instead, and with an
-        :class:`IllegalCast` when its accumulation is ``exact``, which asks
-        for the bits of the source's order, as :meth:`realize` refuses a
+        :class:`IllegalCast` when its floating-point accumulation is ``exact`
+        and asks for the bits of the source's order, as :meth:`realize` refuses a
         tree. The step moves no instance, so it records no cast of its own;
         a second ``atomic`` of the same array changes nothing.
         """
@@ -7550,6 +8453,12 @@ class Schedule:
         array = self._array(handle, text)
         if array in self._atomic:
             return self
+        if array in self._windows and any(
+            p.kind == "accumulate" for p in self._windows[array].producers
+        ):
+            raise ValueError(
+                f"{text}: atomic updates require a full array; keep {handle!r} whole"
+            )
         updates = [
             stmt
             for stmt in self._term.stmts
@@ -7571,7 +8480,7 @@ class Schedule:
                 f"nothing else of {array}, {array}[...] += v, and atomic makes "
                 "two such updates safe to run at the same time"
             )
-        exact = [stmt.id for stmt in updates if not commutes(stmt)]
+        exact = [stmt.id for stmt in updates if not commutes(stmt, self._term)]
         if exact:
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and "
@@ -7607,24 +8516,29 @@ class Schedule:
         """The arrays whose updates :meth:`atomic` made atomic."""
         return self._atomic
 
-    def _exactness_of(self, var: str) -> str | None:
+    def _exactness_of(self, var: str, *, include_integers: bool = True) -> str | None:
         """The strictest exactness class of any accumulation into ``var``.
 
         ``realize`` is a statement about the whole accumulation into an array,
         so when several reductions write one array it has to answer for all of
         them. Taking the strictest is the conservative join: one ``exact``
-        reduction among a dozen ``approx`` ones still forbids a reduction tree,
+        floating-point reduction among a dozen ``approx`` ones still forbids a tree,
         which is the direction a refusal has to err in. :meth:`tag` asks a
         narrower question and gets a narrower answer, through
         ``_Draft.reduction_info``.
         """
+        exclude = frozenset() if include_integers else self._term.integer_accumulations
         classes: list[str] = []
         for stmt in self._term.stmts:
             if stmt.assignee.array != var:
                 continue
             reductions = reductions_of(stmt.expr)
-            classes.extend(reduction.exactness for reduction in reductions)
-            if not reductions and stmt.kind == "accumulate":
+            classes.extend(
+                reduction.exactness
+                for position, reduction in enumerate(reductions)
+                if f"{stmt.id}:{position}" not in exclude
+            )
+            if not reductions and stmt.kind == "accumulate" and stmt.id not in exclude:
                 classes.append(
                     stmt.exactness or _element_exactness(self._term, var)
                 )
@@ -7678,7 +8592,9 @@ class Schedule:
             draft.kernel,
             set(self._params) | set(self._term.sizes),
             sums,
+            self._lowering.insn_ids,
         )
+        unordered = frozenset().union(*draft.outside.values())
         record = Step(
             text=text,
             recipe=recipe,
@@ -7697,6 +8613,7 @@ class Schedule:
             gone=gone,
             substituted=substituted,
             work=work,
+            unordered=unordered,
         )
         records = (*self._records, record)
 
@@ -7739,7 +8656,6 @@ class Schedule:
         instances = step.range()
         # A loop a sum runs outside of interleaves the sum's terms of every
         # instance in it, so it orders none of them (see :meth:`prioritize`).
-        unordered = frozenset().union(*draft.outside.values())
         time = _time_map(layout, draft.order, draft.tags, unordered)
         schedule = reindex.apply_range(time).intersect_domain(self._origin)
 
@@ -7758,6 +8674,7 @@ class Schedule:
         # to explain a refusal, so it is asked only when there is one to explain.
         bad = None if overall.ok else self._first_violation(schedule, deps)
         refused = bad is not None or not overall.ok
+        refusal = None if bad is None else (bad[0], bad[1])
         witness = overall.witness if bad is None else bad[1]
         detail = overall.detail if bad is None else bad[2]
         if bad is not None:
@@ -7770,7 +8687,7 @@ class Schedule:
             crossing = self._first_crossing(text, reindex, work, deps, total)
             if crossing is not None:
                 refused = True
-                message, witness, detail = crossing
+                message, witness, detail, refusal = crossing
         within = "" if work is None else ", within one work item"
         facts.append(
             self._fact(
@@ -7787,7 +8704,7 @@ class Schedule:
                     self._first(),
                     records,
                     "monotone",
-                    refusal=None if bad is None else (bad[0], bad[1]),
+                    refusal=refusal,
                     refuted=refused,
                 ),
             )
@@ -7814,7 +8731,17 @@ class Schedule:
                     oracle=oracle,
                     reason=message,
                     about=array,
-                    term=IslOnly(UPDATES_ISL_ONLY),
+                    term=(
+                        Cast(
+                            self._first(), records, "disjoint-writes",
+                            refusal=(array, witness), refuted=True,
+                        )
+                        if oracle == "isl"
+                        else IslOnly(
+                            "the updates select a cell read from an array on this "
+                            "input, witnessed by the native trace"
+                        )
+                    ),
                 )
             )
             raise IllegalCast(
@@ -7945,8 +8872,9 @@ class Schedule:
         a start loopy cannot say (:attr:`_WorkItems.hidden`), which the caller
         quantifies.
         """
-        first = reindex.apply_range(work.placed(dep.source_part, axis))
-        second = reindex.apply_range(work.placed(dep.sink_part, axis))
+        a, b = work.placements(dep, axis)
+        first = reindex.apply_range(a)
+        second = reindex.apply_range(b)
         return first.apply_range(second.reverse())
 
     @staticmethod
@@ -8018,8 +8946,9 @@ class Schedule:
         item of ``axis`` the read runs on and the store does not, for some
         start loopy cannot say, are those the read would not see.
         """
-        stores = reindex.apply_range(work.placed(dep.source_part, axis))
-        reads = reindex.apply_range(work.placed(dep.sink_part, axis))
+        a, b = work.placements(dep, axis)
+        stores = reindex.apply_range(a)
+        reads = reindex.apply_range(b)
         elsewhere = isl.Map.universe(stores.get_space()).subtract(stores)
         missed = elsewhere.apply_range(reads.reverse())
         return self._some_start(dep.relation.intersect(missed), work).coalesce()
@@ -8136,7 +9065,10 @@ class Schedule:
                 continue
             if concurrent:
                 draft.concurrent.add(dep.array)
-            if concurrent or reordered:
+            if (concurrent or reordered) and (
+                dep.source not in self._term.integer_accumulations
+                or dep.sink not in self._term.integer_accumulations
+            ):
                 draft.reassoc.add(dep.array)
         if offending:
             return self._render_concurrent(text, offending, draft, work)
@@ -8250,19 +9182,18 @@ class Schedule:
         (:func:`_widened`), whose relation pairs every two instances: the
         pair isl picks out of it need not touch one cell, and one that
         does, on an input, is the collision the refusal is about,
-        ``cell[0, 1] = cell[1, 2] = 1``. Not for one a substitution carried
-        over (:attr:`_Dep.through`): its read is the producer's, made again
-        at the reader, which no run of the term makes, and a pair of the
-        reader's own reads would not be one of its pairs. The inputs are
+        ``cell[0, 1] = cell[1, 2] = 1``. For a carried read, follow the
+        consumer's read of the intermediate to the producer that stored that
+        version and compare the producer's original read with the write. The inputs are
         the schedule's example inputs, then the module's
         ``example_inputs()``, then the drawn ones (:meth:`_example_logs`);
         ``drawn`` asks the drawn ones alone (``True``) or the others alone
         (``False``). Returns the witness, as :meth:`_pair_in` gives one, and
         the :class:`~loopty.faithful.Collision`, or ``None``.
         """
-        if not _widened(dep) or dep.through:
+        if not _widened(dep):
             return None
-        from loopty.faithful import collisions
+        from loopty.faithful import carried_collisions, collisions
 
         kinds = {
             "raw": ("write", "read"),
@@ -8279,7 +9210,10 @@ class Schedule:
 
         for logged in self._example_logs(drawn):
             fixed = [_at_sizes(relation, logged.sizes) for relation in violating]
-            found_pairs = collisions(self._term, logged, dep.array, wanted)
+            found_pairs = (
+                carried_collisions(self._term, logged, dep)
+                if dep.through else collisions(self._term, logged, dep.array, wanted)
+            )
             for found in itertools.islice(found_pairs, _PAIRS_ASKED):
                 for position, relation in enumerate(fixed):
                     if self._holds(relation, found.first, found.second):
@@ -8521,8 +9455,8 @@ class Schedule:
         note = ""
         if _widened(dep):
             why = (
-                f"substitute({self._shown_array(dep.through)}) reads {dep.array} "
-                f"where {dep.through} was read, which no run of an input shows"
+                f"no example input connects that read of {dep.through} to a "
+                f"producer read and a conflicting write of {dep.array}"
                 if dep.through
                 else "no example input has two such instances on one cell"
             )
@@ -8567,7 +9501,7 @@ class Schedule:
         work: _WorkItems,
         deps: Sequence[_Dep] | None = None,
         total: isl.Map | None = None,
-    ) -> tuple[str, tuple, str] | None:
+    ) -> tuple[str, tuple, str, _WorkItemRefusal | None] | None:
         """A dependence the schedule puts on two work items, or ``None``.
 
         Asked of the union of the dependences first, with every part of a
@@ -8578,7 +9512,8 @@ class Schedule:
         what ``loopy.flow`` finds besides with the union's. The pairs within
         one instance that only work items separate (see
         :func:`_within_instances`) are asked as dependences are. Returns the
-        message, the witness and the detail of the refusal. ``reindex`` takes
+        message, the witness, the detail and any attributed proof witness.
+        ``reindex`` takes
         the term's instances to the schedule's; ``deps`` and ``total`` are the
         dependences and their union, the schedule's where not given (see
         :meth:`_per_work_item`).
@@ -8622,8 +9557,7 @@ class Schedule:
                     )
                 apart = _apart(
                     reindex,
-                    work.placed(dep.source_part, axis),
-                    work.placed(dep.sink_part, axis),
+                    *work.placements(dep, axis),
                 )
                 if dep.relation.intersect(apart).is_empty():
                     continue
@@ -8648,7 +9582,7 @@ class Schedule:
         axis: str,
         reindex: isl.Map,
         work: _WorkItems,
-    ) -> tuple[str, tuple, str]:  # pragma: no cover - loopy.flow agrees here
+    ) -> tuple[str, tuple, str, None]:  # pragma: no cover - loopy.flow agrees here
         """A crossing only ``loopy.flow``'s dependences have, which name no cell.
 
         The schedule is checked against the union of both (see
@@ -8656,7 +9590,7 @@ class Schedule:
         too, with the pair of instances and no array cell.
         """
         spread = work.spread[axis]
-        witness, _ = self._crossing_witness(
+        witness, _, _ = self._crossing_witness(
             relation, axis, reindex, work, spread, spread
         )
         message = (
@@ -8664,7 +9598,7 @@ class Schedule:
             f"items of {axis}, and nothing in a kernel orders two work items "
             "through global memory"
         )
-        return message, witness, f"a dependence joins two work items of {axis}"
+        return message, witness, f"a dependence joins two work items of {axis}", None
 
     def _crossing_witness(
         self,
@@ -8674,7 +9608,7 @@ class Schedule:
         work: _WorkItems,
         source: isl.Map,
         sink: isl.Map,
-    ) -> tuple[tuple, tuple[int, int]]:
+    ) -> tuple[tuple, tuple[int, int], dict[str, int]]:
         """A pair of ``relation`` on two work items of ``axis``, and the two.
 
         ``source`` and ``sink`` give the work items each end runs on (see
@@ -8682,7 +9616,8 @@ class Schedule:
         together, at the size hint where there is a point there, and the
         parameters that stand for a start loopy could not say, or for the
         work item a sum's statement runs on, are dropped first, since a
-        witness is read at sizes and not at those.
+        witness is read at sizes and not at those. Then recover their concrete
+        values at that exact point for the proof's independently bound variables.
         """
         pairs = (
             reindex.apply_range(source)
@@ -8690,7 +9625,8 @@ class Schedule:
             .intersect_domain(relation.wrap())
             .intersect_range(isl.Map(_OTHER_WORK_ITEM).wrap())
         )
-        points = pairs.wrap().flatten()
+        full = pairs.wrap().flatten()
+        points = full
         for name in work.hidden:
             names = points.get_var_names(isl.dim_type.param)
             if name in names:
@@ -8704,20 +9640,31 @@ class Schedule:
             )
         point = isl_oracle.sample_point(points)
         if point is None:  # pragma: no cover - the pairs are known to be there
-            return (), (0, 0)
+            return (), (0, 0), {}
         params = dict(zip(names, point[:n_params], strict=True))
         width = self._origin_layout.width + 1
         values = point[n_params:]
         source_instance = self._name_instance(values[:width])
         sink_instance = self._name_instance(values[width : 2 * width])
-        return (source_instance, sink_instance, params), (
-            values[2 * width],
-            values[2 * width + 1],
-        )
+        hidden = {}
+        if work.hidden:
+            fixed = full
+            for k, value in enumerate(values):
+                fixed = fixed.fix_val(isl.dim_type.set, k, value)
+            for name, value in params.items():
+                k = fixed.find_dim_by_name(isl.dim_type.param, name)
+                fixed = fixed.fix_val(isl.dim_type.param, k, value)
+            hidden = {
+                name: value
+                for name, value in isl_oracle.sample_parameters(fixed).items()
+                if name in work.hidden
+            }
+        items = values[2 * width], values[2 * width + 1]
+        return (source_instance, sink_instance, params), items, hidden
 
     def _render_crossing(
         self, text: str, dep: _Dep, axis: str, reindex: isl.Map, work: _WorkItems
-    ) -> tuple[str, tuple, str]:
+    ) -> tuple[str, tuple, str, _WorkItemRefusal]:
         """The refusal of a dependence between two work items, and its witness.
 
         Which instance, which cell, and why the two run on two work items:
@@ -8726,19 +9673,18 @@ class Schedule:
         or a sum on the axis runs the access on every work item of it and the
         statement's own instruction on one.
         """
-        witness, (first, second) = self._crossing_witness(
+        witness, (first, second), hidden = self._crossing_witness(
             dep.relation,
             axis,
             reindex,
             work,
-            work.placed(dep.source_part, axis),
-            work.placed(dep.sink_part, axis),
+            *work.placements(dep, axis),
         )
+        refusal = _WorkItemRefusal(dep, witness, axis, (first, second), hidden)
         apart = dep.relation.intersect(
             _apart(
                 reindex,
-                work.placed(dep.source_part, axis),
-                work.placed(dep.sink_part, axis),
+                *work.placements(dep, axis),
             )
         )
         real = self._real_pair(dep, apart)
@@ -8762,9 +9708,10 @@ class Schedule:
             # the statements of those, for the zeros among them
             everywhere_ids: list[str] = []
             parts: list[str] = []
-            for stmt_id, loop, part, role in (
-                (source_id, source_loop, dep.source_part, roles[0]),
-                (sink_id, sink_loop, dep.sink_part, roles[1]),
+            body_a, body_b = work.body_items(dep, axis)
+            for stmt_id, loop, part, role, body in (
+                (source_id, source_loop, dep.source_part, roles[0], body_a),
+                (sink_id, sink_loop, dep.sink_part, roles[1], body_b),
             ):
                 if loop is not None:
                     continue
@@ -8774,9 +9721,15 @@ class Schedule:
                     everywhere.append(role)
                     everywhere_ids.append(stmt_id)
                 elif part == "":
+                    item = work.result_items.get((stmt_id, axis))
+                    where = "one work item" if item is None else f"work item {item}"
                     parts.append(
-                        f"{role} is on one work item of {axis}, once its sum on "
-                        f"{axis} is done"
+                        f"{role} is on {where} of {axis}, once its sum "
+                        f"on {axis} is done"
+                    )
+                elif body is not None:
+                    parts.append(
+                        f"{role} of the shared cell runs on work item {body} of {axis}"
                     )
                 elif part == "sum":
                     parts.append(f"{role} is in a sum, on every work item of {axis}")
@@ -8845,7 +9798,7 @@ class Schedule:
         detail = (
             f"a {dep.kind} dependence on {dep.array} joins two work items of {axis}"
         )
-        return message, witness, detail
+        return message, witness, detail, refusal
 
     # }}}
 
@@ -8947,8 +9900,15 @@ class Schedule:
         )
 
     def facts(self) -> tuple:
-        """The cast facts accumulated by the transformations applied so far."""
-        return self._facts
+        """The facts of the steps taken so far: the math steps' rows, then the casts'.
+
+        A math step's rows (:meth:`rewrite`) are made when they are first
+        asked for, under ``lanky check`` and ``loopty run``, since they run
+        the kernel: never when the file is imported.
+        """
+        steps = self.__dict__.get("_rewrites", ())
+        rows = tuple(fact for step in steps for fact in step.facts(self))
+        return (*rows, *self._facts)
 
 
 def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
@@ -9026,11 +9986,27 @@ def _call_text(step: tuple[str, tuple, dict]) -> str:
     def shown(value: Any) -> str:
         if isinstance(value, isl.Map | isl.BasicMap | isl.UnionMap):
             return repr(str(value))
+        if type(value) is tuple and value and any(map(_is_theorem, value)):
+            items = ", ".join(shown(item) for item in value)
+            return f"({items},)" if len(value) == 1 else f"({items})"
+        if _is_theorem(value):
+            # a theorem a math step cites, by its name, as the step was written
+            return value.__name__
         return repr(value)
 
     parts = [shown(arg) for arg in args]
     parts += [f"{name}={shown(value)}" for name, value in kwargs.items()]
     return f"{method}({', '.join(parts)})"
+
+
+def _is_theorem(value: Any) -> bool:
+    """Whether ``value`` is a theorem or a program a math step names, by its name."""
+    name = getattr(value, "__name__", None)
+    return isinstance(name, str) and (
+        isinstance(getattr(value, "fact_id", None), str)
+        or hasattr(value, "goal")
+        or type(value).__name__ == "Program"
+    )
 
 
 def _sizes_text(
@@ -9127,14 +10103,6 @@ def _subscript_text(dep: _Dep, term: Term | None = None) -> str:
         if stmt is not None:
             indices = as_spelled(stmt, *indices, binders=term.binders)
     return f"{dep.array}[{', '.join(render(i) for i in indices)}]"
-
-
-#: Why a step's claim that it runs no two updates of one cell at the same
-#: time is not stated for Lean.
-UPDATES_ISL_ONLY = (
-    "the updates a step runs at the same time are read off its order and its "
-    "work items, from sets isl computes, which loopty states for isl only"
-)
 
 
 def _cell_text(
@@ -9976,6 +10944,40 @@ def _substitution(mapping: isl.Map, domain: Any) -> dict[str, Any]:
     return out
 
 
+def _common_strides(images: isl.Set, hull: isl.BasicSet) -> isl.BasicSet:
+    """Keep each lattice shared by all images at a fixed outer-loop prefix."""
+    from math import gcd
+
+    kind = isl.dim_type.set
+    rank = images.dim(kind)
+    for axis in range(rank):
+        # Inner coordinates cannot establish a stride of an outer loop.
+        inner = rank - axis - 1
+        prefix = images.project_out(kind, axis + 1, inner) if inner else images
+        pieces = [
+            part.to_set().get_stride_info(axis) for part in prefix.get_basic_sets()
+        ]
+        stride = gcd(*(piece.get_stride().to_python() for piece in pieces))
+        if stride <= 1:
+            continue
+        space = isl.LocalSpace.from_space(prefix.get_space())
+        offset = pieces[0].get_offset()
+        difference = isl.Aff.var_on_domain(space, kind, axis) - offset
+        while stride > 1:
+            # Different pieces may be cosets of one larger stride. A point
+            # excluded by that candidate gives an actual displacement that
+            # every common stride must divide. Each retry strictly reduces it.
+            lattice = difference.mod_val(stride).zero_basic_set()
+            missed = prefix.subtract(lattice.to_set())
+            if missed.is_empty():
+                shared = lattice.add_dims(kind, inner) if inner else lattice
+                hull = hull.intersect(shared)
+                break
+            delta = difference.eval(missed.sample_point())
+            stride = gcd(stride, delta.to_python()) if delta.is_int() else 1
+    return hull
+
+
 def _shared_image(
     images: Mapping[str, isl.Set], before: Any, sizes: Sequence[str] = ()
 ) -> tuple[isl.BasicSet, dict[str, Any]]:
@@ -9986,9 +10988,10 @@ def _shared_image(
     loops have to run over every point either statement has. The domain is
     the union of the images when isl coalesces it into one basic set, which
     keeps a lattice both images lie on (the diamond's parity, say) for
-    :func:`_stepped` to step over, and the polyhedral hull of the union
-    otherwise, which only over-approximates. Each instruction whose image is
-    less than that domain gets it back as a predicate, the gist of its image
+    :func:`_stepped` to step over. Otherwise the polyhedral hull is
+    intersected with each stride shared by every image at a fixed prefix.
+    Each instruction whose image is less than that domain gets it back as
+    a predicate, the gist of its image
     in the domain as loopy writes a condition, as the lowering cuts back a
     statement an ``if`` narrows; a gist loopy cannot write is refused rather
     than dropped, since the instruction would then run at points it does not
@@ -10026,14 +11029,14 @@ def _shared_image(
                 f"[{', '.join(known)}] -> "
                 f"{{ : {' and '.join(f'{name} >= 0' for name in known)} }}"
             )
-            shared = union.intersect_params(
-                context.align_params(union.get_space())
-            ).polyhedral_hull()
+            union = union.intersect_params(context.align_params(union.get_space()))
+            shared = union.polyhedral_hull()
         if not shared.is_bounded():
             raise _Inexpressible(
                 f"the new loops run over every point of the images, {union}, "
                 "and no one loopy domain bounds them: their hull is unbounded"
             )
+        shared = _common_strides(union, shared)
     wide = _as_set(shared)
     predicates: dict[str, Any] = {}
     for key, image in images.items():
@@ -10399,6 +11402,14 @@ def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
     if after.n_basic_set() != 1:  # pragma: no cover - a preimage of a basic set
         return None
     (out,) = after.get_basic_sets()
+    if out.dim(isl.dim_type.div):
+        # Reindexing a tiled lattice can leave redundant existential integer
+        # variables. Loopy's scheduler explores them even though they exclude
+        # no integer points. Compare full sets at every parameter value before
+        # giving it the simpler domain.
+        simpler = out.remove_divs()
+        if out.is_equal(simpler):
+            return simpler
     return out
 
 

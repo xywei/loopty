@@ -214,6 +214,10 @@ def _map_type_cast(self: Any, expr: Any, *args: Any, **kwargs: Any) -> Any:
     one its dispatch falls back to.
     """
     if active():
+        from loopty.operations import ScalarLiteral
+
+        if isinstance(expr, ScalarLiteral):
+            return self.map_constant(expr.value)
         raise _declined(
             f"the conversion in '{expr}' is not read as affine: an expression "
             "computed in another type is generated as it is written"
@@ -300,6 +304,21 @@ def _with_aff_conversion_guard(
         ) from exc
 
 
+def _call_with_empty_buffers(self: Any, *args: Any) -> Any:
+    """Pass an empty shaped buffer to C after loopy has checked its actual shape."""
+    if active() and any(isinstance(arg, np.ndarray) and arg.size == 0 for arg in args):
+        # loopy 2025.2 builds pointer_type(0.0) for empty arrays. The ctypes
+        # null pointer of that exact type is pointer_type().
+        values = []
+        for arg, ctype in zip(args, self._fn.argtypes, strict=True):
+            if hasattr(arg, "ctypes"):
+                values.append(ctype() if arg.size == 0 else arg.ctypes.data_as(ctype))
+            else:
+                values.append(ctype(arg))
+        return self._fn(*values)
+    return _OWN["__call__"](self, *args)
+
+
 def _readings() -> tuple[tuple[Any, str, Any], ...]:
     """Each place a reading goes, as ``(owner, name, reading)``.
 
@@ -310,8 +329,10 @@ def _readings() -> tuple[tuple[Any, str, Any], ...]:
     import loopy.kernel.instruction as instruction
     import loopy.symbolic as symbolic
     from loopy.symbolic import PwAffEvaluationMapper
+    from loopy.target.c.c_execution import CompiledCKernel
 
     return (
+        (CompiledCKernel, "__call__", _call_with_empty_buffers),
         (PwAffEvaluationMapper, "map_constant", _map_constant),
         (PwAffEvaluationMapper, "map_type_cast", _map_type_cast),
         (instruction, "get_insn_domain", _get_insn_domain),

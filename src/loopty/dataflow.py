@@ -201,7 +201,75 @@ def program_stores(
             equations.append(equation)
             for identifier in equation.rests_on:
                 facts.setdefault(identifier, by_id[identifier])
+    for fact, equation in _zeros_at_exit(term, owner, module, line):
+        facts[fact.id] = fact
+        equations.append(equation)
     return Stores(facts, tuple(equations), why)
+
+
+def _zeros_at_exit(term: Term, owner: str, module: str | None, line: int | None):
+    """The initialized cells outside the images of all later writes at return."""
+    from loopty.obligations import _set_term, stated_writers
+
+    temporaries = dict(term.temporaries)
+    for pos, zero in enumerate(term.stmts):
+        array = zero.assignee.array
+        if array not in temporaries or zero.id != f"{array}.zeros" or zero.expr != 0:
+            continue
+        later = [s for s in term.stmts[pos + 1 :] if s.assignee.array == array]
+        if not later or not stated_writers(term, [zero]):
+            continue
+        initialized = flow.access_relation(
+            zero.inames, zero.domain, zero.assignee.indices
+        ).range()
+        written = isl.Set.empty(initialized.get_space())
+        for stmt in later:
+            # A data-dependent guard or indirect index overapproximates writes.
+            # Subtracting the larger image only discards potential zero cells.
+            image = flow.access_relation(
+                stmt.inames, stmt.domain, stmt.assignee.indices
+            ).range()
+            written = written.union(image)
+        survived = initialized.subtract(written).coalesce()
+        if survived.is_empty() or len(zero.inames) != survived.dim(isl.dim_type.set):
+            continue
+        coords = tuple(Var(name) for name in zero.inames)
+        params = {
+            name: Var(name) for name in survived.get_var_names(isl.dim_type.param)
+        }
+        try:
+            guard = _set_term(survived, coords, params)
+        except Unstatable:
+            continue
+        identifier = fact_id(
+            "unchanged-zeros", owner, module=module, line=line, detail=zero.id
+        )
+        statement = (
+            f"the initialized cells of {array} in {survived} receive no later write"
+        )
+        fact = Fact(
+            id=identifier,
+            kind="unchanged-zeros",
+            statement=statement,
+            term=Empty(survived.intersect(written), statement),
+            status=Status.DECIDED,
+            decided_by="isl",
+            where=zero.where,
+            owner=owner,
+            provenance={"initializer": zero.id, "writers": [s.id for s in later]},
+        )
+        cell = Subscript(Var(array), coords[0] if len(coords) == 1 else coords)
+        yield (
+            fact,
+            Hypothesis(
+                claim=Forall(
+                    tuple((x, Int) for x in coords), Comparison(cell, "==", 0), guard
+                ),
+                source=f"the zeros still in {array} at return",
+                rests_on=(identifier,),
+                mentions=frozenset({array}),
+            ),
+        )
 
 
 def _stored(
@@ -491,6 +559,41 @@ class Decision:
         )
 
 
+def scoped_real_postcondition(
+    term: Term, tested: Fact, decided: Fact, theorems: Sequence[Any]
+) -> list[Fact]:
+    """Keep an ordered or theorem-derived real claim distinct from the IEEE claim."""
+    from dataclasses import replace
+
+    from loopty.hypotheses import _names
+    from loopty.reals import _walk
+
+    reals = real_names(term)
+    if not reals.intersection(_names(term.post)):
+        return [decided]
+    uses_theorem = any(
+        getattr(t, "fact_id", None) in decided.rests_on for t in theorems
+    )
+    orders = any(
+        isinstance(node, prim.Comparison)
+        and node.operator not in {"==", "!="}
+        and reals.intersection(_names(node))
+        for node in _walk(term.post)
+    )
+    if not orders and not uses_theorem:
+        return [decided]
+    # No real number represents NaN or infinity. A proof that used the order
+    # or a theorem of the reals does not settle this claim on such input.
+    return [
+        tested,
+        replace(
+            decided, id="over-reals:" + decided.id, kind="real-postcondition",
+            statement="Over finite real values, " + render(term.post),
+            provenance={**decided.provenance, "numeric_domain": "real numbers"},
+        ),
+    ]
+
+
 def decide_postcondition(
     term: Term,
     hypotheses: Sequence[Hypothesis],
@@ -507,7 +610,7 @@ def decide_postcondition(
     whose hypotheses the conjuncts decided before it, and the types of the
     arrays nothing writes (``entry``), match (:func:`theorem_instances`).
     """
-    from loopty.hypotheses import discharge
+    from loopty.hypotheses import discharge, structural_key
     from loopty.obligations import Stated
 
     if term.post is None:
@@ -536,7 +639,11 @@ def decide_postcondition(
     reasons: dict[int, str] = {}
     pending = list(range(len(parts)))
     offered = list(hypotheses)
-    for _round in range(2):
+    instances: dict[Any, Hypothesis] = {}
+    # A new instance may match another theorem even if it decides no
+    # postcondition conjunct by itself. Cap expanding chains of instances.
+    rounds = min(32, 1 + len(parts) + len(theorems))
+    for _round in range(rounds):
         for index in list(pending):
             stated = _claim(parts[index], term)
             if isinstance(stated, str):
@@ -582,13 +689,18 @@ def decide_postcondition(
             for index in sorted(decided)
             if exact(parts[index], reals)
         ]
-        found = theorem_instances(term, theorems, [*available, *entry], hypotheses)
+        found = theorem_instances(
+            term, theorems, [*available, *entry, *instances.values()], hypotheses
+        )
         # a theorem's conclusion is about the reals, and decides a conjunct
         # the floats are claimed of only where the two readings agree
-        found = [instance for instance in found if exact(instance.claim, reals)]
-        if not found:
+        previous = len(instances)
+        for instance in found:
+            if exact(instance.claim, reals):
+                instances.setdefault(structural_key(instance.claim), instance)
+        if len(instances) == previous:
             break
-        offered = [*hypotheses, *found]
+        offered = [*hypotheses, *instances.values()]
     if pending or len(decided) != len(parts):
         missing = [index for index in range(len(parts)) if index not in decided]
         shown = "; ".join(
@@ -626,7 +738,9 @@ def decide_postcondition(
     return Decision(question, tuple(used))
 
 
-def _claim(conjunct: Any, term: Term) -> tuple[Any, Any, dict[str, Any]] | str:
+def _claim(
+    conjunct: Any, term: Term, path_constraints: Sequence[str] = ()
+) -> tuple[Any, Any, dict[str, Any]] | str:
     """A conjunct as isl asks it: its binders' domain, the claim, the cells it reflects.
 
     A universal's binders are the dimensions, each bounded by its sort: a
@@ -651,7 +765,7 @@ def _claim(conjunct: Any, term: Term) -> tuple[Any, Any, dict[str, Any]] | str:
     if isinstance(table, Reflections):
         table.reserve(dims)
     reflected: dict[str, Any] = {}
-    constraints: list[str] = []
+    constraints: list[str] = list(path_constraints)
     bounded: set[str] = set()
     for var, sort in binders:
         # a refinement's propositions are left out: the claim is then asked
@@ -807,6 +921,7 @@ def theorem_instances(
     (:func:`loopty.hypotheses.theorem_instances`), and its families stand for
     the kernel's arrays where :func:`applicable` says they may.
     """
+    from loopty.claim_bounds import checked_reads
     from loopty.hypotheses import linear
     from loopty.hypotheses import theorem_instances as instances_of
 
@@ -832,7 +947,12 @@ def theorem_instances(
         form = linear(expr)
         return form is not None and all(name in integral for name in form[0])
 
-    def fits(array: str, domain: Any, codomain: Any) -> str | None:
+    types = dict(term.params)
+
+    def fits(array: str, domains: tuple[Any, ...], codomain: Any) -> str | None:
+        typ = types.get(array)
+        if not isinstance(typ, ArrType) or typ.ndim != len(domains):
+            return f"{array} does not have the family's {len(domains)} axes"
         return applicable(term, written, array, codomain)
 
     scalars = real_scalars(term)
@@ -845,7 +965,9 @@ def theorem_instances(
         found, _reasons = instances_of(
             theorem, available, fits, nonnegative, integer, real
         )
-        out.extend(found)
+        out.extend(
+            h for h in found if not isinstance(checked_reads(term, h.claim), str)
+        )
     return out
 
 
@@ -905,7 +1027,7 @@ def applicable(term: Term, written: set[str], array: str, codomain: Any) -> str 
     if array in written:
         return (
             f"{term.name} writes {array}, and nothing says its cells are points of "
-            f"{codomain}: a theorem about them is over Int"
+            f"{codomain}: a claim about them is over Int"
         )
     if name == "Nat" and (
         isinstance(element, FinType) or getattr(element, "name", None) == "Nat"
@@ -953,6 +1075,7 @@ class Application:
     conclusion: Any = None
     free: tuple[str, ...] = ()
     unmatched: tuple[str, ...] = ()
+    reads: tuple[Any, ...] = ()
 
 
 def theorem_applications(
@@ -1053,6 +1176,9 @@ def theorem_outcomes(
         | {name for name, _ in term.reflected}
         | (free_in(term.post) if term.post is not None else set())
     )
+    from loopty.claim_bounds import checked_reads
+
+    checked = {}
     out: list[tuple[Any, Application | str]] = []
     for theorem in theorems:
         variables = dict(getattr(theorem, "variables", ()))
@@ -1120,9 +1246,12 @@ def theorem_outcomes(
             # the conclusion is about the reals, and says what the floats
             # hold only where the two readings agree
             free = functions - set(sigma)
-            bound = {sigma[name] for name in functions if name in sigma}
+            bound_reals = {
+                sigma[name] for name in functions
+                if name in sigma and _real(_codomain(variables[name]))
+            }
             conclusion = _apply(goal, sigma, set(sigma) & functions)
-            if not exact(conclusion, reals_too | bound, free):
+            if not exact(conclusion, reals_too | bound_reals, free):
                 return 4, lambda: (
                     f"its conclusion there, {render(conclusion)}, holds of the "
                     f"reals and not of the floats {term.name} computes, which round"
@@ -1142,6 +1271,11 @@ def theorem_outcomes(
                     f"its conclusion there would name {', '.join(sorted(extra))}, "
                     f"which {term.name} does not"
                 )
+            key = structural_key(claim)
+            if key not in checked:
+                checked[key] = checked_reads(term, claim)
+            if isinstance(reason := checked[key], str):
+                return 7, lambda: reason
             return None
 
         def search(
@@ -1211,6 +1345,7 @@ def theorem_outcomes(
                     conclusion,
                     free,
                     tuple(name for k, (name, _) in enumerate(named) if k not in used),
+                    checked[structural_key(claim)],
                 ),
             )
         )
@@ -1276,7 +1411,7 @@ def _nothing_matched(
                 return (
                     f"the conjunct {render(conjunct)} would be its hypothesis "
                     f"{name}, and it is about reals and rounds in floating point, "
-                    "so a theorem about the reals is not given it"
+                    "so a claim about the reals is not given it"
                 )
     if stopped:
         return (
@@ -1449,6 +1584,10 @@ class Applied:
     arithmetic. So Lean checks that the theorem applies, and not only what
     follows from it. A claim about reals is a part of Mathlib's
     (:attr:`lanky.obligations.Part.mathlib`).
+
+    The theorem's hypothesis is a citation (:func:`loopty.obligations.cited`):
+    lanky restates it from the text the theorem's own command proved, not by
+    printing the theorem again.
     """
 
     term: Term
@@ -1458,12 +1597,18 @@ class Applied:
 
     def lean_obligation(self) -> Any:
         """The part, stated from the theorem's term and the kernel's postcondition."""
-        from loopty.obligations import Claim, _declined, _lanky_obligations, _obligation
+        from loopty.obligations import (
+            Claim,
+            _declined,
+            _lanky_obligations,
+            _obligation,
+            cited,
+        )
 
         lanky = _lanky_obligations()
         if not hasattr(lanky, "Application"):
             return _declined(
-                "this lanky's Lean oracle applies no theorem a hypothesis of a part "
+                "this lanky's Lean oracle applies no claim a hypothesis of a part "
                 "is; lanky 0.3 does"
             )
         from lanky.prelude import FnType
@@ -1494,7 +1639,7 @@ class Applied:
                 sorts[value] = sort
         theorem_term = getattr(application.theorem, "term", None)
         if theorem_term is None:
-            return _declined("the theorem has no statement to apply")
+            return _declined("the claim has no statement to apply")
         claim = Claim(self.term, sorts=sorts)
         claim.hypotheses.append(theorem_term)
         for _k, position in application.matched:
@@ -1504,7 +1649,7 @@ class Applied:
         try:
             index = guards.index(render(theorem_term))
         except ValueError:
-            return _declined("the theorem is no hypothesis of its own part")
+            return _declined("the claim is no hypothesis of its own part")
         values = tuple(
             (name, Var(value) if isinstance(value, str) else value)
             for name, value in application.bindings
@@ -1518,9 +1663,16 @@ class Applied:
             closed,
             hints,
             **extra,
+            **cited(guards, (application.theorem,)),
         )
+        parts = [part]
+        for position, read in enumerate(application.reads, start=1):
+            bound = read.obligation(self.term, position)
+            if not isinstance(bound, lanky.Part):
+                return bound
+            parts.append(bound)
         return _obligation(
-            [part],
+            parts,
             rests_on=(getattr(application.theorem, "fact_id", ""),),
         )
 
@@ -1537,16 +1689,20 @@ def applied_statement(name: str, application: Application) -> str:
     the theorem gives them, which the full claim (:attr:`Application.claim`)
     spells out.
     """
+    from loopty.hypotheses import held_under
+
     conclusion = application.conclusion
     if conclusion is None:
         conclusion = application.claim
-    words = f"by {name}"
+    under, given = held_under(application.theorem)
+    unmatched = [name for name in application.unmatched if name not in given]
+    words = f"by {name} {under}" if under else f"by {name}"
     if application.free:
         words += f", for every {', '.join(application.free)}"
-        if application.unmatched:
-            words += f" with {' and '.join(application.unmatched)}"
-    elif application.unmatched:
-        words += f", given {' and '.join(application.unmatched)}"
+        if unmatched:
+            words += f" with {' and '.join(unmatched)}"
+    elif unmatched:
+        words += f", given {' and '.join(unmatched)}"
     return f"{words}: {render(conclusion)}"
 
 
@@ -1566,6 +1722,8 @@ def application_facts(
     arrays, resting on the theorem's fact and the postcondition's. Lean
     checks the application (:class:`Applied`).
     """
+    from loopty.hypotheses import free_in
+
     if term.post is None:
         return []
     given = list(conjuncts(term.post))
@@ -1578,6 +1736,10 @@ def application_facts(
             f"{var} = {value if isinstance(value, str) else render(value)}"
             for var, value in application.bindings
         )
+        numeric = (
+            {"numeric_domain": "real numbers"}
+            if real_names(term).intersection(free_in(application.claim)) else {}
+        )
         out.append(
             Fact(
                 id=fact_id(APPLIED, owner, module=module, line=line, detail=identifier),
@@ -1585,9 +1747,10 @@ def application_facts(
                 statement=applied_statement(name, application),
                 term=Applied(term, application, tuple(given), owner),
                 status=Status.DECIDED,
-                decided_by="theorem",
+                decided_by="claim",
                 provenance={
                     "theorem": identifier,
+                    **numeric,
                     "bindings": bindings,
                     "matched": [
                         render(given[position]) for _k, position in application.matched
@@ -1656,7 +1819,7 @@ def unapplied_facts(
             reasons.append(raised[id(theorem)])
         elif _identity(theorem) is not None:
             reasons.append(
-                "it is an identity, which puts a series theorem's terms in the "
+                "it is an identity, which puts a series claim's terms in the "
                 f"kernel's spelling, and no series {term.name} adds is read with it"
             )
         else:
@@ -1673,7 +1836,7 @@ def unapplied_facts(
                     )
             elif post.status is Status.REFUTED:
                 reasons.append(
-                    f"the postcondition of {term.name} is refuted, and a theorem is "
+                    f"the postcondition of {term.name} is refuted, and a claim is "
                     "applied to one that holds"
                 )
             else:

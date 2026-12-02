@@ -939,10 +939,13 @@ def test_loopys_refusal_under_a_guard_it_does_not_read_names_the_fix() -> None:
     # The guard it names keeps the access in bounds, and loopy reads it.
     agrees(half_guard_fixed, inputs(9))
     agrees(corner_guard_fixed, lambda: {"m": np.ones((4, 5)), "y": np.zeros((4, 5))})
-    # Under a guard loopy reads, the refusal is loopy's own, as it was.
+    # Emitting code retains loopy's static diagnostic. Running concrete data
+    # identifies the first invalid source index before launching that code.
     with pytest.raises(LoopyIndexError) as refused:
-        LoopyExecutor().run(past_on_the_loops, **inputs(9)())
+        emit_code(past_on_the_loops)
     assert not isinstance(refused.value, GuardNotRead)
+    with pytest.raises(IndexError, match=r"index 9 is out of bounds"):
+        LoopyExecutor().run(past_on_the_loops, **inputs(9)())
 
 
 # }}}

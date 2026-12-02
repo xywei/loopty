@@ -1,12 +1,12 @@
 # loopty
 
-loopy, with types: the algorithm's theorem, the kernel and its transforms in
+loopy, with types: the algorithm's claim, the kernel and its transforms in
 one Python file, and one ledger that says how each of their claims is known.
 
 If you write loopy kernels, this is what changes. A kernel is a typed Python
 function, which runs on numpy as it stands. A schedule is a chain of the
 transforms you already use, `split`, `tag`, `prioritize`, `fuse`, with
-`contract` to keep what passes between fused loops in a window. The theorem the algorithm
+`contract` to keep what passes between fused loops in a window. The claim the algorithm
 rests on is a [lanky](https://github.com/xywei/lanky) claim in the same file,
 written as a Python annotation. Then one command prints every claim the file
 makes and what settled it:
@@ -17,7 +17,7 @@ makes and what settled it:
 - **Lean checks**: each fact isl decided is stated again as a Lean theorem,
   from loopty's own description of the kernel and not from what isl
   computed, and proved there, with isl's hints checked rather than trusted;
-  with Mathlib, Lean also proves the algorithm's theorems, and checks each
+  with Mathlib, Lean also proves the algorithm's claims, and checks each
   where a kernel cites it, against what the kernel stores;
 - **the runs are compared**: the compiled run with the native one, and the
   native one with the upstream code the kernel was written after.
@@ -29,12 +29,12 @@ read them.
 ## One file: sumpy's L2P
 
 `examples/l2p.py` is sumpy's L2P for the 2-D Laplace kernel
-(`E2PFromSingleBox`), abridged here to its three layers: the theorem sumpy's
+(`E2PFromSingleBox`), abridged here to its three layers: the claim sumpy's
 compressed Taylor expansion rests on (lanky#86), the kernel that rebuilds
 each box's triangle of derivatives and cites it, and the schedules.
 
 ```python
-@theorem
+@claim
 def compressed_taylor(
     D: Fn[Nat, Nat, Real],
     R: Fn[Nat, Nat, Real],
@@ -43,13 +43,18 @@ def compressed_taylor(
     recurrence: all(R[a + 2, b] == -R[a, b + 2] for a in Nat for b in Nat),
 ) -> all(R[a, b] == D[a, b] for a in Nat for b in Nat):
     """What sumpy stores of a harmonic table, reconstructed, is the table."""
+    for a, b in compressed_taylor.conclusion.domain:
+        if a < 2:
+            yield by(stored)
+        else:
+            yield by(recurrence, compressed_taylor.conclusion[a - 2, b + 2], pde)
 
 
 @kernel(uses=[on_every_triangle])  # compressed_taylor, box by box on a + b <= P
 def reconstruct(
     C: Arr[Where[box: Fin[nb], a: Fin[2], b: Fin[Q], a + b <= P], Real],
     R: Arr[Where[box: Fin[nb], a: Fin[Q], b: Fin[Q], a + b <= P], Real],
-) -> ...:  # the copies and the recurrence: two of the theorem's hypotheses
+) -> ...:  # the copies and the recurrence: two of the claim's conditions
     for box, a, b in R.dom:
         if a < 2:
             R[box, a, b] = C[box, a, b]
@@ -81,15 +86,15 @@ one box's triangle, and runs the schedule compiled:
 ```console
 $ python examples/l2p.py
 ...
-refused: interchange(reconstruct.b, reconstruct.a) illegal: R[box, a, b] = C[box, a, b] (l2p.py:271) at box=0, a=1, b=9 writes R[0, 1, 9], read by R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273) at box=0, a=3, b=7, scheduled earlier (at nb=1, isl's choice)
+refused: interchange(reconstruct.b, reconstruct.a) illegal: R[box, a, b] = C[box, a, b] (l2p.py:283) at box=0, a=1, b=9 writes R[0, 1, 9], read by R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=3, b=7, scheduled earlier (at nb=1, isl's choice)
 
-refused: contract(l2p.R, lambda box, a, b: b) illegal: R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273) at box=0, a=9, b=0 reads R[0, 7, 2], which the same statement at box=0, a=7, b=2 stored in slot 2, after the same statement at box=0, a=8, b=2 stored R[0, 8, 2] there (at nb=1, isl's choice); contract(l2p.R) finds the smallest window that keeps every read, lambda box, a, b: (a, b)
+refused: contract(l2p.R, lambda box, a, b: b) illegal: R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=9, b=0 reads R[0, 7, 2], which the same statement at box=0, a=7, b=2 stored in slot 2, after the same statement at box=0, a=8, b=2 stored R[0, 8, 2] there (at nb=1, isl's choice); contract(l2p.R) finds the smallest window that keeps every read, lambda box, a, b: (a, b)
 
 schedule: Schedule(l2p, target='c').fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box).contract(l2p.R, lambda box, a, b: (a, b)).contract(l2p.C, lambda box, a, b: (a, b))
 ...
   decided  isl  no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)): l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
 ...
-  pot: difference 0 within 1.1e-06 (approx) -> tested
+  pot: difference 0 within 1e-06 of each value (approx) -> tested
 ...
 ```
 
@@ -100,22 +105,23 @@ how each claim is known and who settled it. Six of its 56 rows:
 $ lanky check examples/l2p.py
 STATUS   EFFECTIVE  BY           WHERE       OWNER              STATEMENT
 -------  ---------  -----------  ----------  -----------------  ----------------------------------------------------------------------------------------------------
-proved   tested     lean         l2p.py:129  compressed_taylor  D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
+proved   tested     lean         l2p.py:137  compressed_taylor  D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
                                                                 | pde: forall a in Nat, b in Nat. D[a + 2, b] + D[a, b + 2] == 0
                                                                 | stored: forall a in Nat, b in Nat where a < 2. R[a, b] == D[a, b]
                                                                 | recurrence: forall a in Nat, b in Nat. R[a + 2, b] == -R[a, b + 2]
                                                                 |- forall a in Nat, b in Nat. R[a, b] == D[a, b]
+                                                                by its proof, l2p.py:152-156: induction on a, 2 cases, 2 steps
 ...
-proved   proved     lean         l2p.py:198  storage_index      storage_index stores a cell at every address of Fin(21)
+proved   proved     lean         l2p.py:210  storage_index      storage_index stores a cell at every address of Fin(21)
 ...
-proved   tested     lean         l2p.py:246  reconstruct        by on_every_triangle, for every D with pde and stored:
+proved   tested     lean         l2p.py:258  reconstruct        by on_every_triangle, for every D with pde and stored:
                                                                   forall i in Fin(nb), a in Nat, b in Nat where a + b <= 10. R[i, a, b] == D[i, a, b]
 ...
-proved   proved     lean         l2p.py:334  l2p                no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
+proved   proved     lean         l2p.py:346  l2p                no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
                                                                   l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
 ...
-proved   proved     lean         l2p.py:342  l2p                the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
-tested   tested     upstream     l2p.py:464  l2p                the native run of l2p agrees with sumpy_l2p in pot within 1e-14 of the largest value,
+proved   proved     lean         l2p.py:354  l2p                the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
+tested   tested     upstream     l2p.py:476  l2p                the native run of l2p agrees with sumpy_l2p in pot within 1e-14 of the largest value,
                                                                   on its example inputs
 
 56 facts: 3 decided, 46 proved, 7 tested
@@ -124,10 +130,10 @@ LEAN proved all 44 facts isl decided. Lean's statements are loopty's, from its o
 ```
 
 `STATUS` is how a claim was settled, and `EFFECTIVE` what it is worth given
-what it rests on. The theorem is proved for every order, by an induction
-whose steps sympy found and Lean checked, and is worth `tested` because
-lanky reads its annotations by running them. The application rests on the
-theorem and on `reconstruct`'s postcondition, which isl decided from what
+what it rests on. The claim is proved for every order by its own proof, the
+loop above, whose induction Lean checked with the multipliers sympy found,
+and is worth `tested` because lanky reads its annotations by running them.
+The application rests on the claim and on `reconstruct`'s postcondition, which isl decided from what
 the kernel stores and Lean proved again. The window's fact and the GPU
 schedule's cast rest on nothing weaker, and are worth `proved`. The last row
 is the agreement with sumpy's own kernel. The three rows left `decided` are
@@ -135,7 +141,7 @@ the class of the Taylor sum, by type, and two postconditions restated after
 their calls, by the call.
 
 Without Lean the same file reads `decided isl` where this reads `proved
-lean`, and the theorems read `assumed`, with a line under the table for
+lean`, and the claims read `assumed`, with a line under the table for
 each piece that is missing and the command that installs it. That ledger,
 which CI checks, is in
 [examples/README.md](https://github.com/xywei/loopty/blob/main/examples/README.md#l2ppy).
@@ -152,8 +158,8 @@ has what each prints. "Proved" below is with Lean and Mathlib.
 |---|---|---|---|
 | `l2p.py` | sumpy's L2P for the 2-D Laplace kernel, `E2PFromSingleBox`, and its schedule for a GPU | the compressed Taylor recurrence proved for every order and applied to the kernel's postcondition; sumpy's storage index one for one; the interchange refused with its pair; each box's triangle in a window that no read sees overwritten | the potential sumpy's own kernel computes, to round-off (an `upstream` row); unrolled, the checked schedule times as plain loopy's, and looped, as plain loopy given the same expression ([#270](https://github.com/xywei/loopty/issues/270)) |
 | `hexahedra.py` | grudge PR #418's sum-factorized weak gradient and divergence on hexahedra | the programs' postconditions, the dense Kronecker operators, proved for every order from what the passes store and `sum_factorization`; the DOFArray the same layout as #418's `dim_tags`, for every order; a fusion one loop too deep refused with its pair; the intermediates kept a row and a slab at a time | #418's own `weak_local_grad` and `weak_local_div`, to 5e-15 of the largest value; each device launch times as the same launch in plain loopy, within 1% at the median and 8% at worst, where loopty keeps the program's rounding order |
-| `advection.py` | grudge #418's weak advection right-hand side, upwind flux, lift and inverse mass, and libParanumal's split of it | the inverse mass pushed inward, and the lift the face gather's transpose, proved for every order; five device splits checked before they run; libParanumal's lift onto the face nodes, without its barriers, refused with the edge node two faces update | grudge's `WeakAdvectionOperator`, to 7e-15; the launches time as plain loopy's, within 1% at the median and 13% at worst, for the same reason |
-| `layer_potential.py` | pytential's direct QBX: sumpy's `LayerPotential` with a line-Taylor expansion, and its CPU tile | the line-Taylor coefficients from their recurrence, proved for every order (that a logarithm's coefficients satisfy it is cited), and tied by a row to the terms `single_layer` adds; sumpy's tile checked cast by cast; the write race sumpy silences, a proved fact | sumpy's kernel as pytential calls it, within 1e-12 of the largest value (`upstream` rows); pytential's Green identity and jump relations converge at order 3.5 to 3.9, above the 3.4 its test asks; times as plain loopy given the same expression |
+| `advection.py` | grudge #418's weak advection right-hand side, upwind flux, lift and inverse mass, and libParanumal's split of it | the inverse mass pushed inward, under the condition `inverse_of_the_mass` that `M^-1 M` is the identity, each step a proved row (the two claims themselves are tested: lanky finds no proof of them alone); the lift the face gather's transpose, proved for every order; five device splits checked before they run; libParanumal's lift onto the face nodes, without its barriers, refused with the edge node two faces update | grudge's `WeakAdvectionOperator`, to 7e-15; the launches time as plain loopy's, within 1% at the median and 13% at worst, for the same reason |
+| `layer_potential.py` | pytential's direct QBX: sumpy's `LayerPotential` with a line-Taylor expansion, and its CPU tile | the line-Taylor coefficients from their recurrence, under `away_from_zero`, proved for every order by the proofs in their bodies (that a logarithm's coefficients satisfy it is cited), and tied by a row to the terms `single_layer` adds; sumpy's tile checked cast by cast; the write race sumpy silences, a proved fact | sumpy's kernel as pytential calls it, within 1e-12 of the largest value (`upstream` rows); pytential's Green identity and jump relations converge at order 3.5 to 3.9, above the 3.4 its test asks; times as plain loopy given the same expression |
 | `assembly.py` | PyOP2's assembly loop around FFC's P1 mass kernel, from firedrake's tests | the element mass `abs(J) (1 + delta_jk) / 24` as `mass_ffc`'s postcondition, proved over the reals; the rule exact on quadratics; the scatter keeps the total; PyOP2's GPU split refused with the node its two triangles share, and accepted once the updates are atomic | PyOP2's own `par_loop` and firedrake's `assemble`, to 5e-15; times as plain loopy given the same transforms and loop nesting, within a few percent |
 
 The timings are `benchmarks/`'s drivers, run on a GPU and on CPUs beside
@@ -162,22 +168,26 @@ kept here ([benchmarks/README.md](https://github.com/xywei/loopty/blob/main/benc
 
 ## Run it
 
-The demos run on the 0.3.0 releases of loopty and lanky on PyPI. The
+The demos run on the 0.6.0 releases of loopty and lanky on PyPI. The
 examples are in the repository and not in the package, so clone the
 release's tag for them. On Python 3.12 or 3.13 with a C compiler:
 
 ```sh
 python3.13 -m venv .venv && . .venv/bin/activate
 pip install loopty "lanky[lean,cas]"
-git clone --branch v0.3.0 https://github.com/xywei/loopty.git && cd loopty
+git clone --branch v0.6.0 https://github.com/xywei/loopty.git && cd loopty
 python examples/l2p.py
 lanky check examples/l2p.py
 loopty run examples/l2p.py
 ```
 
 That much runs without Lean, and the ledger says what is missing, with the
-command for each piece. Lean comes from [elan](https://github.com/leanprover/elan#installation),
-at the version the Lean REPL supports, and Mathlib, for the theorems about
+command for each piece. The other demos run the same three ways, and
+[examples/README.md](https://github.com/xywei/loopty/blob/main/examples/README.md)
+has what each prints. Its commands start with `uv run`, which is for a
+checkout with lanky cloned beside it ([Install](#install)); in this clone,
+run them without it. Lean comes from [elan](https://github.com/leanprover/elan#installation),
+at the version the Lean REPL supports, and Mathlib, for the claims about
 real numbers, is one command that fetches its compiled files:
 
 ```sh
@@ -187,8 +197,10 @@ export LANKY_LEAN_MATHLIB=~/mathlib
 ```
 
 The first check with Lean builds Lean's REPL, which takes about a minute and
-the network. A check after it reads Lean's answers from a cache and starts no
-Lean. [Install](#install) has the rest.
+the network, and the first check of a file asks Lean about everything it
+states. Checking the file again reads Lean's answers from a cache and starts
+no Lean, also for a question the first check ran out of time on.
+[Install](#install) has the rest.
 
 ## Where the limits are
 
@@ -200,10 +212,10 @@ Lean. [Install](#install) has the rest.
   the code loopy and the compiler generate, which the comparison of the
   compiled run with the native one covers by sampling
   ([docs/lean-checks.md](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md#what-stays-trusted)).
-  lanky checks its reading of a theorem's annotations by running them at
-  drawn points, so a proved theorem is worth `tested` in the `EFFECTIVE`
+  lanky checks its reading of a claim's annotations by running them at
+  drawn points, so a proved claim is worth `tested` in the `EFFECTIVE`
   column.
-- **A proof about reals is about the reals.** A theorem, or a postcondition
+- **A proof about reals is about the reals.** A claim, or a postcondition
   Lean proves with Mathlib, is about the kernel's term read over the real or
   complex numbers, not about the floats it computes, and the row says so
   ([#282](https://github.com/xywei/loopty/issues/282)). Without Mathlib,
@@ -245,6 +257,15 @@ def spmv(
 
 `reduce_sum` is Loopty's reduction frontend: it binds `j` over the symbolic
 fiber and traces the operation as an ISL-backed `loopty.term.Reduction`.
+
+The iterator determines the generated loop. For a Python integer `Q`,
+`reduce_sum(w[q] * x[q] for q in Fin[Q])` traces one addition per point
+and generates straight-line code. This also applies to a literal bound such
+as `Fin[4]`. The ledger groups the accesses and exactness of a single such
+binder. For a reduction whose loop you can split or tag, write
+`reduce_sum(w[q] * x[q] for q in w.dom)`. An array or table domain retains
+its binder even when its declared extent is four. A dependent inner bound,
+such as `for b in Fin[Q - q]`, then stays a loop over the triangle.
 
 `val: Arr[Fin[n], Fin[cnt], Real]` is a ragged shape: for each of the `n` rows,
 `cnt[r]` entries. The second axis names the counts array, which is what makes it
@@ -431,7 +452,9 @@ table of row starts. Both compiled runs agree with the native one.
   tolerance is per element and local: `exact` is bitwise, and `reassoc` and
   `approx` ask that `|got - want| <= eps_class * (|want| + 1)` at every cell, so
   it is the accuracy claimed for that cell and does not grow with the size of
-  the output. Over an `exact` accumulation the same cast is refused, and a
+  the output. Fixed-width integer addition is associative modulo the storage
+  width, so a tree or a parallel reduction tag preserves its exact comparison.
+  Over an `exact` floating-point accumulation the same cast is refused, and a
   kernel with an `exact` output is compiled with floating-point contraction
   off, so a fused multiply-add cannot change its last bit.
 - **An assembly's race is named by the mesh.** PyOP2 adds each cell's values
@@ -512,15 +535,24 @@ table of row starts. Both compiled runs agree with the native one.
   is passed.
 - **It plugs into a proof host.** loopty registers a theory, an isl oracle, an
   executor and a `run` verb with [lanky](https://github.com/xywei/lanky), so a
-  residual obligation an oracle cannot decide is an ordinary theorem a person can
+  residual obligation an oracle cannot decide is an ordinary claim a person can
   prove, in the same ledger.
 
 ## Status
 
-This is 0.3.0. The core works: kernels and programs run natively, trace, state
+This is 0.6.0. The core works: kernels and programs run natively, trace, state
 their facts, lower and run compiled on the C target, and every schedule step
-is checked; the edges are sharp. New in 0.3.0 are the five demos at the top of
-this page, and Lean proves again each fact isl decides. Below is what works,
+is checked; the edges are sharp. New in 0.6.0, the demos read as engineers
+write checks, in lanky 0.6's claims: a proof is `assert` steps with their
+reasons and a loop over the conclusion's points, and an assumption several
+claims share is a named condition, `with away_from_zero as (alpha, beta,
+nonzero):`. 0.5.0 let a schedule step rewrite what a kernel computes by a
+claim, `Schedule(k).rewrite(k.out, by=some_claim)`; 0.4.0 named what a
+schedule moves by where the file defines it, `l2p.unpack.box`, and let a
+kernel body branch with Python's own `if` and `else`. The CHANGELOG has each
+migration, step by step. The five demos
+at the top of this page came with 0.3.0, as did Lean's proof of each fact
+isl decides. Below is what works,
 what works in part and what does not work yet. After it, Known limits lists
 the open issues you are most likely to meet, each with what to do about it.
 None of them makes the ledger call a false fact `decided`, but in several the
@@ -578,7 +610,7 @@ CHANGELOG says when one does.
   call: the earlier callees' postconditions that nothing has written over
   since, the zeros an `Arr.zeros_like` starts an array with, the types the
   program's contract checks of what nothing has written yet, and the
-  theorems the program cites (`@program(uses=[scan_monotone])`),
+  claims the program cites (`@program(uses=[scan_monotone])`),
   instantiated at the cells the requirement reads. The fact rests on the
   facts it used, so `gather`'s requirement after `number` reads
   `decided` and is worth `tested`, as `number`'s postcondition is. Where the
@@ -646,8 +678,13 @@ CHANGELOG says when one does.
   that breaks the window is refused with its pair. A window of a number of
   cells is each work item's own, so the boxes of the L2P on `g.0` each keep
   their triangle, and a read on a work item its cell's store is not on is
-  refused; a window of a size, `f_window[n]`, is one for every work item
-  (in global memory on OpenCL). It lowers to `double f_window[3]` with
+  refused. A symbolic window uses shared global storage on OpenCL by default.
+  With `memory="private"`, each work item owns a separate row. For example,
+  `assume(k.n <= 8).contract(k.v, lambda e, a, b: b, memory="private")`
+  keeps the logical width `n` and allocates eight doubles per work item.
+  The executor enforces the size assumption on each call. The corresponding
+  C kernel can use a runtime-sized row. A fixed Burgers window lowers to
+  `double f_window[3]` with
   modulo addressing, or, with `registers=True` (the default on OpenCL), to
   a shift register whose every access has a constant index, `f_window[0] =
   f_window[1]` at each step. `examples/fusion.py` is the Burgers flux and divergence of
@@ -820,13 +857,13 @@ CHANGELOG says when one does.
   `R[a + 2, b] == -R[a, b + 2]` is what the recurrence stores at `(a + 2,
   b)`; Lean states it with Mathlib's reals and proves it by `linarith`. The
   native runs still test it, and a run that refutes it refutes it.
-- A kernel cites theorems, `@kernel(uses=[on_the_triangle])`. A theorem
+- A kernel cites claims, `@kernel(uses=[on_the_triangle])`. A claim
   whose hypotheses are conjuncts of the postcondition, up to the names of
   their binders (a family `R(a)(b)` stands for the array `R[a, b]`), gives
   its conclusion at the kernel's arrays, a `by-theorem` fact resting on the
-  theorem and the postcondition: what is left unbound stays universal, and
+  claim and the postcondition: what is left unbound stays universal, and
   the hypotheses the postcondition does not give are its hypotheses. Lean
-  checks the application, the theorem as it was proved applied with the
+  checks the application, the claim as it was proved applied with the
   arrays loopty matched: `examples/taylor_reconstruction.py`,
 
   ```python
@@ -844,32 +881,36 @@ CHANGELOG says when one does.
 
   reads `by on_the_triangle, for every D with pde and stored: ... R[a, b] ==
   D(a)(b)`: whatever table `D` satisfies the PDE (`pde`) and has its stored
-  entries in `c` (`stored`), `R` is `D` on the triangle. A theorem whose
+  entries in `c` (`stored`), `R` is `D` on the triangle. A claim whose
   conclusion is a conjunct of the postcondition decides that conjunct
-  instead, as a program's cited theorem decides a requirement. The
+  instead, as a program's cited claim decides a requirement. The
   application says something of what the kernel computes, or it is not
   made: every hypothesis about an array the kernel writes has to be a
   conjunct of the postcondition, so a kernel whose recurrence is off by one
-  gets nothing from the theorem; and a conjunct about reals is a
+  gets nothing from the claim; and a conjunct about reals is a
   hypothesis only where nothing in it rounds (copies and sign changes),
-  since the theorem is about the reals, and `s[i] == a[i] + b[i]` holds of
-  the floats and not of them read as reals. The theorem is taken at the
+  since the claim is about the reals, and `s[i] == a[i] + b[i]` holds of
+  the floats and not of them read as reals. The claim is taken at the
   kernel's sizes in every sort as well: a table `D: Fn[Fin[n], Real]` that
   nothing binds, with `n` matched to the kernel's `p`, ranges over `Fin[p]`.
-- A cited theorem about a series, applied to the terms a kernel adds
-  (`loopty.summands`). A theorem that concludes `all(c(n) == E for n in
+- A cited claim about a series, applied to the terms a kernel adds
+  (`loopty.summands`). A claim that concludes `all(c(n) == E for n in
   Nat if ...)` is about the `n`-th term of a series; where the kernel's term
-  adds `E` at whole numbers `n`, with the theorem's variables bound to the
-  kernel's expressions, a `by-theorem` row says so, resting on the theorem.
-  An identity the kernel cites, a theorem that concludes `L == R`, rewrites
+  adds `E` at whole numbers `n`, with the claim's variables bound to the
+  kernel's expressions, a `by-theorem` row says so, resting on the claim.
+  An identity the kernel cites, a claim that concludes `L == R`, rewrites
   `R` in `E` into `L` first, the kernel's way of computing it.
-  `examples/layer_potential.py`'s `single_layer` cites `line_taylor` and
-  `by_the_conjugate`, `ratio(alpha, beta) == -beta / alpha`, and reads
-  `single_layer adds line_taylor's c(n) for n in 1..5, for every c with
-  away, first and ode, read over the complex numbers`: about the term it
-  evaluates, read over the complex numbers, and not about the floats it
-  produces. With Mathlib, Lean checks it a term at a time, the identity
-  rewritten and the theorem applied.
+  `examples/layer_potential.py`'s `single_layer` says the math as written,
+  `coefficient(-beta / alpha, k)`, cites `line_taylor`, and reads
+  `single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero,
+  for every a with first_term and ode, read over the complex numbers`: about
+  the term it evaluates, read over the complex numbers, and not about the
+  floats it produces. `under away_from_zero` is the condition `line_taylor`
+  holds under, `alpha != 0`, which the file states once, as a `@condition`,
+  and writes both line-Taylor claims in a `with` block of. With Mathlib, Lean checks it a term at a time, the claim
+  applied, restated from the text its own command proved. `double_layer`
+  adds `(-beta / alpha) ** k` from `k = 0` and cites `reciprocal_taylor`,
+  whose row reads `double_layer adds reciprocal_taylor's b(n) for n in 0..5`.
 - Equations of reals at their class (`loopty.reals`). An equation of a
   postcondition that rounds, a closed form the kernel computes another way,
   is compared after each native run as the compiled run is with the native
@@ -882,7 +923,9 @@ CHANGELOG says when one does.
   hold; that is a proof of the term read over the reals, and the fact rests
   on the kernel's `trace-faithful` fact. `examples/assembly.py`'s `mass_ffc`
   promises the element's mass, `|J| (1 + delta_jk) / 24`, from FFC's
-  15-digit tables.
+  15-digit tables, by `element_mass` (`@kernel(uses=[element_mass])`): the
+  claim is about tables that are the rule, and that FFC's are is a
+  condition on the tables, a row tested at their digits.
 - `lanky check` lists a file's schedules (#191). The casts of every schedule
   a file holds at module level are rows of the ledger beside the facts of
   the kernel or program it schedules, decided by isl as each step was taken
@@ -892,6 +935,26 @@ CHANGELOG says when one does.
 - `Schedule.assume(k.n % 4 == 0)`, loopy's `assume`, checked: loopy is told,
   every later cast is decided and stated where the condition holds and rests
   on an `assumption` fact, and a call whose sizes break it is refused.
+- Math steps: `Schedule(k).rewrite(k.out, by=some_claim)` computes what `out`
+  stores by an identity, the claim's left side as its right side, before
+  any loop is moved. The kernel's body stays the math as written and the
+  reference; the schedule compiles the rewritten term. Each step is a row,
+  exact over the reals or the complex numbers where the claim's
+  conditions hold (proved by Lean with Mathlib, tested on drawn inputs
+  without it); each condition is a row, decided by isl on indices and
+  tested on the example inputs for data; and the compiled run is compared
+  with the native one, with a note where inputs of extreme magnitude leave
+  the float range the rewrite keeps. `keep=("r_pass", "s_pass")` stores the
+  sums a claim's right side nests in arrays of their own, one nest each,
+  whose handles are the schedule's (`factored.r_pass.c`), proved to leave
+  the kernel's statement as a program's postcondition is; `into=passes`
+  compiles a program the file has instead. A condition on tables, `M^-1 M`
+  is the identity, is tested at the tables' digits, and `keep=("D", "L")`
+  computes the sums of tables the right sides read once, outside the
+  elements. `examples/layer_potential.py` computes the single layer as
+  sumpy does, `examples/hexahedra.py` derives grudge's passes from the
+  dense weak gradient, and `examples/advection.py` derives `volume` and
+  `lift` from grudge's dense operator.
 - `Schedule`: `tag`, `split`, `interchange`, `prioritize`, `tile`, `skew`,
   `affine`, `fuse`, each checked as a cast, each emitting its fact; `realize`
   and `atomic`, which move no instance and record what they make of a sum;
@@ -909,10 +972,19 @@ CHANGELOG says when one does.
   C with an `ilp` loop for its work items). A split sum adds
   its terms in order, outer loop first. A tag belongs to a loop, so
   `split`, `tile` and `affine` refuse a loop that carries one, and the loops
-  they make are tagged after them. `affine(map)` takes an isl map from loops to the loops that
-  replace them, refuses one that misses or merges an instance or runs a
-  dependence backwards, and rewrites the kernel over the map's image; `skew` is
-  that method with a particular map. A union map whose tuples name statements,
+  they make are tagged after them. `affine` accepts coordinate expressions
+  written with the kernel's handles. For the acoustic diamond, write
+  `affine({acoustic.loops.a: acoustic.t + acoustic.i, acoustic.loops.b: acoustic.t - acoustic.i})`.
+  To move individual statements, give a mapping from their written arrays or
+  their calls to coordinate maps. A multiply written array exposes its writes
+  in source order, each with its source line, as `array.writes[0]` and so on.
+  To tile those coordinates and visit each tile in the original loops, use
+  `tile_image(coordinates, {p: 32, q: 32}, within=(t, i))`. The size map
+  orders the tile loops. The acoustic example uses an offset for the pressure
+  statement and runs along contiguous space inside each tile.
+  The cast checks for missing, merged, and reordered instances and rewrites
+  the kernel over the map's image. Its isl map and text forms are also
+  available. A union map whose tuples name statements,
   `{ S0[t, i] -> [a, b] : ...; S1[t, i] -> [a, b] : ... }`, moves each
   statement by its own map, checked on the dependences between the statements
   as well as within each, which is the time offset a diamond tiling of two
@@ -1019,16 +1091,21 @@ CHANGELOG says when one does.
   storage=...)` and `Arr.from_cells` build such an array, and `Arr.cells()`
   reads it in one order whatever its layout. `examples/pairs.py` is the demo.
 - Elementary functions and complex parts, `loopty.math`: `sqrt`, `exp`,
-  `log`, `sin`, `cos`, `real`, `imag` and `conj`, numpy's natively and the
+  `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`,
+  `arcsin`, `arccos`, `arctan`, `arctan2`, `floor`, `ceil`, `fmin`, `fmax`,
+  `pow`, `real`, `imag` and `conj`, numpy's natively and the
   target library's compiled (`csqrt`, `clog`, `creal` on the C target,
   pyopencl's `cdouble_log` on OpenCL), each computed in the type numpy
   computes it in: `sqrt(k[i])` of an integer is a double, and `real`,
   `imag` and `conj` of a real are the number, `0` and the number. One numpy
   computes in half precision, `sqrt` of an `int8`, is a `TraceError` naming
-  `sqrt(1.0 * k[i])`. A value of one compares as any value does,
-  `if sqrt(x[i]) > 1.5:`, and numpy's own `np.sqrt`, Python's
-  `math.sqrt` and `z[i].real` are refused when traced, naming the function
-  of `loopty.math` to write. `examples/layer_potential.py` is pytential's QBX
+  `sqrt(1.0 * k[i])`. Complex inverse trigonometric functions use the C
+  target. OpenCL suggests selecting C or passing the operand's real part.
+  `floor`, `ceil` and `arctan2` take real operands. A result can be used
+  directly in a condition such as `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt`
+  and supported scalar ufuncs trace to the same calls, as do `z[i].real`,
+  `z[i].imag` and `z[i].conjugate()`. Python's `math.sqrt` requires a concrete
+  float. `examples/layer_potential.py` is pytential's QBX
   single and double layer over complex points. `ipow(x, n)` is `x` to an
   integer power multiplied out as loopy multiplies one, by squaring, in both
   runs, so they agree bit for bit and the compiled kernel calls loopy's own
@@ -1057,6 +1134,10 @@ CHANGELOG says when one does.
   digit. A program holds one table for every call that reads it. Natively
   a table is read as an array is, and it is no argument: an array of its
   values is passed instead, `Arr.from_numpy(W.values.copy())`.
+  A declared `perm = table([2, 0, 1], dtype=np.int16, sort=Fin[3])`
+  checks the stored integers against `[0, 3)` once. An access such as
+  `x[perm[i]]` is then in bounds by type for a three-cell `x`. Postconditions
+  and theorems can read the same table as `perm[q]` with a symbolic `q`.
   `examples/quadrature.py` is firedrake's P1 mass kernel.
 - Claims settled by running them, `loopty.tested`: a function that takes
   nothing and returns whether its claim held, alone or with what it
@@ -1075,7 +1156,8 @@ CHANGELOG says when one does.
   approx`, and no distinct writes; one that updates a cell of its own at
   every instance, `y[i] += a * x[i]`, owes its distinct writes. Two updates
   of one cell are no dependence, so a schedule may reorder them, which it
-  records as a reassociation. A step that runs two of them at the same time,
+  records as a reassociation for a floating-point sum. Integer updates retain
+  their bitwise comparison. A step that runs two of them at the same time,
   on two work items or in no order (`ilp`, `vec`), is refused with the pair
   and the fix until `Schedule.atomic(mass_action.y)`. Then each update is loopy's
   `AtomicUpdate` on OpenCL, a compare-and-swap, and the C target, which runs
@@ -1165,11 +1247,11 @@ CHANGELOG says when one does.
   in an `UNRESOLVED` line; the id is the one that ledger holds, since every
   fact of a kernel is keyed by the kernel's definition (`lanky.ledger.fact_id`
   over the module the file's path gives it), and a kernel of the program's
-  own file with the callee's name has an id of its own. A theorem the program
+  own file with the callee's name has an id of its own. A claim the program
   cites (`@program(uses=[scan_monotone])`) is used at the arrays its
   hypotheses match, and only where each array's cells are points of the
   family's sort when the call is made: `scan_monotone` is about offsets of
-  `Nat`, and nothing says the cells a scan wrote are, so it takes a theorem
+  `Nat`, and nothing says the cells a scan wrote are, so it takes a claim
   over `Int` to say the offsets a scan computed are monotone. Only affine
   facts reach isl; a hypothesis isl cannot state is dropped, which assumes
   less, never more.
@@ -1178,10 +1260,10 @@ CHANGELOG says when one does.
   an equation of an output compared at that output's class (`approx` for
   reals), and `decided` by isl from what each call stores where that decides
   it; otherwise Lean is asked to prove it from the same equations and the
-  theorems the program cites, unfolding a call at a time (`loopty.unfolding`).
-  `examples/hexahedra.py`'s `weak_grad` claims the dense Kronecker operators
-  grudge's escape hatch applies, and Lean proves it with Mathlib from what
-  the three passes store and `sum_factorization`.
+  claims the program cites, unfolding a call at a time (`loopty.unfolding`).
+  `examples/hexahedra.py`'s `passes` and `div_passes` claim the dense
+  Kronecker operators grudge's escape hatch applies, and Lean proves them
+  with Mathlib from what the four calls store and `sum_factorization`.
 - A program lowers sequentially: its calls' loops run one after another, as
   the program runs them, until a schedule fuses them. A fusion moves the
   outer loops of each side, as many as both have or as `loops` says, and a
@@ -1219,9 +1301,9 @@ CHANGELOG says when one does.
   through the same offsets; a loop in the body whose trip count is an
   argument (a host loop) is refused, and so are an array made like a ragged
   one, an array made over a union of pieces, which is stored as one box
-  (#208), and an array over a domain of a `Fin[m]` or `Nat` element sort
-  that an earlier call wrote and a later one is given, whose cells no
-  checked point reads yet (#209). A
+  (#208). When a later call consumes a domain array of `Fin[m]` or `Nat`,
+  its check visits each declared point, including those in every union piece.
+  A
   temporary made like a parameter, `Arr.zeros_like(u)`, has `u`'s dtype
   natively, so the compiled program refuses a `u` whose dtype does not hold
   what the compiled temporary holds: `float64` for `Real`, the dtype itself
@@ -1240,8 +1322,10 @@ CHANGELOG says when one does.
 - Integers are 64 bits wide in both runs, and a result outside 64 bits wraps
   round compiled where numpy wraps or refuses, which is numpy's limit too.
   Arithmetic of loop variables, sizes and literals alone is Python's natively,
-  which is exact: `1.0 * i ** 5` past `i = 6208` is a wider number natively
-  and wraps compiled, which the differential fact reports (#139).
+  which is exact. The compiler checks sums, products, powers and left shifts
+  of these integers against the call's loop bounds. For example, `1.0 * i ** 5`
+  runs through `i = 6208` and raises before executing a call that reaches
+  `i = 6209`. The error gives the expression and its loop coordinates (#139).
   A loop bound, and a subscript loopy reads as affine with no division, are
   loopy's index arithmetic, 32 bits wide; under `-fwrapv` such a subscript's
   sums and products give the cell it names. Any other subscript is computed
@@ -1263,22 +1347,19 @@ CHANGELOG says when one does.
   a literal is left to numpy's refusal natively, and computed as an integer
   compiled. Loop arithmetic beside a numpy integer that does not hold it is
   refused compiled where isl reads it and the call's sizes fix its loops
-  (#153); a product of loop variables, a ragged row's loop, a store under a
-  guard isl does not read, and a sum's body under both a guard and the
-  generator's `if` clause where the guard is false, are left to the native
-  refusal and computed compiled (#166). So is a value stored into a signed
-  integer array that does not hold it, a `uint64` past `2**63` into `Int`,
-  an `Int` into an `np.int8` array, or a real past `2**63`, or a NaN, into
-  `Int`, whose value only the compiled kernel knows (#159). The written `-1 *
-  u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
-  it computes (#168). A numpy scalar on the left of a term is traced as the
-  Python number it equals: `np.float64(0.1) * x[i]` as `0.1 * x[i]`, single
-  precision beside a `float32`, and `x[np.uint8(200) + i]` as `x[200 + i]`,
-  not taken round (#167). Two statements of one kernel whose lowered
-  arithmetic differs only by the dtype of an equal literal are generated
-  with the first one's literal, since loopy maps a subexpression to the
-  result of an equal one, and pymbolic finds a numpy scalar equal to any
-  number of its value (#170). See notes 19, 20, 23 and 25 in
+  (#153). A square uses exact integer square-root bounds. For a general
+  product, a ragged loop or a store selected by array contents, the executor
+  checks any unresolved integer conversion in source order on private output
+  buffers (#166). This also checks a `uint64` stored into `Int` and an `Int`
+  stored into `np.int8` (#159). Floating-point stores such as NaN into `Int`
+  can still differ from the native refusal. For unsigned
+  `u`, NumPy and the trace both refuse the written `-1 * u[i]`. The unary
+  negation `-u[i]` wraps in the unsigned dtype. A numpy scalar keeps its
+  dtype on either side of an operator: `np.float64(0.1) * x[i]` multiplies
+  a `float32` in double precision, and `x[np.uint8(200) + i]` takes the
+  sum round in `uint8`.
+  Equal literals of different dtypes keep their own types across statements
+  when loopy caches a common subexpression (#170). See notes 19, 20, 23 and 25 in
   `docs/loopy-notes.md`.
 - A polyhedral domain is an array's whole index set, so it cannot sit beside
   a dense axis (`Arr[Fin[k], Where[...], Real]` is refused; write the axis as
@@ -1305,35 +1386,45 @@ CHANGELOG says when one does.
   accumulates into the output, or keeping each row's sum in a cell indexed by
   the row, lowers and runs. An affine inner bound (`Fin[i + 1]`) lowers as it
   is.
+- A permutation input can declare `p: Arr[Fin[n], Distinct[Fin[n]]]`.
+  Calls check that all entries are in range and that no two cells hold the
+  same index. For a read-only `p`, the writes `y[p[i]] = x[i]` are distinct
+  by type, and `y[p[i]] += x[i]` can put `i` on a hardware axis without
+  atomics. The same rule applies to an index tuple such as `p[row, column]`.
+  Ragged indices use `Arr.ragged` so the contract also checks the row layout.
+  A write to the indices or their layout invalidates the input proof.
 - An index expression isl cannot express widens the footprint to the whole
   array. That is sound, but it can reject a legal schedule.
-- A constant table's values are read in its dtype and have no sort beyond
-  it: an index read from a table of integers, `x[perm[i]]` with `perm =
-  table([2, 0, 1])`, is not in bounds by type, as one read from an array of
-  `Fin[m]` is, and its in-bounds fact is `assumed` (#182). A table is a
-  kernel's or a program's own; a table the body reads through a container,
-  which no frame names, is named `table`. A table holds finite numbers
-  (#193), and a loop bounded by a value read from one is refused when
-  traced (#194).
+- A constant table keeps its declared storage dtype. An integer table can carry a
+  checked fixed index sort, for example `table([2, 0, 1], sort=Fin[3])`. Its
+  gathers are in bounds by type (#182). A table the body reads through a
+  container, which no frame names, is named `table`. A table containing NaNs or
+  infinities stores their IEEE bits, including each complex component. A statement loop or
+  sum over `Fin[COUNTS[i % 3]]` reads the table or array cell at the start of
+  the loop. The ledger includes that cell's bounds and the compiled kernel
+  computes its count in the outer loop (#194).
 - A kernel called inside another's loops (`loopty.calls`) is given whole
-  arrays, rows of dense, ragged and table arrays, the cells an index row
-  picks, scalars and functions; a row of an array over a domain is not
-  passed (a whole one is), and the cells a gather picks are a copy natively,
-  so a called kernel does not write them (#205). Two arguments over one array
+  arrays, rows, the cells an index row picks, scalars and functions.
+  A row of a domain keeps its original coordinates. For a lower triangle,
+  a kernel can pass `L[i]` and `i` to a callee taking
+  `row: Arr[Where[j: Fin[n], j < r], Real]` and `r: Fin[n]`.
+  Iterating `row.dom` visits the fiber and writing a point updates `L`
+  in either boxed or packed storage. A gather is a read-only copy (#205).
+  Two arguments over one array
   the callee writes have to be two rows of it, decided at every call; a
   whole array and a part of it are refused, and so is an argument that
   reads an array the callee writes, since natively it is read once, when
-  the call is made, a value a function given captured included. A rule's claim about its value (`-> Real & (...)`)
-  is refused: state it as a theorem about the rule (#206). A call made
-  inside a sum over `Fin[...]` of a size, rather than over an array's `.dom`,
-  has points the trace does not see, and its facts are `assumed` (#207). A rule that
+  the call is made, a value a function given captured included. A rule can state a claim about its
+  returned scalar as `-> Real & (result >= 0)`. The native postcondition checks
+  the converted result. The caller receives the same claim about the expression
+  at the call site. When an input or size is named `result`, use the first free
+  name in `result_0`, `result_1`, and so on. Calls inside sums over `Fin[x.dom.size]` carry their
+  binder bounds and generator guards into the caller's argument facts. A rule that
   takes a function is compiled where it is called, not on its own. A real
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
   `uint64` value given for `Fin[m]`, `Nat` or `Int` is refused, since the
-  contract refuses one past `int64` (#232). A call that reads one cell of a
-  row, `first(A[i])`, leaves `A`'s second size in no loop, which fails to
-  compile (#220). A domain
+  contract refuses one past `int64` (#232). A domain
   declared outside an annotation, for `Arr.zeros(TRIANGLE, ...)` in a
   program, names its binders and sizes as lanky variables, `i, j, n =
   Var("i"), Var("j"), Var("n")` (#210). A program's array over a domain
@@ -1389,9 +1480,11 @@ CHANGELOG says when one does.
   their own keep sharing their loops, because loopy gives the statements of a
   loop one domain: the loops run over the union of the images, and each
   statement tests that a point is its own. For the acoustic pair every point
-  is one statement's; for maps whose images leave holes between them, such as
-  `S0` at `2t` and `S1` at `2t + 1` along the diamond, the loops run over the
-  hull of the union and visit the holes. A map the rewrite cannot write for
+  is one statement's. If several images lie on different residues of one
+  lattice, the shared loop respects their common stride. When `S0` uses
+  `2t` and `S1` uses `2t + 1` along the diamond, `b` advances by two and
+  every iteration runs a statement. General unions can still include guarded
+  holes inside their lattice. A map the rewrite cannot write for
   loopy, such as one over a row and the ragged fiber inside it, or maps that
   move two statements of one ragged fiber, or of two fibers of one row,
   differently, is a `refuted` `buildable` fact. See note 13 in `docs/loopy-notes.md`.
@@ -1402,10 +1495,7 @@ CHANGELOG says when one does.
   two updates through it at the same time is refused even where no input can
   make them collide (`y[perm[i]] += x[i]` of a permutation `perm`), with a pair
   from the example inputs where they have one and isl's otherwise, which the
-  message says: make the updates atomic (#202). An `exact` update,
-  `m[cell[c, k]] += 1` of integers, keeps the order of its updates and is
-  refused `atomic`, as an `exact` sum is refused a tree, although integer
-  addition gives the same bits in any order (#200).
+  message says: make the updates atomic (#202).
 - The target-capability check knows the limits of loopy 2025.2 listed in notes
   6, 11 and 14 of `docs/loopy-notes.md` and no others, so it is a list rather
   than a model of what the backend can do. A schedule it passes can still fail
@@ -1414,22 +1504,23 @@ CHANGELOG says when one does.
   statement is on runs on every work item of it, so every dependence to or
   from it is refused, even where each work item reads back only what it
   wrote itself (every work item storing one value into one cell, say; loopy
-  refuses such a statement for the axis it lacks in any case). The body of a
-  sum on such an axis is taken to read on every work item of it, though each
-  read happens on the work item of the sum's loop, and the work item a sum's
-  statement stores its result from is taken to be one unknown work item, the
-  same for every such statement, though loopy always uses the first. Both
-  are coarser than the check could be, and refuse more. Without a kernel to
+  refuses such a statement for the axis it lacks in any case). On OpenCL, Loopty
+  reads a local sum's result-writer iname and its singleton domain from the
+  realized kernel. For a direct sum of an indexed array load, it can also
+  place a shared cell on the exact body work item when the other instruction
+  writes a constant along that axis. Other body reads keep the conservative
+  placement on every work item. Without a kernel to
   read a loop's start off (after an `affine` step the kernel rewrite could
   not write), only two instances of one loop are taken to share a work item.
-- Zeros a read sees follow a loop that stores the array, and not a split
-  of one ([#289](https://github.com/xywei/loopty/issues/289)): after
-  `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, a statement
-  stores `f[4*k.i.outer + k.i.inner]`, along no loop of its own, so zeros
-  a later read sees (padding at a boundary) stay on every work item and
-  the tag is refused, saying which read sees them. Zeros no read sees are
-  not run at all ([#290](https://github.com/xywei/loopty/issues/290)), so
-  the split is legal for every array a program stores before it reads.
+- Visible zero padding follows its dense writer coordinates on OpenCL. For
+  `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, initialization
+  and the later store of the same cell share the group and local IDs.
+  Tiles and uniform affine maps also move the zeros when all writers agree
+  on the coordinate axes and every original dependence remains ordered.
+  Writers with indirect or incompatible coordinates retain the conservative
+  device check. A zero fill that no read observes can be removed entirely.
+  [Boundary ownership](https://github.com/xywei/loopty/issues/289) and
+  [unobserved zero fills](https://github.com/xywei/loopty/issues/290).
 - A kernel called with a zero-length *shape-bearing* argument (a matrix with no
   rows at all) cannot run on the C target: loopy cannot pass an empty array, and
   the workaround that rescues the empty flat buffer of a ragged axis cannot be
@@ -1480,60 +1571,46 @@ show in `lanky check` or `loopty run` as a `refuted` or `assumed` fact or as
 an error, but `loopty run` compares the compiled run with the native one only
 on the inputs it runs.
 
-- **A compiled run does not check indices**
-  ([#171](https://github.com/xywei/loopty/issues/171)). `loopty run` and
-  `LoopyExecutor.run` compile a kernel whatever its in-bounds facts say. Where
-  an index leaves its array, the native run raises `IndexError` and the
-  compiled run reads or writes outside the buffer, with no error. `lanky
-  check` shows where this can happen: the access's row, `x[i + 4] is in bounds
-  for every instance of y[i] = x[i + 4] (shift.py:9)`, reads `refuted` or
-  `assumed`. Put the access under a condition isl can read, which decides
-  the fact: `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]`.
-- **A numpy scalar on the left of an operation loses its type**
-  ([#167](https://github.com/xywei/loopty/issues/167)). `np.float64(0.1) *
-  x[i]` is traced as `0.1 * x[i]`, so beside a `float32` `x` the compiled run
-  multiplies in single precision where numpy uses double. The difference is
-  within the tolerance `loopty run` allows a `float32` input, so it reads
-  `tested`. Put the scalar on the right: `x[i] * np.float64(0.1)`.
+- **Checking accesses at launch** ([#171](https://github.com/xywei/loopty/issues/171)).
+  The executor uses each array's in-bounds obligations at the call's concrete
+  sizes. A data-dependent address, arithmetic in a wrapping integer dtype or
+  an obligation still open at these sizes triggers a source-order check on
+  private output buffers. An invalid access raises `IndexError` before launch
+  and exposes any preceding source writes. This check can cost a full reference
+  run. If target-dependent floating-point arithmetic can select the accesses,
+  their bounds need an independent proof. An integer guard such as
+  `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]` can supply it.
 - **Loop arithmetic outside a subscript is 32 bits wide compiled**
   ([#162](https://github.com/xywei/loopty/issues/162)). A sum of loop
   variables and sizes used as a value, `y[i] = i + n`, `(i + n) // 2` or
-  `1.0 * (i + n)`, wraps round compiled once it passes `2**31`, which takes a
-  size past about `2**30`; natively it is exact. `loopty run` reports it only
-  on an input that large. Make the first operand a 64-bit integer:
-  `y[i] = i * np.int64(1) + n`. A loop bound and a condition on the loops,
-  `if i + n > 5:`, stay 32 bits wide: keep their sums below `2**31`.
+  `1.0 * (i + n)`, stays in the backend's 32-bit index type. A compiled call
+  now raises with the overflowing coordinates if a value sum or a predicate
+  sum exceeds int32 on the call's concrete loops. To compute a value in 64
+  bits, use `y[i] = i * np.int64(1) + n`. Keep loop bounds inside int32.
 - **Integers past 64 bits**
   ([#139](https://github.com/xywei/loopty/issues/139)). Arithmetic of loop
   variables, sizes and literals alone is exact natively, as Python's integers
-  are, and 64 bits wide compiled: `1.0 * i ** 5` wraps round compiled past
-  `i = 6208`, which `loopty run` reports on an input that reaches it. Where
-  you want a real, compute in one from the start: `(1.0 * i) ** 5`.
+  are, and 64 bits wide compiled. A call whose concrete loops reach an
+  unrepresentable sum, product, power or left shift raises `OverflowError`.
+  A loop whose bounds depend on an array read still needs a differential
+  check. Where you want a real, compute in one from the start:
+  `(1.0 * i) ** 5`.
 - **Values too large for a narrow numpy integer**
   ([#166](https://github.com/xywei/loopty/issues/166),
-  [#159](https://github.com/xywei/loopty/issues/159),
-  [#177](https://github.com/xywei/loopty/issues/177)). numpy raises when a
+  [#159](https://github.com/xywei/loopty/issues/159)). numpy raises when a
   value does not fit an integer type such as `np.int16`, and loopty refuses a
-  compiled run before it starts wherever isl finds such a value at the call's
-  sizes. The check misses a product of loop variables, `a[i] + i * i` of an
-  `np.int16` `a`, loop arithmetic in a ragged row's loop, and a `uint64` past
-  `2**63` stored into an `Int` array: the compiled run wraps these round, and
-  `loopty run` raises the native run's error only on an input that reaches
-  one. It also refuses one case numpy completes, a sum whose `if` clause
-  repeats the statement's guard. In each case, widen the narrow value first,
+  compiled run for that conversion. isl checks shape-dependent values such
+  as `a[i] + i * i`. A conversion depending on the data can require a
+  reference execution before the compiled schedule runs. A sum inside a
+  Python `if` computes only where the branch and its generator's clause
+  both hold. To widen the narrow value first, write
   `a[i] * np.int64(1) + i * i`, which both runs compute alike, and store a
   `uint64` into an `np.uint64` array.
-- **A few spellings fail without naming the fix**
-  ([#172](https://github.com/xywei/loopty/issues/172),
-  [#173](https://github.com/xywei/loopty/issues/173),
-  [#175](https://github.com/xywei/loopty/issues/175)). A sum in a guard,
-  `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
-  already used as iname`: compute the sum into an array in a statement of its
-  own and read that array in the condition. A truth value first in arithmetic,
-  `True - k[i]`, fails while tracing with Python's `TypeError`: write the
-  integer, `1 - k[i]`. `k[i] - -(2**63)` of an `Int` is refused as a literal
-  past 64 bits, though numpy computes it: write `k[i] + -(2**63)`, the same
-  value in `int64`.
+- **A reduction in a branch predicate**
+  ([#172](https://github.com/xywei/loopty/issues/172)). A sum in a guard,
+  `if reduce_sum(x[j] for j in x.dom) > 1:`, raises a source-located
+  `TraceError`. Compute the sum into an array in a preceding statement and
+  read that cell in the condition.
 - **A refused program has written its outputs**
   ([#176](https://github.com/xywei/loopty/issues/176)). When a compiled
   program raises `RefusedNatively` for a call that follows one of its checks
@@ -1546,24 +1623,32 @@ on the inputs it runs.
   [#214](https://github.com/xywei/loopty/issues/214),
   [#229](https://github.com/xywei/loopty/issues/229),
   [#133](https://github.com/xywei/loopty/issues/133)). `Schedule.contract`
-  refuses an array a statement updates (`f[j] += v` adds to the zeros a
-  window drops: store each cell once, or keep the array whole), and a loop
-  tagged with no order before it; an update of another array may read a
-  window, and `atomic` does not lift the order of its slots. A cell stored
-  twice is asked about at both stores, not only at the last before the
-  read, so a window that is safe can be refused there. A window of a size, `f_window[n]`, is one
-  for every work item (in global memory on OpenCL), so a loop it drops
+  can keep one dense pointwise FP64 update. Each cell's original zero runs
+  before its `f[j] += value`, and the window protects both the zero and
+  the accumulated value until their readers run. Scatter, atomic and other
+  numeric updates require the full array. For repeated dense translated
+  stores, each reader must observe the last source version of its cell, even
+  when another reader observed an earlier version. The general affine
+  multi-producer check still considers every candidate store. A window of a size,
+  `f_window[n]`, is shared by default (in global memory on OpenCL), so a loop it drops
   cannot go on a hardware axis after it; a window of a number of cells is
-  each work item's own. An array
-  kept in a window, and another computed from it where it is read, are
-  refused together, in either order: `substitute` moves the reads of the
-  window to where the other is read. A substitution through two
-  intermediates, one computed from the other, is refused, unless the first
-  is computed from arrays nothing in the program writes (grudge's `v.n`
-  from the normals, in `examples/advection.py`): substitute one of them.
+  each work item's own. A dense one-axis `Real` modulo window can feed a
+  pointwise substitution. If `g[j] = f[j] + 1` and a consumer reads
+  `g[k - 3]`, `substitute(g).contract(f)` includes the moved `f[k - 3]`
+  read and infers four slots after fusion. An immediately preceding
+  `contract(f, lambda j: j % 4, registers=False)` checks the same accesses
+  again when `g` is substituted. A smaller window identifies the moved
+  reader and the write that reused its slot. Other stored conversions,
+  register shifts, and wider source fragments still need correspondence rules.
+  Two dense one-axis floating-point intermediates with pointwise producers
+  can be substituted in either order. The final consumer keeps the original
+  input versions and each intermediate's stored precision. A later write of
+  an input waits for that consumer. A write between its required producer
+  and consumer is refused with both instances and the cell. The wider
+  read-only case used for grudge's `v.n` remains available.
 - **Some facts are isl's alone** ([docs/lean-checks.md](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md#what-stays-isls)).
-  Where Lean is installed, a cast through the part of a tile isl computes
-  stays `decided isl`: loopty states it for isl only, and `lanky check
+  A cast through an affine projection whose original constraints loopty
+  cannot recover stays `decided isl`, and `lanky check
   --verbose` or `loopty run --verbose` says so. A cast refused through a substitution's carried read,
   or a window refused at a read in a sum, is refuted by isl with no
   counterexample stated for Lean
@@ -1583,14 +1668,14 @@ on the inputs it runs.
   (`examples/l2p.py`'s `on_a_gpu`). The demos were run on two device classes
   by hand, and
   [docs/device-runs.md](https://github.com/xywei/loopty/blob/main/docs/device-runs.md)
-  has the commands and the transcripts. Signed integer overflow is undefined
-  in OpenCL C, which has no `-fwrapv`, so a signed integer sum that
-  overflows, which numpy wraps round, can come out otherwise there: run such
-  a kernel on the C target.
-- **A theorem's or a postcondition's statement is lanky's reading of it.**
+  has the commands and the transcripts. The OpenCL target computes signed
+  sums, products and integer powers in unsigned arithmetic, then converts
+  the bits back to the planned signed width. An `int32` sum consequently
+  wraps in `int32` before a store widens it to `Int`.
+- **A claim's or a postcondition's statement is lanky's reading of it.**
   loopty traces a kernel's body itself and checks that trace, the
-  `trace-faithful` fact. A theorem, and the claim after a kernel's `->`, are
-  annotations lanky reads. lanky 0.2.0 checks a theorem's reading at drawn
+  `trace-faithful` fact. A claim, and the postcondition after a kernel's
+  `->`, are annotations lanky reads. lanky 0.2.0 checks a claim's reading at drawn
   values, the row `the term computes what the annotations compute` under it,
   and its [Known limits](https://github.com/xywei/lanky#known-limits) say what
   that check can miss. A postcondition has no such row: read its `STATEMENT`
@@ -1613,13 +1698,13 @@ PyPI, which runs on loopy 2025.2.
 pip install loopty
 ```
 
-That is the 0.3.0 release, which has the five demos at the top of this page
-([Run it](#run-it)). loopty runs on Python 3.12 and 3.13: the islpy it is held
-to has no wheels for 3.14. CI, and every run this README reports, is on Linux.
-In a uv project, `uv add loopty`, and the same for the extra below. The
-install pulls in:
+That is the 0.6.0 release, whose spelling this page uses, with the five
+demos at the top of it ([Run it](#run-it)). loopty runs on Python 3.12 and
+3.13: the islpy it is held to has no wheels for 3.14. CI, and every run this
+README reports, is on Linux. In a uv project, `uv add loopty`, and the same
+for the extra below. The install pulls in:
 
-- [lanky](https://github.com/xywei/lanky) 0.3.0 or later, the proof host:
+- [lanky](https://github.com/xywei/lanky) 0.6.0 or later, the proof host:
   `lanky check` prints the ledger, and loopty plugs into it;
 - [loopy](https://github.com/inducer/loopy) 2025.2, which generates the code.
   loopty builds on loopy's internals, so a release of loopty is held to the
@@ -1647,10 +1732,10 @@ pip install "loopty[opencl]"
 
 lanky's Lean oracle is an extra of *lanky*, so a ledger that says `proved lean`
 needs `pip install "lanky[lean]"` and a Lean toolchain in the same environment,
-and a theorem about real numbers needs Mathlib too (lanky's README has the
-details). The induction steps of a theorem for every order are found by
+and a claim about real numbers needs Mathlib too (lanky's README has the
+details). The induction steps of a claim for every order are found by
 sympy, lanky's `cas` extra. Without them a fact isl decided reads `decided
-isl`, a theorem `tested` or `assumed`, and a `WITHOUT LEAN`, `WITHOUT
+isl`, a claim `tested` or `assumed`, and a `WITHOUT LEAN`, `WITHOUT
 MATHLIB` or `WITHOUT SYMPY` line under the table names the rows each piece
 would prove and the command that installs it.
 
@@ -1665,6 +1750,12 @@ uv sync --group dev
 uv run pytest -q
 uv run ruff check .
 ```
+
+The `dev` group has lanky's `cas` extra, as "Run it" installs it, and not
+its `lean` extra, as CI runs, so the transcripts in the documentation are what
+a reader's install prints before Lean is set up. `uv run` needs the sibling
+checkout: in a clone with none beside it, it stops with `Distribution not
+found at: file:///.../lanky`.
 
 CI clones lanky's branch of the same name as the one under test when there is
 one, and lanky's `main` otherwise, so a change that needs both repositories is
@@ -1713,7 +1804,7 @@ turns a kernel into facts), an *oracle* (`IslOracle`, trust class
 *verb* (`run`), through the `lanky.theories`, `lanky.oracles`, `lanky.executors`
 and `lanky.verbs` entry-point groups. lanky never imports loopty; it finds these
 and asks each what it can do. Obligations loopty cannot decide stay `ASSUMED` in
-the ledger, or become theorems a person proves.
+the ledger, or become claims a person proves.
 
 ## Name
 
@@ -1722,9 +1813,12 @@ loopty is loop + ty, for types: loops, typed. It follows `loopy`, `sumpy`, and
 
 ## Documentation
 
+- [Experimental storage plans](docs/storage-plans.md): scoped stages, the supported
+  single-window subset, and the limits of backend correspondence checking.
+
 - [docs/quickstart.md](https://github.com/xywei/loopty/blob/main/docs/quickstart.md): the two demos end to end,
   with the output the commands actually print.
-- [examples/README.md](https://github.com/xywei/loopty/blob/main/examples/README.md): all eighteen demos, with every
+- [examples/README.md](https://github.com/xywei/loopty/blob/main/examples/README.md): all nineteen demos, with every
   console block regenerated by `scripts/refresh_example_outputs.py`.
 - [docs/device-runs.md](https://github.com/xywei/loopty/blob/main/docs/device-runs.md) and
   [docs/device-runs/](https://github.com/xywei/loopty/tree/main/docs/device-runs): the demos run on real OpenCL

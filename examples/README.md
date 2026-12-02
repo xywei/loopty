@@ -1,6 +1,6 @@
 # The loopty demos
 
-Eighteen files, each of which runs three ways. Every console block below is a
+Nineteen files, each of which runs three ways. Every console block below is a
 snapshot of real output, not prose about it, and it is produced mechanically:
 
 ```console
@@ -18,7 +18,7 @@ marked with `...` is an excerpt and the lines it keeps are checked verbatim.
 
 | file | what it shows |
 |---|---|
-| `spmv.py` | a ragged sparse product: an indirection in bounds by type, a scan with a postcondition, the theorem that postcondition needs, and a schedule whose reassociation is recorded |
+| `spmv.py` | a ragged sparse product: an indirection in bounds by type, a scan with a postcondition, the claim that postcondition needs, and a schedule whose reassociation is recorded |
 | `stencil_skew.py` | a rectangular tiling of a Jacobi stencil refused with a witness pair, and the skew that makes the same tiling legal |
 | `wavefront_acoustic.py` | two coupled statements in one acoustic-wave nest: a rectangular tiling refused with a witness that crosses them, the skew that makes it a legal wavefront block, the diamond map, accepted and run, whose tiling is refused, and the diamond with a map per statement, whose tiling is accepted and run |
 | `reshape_layouts.py` | `Fin[n * m]` as `Fin[n] x Fin[m]`, one buffer read in two layouts, and a transpose split and interchanged |
@@ -28,15 +28,15 @@ marked with `...` is an excerpt and the lines it keeps are checked verbatim.
 | `travel.py` | facts that travel between a program's calls: a requirement decided under the postcondition of the call before, one checked by the compiled program between the calls, and a flat access in bounds where it follows the scan |
 | `fusion.py` | the program of `composition.py` with its two loops fused into one, a fusion one step too early refused with its pair, the intermediate computed where it is read instead of stored, and kept in the three cells live at once, a window of two refused with the read that sees its slot overwritten |
 | `quadrature.py` | firedrake's P1 mass kernel cell by cell, its quadrature rule and basis held in constant tables, read-only arrays written into the compiled code, and its gathers through the cell map in bounds by type |
-| `layer_potential.py` | pytential's QBX on its own curve: the line-Taylor theorem tied by a row to the terms the single layer adds, through the identity that its ratio by the conjugate is `-beta / alpha`, the single and double layer over complex points, sumpy's CPU tile checked and the write sumpy silences a fact, each kernel's agreement with sumpy's own as an `upstream` row within `1e-12` of the largest value, and pytential's Green identity and the jump relations as tested rows |
+| `layer_potential.py` | pytential's QBX on its own curve: the line-Taylor claims of the single and the double layer, each proved by the proof in its body and tied by a row to the terms its kernel adds, the single and double layer over complex points as the math says them, sumpy's arithmetic as two math steps each a claim, sumpy's CPU tile checked and the write sumpy silences a fact, each kernel's agreement with sumpy's own as an `upstream` row within `1e-12` of the largest value, and pytential's Green identity and the jump relations as tested rows |
 | `sum_factorization.py` | grudge's two passes of a sum-factorized operator, fused on the element and the row and no deeper: the deeper fusion refused with its pair, the fusion of fewer loops it names, and what passes between them kept one row at a time |
 | `storage_layouts.py` | where cells are stored, as checked maps: sumpy's compressed-Taylor storage index in two pieces, one for one onto its buffer, and grudge's `dim_tags` `N3,N0,N1,N2` the same layout as modepy's reshape of the DOFArray, a wrong nesting refuted with a cell; two kernels read through them |
-| `assembly.py` | firedrake's PyOP2 assembly loop with FFC's P1 mass kernel called per cell and the cell's matrix added into the nodes, `y[cell[c, a]] += ...`: the rule's exactness, the element's mass and the scatter's total as theorems, the element's mass as `mass_ffc`'s postcondition to the approx tolerance, an update that owes the class of its sum and not distinct writes, PyOP2's GPU split refused with the node its two triangles share, and accepted once the updates are atomic |
+| `assembly.py` | firedrake's PyOP2 assembly loop with FFC's P1 mass kernel called per cell and the cell's matrix added into the nodes, `y[cell[c, a]] += ...`: the rule's exactness, the element's mass and the scatter's total as claims, the element's mass as `mass_ffc`'s postcondition, by `element_mass`, where FFC's tables are the rule's, a condition on the tables tested at their 15 digits, an update that owes the class of its sum and not distinct writes, PyOP2's GPU split refused with the node its two triangles share, and accepted once the updates are atomic |
 | `calls.py` | kernels calling kernels inside their loops: a rule with a loop of its own (`dot`, loopy #1044) in a matrix-vector and a sparse product, and firedrake's P1 quadrature rule applied per element through a rule that takes the integrand (#1043), each call inlined with binders of its own and owing the caller what the callee's contract checks |
-| `taylor_reconstruction.py` | sumpy's compressed Taylor reconstruction in one file, theorem, kernel and schedule: the theorem proved for every order, the kernel's postcondition decided from what it stores, the theorem applied to it, and the schedule's casts, in one ledger |
-| `l2p.py` | the demo's flagship, sumpy's L2P for the 2-D Laplace kernel (`E2PFromSingleBox`): the compressed Taylor theorem proved for every order and its form box by box, sumpy's storage index a checked layout, the kernel that reconstructs each box's triangle with the theorem applied to its postcondition, the interchange of the triangle's loops refused with its pair, the three calls fused box by box with each box's triangle and table in windows of its own, sumpy's own schedule for a GPU with each box a work group, and a row that compares the program with sumpy's own kernel, within `1e-14` of the largest value |
-| `hexahedra.py` | grudge #418's weak gradient and weak divergence on hexahedra, the kernels for every order: the metric product, a pass per reference axis and the three directions summed, each a kernel and together a program; the Kronecker theorem the passes rest on, for every `n`; the DOFArray's layout at every order, the same as #418's `dim_tags` `N3,N0,N1,N2` and as the kernels' row-major arrays; the passes fused as deep as each pair allows, one loop deeper refused with its pair, and what passes between them kept a row and a slab at a time; and the three launches a device runs, every node on a work item, which `benchmarks/hexahedra.py` times |
-| `advection.py` | grudge #418's weak advection right-hand side on hexahedra, from grudge's own geometry: the upwind flux at every face node, the neighbor's value gathered through the face maps and in bounds by type; the volume term and the lift with the inverse mass pushed inward, the rearrangement two theorems state for every order, and a third that the lift onto the face nodes is the face gather's transpose; the kernels fused on the element and one loop deeper refused with its pair, the fluxes kept an element at a time; every split a device runs (libParanumal's volume and surface, the fluxes first, three launches, one, one from the metric terms) checked before it runs; and libParanumal's lift onto the face nodes, refused without its barriers with the edge node two faces update, and accepted atomic. `benchmarks/advection.py` times them |
+| `taylor_reconstruction.py` | sumpy's compressed Taylor reconstruction in one file, claim, kernel and schedule: the claim proved for every order, the kernel's postcondition decided from what it stores, the claim applied to it, and the schedule's casts, in one ledger |
+| `l2p.py` | the demo's flagship, sumpy's L2P for the 2-D Laplace kernel (`E2PFromSingleBox`): the compressed Taylor claim proved for every order and its form box by box, sumpy's storage index a checked layout, the kernel that reconstructs each box's triangle with the claim applied to its postcondition, the interchange of the triangle's loops refused with its pair, the three calls fused box by box with each box's triangle and table in windows of its own, sumpy's own schedule for a GPU with each box a work group, and a row that compares the program with sumpy's own kernel, within `1e-14` of the largest value |
+| `hexahedra.py` | grudge #418's weak gradient and weak divergence on hexahedra, the kernels for every order: each operator as the math says it, a dense kernel, with its passes derived from it by the Kronecker claim; the metric product, a pass per reference axis and the three directions summed, each a kernel and together a program, written by hand; the Kronecker claim the passes rest on, for every `n`; the DOFArray's layout at every order, the same as #418's `dim_tags` `N3,N0,N1,N2` and as the kernels' row-major arrays; the passes fused as deep as each pair allows, one loop deeper refused with its pair, and what passes between them kept a row and a slab at a time; and the three launches a device runs, every node on a work item, which `benchmarks/hexahedra.py` times |
+| `advection.py` | grudge #418's weak advection right-hand side on hexahedra, from grudge's own geometry: the upwind flux at every face node, the neighbor's value gathered through the face maps and in bounds by type; the volume term and the lift derived from grudge's dense operator by the two claims that push the inverse mass inward, under the condition on the tables that `M^-1 M` is the identity, tested at their digits, with `M^-1 S^T` and the lift's columns computed once; a third claim that the lift onto the face nodes is the face gather's transpose; the kernels fused on the element and one loop deeper refused with its pair, the fluxes kept an element at a time; every split a device runs (libParanumal's volume and surface, the fluxes first, three launches, one, one from the metric terms) checked before it runs; and libParanumal's lift onto the face nodes, refused without its barriers with the edge node two faces update, and accepted atomic. `benchmarks/advection.py` times them |
 
 Run them with `uv run` from the repository root:
 
@@ -45,6 +45,19 @@ $ uv run python examples/spmv.py           # numpy only; theorems as property te
 $ uv run lanky check examples/spmv.py      # the ledger: every obligation and its decider
 $ uv run loopty run examples/spmv.py       # through loopy onto the C target, compared
 ```
+
+`uv run` is for a checkout made for work on loopty, with lanky cloned beside
+it, which `[tool.uv.sources]` resolves it from (the README's
+[Install](../README.md#install)). In a clone of a release's tag, with loopty
+and lanky installed from PyPI as the README's [Run it](../README.md#run-it)
+says, the commands are the same without `uv run`: `python
+examples/spmv.py`, `lanky check examples/spmv.py` and `loopty run
+examples/spmv.py`. There, `uv run` stops at once, with `Distribution not
+found at: file:///.../lanky`, since no lanky is beside the clone.
+
+The transcripts below are made as CI makes them: with lanky's `cas` extra,
+sympy, which "Run it" installs, and without Lean, so a `WITHOUT LEAN` line
+under a ledger names the rows Lean would prove.
 
 `lanky check` exits non-zero if any fact is refuted, and `loopty run` exits
 non-zero if a compiled run disagrees with the native one, so both are usable in
@@ -104,7 +117,7 @@ device schedule: Schedule(spmv, target='c').on_groups(spmv.r).split(spmv.j, 32).
   decided  isl  the accumulation into spmv.y is reassociated by on_items(spmv.j.inner), so its result is compared at 'reassoc'
   reason: the parallel tag on spmv.j.inner sits inside a loop whose bound comes from an array (a ragged fiber), and loopy will not put a hardware axis in a domain with a data-dependent parameter. Parallelize an enclosing loop with a size known at launch instead, such as the rows of a CSR product
 
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/spmv.py
@@ -117,9 +130,9 @@ also held after every native
 run of `scan`, on this file's example inputs and on drawn ones, which its
 provenance keeps. The restatement of it in `solve` is `decided` by the call,
 resting on it. The casts of the file's schedule, `rows_split`, are rows of the
-ledger too, under the kernel they schedule. The theorem beside it is `tested`
+ledger too, under the kernel they schedule. The claim beside it is `tested`
 here, and `proved` on a machine with the Lean extra installed, and the row
-under it is lanky's check of its reading: the theorem's annotations, run again
+under it is lanky's check of its reading: the claim's annotations, run again
 as plain Python at drawn values, compute what its term does, so the term the
 oracles are handed is the claim written. The last row of each kernel, `tested`
 by `interpreter`, is the one fact about the trace itself: the traced term, run
@@ -184,11 +197,11 @@ whose second kernel reads what its first wrote.
 ```console
 $ uv run loopty run examples/spmv.py
 spmv: Schedule(spmv, target='c').split(spmv.j, 2).realize(spmv.y, tree=True)
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 scan: Schedule(scan, target='c')
   off: difference 0 within 0 (exact) -> tested
 solve: Schedule(solve, target='c')
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
   off: difference 0 within 0 (exact) -> tested
 
 STATUS   BY     WHERE        OWNER  STATEMENT
@@ -236,7 +249,7 @@ accepted: Schedule(jacobi, target='c').skew(jacobi.i, by=jacobi.t).tile(jacobi.t
   decided  isl  tile(jacobi.t, jacobi.i, 8, 8) renames the instances of jacobi one for one
   decided  isl  the order after tile(jacobi.t, jacobi.i, 8, 8) runs every dependence of jacobi forward
 
-  u: difference 0 within 1e-06 (approx) -> tested
+  u: difference 0 within 1e-06 of each value (approx) -> tested
   the native run matches the hand-written sweep: True
 ```
 
@@ -275,7 +288,7 @@ WITHOUT LEAN: 9 rows are not proved. To have Lean prove what it can: pip install
 ```console
 $ uv run loopty run examples/stencil_skew.py
 jacobi: Schedule(jacobi, target='c').skew(jacobi.i, by=jacobi.t).tile(jacobi.t, jacobi.i, 8, 8)
-  u: difference 0 within 1e-06 (approx) -> tested
+  u: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE                OWNER   STATEMENT
 -------  -----  -------------------  ------  --------------------------------------------------------------------------------------
@@ -353,12 +366,12 @@ native pressure, 16 levels by 32 points (first five levels around the impulse):
  [0.    0.018 0.301 0.362 0.301 0.018 0.   ]
  [0.002 0.049 0.415 0.068 0.415 0.049 0.002]]
 the statements, as a map per statement names them:
-  S0: velocity[t + 1, i] = ... (wavefront_acoustic.py:111)
-  S1: pressure[t + 1, i] = ... (wavefront_acoustic.py:114)
+  S0: velocity[t + 1, i] = ... (wavefront_acoustic.py:110)
+  S1: pressure[t + 1, i] = ... (wavefront_acoustic.py:113)
 
 Schedule(acoustic).tile(acoustic.t, acoustic.i, 4, 8) ->
-  IllegalCast: tile(acoustic.t, acoustic.i, 4, 8) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=0, i=8 writes pressure[1, 8], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=1, i=7, scheduled earlier (at nt=16, nx=32, as hinted)
-  witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=0, i=8 runs before velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=1, i=7, where nt=16, nx=32
+  IllegalCast: tile(acoustic.t, acoustic.i, 4, 8) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 writes pressure[1, 8], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7, scheduled earlier (at nt=16, nx=32, as hinted)
+  witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 runs before velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7, where nt=16, nx=32
 
 accepted: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(acoustic.t, acoustic.i, 4, 8)
   loop nest: acoustic.t.outer acoustic.i.outer acoustic.t.inner acoustic.i.inner
@@ -367,12 +380,12 @@ accepted: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(ac
   decided  isl  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
   decided  isl  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
 
-  pressure: difference 0 within 1e-06 (approx) -> tested
-  velocity: difference 0 within 1e-06 (approx) -> tested
+  pressure: difference 0 within 1e-06 of each value (approx) -> tested
+  velocity: difference 0 within 1e-06 of each value (approx) -> tested
   the native run matches the hand-written recurrence: True
 
 Schedule(acoustic).affine('{ [t, i] -> [a, b] : a = i + t and b = i - t }') ->
-  IllegalCast: affine({ [t, i] -> [a = t + i, b = -t + i] }) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=0, i=2 writes pressure[1, 2], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=1, i=1, scheduled earlier (at nt=16, nx=32, as hinted)
+  IllegalCast: affine({ [t, i] -> [a = t + i, b = -t + i] }) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=2 writes pressure[1, 2], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=1, scheduled earlier (at nt=16, nx=32, as hinted)
 
 accepted: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] })
   loop nest: acoustic.loops.a acoustic.loops.b
@@ -380,11 +393,11 @@ accepted: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - 
   decided  isl  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
   decided  isl  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of acoustic forward
 
-  pressure: difference 0 within 1e-06 (approx) -> tested
-  velocity: difference 0 within 1e-06 (approx) -> tested
+  pressure: difference 0 within 1e-06 of each value (approx) -> tested
+  velocity: difference 0 within 1e-06 of each value (approx) -> tested
 
 Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4) ->
-  IllegalCast: tile(acoustic.loops.a, acoustic.loops.b, 4, 4) illegal: velocity[t + 1, i] = ... (wavefront_acoustic.py:111) at t=7, i=15 writes velocity[8, 15], read by pressure[t + 1, i] = ... (wavefront_acoustic.py:114) at t=7, i=16, scheduled earlier (at nt=16, nx=32, as hinted)
+  IllegalCast: tile(acoustic.loops.a, acoustic.loops.b, 4, 4) illegal: velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=7, i=15 writes velocity[8, 15], read by pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=7, i=16, scheduled earlier (at nt=16, nx=32, as hinted)
 
 accepted: Schedule(acoustic, target='c').affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4)
   loop nest: acoustic.loops.a.outer acoustic.loops.b.outer acoustic.loops.a.inner acoustic.loops.b.inner
@@ -393,8 +406,8 @@ accepted: Schedule(acoustic, target='c').affine({ S0[t, i] -> [a = t + i, b = t 
   decided  isl  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
   decided  isl  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of acoustic forward
 
-  pressure: difference 0 within 1e-06 (approx) -> tested
-  velocity: difference 0 within 1e-06 (approx) -> tested
+  pressure: difference 0 within 1e-06 of each value (approx) -> tested
+  velocity: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/wavefront_acoustic.py
@@ -407,41 +420,41 @@ and both writes at `t + 1` because it keeps `t + 1 < nt`.
 $ uv run lanky check examples/wavefront_acoustic.py
 STATUS   BY           WHERE                      OWNER     STATEMENT
 -------  -----------  -------------------------  --------  ---------------------------------------------------------------------------------------------------
-decided  isl          wavefront_acoustic.py:111  acoustic  velocity[t + 1, i] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:111  acoustic  velocity[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:111  acoustic  pressure[t, i + 1] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:111  acoustic  pressure[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111)
-decided  isl          wavefront_acoustic.py:114  acoustic  pressure[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:114  acoustic  pressure[t, i] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:114  acoustic  velocity[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:114  acoustic  velocity[t + 1, i - 1] is in bounds for every instance of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114)
-decided  isl          wavefront_acoustic.py:111  acoustic  distinct instances of velocity[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:111) write distinct cells of velocity
-decided  isl          wavefront_acoustic.py:114  acoustic  distinct instances of pressure[t + 1, i] = ...
-                                                             (wavefront_acoustic.py:114) write distinct cells of pressure
-decided  isl          wavefront_acoustic.py:99   acoustic  the source order runs every dependence forward in time
-tested   interpreter  wavefront_acoustic.py:99   acoustic  the traced term computes what the body computes
-decided  isl          wavefront_acoustic.py:165  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:165  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
-decided  isl          wavefront_acoustic.py:166  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:166  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
-decided  isl          wavefront_acoustic.py:191  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:191  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
+decided  isl          wavefront_acoustic.py:110  acoustic  velocity[t + 1, i] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:110  acoustic  velocity[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:110  acoustic  pressure[t, i + 1] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:110  acoustic  pressure[t, i] is in bounds for every instance of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110)
+decided  isl          wavefront_acoustic.py:113  acoustic  pressure[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:113  acoustic  pressure[t, i] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:113  acoustic  velocity[t + 1, i] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:113  acoustic  velocity[t + 1, i - 1] is in bounds for every instance of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113)
+decided  isl          wavefront_acoustic.py:110  acoustic  distinct instances of velocity[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:110) write distinct cells of velocity
+decided  isl          wavefront_acoustic.py:113  acoustic  distinct instances of pressure[t + 1, i] = ...
+                                                             (wavefront_acoustic.py:113) write distinct cells of pressure
+decided  isl          wavefront_acoustic.py:98   acoustic  the source order runs every dependence forward in time
+tested   interpreter  wavefront_acoustic.py:98   acoustic  the traced term computes what the body computes
+decided  isl          wavefront_acoustic.py:164  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:164  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
+decided  isl          wavefront_acoustic.py:165  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:165  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
+decided  isl          wavefront_acoustic.py:190  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:190  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
                                                              acoustic forward
-decided  isl          wavefront_acoustic.py:224  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
+decided  isl          wavefront_acoustic.py:225  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
                                                              instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:224  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
+decided  isl          wavefront_acoustic.py:225  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
                                                                  }) runs every dependence of acoustic forward
-decided  isl          wavefront_acoustic.py:227  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
-decided  isl          wavefront_acoustic.py:227  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
+decided  isl          wavefront_acoustic.py:228  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
+decided  isl          wavefront_acoustic.py:228  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
                                                              acoustic forward
 
 22 facts: 21 decided, 1 tested
@@ -459,34 +472,34 @@ schedule it is about and not only the kernel.
 ```console
 $ uv run loopty run examples/wavefront_acoustic.py
 acoustic: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(acoustic.t, acoustic.i, 4, 8)
-  pressure: difference 0 within 1e-06 (approx) -> tested
-  velocity: difference 0 within 1e-06 (approx) -> tested
+  pressure: difference 0 within 1e-06 of each value (approx) -> tested
+  velocity: difference 0 within 1e-06 of each value (approx) -> tested
 acoustic: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] })
-  pressure: difference 0 within 1e-06 (approx) -> tested
-  velocity: difference 0 within 1e-06 (approx) -> tested
+  pressure: difference 0 within 1e-06 of each value (approx) -> tested
+  velocity: difference 0 within 1e-06 of each value (approx) -> tested
 acoustic: Schedule(acoustic, target='c').affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4)
-  pressure: difference 0 within 1e-06 (approx) -> tested
-  velocity: difference 0 within 1e-06 (approx) -> tested
+  pressure: difference 0 within 1e-06 of each value (approx) -> tested
+  velocity: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE                      OWNER     STATEMENT
 -------  -----  -------------------------  --------  ---------------------------------------------------------------------------------------------------
-decided  isl    wavefront_acoustic.py:165  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:165  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
-decided  isl    wavefront_acoustic.py:166  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:166  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
-tested   loopy  wavefront_acoustic.py:166  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
-decided  isl    wavefront_acoustic.py:191  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:191  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
+decided  isl    wavefront_acoustic.py:164  acoustic  skew(acoustic.i, by=acoustic.t) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:164  acoustic  the order after skew(acoustic.i, by=acoustic.t) runs every dependence of acoustic forward
+decided  isl    wavefront_acoustic.py:165  acoustic  tile(acoustic.t, acoustic.i, 4, 8) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:165  acoustic  the order after tile(acoustic.t, acoustic.i, 4, 8) runs every dependence of acoustic forward
+tested   loopy  wavefront_acoustic.py:165  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
+decided  isl    wavefront_acoustic.py:190  acoustic  affine({ [t, i] -> [a = t + i, b = t - i] }) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:190  acoustic  the order after affine({ [t, i] -> [a = t + i, b = t - i] }) runs every dependence of
                                                        acoustic forward
-tested   loopy  wavefront_acoustic.py:191  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
-decided  isl    wavefront_acoustic.py:224  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
+tested   loopy  wavefront_acoustic.py:190  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
+decided  isl    wavefront_acoustic.py:225  acoustic  affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }) renames the
                                                        instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:224  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
+decided  isl    wavefront_acoustic.py:225  acoustic  the order after affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i]
                                                            }) runs every dependence of acoustic forward
-decided  isl    wavefront_acoustic.py:227  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
-decided  isl    wavefront_acoustic.py:227  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
+decided  isl    wavefront_acoustic.py:228  acoustic  tile(acoustic.loops.a, acoustic.loops.b, 4, 4) renames the instances of acoustic one for one
+decided  isl    wavefront_acoustic.py:228  acoustic  the order after tile(acoustic.loops.a, acoustic.loops.b, 4, 4) runs every dependence of
                                                        acoustic forward
-tested   loopy  wavefront_acoustic.py:227  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
+tested   loopy  wavefront_acoustic.py:228  acoustic  the scheduled run of acoustic agrees with the native run to the accuracy its types state
 
 13 facts: 10 decided, 3 tested
 
@@ -527,12 +540,12 @@ dense    = [5.402 0.965 3.771 2.404 2.019 0.928]
 both layouts agree with the dense reference: True
 
 schedule: Schedule(pairs, target='c')
-  f: difference 0 within 1.04e-06 (approx) -> tested
-  e: difference 0 within 1.93e-06 (approx) -> tested
+  f: difference 0 within 1e-06 of each value (approx) -> tested
+  e: difference 0 within 1e-06 of each value (approx) -> tested
 
 schedule: Schedule(pairs, target='c').pack(pairs.f)
-  f: difference 0 within 1.04e-06 (approx) -> tested
-  e: difference 0 within 1.93e-06 (approx) -> tested
+  f: difference 0 within 1e-06 of each value (approx) -> tested
+  e: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/pairs.py
@@ -579,11 +592,11 @@ WITHOUT LEAN: 14 rows are not proved. To have Lean prove what it can: pip instal
 ```console
 $ uv run loopty run examples/pairs.py
 pairs: Schedule(pairs, target='c')
-  f: difference 0 within 1.04e-06 (approx) -> tested
-  e: difference 0 within 1.93e-06 (approx) -> tested
+  f: difference 0 within 1e-06 of each value (approx) -> tested
+  e: difference 0 within 1e-06 of each value (approx) -> tested
 pairs: Schedule(pairs, target='c').pack(pairs.f)
-  f: difference 0 within 1.04e-06 (approx) -> tested
-  e: difference 0 within 1.93e-06 (approx) -> tested
+  f: difference 0 within 1e-06 of each value (approx) -> tested
+  e: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS  BY     WHERE         OWNER  STATEMENT
 ------  -----  ------------  -----  -------------------------------------------------------------------------------------
@@ -642,7 +655,7 @@ void burgers_rhs(int32_t const n, double const *__restrict__ u, double *__restri
       rhs[i] = (-1.0 * (f[1 + i] + -1.0 * f[-1 + i])) / 2.0;
 }
 
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/composition.py
@@ -685,11 +698,11 @@ program's own arguments; see note 16 in `../docs/loopy-notes.md`.
 ```console
 $ uv run loopty run examples/composition.py
 flux: Schedule(flux, target='c')
-  f: difference 0 within 1e-06 (approx) -> tested
+  f: difference 0 within 1e-06 of each value (approx) -> tested
 divergence: Schedule(divergence, target='c')
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 burgers_rhs: Schedule(burgers_rhs, target='c')
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE              OWNER        STATEMENT
 -------  -----  -----------------  -----------  -------------------------------------------------------------------------------------------
@@ -736,7 +749,7 @@ of what a run has borne out: the postconditions here are decided from what
 their kernels store and tested against their native runs too, and the
 kernels' terms are tested against their bodies. A requirement decided under a postcondition its kernel's runs refute,
 under one of a kernel whose term does not compute what its body does, or
-under an axiom, stays `decided` in the ledger, worth what it rests on, and is
+under a cited claim, stays `decided` in the ledger, worth what it rests on, and is
 checked when the program runs all the same.
 
 ### python examples/travel.py
@@ -751,17 +764,17 @@ permuted:
   the elements of perm are points of Fin(n) where gather is called at travel.py:99, after number at travel.py:98 wrote perm
     decided under the postcondition of number, after number at travel.py:98
   perm: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1.1e-05 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 through:
   off holds the offsets the counts in cnt give the rows of val (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152, after scan at travel.py:151 wrote off
     decided under the postcondition of scan, after scan at travel.py:151
   off: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 checked:
   the elements of perm are points of Fin(n) where gather is called at travel.py:106, after number_quiet at travel.py:105 wrote perm
     checked when it runs
   perm: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1.1e-05 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 flat:
   off holds the offsets the counts in cnt give the rows of wt (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193, after scan_flat at travel.py:192 wrote off
     decided under the postcondition of scan_flat, after scan_flat at travel.py:192
@@ -770,7 +783,7 @@ flat:
   val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186), where weigh is called at travel.py:193
     decided under the postcondition of scan_flat, after scan_flat at travel.py:192, the requirement on off where weigh is called
   off: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 
 number's postcondition, forall i in Fin(n). perm[i] == n - 1 - i: decided
 
@@ -806,29 +819,29 @@ names, so it is worth an assumption checked when the program runs.
 
 ```console
 $ uv run lanky check examples/travel.py
-STATUS                                                       EFFECTIVE  BY             WHERE          OWNER          STATEMENT
------------------------------------------------------------  ---------  -------------  -------------  -------------  -------------------------------------------------------------------------------------------------
-decided                                                      decided    isl            travel.py:72   number         forall i in Fin(n). perm[i] == n - 1 - i
-decided                                                      decided    type           travel.py:92   gather         x[perm[i]] is in bounds by type (perm[i] : Fin(n))
-decided                                                      decided    call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
-decided                                                      tested     isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
-                                                                                                                       after number at travel.py:98 wrote perm
-assumed                                                      assumed    -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
-                                                                                                                       after number_quiet at travel.py:105 wrote perm (checked when it runs)
-decided                                                      decided    isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                                      decided    call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                                      tested     isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
-                                                                                                                       (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152,
-                                                                                                                       after scan at travel.py:151 wrote off
-assumed                                                      assumed    -              travel.py:186  weigh          val[off[r] + j] is in bounds
-decided                                                      decided    call           travel.py:189  flat           after scan_flat(...) in flat: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                                      tested     isl            travel.py:193  flat           off holds the offsets the counts in cnt give the rows of wt
-                                                                                                                       (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193,
-                                                                                                                       after scan_flat at travel.py:192 wrote off
-assumed                                                      assumed    -              travel.py:193  flat           the elements of off are points of Fin(nnz + 1) where weigh is called at travel.py:193,
-                                                                                                                       after scan_flat at travel.py:192 wrote off (checked when it runs)
-decided under requirement:travel.flat@189:weigh:element:off  assumed    isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
-                                                                                                                       where weigh is called at travel.py:193
+STATUS                                 EFFECTIVE  BY             WHERE          OWNER          STATEMENT
+-------------------------------------  ---------  -------------  -------------  -------------  -------------------------------------------------------------------------------------------------
+decided                                decided    isl            travel.py:72   number         forall i in Fin(n). perm[i] == n - 1 - i
+decided                                decided    type           travel.py:92   gather         x[perm[i]] is in bounds by type (perm[i] : Fin(n))
+decided                                decided    call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
+decided                                tested     isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
+                                                                                                 after number at travel.py:98 wrote perm
+assumed                                assumed    -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
+                                                                                                 after number_quiet at travel.py:105 wrote perm (checked when it runs)
+decided                                decided    isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided                                decided    call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided                                tested     isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
+                                                                                                 (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152,
+                                                                                                 after scan at travel.py:151 wrote off
+assumed                                assumed    -              travel.py:186  weigh          val[off[r] + j] is in bounds
+decided                                decided    call           travel.py:189  flat           after scan_flat(...) in flat: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided                                tested     isl            travel.py:193  flat           off holds the offsets the counts in cnt give the rows of wt
+                                                                                                 (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193,
+                                                                                                 after scan_flat at travel.py:192 wrote off
+assumed                                assumed    -              travel.py:193  flat           the elements of off are points of Fin(nnz + 1) where weigh is called at travel.py:193,
+                                                                                                 after scan_flat at travel.py:192 wrote off (checked when it runs)
+decided under flat.weigh: element off  assumed    isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
+                                                                                                 where weigh is called at travel.py:193
 ...
 76 facts: 4 assumed, 59 decided, 13 tested
 ```
@@ -845,27 +858,27 @@ number: Schedule(number, target='c')
 number_quiet: Schedule(number_quiet, target='c')
   perm: difference 0 within 0 (exact) -> tested
 gather: Schedule(gather, target='c')
-  y: difference 0 within 1.1e-05 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 permuted: Schedule(permuted, target='c')
   perm: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1.1e-05 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 checked: Schedule(checked, target='c')
   perm: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1.1e-05 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 scan: Schedule(scan, target='c')
   off: difference 0 within 0 (exact) -> tested
 rowsums: Schedule(rowsums, target='c')
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 through: Schedule(through, target='c')
   off: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 scan_flat: Schedule(scan_flat, target='c')
   off: difference 0 within 0 (exact) -> tested
 weigh: Schedule(weigh, target='c')
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 flat: Schedule(flat, target='c')
   off: difference 0 within 0 (exact) -> tested
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS  BY     WHERE          OWNER         STATEMENT
 ------  -----  -------------  ------------  --------------------------------------------------------------------------------------------
@@ -950,7 +963,7 @@ void burgers_rhs(int32_t const n, double const *__restrict__ u, double *__restri
   }
 }
 
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 
 accepted: Schedule(burgers_rhs, target='c').fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1).substitute(burgers_rhs.f)
   decided  isl  every cell of burgers_rhs.f that burgers_rhs reads, burgers_rhs.flux has stored by the time it is read, so burgers_rhs runs without the zeros burgers_rhs.f is made with
@@ -969,7 +982,7 @@ void burgers_rhs(int32_t const n, double const *__restrict__ u, double *__restri
       rhs[-1 + j] = (-1.0 * (0.5 * u[j] * u[j] + -1.0 * (0.5 * u[-2 + j] * u[-2 + j]))) / 2.0;
 }
 
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 
 accepted: Schedule(burgers_rhs, target='c').fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1).contract(burgers_rhs.f, lambda j: j % 3)
   decided  isl  every cell of burgers_rhs.f that burgers_rhs reads, burgers_rhs.flux has stored by the time it is read, so burgers_rhs runs without the zeros burgers_rhs.f is made with
@@ -992,7 +1005,7 @@ void burgers_rhs(int32_t const n, double const *__restrict__ u, double *__restri
   }
 }
 
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/fusion.py
@@ -1047,15 +1060,15 @@ alone. The two schedules share their first step, and so its facts.
 ```console
 $ uv run loopty run examples/fusion.py
 burgers_rhs: Schedule(burgers_rhs, target='c').fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1)
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 burgers_rhs: Schedule(burgers_rhs, target='c').fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1).substitute(burgers_rhs.f)
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 burgers_rhs: Schedule(burgers_rhs, target='c').fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1).contract(burgers_rhs.f, lambda j: j % 3)
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 flux: Schedule(flux, target='c')
-  f: difference 0 within 1e-06 (approx) -> tested
+  f: difference 0 within 1e-06 of each value (approx) -> tested
 divergence: Schedule(divergence, target='c')
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE          OWNER        STATEMENT
 -------  -----  -------------  -----------  ----------------------------------------------------------------------------------------------------
@@ -1108,7 +1121,7 @@ static double PHI[3 * 3] = { 0.6666666666666666, 0.16666666666666666, 0.16666666
 static double W[3] = { 0.16666666666666666, 0.16666666666666666, 0.16666666666666666 };
 
 schedule: Schedule(mass_action, target='c').split(mass_action.c, 32)
-  yl: difference 0 within 1.01e-06 (approx) -> tested
+  yl: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/quadrature.py
@@ -1156,7 +1169,7 @@ WITHOUT LEAN: 12 rows are not proved. To have Lean prove what it can: pip instal
 ```console
 $ uv run loopty run examples/quadrature.py
 mass_action: Schedule(mass_action, target='c').split(mass_action.c, 32)
-  yl: difference 0 within 1.01e-06 (approx) -> tested
+  yl: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE              OWNER        STATEMENT
 -------  -----  -----------------  -----------  -------------------------------------------------------------------------------------------
@@ -1179,35 +1192,78 @@ line from the center through the target. Read the points as complex numbers,
 with `alpha = c - y` and `beta = z - c`, and its terms are
 
 ```text
-log|alpha| + Re( c(1) + ... + c(5) ),   c(k) = -(-beta / alpha)**k / k
+log|alpha| + Re( a(1) + ... + a(5) ),   a(k) = -(-beta / alpha)**k / k
 ```
 
-- `line_taylor` is the theorem behind these terms, for every order: lanky's
-  `examples/line_taylor.py`, here in the same file. A table that satisfies
-  what `(alpha + tau * beta) f'(tau) == beta` says about its coefficients is
-  `c(k)`; that the Taylor coefficients of `log(alpha + tau * beta)` satisfy
-  that equation is cited, not proved. With Mathlib, Lean proves it; without,
-  it is `assumed`, since the property tester draws no table over `Nat`. The
-  kernels add `coefficient(ratio(alpha, beta), k)`, the same function the
-  theorem's conclusion is written with, at the ratio computed by the
-  conjugate, `-beta * conj(alpha) / |alpha|**2`. `by_the_conjugate` says
-  that is `-beta / alpha`, and `single_layer` cites both: its row
-  `single_layer adds line_taylor's c(n) for n in 1..5, for every c with
-  away, first and ode, read over the complex numbers` ties the theorem to the
-  terms the kernel evaluates, `decided` by `theorem` and, with Mathlib,
-  proved by Lean, the identity rewritten and the theorem applied a term at a
-  time. It is about the term read over the complex numbers, not about the
-  floats the kernel produces.
+- `line_taylor` is the claim behind these terms, for every order: lanky's
+  `examples/line_taylor.py`, here in the same file. A table `a` that
+  satisfies what `(alpha + tau * beta) f'(tau) == beta` says about its
+  coefficients is `a(k)`; that the Taylor coefficients of `log(alpha + tau *
+  beta)` satisfy that equation is cited, not proved, since lanky has no power
+  series (lanky#174). It assumes one thing of `alpha` and `beta`, the
+  condition the file names `away_from_zero`: `alpha`, the center less the
+  source, is not zero. The condition is stated once, with `@condition`, and
+  `line_taylor` and `reciprocal_taylor` are written in a block `with
+  away_from_zero as (alpha, beta, nonzero):`, so each holds under it, and
+  its row says so: `under away_from_zero (nonzero): a : Fn[Nat, Complex] |
+  ...`. The condition's own row says that it can hold. With Mathlib, Lean
+  proves `line_taylor`; without, it is `assumed`, and a line under the table
+  says that its proof was run at drawn tables instead and every step held.
+  Its body is its proof, as a reader says it: "for each n, in order: at n =
+  1, by the first term; otherwise the ODE at n - 1 gives a[n] from a[n -
+  1], and it holds by line_taylor at n - 1":
+
+  ```python
+  for n in line_taylor.conclusion.domain:
+      if n == 1:
+          yield by(first_term)
+      else:
+          assert a[n] == (n - 1) / n * (-beta / alpha) * a[n - 1], by(ode[n - 1])
+          yield by(line_taylor.conclusion[n - 1])
+  ```
+
+  `line_taylor.conclusion[n - 1]` is the conclusion at the point before,
+  which the loop has filled in: the induction. The kernels say the math as
+  written: they add `coefficient(-beta / alpha, k)`, the same function the
+  claim's conclusion is written with, so `single_layer` cites the claim
+  directly: its row `single_layer adds line_taylor's a(n) for n in 1..5,
+  under away_from_zero, for every a with first_term and ode, read over the
+  complex numbers` ties the claim to the terms the kernel evaluates,
+  `decided` by `claim` and, with Mathlib, proved by Lean, the claim applied
+  a term at a time. It is about the term read over the complex numbers, not
+  about the floats the kernel produces.
+- `reciprocal_taylor` is the same for the double layer (#281), in the same
+  block. `D`'s kernel is the single layer's differentiated along the normal
+  at the source, and its series is that of `alpha / (alpha + tau * beta)`,
+  whose coefficients are the powers of the ratio: a table `b` with `b[0] ==
+  1` and `alpha * b[n + 1] + beta * b[n] == 0` is `b(n) == (-beta /
+  alpha)**n`. Its body is its proof, the same induction: "for each n, in
+  order: at n = 0, by the first term; otherwise b[n] is the ratio times b[n
+  - 1], by the ODE at n - 1, and it holds by reciprocal_taylor at n - 1."
+  `double_layer` adds `(-beta / alpha) ** k` for `k` from 0 to 5 and cites
+  it, `@kernel(uses=[reciprocal_taylor])`, so its row is `double_layer adds
+  reciprocal_taylor's b(n) for n in 0..5, under away_from_zero, for every b
+  with first_term and ode, read over the complex numbers`.
 - `single_layer` and `double_layer` are pytential's `S` and `D` on the
-  five-armed starfish, as sumpy computes them, over complex points.
-  `sumpy_tile()` is sumpy's CPU schedule, `get_optimized_kernel(is_cpu=True)`:
+  five-armed starfish, over complex points, lanky's `Complex`.
+  `as_sumpy_computes` is the single layer in sumpy's arithmetic, two math
+  steps of its schedule: each division by `alpha` through its conjugate,
+  `conjugate_form`, one real division where a complex one takes three, and
+  `log|alpha|` with no square root, `log_of_the_modulus`. Each step is a
+  row, over the complex numbers, wherever `c[t] - y[s] != 0`, proved by Lean
+  with Mathlib and tested on drawn inputs without it; the condition is a row
+  tested on the example inputs; and the compiled schedule's agreement with
+  the native kernel is a row, with a note where `alpha * conj(alpha)`
+  underflows or overflows at inputs of extreme magnitude and `log|alpha|`
+  does not, as sumpy's arithmetic does.
+  `sumpy_tile()` is sumpy's CPU schedule on that arithmetic, `get_optimized_kernel(is_cpu=True)`:
   16 targets to a work group, the sources 256 at a time, the sources' loop
   outside the targets'. Its casts are decided, and on the C target it does not
   build, since C has no hardware axes; `tiled` is the same tile on C, with an
   `ilp` loop for the work items. sumpy silences loopy's
   `write_race(write_lpot*)` on this kernel; the fact in its place is
   `distinct instances of out[t] = SCALE * reduce_sum(...)
-  (layer_potential.py:237) write distinct cells of out`, decided by isl and,
+  (layer_potential.py:299) write distinct cells of out`, decided by isl and,
   with Lean, proved.
 - `sumpy_single_layer` and `sumpy_double_layer` are what sumpy's own
   `LayerPotential` returned on the same inputs, called as pytential calls it,
@@ -1236,7 +1292,15 @@ pytential's starfish, QBX order 5, at 4 panels: 36 targets, 132 sources
   double_layer: compiled on C agrees with native to the approx tolerance: True -> tested
   single_layer: agrees with sumpy's own kernel, as pytential calls it, within 1e-12 of the largest value -> tested
   double_layer: agrees with sumpy's own kernel, as pytential calls it, within 1e-12 of the largest value -> tested
-  single_layer adds line_taylor's c(n) for n in 1..5, for every c with away, first and ode, read over the complex numbers -> decided
+  single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero, for every a with first_term and ode, read over the complex numbers -> decided
+  double_layer adds reciprocal_taylor's b(n) for n in 0..5, under away_from_zero, for every b with first_term and ode, read over the complex numbers -> decided
+
+as sumpy computes it: rewrite(single_layer.out, by=(conjugate_form, log_of_the_modulus))
+  tested   interpreter rewrite(out, by=conjugate_form): over the complex numbers, what out stores is unchanged wherever c[t] - y[s] != 0: -(z[t] - c[t]) / (c[t] - y[s]) becomes its conjugate form, in 5 places
+  tested   interpreter rewrite(out, by=log_of_the_modulus): over the complex numbers, what out stores is unchanged wherever c[t] - y[s] != 0: log(abs(c[t] - y[s])) becomes log(real((c[t] - y[s])*conj(c[t] - y[s]))) / 2, in 1 place
+  tested   run         c[t] - y[s] != 0 for every t and every s, which conjugate_form and log_of_the_modulus need, on the example inputs
+  decided  type        after rewrite(out, ...), out is compared at approx (it was approx)
+  tested   run         the compiled as_sumpy_computes agrees with the native single_layer in out at approx, within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones; note: with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170), out[0] is nan where the native run gives 5.29e-168; with the inputs scaled by 1e+170 (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives 5.29e+172
 
 sumpy's tile, get_optimized_kernel(is_cpu=True): split(single_layer.t, 16).tag({single_layer.t.outer: 'g.0', single_layer.t.inner: 'l.0'}).split(single_layer.s, 256).prioritize(single_layer.s.outer, single_layer.t.inner)
   decided  isl  split(single_layer.t, 16) renames the instances of single_layer one for one
@@ -1247,8 +1311,8 @@ sumpy's tile, get_optimized_kernel(is_cpu=True): split(single_layer.t, 16).tag({
   decided  isl  the order after split(single_layer.s, 256) runs every dependence of single_layer forward, within one work item
   decided  isl  prioritize(single_layer.s.outer, single_layer.t.inner) renames the instances of single_layer one for one
   decided  isl  the order after prioritize(single_layer.s.outer, single_layer.t.inner) runs every dependence of single_layer forward, within one work item
-  decided  isl  distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237) write distinct cells of out
-  on C, an ilp loop for the work items: split(single_layer.t, 16).tag(single_layer.t.inner, 'ilp').split(single_layer.s, 256).prioritize(single_layer.s.outer, single_layer.t.inner)
+  decided  isl  distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299) write distinct cells of out
+  on C, an ilp loop for the work items: rewrite(single_layer.out, by=(conjugate_form, log_of_the_modulus)).split(single_layer.t, 16).tag(single_layer.t.inner, 'ilp').split(single_layer.s, 256).prioritize(single_layer.s.outer, single_layer.t.inner)
 
 accuracy at 30, 50, 70, 90 panels:
   green_identity  errors 1.4e-04, 3.5e-05, 9.1e-06, 2.8e-06: order 3.51 -> tested
@@ -1260,84 +1324,144 @@ accuracy at 30, 50, 70, 90 panels:
 
 ```console
 $ uv run lanky check examples/layer_potential.py
-STATUS                     EFFECTIVE  BY             WHERE                   OWNER             STATEMENT
--------------------------  ---------  -------------  ----------------------  ----------------  ---------------------------------------------------------------------------------------------------
-assumed                    assumed    -              layer_potential.py:145  line_taylor       alpha : Complex, beta : Complex, c : Fn[Nat, Complex]
-                                                                                               | away: alpha != 0
-                                                                                               | first: alpha*c(1) == beta
-                                                                                               | ode: forall n in Nat where n >= 1. (n + 1)*alpha*c(n + 1) + n*beta*c(n) == 0
-                                                                                               |- forall n in Nat where n >= 1. c(n) == -(-beta / alpha)**n / n
-tested                     tested     python         layer_potential.py:145  line_taylor       the term computes what the annotations compute
-tested                     tested     property-test  layer_potential.py:175  by_the_conjugate  alpha : Complex, beta : Complex
-                                                                                               | away: alpha != 0
-                                                                                               |- -beta*conj(alpha)*(1 / real(alpha*conj(alpha))) == -beta / alpha
-tested                     tested     python         layer_potential.py:175  by_the_conjugate  the term computes what the annotations compute
-decided                    decided    isl            layer_potential.py:237  single_layer      out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237)
-decided                    decided    isl            layer_potential.py:237  single_layer      w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237)
-decided                    decided    isl            layer_potential.py:237  single_layer      c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237)
-decided                    decided    isl            layer_potential.py:237  single_layer      y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237)
-decided                    decided    isl            layer_potential.py:237  single_layer      z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237)
-decided                    decided    isl            layer_potential.py:237  single_layer      distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:237) write
-                                                                                                 distinct cells of out
-decided                    decided    isl            layer_potential.py:221  single_layer      the source order runs every dependence forward in time
-decided                    decided    type           layer_potential.py:237  single_layer      the accumulation into out[t] over s is approx
-decided under line_taylor  assumed    theorem        layer_potential.py:237  single_layer      single_layer adds line_taylor's c(n) for n in 1..5, for every c with away, first
-                                                                                                 and ode, read over the complex numbers
-tested                     tested     interpreter    layer_potential.py:221  single_layer      the traced term computes what the body computes
-decided                    decided    isl            layer_potential.py:389  single_layer      split(single_layer.t, 16) renames the instances of single_layer one for one
-decided                    decided    isl            layer_potential.py:389  single_layer      the order after split(single_layer.t, 16) runs every dependence of single_layer forward
-decided                    decided    isl            layer_potential.py:390  single_layer      tag(single_layer.t.inner, 'ilp') renames the instances of single_layer one for one
-decided                    decided    isl            layer_potential.py:390  single_layer      the order after tag(single_layer.t.inner, 'ilp') runs every dependence of single_layer forward
-decided                    decided    isl            layer_potential.py:391  single_layer      split(single_layer.s, 256) renames the instances of single_layer one for one
-decided                    decided    isl            layer_potential.py:391  single_layer      the order after split(single_layer.s, 256) runs every dependence of single_layer forward
-decided                    decided    isl            layer_potential.py:392  single_layer      prioritize(single_layer.s.outer, single_layer.t.inner) renames the instances of
-                                                                                                 single_layer one for one
-decided                    decided    isl            layer_potential.py:392  single_layer      the order after prioritize(single_layer.s.outer, single_layer.t.inner) runs every dependence of
-                                                                                                 single_layer forward
-decided                    decided    isl            layer_potential.py:253  double_layer      out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253)
-decided                    decided    isl            layer_potential.py:253  double_layer      w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253)
-decided                    decided    isl            layer_potential.py:253  double_layer      n[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253)
-decided                    decided    isl            layer_potential.py:253  double_layer      c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253)
-decided                    decided    isl            layer_potential.py:253  double_layer      y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253)
-decided                    decided    isl            layer_potential.py:253  double_layer      z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253)
-decided                    decided    isl            layer_potential.py:253  double_layer      distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:253) write
-                                                                                                 distinct cells of out
-decided                    decided    isl            layer_potential.py:242  double_layer      the source order runs every dependence forward in time
-decided                    decided    type           layer_potential.py:253  double_layer      the accumulation into out[t] over s is approx
-tested                     tested     interpreter    layer_potential.py:242  double_layer      the traced term computes what the body computes
-decided                    decided    isl            layer_potential.py:399  double_layer      split(double_layer.t, 16) renames the instances of double_layer one for one
-decided                    decided    isl            layer_potential.py:399  double_layer      the order after split(double_layer.t, 16) runs every dependence of double_layer forward
-decided                    decided    isl            layer_potential.py:400  double_layer      tag(double_layer.t.inner, 'ilp') renames the instances of double_layer one for one
-decided                    decided    isl            layer_potential.py:400  double_layer      the order after tag(double_layer.t.inner, 'ilp') runs every dependence of double_layer forward
-decided                    decided    isl            layer_potential.py:401  double_layer      split(double_layer.s, 256) renames the instances of double_layer one for one
-decided                    decided    isl            layer_potential.py:401  double_layer      the order after split(double_layer.s, 256) runs every dependence of double_layer forward
-decided                    decided    isl            layer_potential.py:402  double_layer      prioritize(double_layer.s.outer, double_layer.t.inner) renames the instances of
-                                                                                                 double_layer one for one
-decided                    decided    isl            layer_potential.py:402  double_layer      the order after prioritize(double_layer.s.outer, double_layer.t.inner) runs every dependence of
-                                                                                                 double_layer forward
-tested                     tested     upstream       layer_potential.py:422  single_layer      the native run of single_layer agrees with sumpy_single_layer in out within 1e-12 of the largest
-                                                                                                 value, on its example inputs
-tested                     tested     upstream       layer_potential.py:428  double_layer      the native run of double_layer agrees with sumpy_double_layer in out within 1e-12 of the largest
-                                                                                                 value, on its example inputs
-tested                     tested     run            layer_potential.py:511  green_identity    S(du/dn) - D(u) = u/2, Green's identity, at order 5 - 1.6 or faster
-tested                     tested     run            layer_potential.py:517  jump_S            S(+) - S(-) = 0: S is continuous, at order 5 - 1.6 or faster
-tested                     tested     run            layer_potential.py:523  jump_D            D(+) - D(-) = sigma: D jumps by the density, at order 5 - 1.6 or faster
+STATUS                           EFFECTIVE  BY             WHERE                   OWNER               STATEMENT
+-------------------------------  ---------  -------------  ----------------------  ------------------  ---------------------------------------------------------------------------------------------------
+tested                           tested     property-test  layer_potential.py:180  away_from_zero      can hold: alpha : Complex, beta : Complex | alpha != 0
+assumed                          assumed    -              layer_potential.py:190  line_taylor         under away_from_zero (nonzero): a : Fn[Nat, Complex]
+                                                                                                       | first_term: alpha*a[1] == beta
+                                                                                                       | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
+                                                                                                       |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
+tested                           tested     python         layer_potential.py:190  line_taylor         the term computes what the annotations compute
+assumed                          assumed    -              layer_potential.py:213  reciprocal_taylor   under away_from_zero (nonzero): b : Fn[Nat, Complex]
+                                                                                                       | first_term: b[0] == 1
+                                                                                                       | ode: forall n in Nat. alpha*b[n + 1] + beta*b[n] == 0
+                                                                                                       |- forall n in Nat. b[n] == (-beta / alpha)**n
+tested                           tested     python         layer_potential.py:213  reciprocal_taylor   the term computes what the annotations compute
+tested                           tested     property-test  layer_potential.py:236  conjugate_form      x : Complex, alpha : Complex
+                                                                                                       | nonzero: alpha != 0
+                                                                                                       |- x / alpha == x*conj(alpha)*(1 / real(alpha*conj(alpha)))
+tested                           tested     python         layer_potential.py:236  conjugate_form      the term computes what the annotations compute
+tested                           tested     property-test  layer_potential.py:248  log_of_the_modulus  alpha : Complex | alpha != 0 |- log(abs(alpha)) == log(real(alpha*conj(alpha))) / 2
+tested                           tested     python         layer_potential.py:248  log_of_the_modulus  the term computes what the annotations compute
+decided                          decided    isl            layer_potential.py:299  single_layer        out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                          decided    isl            layer_potential.py:299  single_layer        w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                          decided    isl            layer_potential.py:299  single_layer        c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                          decided    isl            layer_potential.py:299  single_layer        y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                          decided    isl            layer_potential.py:299  single_layer        z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299)
+decided                          decided    isl            layer_potential.py:299  single_layer        distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:299) write
+                                                                                                         distinct cells of out
+decided                          decided    isl            layer_potential.py:284  single_layer        the source order runs every dependence forward in time
+decided                          decided    type           layer_potential.py:299  single_layer        the accumulation into out[t] over s is approx
+decided under line_taylor        assumed    claim          layer_potential.py:299  single_layer        single_layer adds line_taylor's a(n) for n in 1..5, under away_from_zero,
+                                                                                                         for every a with first_term and ode, read over the complex numbers
+tested                           tested     interpreter    layer_potential.py:284  single_layer        the traced term computes what the body computes
+tested                           tested     interpreter    layer_potential.py:432  single_layer        rewrite(out, by=conjugate_form): over the complex numbers,
+                                                                                                         what out stores is unchanged wherever c[t] - y[s] != 0:
+                                                                                                         -(z[t] - c[t]) / (c[t] - y[s]) becomes its conjugate form, in 5 places
+tested                           tested     interpreter    layer_potential.py:432  single_layer        rewrite(out, by=log_of_the_modulus):
+                                                                                                         over the complex numbers, what out stores is unchanged wherever c[t] - y[s] != 0:
+                                                                                                         log(abs(c[t] - y[s])) becomes log(real((c[t] - y[s])*conj(c[t] - y[s]))) / 2, in 1 place
+tested                           tested     run            layer_potential.py:432  single_layer        c[t] - y[s] != 0 for every t and every s, which conjugate_form
+                                                                                                         and log_of_the_modulus need, on the example inputs
+decided                          decided    type           layer_potential.py:432  single_layer        after rewrite(out, ...), out is compared at approx (it was approx)
+tested                           tested     run            layer_potential.py:432  single_layer        the compiled as_sumpy_computes agrees with the native single_layer in out at approx,
+                                                                                                         within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones; note:
+                                                                                                         with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170), out[0] is nan
+                                                                                                         where the native run gives 5.29e-168; with the inputs scaled by 1e+170
+                                                                                                         (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives 5.29e+172
+decided                          decided    isl            layer_potential.py:463  single_layer        split(single_layer.t, 16) renames the instances of single_layer one for one
+decided                          decided    isl            layer_potential.py:463  single_layer        the order after split(single_layer.t, 16) runs every dependence of single_layer forward
+decided                          decided    isl            layer_potential.py:464  single_layer        tag(single_layer.t.inner, 'ilp') renames the instances of single_layer one for one
+decided                          decided    isl            layer_potential.py:464  single_layer        the order after tag(single_layer.t.inner, 'ilp') runs every dependence of single_layer forward
+decided                          decided    isl            layer_potential.py:465  single_layer        split(single_layer.s, 256) renames the instances of single_layer one for one
+decided                          decided    isl            layer_potential.py:465  single_layer        the order after split(single_layer.s, 256) runs every dependence of single_layer forward
+decided                          decided    isl            layer_potential.py:466  single_layer        prioritize(single_layer.s.outer, single_layer.t.inner) renames the instances of
+                                                                                                         single_layer one for one
+decided                          decided    isl            layer_potential.py:466  single_layer        the order after prioritize(single_layer.s.outer, single_layer.t.inner) runs every dependence of
+                                                                                                         single_layer forward
+decided                          decided    isl            layer_potential.py:318  double_layer        out[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                          decided    isl            layer_potential.py:318  double_layer        w[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                          decided    isl            layer_potential.py:318  double_layer        n[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                          decided    isl            layer_potential.py:318  double_layer        c[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                          decided    isl            layer_potential.py:318  double_layer        y[s] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                          decided    isl            layer_potential.py:318  double_layer        z[t] is in bounds for every instance of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318)
+decided                          decided    isl            layer_potential.py:318  double_layer        distinct instances of out[t] = SCALE * reduce_sum(...) (layer_potential.py:318) write
+                                                                                                         distinct cells of out
+decided                          decided    isl            layer_potential.py:304  double_layer        the source order runs every dependence forward in time
+decided                          decided    type           layer_potential.py:318  double_layer        the accumulation into out[t] over s is approx
+decided under reciprocal_taylor  assumed    claim          layer_potential.py:318  double_layer        double_layer adds reciprocal_taylor's b(n) for n in 0..5, under away_from_zero,
+                                                                                                         for every b with first_term and ode, read over the complex numbers
+tested                           tested     interpreter    layer_potential.py:304  double_layer        the traced term computes what the body computes
+tested                           tested     interpreter    layer_potential.py:473  double_layer        rewrite(out, by=conjugate_form): over the complex numbers,
+                                                                                                         what out stores is unchanged wherever c[t] - y[s] != 0: n[s] / (c[t] - y[s])
+                                                                                                         and -(z[t] - c[t]) / (c[t] - y[s]) become their conjugate forms, in 7 places
+tested                           tested     run            layer_potential.py:473  double_layer        c[t] - y[s] != 0 for every t and every s, which conjugate_form needs, on the example inputs
+decided                          decided    type           layer_potential.py:473  double_layer        after rewrite(out, ...), out is compared at approx (it was approx)
+tested                           tested     run            layer_potential.py:473  double_layer        the compiled double_layer after rewrite(out, ...) agrees with the native double_layer in out at
+                                                                                                         approx, within 1e-06 of each value (measured at roundoff), on its example inputs
+                                                                                                         and 3 drawn ones; note: with the inputs scaled by 1e-170 (|c[t] - y[s]| about 1e-170),
+                                                                                                         out[0] is nan where the native run gives -3.45e-166; with the inputs scaled by 1e+170
+                                                                                                         (|c[t] - y[s]| about 1e+170), out[0] is nan where the native run gives -3.45e+174
+decided                          decided    isl            layer_potential.py:474  double_layer        split(double_layer.t, 16) renames the instances of double_layer one for one
+decided                          decided    isl            layer_potential.py:474  double_layer        the order after split(double_layer.t, 16) runs every dependence of double_layer forward
+decided                          decided    isl            layer_potential.py:475  double_layer        tag(double_layer.t.inner, 'ilp') renames the instances of double_layer one for one
+decided                          decided    isl            layer_potential.py:475  double_layer        the order after tag(double_layer.t.inner, 'ilp') runs every dependence of double_layer forward
+decided                          decided    isl            layer_potential.py:476  double_layer        split(double_layer.s, 256) renames the instances of double_layer one for one
+decided                          decided    isl            layer_potential.py:476  double_layer        the order after split(double_layer.s, 256) runs every dependence of double_layer forward
+decided                          decided    isl            layer_potential.py:477  double_layer        prioritize(double_layer.s.outer, double_layer.t.inner) renames the instances of
+                                                                                                         double_layer one for one
+decided                          decided    isl            layer_potential.py:477  double_layer        the order after prioritize(double_layer.s.outer, double_layer.t.inner) runs every dependence of
+                                                                                                         double_layer forward
+tested                           tested     upstream       layer_potential.py:497  single_layer        the native run of single_layer agrees with sumpy_single_layer in out within 1e-12 of the largest
+                                                                                                         value, on its example inputs
+tested                           tested     upstream       layer_potential.py:503  double_layer        the native run of double_layer agrees with sumpy_double_layer in out within 1e-12 of the largest
+                                                                                                         value, on its example inputs
+tested                           tested     run            layer_potential.py:586  green_identity      S(du/dn) - D(u) = u/2, Green's identity, at order 5 - 1.6 or faster
+tested                           tested     run            layer_potential.py:592  jump_S              S(+) - S(-) = 0: S is continuous, at order 5 - 1.6 or faster
+tested                           tested     run            layer_potential.py:598  jump_D              D(+) - D(-) = sigma: D jumps by the density, at order 5 - 1.6 or faster
+tested                           tested     property-test  lanky.known             log_of_a_power      x : Real, n : Nat |- log(x**n) == n*log(x)
+tested                           tested     python         lanky.known             log_of_a_power      the term computes what the annotations compute
+decided (heuristic)              tested     cas            lanky.known             modulus_squared     z : Complex |- real(z*conj(z)) == abs(z)**2
+tested                           tested     python         lanky.known             modulus_squared     the term computes what the annotations compute
 
-45 facts: 1 assumed, 34 decided, 10 tested
+64 facts: 2 assumed, 38 decided, 24 tested
 
-WITHOUT LEAN: line_taylor, by_the_conjugate and 32 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
-WITHOUT MATHLIB: line_taylor, by_the_conjugate and 1 more row are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+WITHOUT LEAN: line_taylor, reciprocal_taylor, conjugate_form and 39 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: line_taylor, reciprocal_taylor, conjugate_form and 8 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+
+NOT CHECKED line_taylor at layer_potential.py:190: without Lean, its proof was not checked by Lean; it was run at 8 drawn values instead, and every step held.
+
+NOT CHECKED reciprocal_taylor at layer_potential.py:213: without Lean, its proof was not checked by Lean; it was run at 8 drawn values instead, and every step held.
+
+NOT CHECKED log_of_the_modulus at layer_potential.py:248: without Lean, each step of its proof was tested at drawn points instead (line 253).
 ```
 
-With Lean, the 31 facts isl decided read `proved` by `lean`, the write fact
-sumpy silences and the tile's casts among them (`45 facts: 1 assumed, 3
-decided, 31 proved, 10 tested`); the row that ties `line_taylor` to
-`single_layer` is about complex numbers, and waits for Mathlib. With Mathlib
-too, `line_taylor` reads `proved` by `lean`, by induction two orders at a time
-with the linear combinations Python found, and is worth `tested`: what the
-theorem rests on includes the reading of its annotations, which lanky checks
-by running them (the second row). `by_the_conjugate` reads `proved`, and so
-does the row, which rests on the two theorems.
+With Lean, the facts isl decided read `proved` by `lean`, the write fact
+sumpy silences and the tile's casts among them; the rows about complex
+numbers wait for Mathlib. With Mathlib too (`64 facts: 4 decided, 42
+proved, 18 tested`), the three claims with written proofs read `proved` by
+`lean`, each with a line that says its own proof checked too:
+
+- `line_taylor`: `by its proof, layer_potential.py:206-211: induction on n,
+  2 cases, 3 steps`;
+- `reciprocal_taylor`: `by its proof, layer_potential.py:228-233: induction
+  on n, 2 cases, 3 steps`;
+- `log_of_the_modulus`: `by its proof, layer_potential.py:253-254: 2 steps,
+  using log_of_a_power and modulus_squared from lanky.known`.
+
+Each is worth `tested`: what a claim rests on includes the reading of its
+annotations, which lanky checks by running them (the second row of each).
+`away_from_zero`'s row stays `tested`: it says only that the condition can
+hold. `conjugate_form` reads `proved`, by
+lanky alone, and so do the row that ties `line_taylor` to `single_layer` and
+the rows of the two math steps, each of which restates its claim from the
+text the claim's own command proved. The two facts `log_of_the_modulus`
+cites are rows of this ledger, from `lanky.known`, proved by the library's
+own Lean proofs. `lanky check examples/layer_potential.py --steps
+log_of_the_modulus` prints its proof's outline, a row per step at its line,
+with the point at which each fact applies: `by log_of_a_power, at
+(abs(alpha), 2)` and `by modulus_squared, at (alpha)`; `--steps
+line_taylor` prints the ODE at `(n - 1)` and the claim at `(n - 1)`.
 
 ### loopty run examples/layer_potential.py
 
@@ -1377,7 +1501,7 @@ accepted: Schedule(weak_derivative, target='c').fuse(weak_derivative.along_r.a, 
   decided  isl  every cell of weak_derivative.v that weak_derivative reads, weak_derivative.along_r has stored by the time it is read, so weak_derivative runs without the zeros weak_derivative.v is made with
   decided  isl  fuse(weak_derivative.along_r.a, weak_derivative.along_s.a) renames the instances of weak_derivative one for one
   decided  isl  the order after fuse(weak_derivative.along_r.a, weak_derivative.along_s.a) runs every dependence of weak_derivative forward
-  w: difference 0 within 1e-06 (approx) -> tested
+  w: difference 0 within 1e-06 of each value (approx) -> tested
 
 accepted: Schedule(weak_derivative, target='c').fuse(weak_derivative.along_r.a, weak_derivative.along_s.a).contract(weak_derivative.v, lambda e, a, b: b)
   v kept in n cells, lambda e, a, b: b
@@ -1430,13 +1554,13 @@ WITHOUT LEAN: 15 rows are not proved. To have Lean prove what it can: pip instal
 ```console
 $ uv run loopty run examples/sum_factorization.py
 weak_derivative: Schedule(weak_derivative, target='c').fuse(weak_derivative.along_r.a, weak_derivative.along_s.a)
-  w: difference 0 within 1e-06 (approx) -> tested
+  w: difference 0 within 1e-06 of each value (approx) -> tested
 weak_derivative: Schedule(weak_derivative, target='c').fuse(weak_derivative.along_r.a, weak_derivative.along_s.a).contract(weak_derivative.v, lambda e, a, b: b)
-  w: difference 0 within 1e-06 (approx) -> tested
+  w: difference 0 within 1e-06 of each value (approx) -> tested
 along_r: Schedule(along_r, target='c')
-  v: difference 0 within 1.02e-06 (approx) -> tested
+  v: difference 0 within 1e-06 of each value (approx) -> tested
 along_s: Schedule(along_s, target='c')
-  w: difference 0 within 1e-06 (approx) -> tested
+  w: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE                     OWNER            STATEMENT
 -------  -----  ------------------------  ---------------  ---------------------------------------------------------------------------------------------------
@@ -1534,9 +1658,9 @@ WITHOUT LEAN: 18 rows are not proved. To have Lean prove what it can: pip instal
 ```console
 $ uv run loopty run examples/storage_layouts.py
 stored_table: Schedule(stored_table, target='c')
-  R: difference 0 within 1e-06 (approx) -> tested
+  R: difference 0 within 1e-06 of each value (approx) -> tested
 unflatten: Schedule(unflatten, target='c')
-  u: difference 0 within 1e-06 (approx) -> tested
+  u: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS  BY     WHERE                   OWNER         STATEMENT
 ------  -----  ----------------------  ------------  --------------------------------------------------------------------------------------------
@@ -1558,30 +1682,57 @@ terms `J dr_d/dx_x`, then a pass per reference axis with the factors
 `make_stiffness_t_operator` builds, `S^T` on the derivative's axis and the
 mass `M` on the others, then the three directions summed: the kernels
 `metric` (or `contravariant`, for the divergence), `along_r`, `along_s` and
-`gradient_along_t` (`divergence_along_t`), and the programs `weak_grad` and
-`weak_div` that chain them. A node `(i, j, k)` of element `e`, `i` along `r`,
+`gradient_along_t` (`divergence_along_t`), and the programs `passes` and
+`div_passes` that chain them. A node `(i, j, k)` of element `e`, `i` along `r`,
 is `u[e, k, j, i]`: grudge's DOFArray is row-major with modepy's reshape of
 each element in F order, which is #418's `dim_tags` `N3,N0,N1,N2`, and both
 are the kernels' row-major arrays, three layouts that are one, each a fact.
-The theorem `sum_factorization` is the reason the passes compute the dense
+The claim `sum_factorization` is the reason the passes compute the dense
 operator: `Ft (x) Fs (x) Fr` at a node is three sums of `n` terms, proved for
 every `n` by Lean with Mathlib, and tested without it. The programs say so:
-`weak_grad` claims that `grad` is the dense operator of each direction
+`passes` claims that `grad` is the dense operator of each direction
 applied to `u` times the direction's metric term, the three directions
-summed, and `weak_div` the same of the flux. isl does not decide such a
+summed, and `div_passes` the same of the flux. isl does not decide such a
 claim, so Lean is asked: with Mathlib it proves each from what the four
-calls store, a `single-assignment` row each, and the theorem, taken at each
+calls store, a `single-assignment` row each, and the claim, taken at each
 direction's sections (`Fr (3 * x + 0)` for its `Fr`, `w (3 * x + 0) e` for
 its `u`), and both rows read `proved lean`. Without Mathlib the claims are
 `tested` on the programs' runs, compared at the class of `grad` and `div`,
 `approx`, since the passes sum in another order than the dense operator.
 
-The passes fuse as deep as each pair allows. `along_s` reads a whole column
+`weak_grad` is the math those passes compute, one kernel as grudge's
+`weak_local_grad` says it: the metric product `w[x, d] = G[x, d] * u`, then
+for each direction `d` the Kronecker product of `Ft[d]`, `Fs[d]` and
+`Fr[d]` applied to `w[x, d]`, the three directions summed. Its schedule
+`factored` derives the passes from it: `rewrite(weak_grad.grad,
+by=sum_factorization, keep=("r_pass", "s_pass"))` stores the pass along `r`
+and the pass along `s` in arrays of their own, folded over the three
+directions into one nest each, and the ledger says, proved by Lean with
+Mathlib, that the passes leave in `grad` what `weak_grad`'s statement says;
+the kept arrays' accesses are in bounds, their writes distinct and each
+cell stored before it is read, decided by isl; and the compiled `factored`
+agrees with the native dense kernel. `fused` runs the two passes a slab of
+`c` at a time, `fuse(factored.r_pass.c, factored.s_pass.c)`, and
+`contracted` keeps the `r` pass one slab at a time.
+
+`weak_div` is the divergence the same way, as grudge's `weak_local_div` says
+it: the flux along each direction first, `w[d] = sum_x G[x, d] * f[x]`, then
+the Kronecker product of the direction's tables applied to it, the three
+directions summed. `factored_div`, `rewrite(weak_div.div,
+by=sum_factorization, keep=("r_pass", "s_pass"))`, derives its passes, over
+`(d, e, ...)` with no component `x`, and its rows say the same as
+`factored`'s: what the passes leave in `div`, proved by Lean with Mathlib,
+the kept arrays' facts, and the compiled schedule compared with the native
+dense kernel. The passes written by hand, `div_passes`, are what it is timed
+against.
+
+The passes written by hand fuse as deep as each pair allows. `along_s` reads a whole column
 of a `k`-slab `along_r` stored, so the two fuse on `(q, e, k)`, and fused on
 every loop they are refused with the pair, the `j` that reads before the
 store; the metric product fuses with `along_r` on every loop but the row's.
 Fused so, `w` is read a row at a time and `v` a slab at a time, and
-`contract` keeps them in `n` and `n * n` cells. On a device, a program is one
+`contract` keeps them in `n` and `n * n` cells (`passes_fused`,
+`passes_contracted`). On a device, a program is one
 kernel and nothing orders two work items of it, so the passes are three
 launches of their own, the element a work group and its nodes the work
 items, each a schedule loopty checks, that no dependence joins two work
@@ -1594,23 +1745,56 @@ the passes one after another on the C target, with the same flags.
 
 ```console
 $ uv run python examples/hexahedra.py
-order 3, 2 hexahedra: the passes are the dense Kronecker operators: True (largest difference 5e-16 of the largest)
+order 3, 2 hexahedra: the dense kernels and the passes are the dense Kronecker operators, to 1e-13 of the largest value: True
 
-refused: fuse(weak_grad.along_r.i, weak_grad.along_s.i) illegal: v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:212) at q=8, e=0, k=1, j=1, i=1 writes v[8, 0, 1, 1, 1], read by vs[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:225) at q=8, e=0, k=1, j=0, i=1, scheduled earlier (at n=2, ne=1, isl's choice); fuse(weak_grad.along_r.k, weak_grad.along_s.k) runs every dependence between them forward
+derived from the math: Schedule(weak_grad, target='c').rewrite(weak_grad.grad, by=sum_factorization, keep=('r_pass', 's_pass')).fuse(weak_grad.r_pass.c, weak_grad.s_pass.c).contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i))
+  r_pass kept in lambda x, d, e, c, b, i: (b, i)
+  tested   interpreter rewrite(grad, by=sum_factorization, keep=(r_pass, s_pass)): over the reals, the passes leave in grad what weak_grad's statement says, unfolded through r_pass and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], Ft := Ft[d], u := w[x, d, e], for d = 0, 1 and 2
+  decided  isl         no cell of grad is stored twice, or read before its store
+  decided  isl         no cell of r_pass is stored twice, or read before its store
+  decided  isl         no cell of s_pass is stored twice, or read before its store
+  decided  isl         no cell of w is stored twice, or read before its store
+  decided  isl         r_pass[x_1, d_1, e_1, c_0, b_0, i_1] is in bounds for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         Fr[d_1, i_1, a_0] is in bounds for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         w[x_1, d_1, e_1, c_0, b_0, a_0] is in bounds for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         s_pass[x_2, d_2, e_2, c_1, j_1, i_2] is in bounds for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         Fs[d_2, j_1, b_1] is in bounds for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         r_pass[x_2, d_2, e_2, c_1, b_1, i_2] is in bounds for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         s_pass[x_0, d, e_0, c, j_0, i_0] is in bounds for every d in Fin(3) and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+  decided  isl         distinct instances of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435) write distinct cells of r_pass
+  decided  isl         distinct instances of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435) write distinct cells of s_pass
+  decided  isl         every cell of r_pass that s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435) reads was written before the read, by r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         every cell of s_pass that grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385) reads was written before the read, by s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+  decided  isl         n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j and every i, which sum_factorization needs
+  decided  type        after rewrite(grad, ...), grad is compared at approx (it was approx)
+  tested   run         the compiled factored agrees with the native weak_grad in grad at approx, within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+  decided  isl         fuse(weak_grad.r_pass.c, weak_grad.s_pass.c) renames the instances of weak_grad one for one
+  decided  isl         the order after fuse(weak_grad.r_pass.c, weak_grad.s_pass.c) runs every dependence of weak_grad forward
+  decided  isl         for contract(weak_grad.r_pass), every cell of weak_grad.arrays.r_pass that weak_grad reads, r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435) has stored by the time it is read
+  decided  isl         no read of weak_grad.arrays.r_pass sees its slot overwritten after contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i)): weak_grad.arrays.r_pass kept in n*n cells, r_pass[x, d, e, c, b, i] in slot (b, i)
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  grad: difference at roundoff within 1e-06 of each value (approx) -> tested
 
-accepted: Schedule(weak_grad, target='c').fuse(weak_grad.metric.j, weak_grad.along_r.j).fuse(weak_grad.along_r.k, weak_grad.along_s.k).contract(weak_grad.w, lambda q, e, k, j, i: i).contract(weak_grad.v, lambda q, e, k, j, i: (j, i))
+the divergence, derived the same way: Schedule(weak_div, target='c').rewrite(weak_div.div, by=sum_factorization, keep=('r_pass', 's_pass'))
+  tested   interpreter rewrite(div, by=sum_factorization, keep=(r_pass, s_pass)): over the reals, the passes leave in div what weak_div's statement says, unfolded through r_pass and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], Ft := Ft[d], u := w[d, e], for d = 0, 1 and 2
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  div: difference at roundoff within 1e-06 of each value (approx) -> tested
+
+refused: fuse(passes.along_r.i, passes.along_s.i) illegal: v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:239) at q=8, e=0, k=1, j=1, i=1 writes v[8, 0, 1, 1, 1], read by vs[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:252) at q=8, e=0, k=1, j=0, i=1, scheduled earlier (at n=2, ne=1, isl's choice); fuse(passes.along_r.k, passes.along_s.k) runs every dependence between them forward
+
+accepted, by hand: Schedule(passes, target='c').fuse(passes.metric.j, passes.along_r.j).fuse(passes.along_r.k, passes.along_s.k).contract(passes.w, lambda q, e, k, j, i: i).contract(passes.v, lambda q, e, k, j, i: (j, i))
   w kept in lambda q, e, k, j, i: i
   v kept in lambda q, e, k, j, i: (j, i)
-  decided  isl  every cell of weak_grad.w that weak_grad reads, weak_grad.metric has stored by the time it is read, so weak_grad runs without the zeros weak_grad.w is made with
-  decided  isl  every cell of weak_grad.v that weak_grad reads, weak_grad.along_r has stored by the time it is read, so weak_grad runs without the zeros weak_grad.v is made with
-  decided  isl  every cell of weak_grad.vs that weak_grad reads, weak_grad.along_s has stored by the time it is read, so weak_grad runs without the zeros weak_grad.vs is made with
-  decided  isl  fuse(weak_grad.metric.j, weak_grad.along_r.j) renames the instances of weak_grad one for one
-  decided  isl  the order after fuse(weak_grad.metric.j, weak_grad.along_r.j) runs every dependence of weak_grad forward
-  decided  isl  fuse(weak_grad.along_r.k, weak_grad.along_s.k) renames the instances of weak_grad one for one
-  decided  isl  the order after fuse(weak_grad.along_r.k, weak_grad.along_s.k) runs every dependence of weak_grad forward
-  decided  isl  no read of weak_grad.w sees its slot overwritten after contract(weak_grad.w, lambda q, e, k, j, i: i): weak_grad.w kept in n cells, w[q, e, k, j, i] in slot i
-  decided  isl  no read of weak_grad.v sees its slot overwritten after contract(weak_grad.v, lambda q, e, k, j, i: (j, i)): weak_grad.v kept in n*n cells, v[q, e, k, j, i] in slot (j, i)
-  grad: difference 0 within 1e-06 (approx) -> tested
+  decided  isl  every cell of passes.w that passes reads, passes.metric has stored by the time it is read, so passes runs without the zeros passes.w is made with
+  decided  isl  every cell of passes.v that passes reads, passes.along_r has stored by the time it is read, so passes runs without the zeros passes.v is made with
+  decided  isl  every cell of passes.vs that passes reads, passes.along_s has stored by the time it is read, so passes runs without the zeros passes.vs is made with
+  decided  isl  fuse(passes.metric.j, passes.along_r.j) renames the instances of passes one for one
+  decided  isl  the order after fuse(passes.metric.j, passes.along_r.j) runs every dependence of passes forward
+  decided  isl  fuse(passes.along_r.k, passes.along_s.k) renames the instances of passes one for one
+  decided  isl  the order after fuse(passes.along_r.k, passes.along_s.k) runs every dependence of passes forward
+  decided  isl  no read of passes.w sees its slot overwritten after contract(passes.w, lambda q, e, k, j, i: i): passes.w kept in n cells, w[q, e, k, j, i] in slot i
+  decided  isl  no read of passes.v sees its slot overwritten after contract(passes.v, lambda q, e, k, j, i: (j, i)): passes.v kept in n*n cells, v[q, e, k, j, i] in slot (j, i)
+  grad: difference 0 within 1e-06 of each value (approx) -> tested
 
 on a device, the weak gradient as three launches, every node on a work item:
   metric_along_r: substitute(metric_along_r.w).tag({metric_along_r.along_r.e: 'g.0', metric_along_r.along_r.k: 'l.2', metric_along_r.along_r.j: 'l.1', metric_along_r.along_r.i: 'l.0'}): 5 facts, all decided by isl
@@ -1624,215 +1808,433 @@ on a device, the weak gradient as three launches, every node on a work item:
 $ uv run lanky check examples/hexahedra.py
 STATUS   BY             WHERE             OWNER                  STATEMENT
 -------  -------------  ----------------  ---------------------  ----------------------------------------------------------------------------------------------------
-tested   property-test  hexahedra.py:119  sum_factorization      n : Nat, Fr : Fn[Fin(n), Fin(n), Real], Fs : Fn[Fin(n), Fin(n), Real],
+tested   property-test  hexahedra.py:146  sum_factorization      n : Nat, Fr : Fn[Fin(n), Fin(n), Real], Fs : Fn[Fin(n), Fin(n), Real],
                                                                    Ft : Fn[Fin(n), Fin(n), Real], u : Fn[Fin(n), Fin(n), Fin(n), Real], k : Fin(n),
                                                                    j : Fin(n), i : Fin(n)
                                                                  |- sum(Ft[k, c]*Fs[j, b]*Fr[i, a]*u[c, b, a] for c in Fin(n), b in Fin(n), a in Fin(n))
                                                                      == sum(Ft[k, c]*sum(Fs[j, b]*sum(Fr[i, a]*u[c, b, a] for a in Fin(n)) for b in Fin(n))
                                                                        for c in Fin(n))
-tested   python         hexahedra.py:119  sum_factorization      the term computes what the annotations compute
-tested   isl            hexahedra.py:154  dof_array              dof_array stores every cell at an address of Fin(ne*n**3)
-tested   isl            hexahedra.py:154  dof_array              dof_array stores no two cells at one address
-tested   isl            hexahedra.py:154  dof_array              dof_array stores a cell at every address of Fin(ne*n**3)
-tested   isl            hexahedra.py:161  as_dim_tags            dof_array stores every cell where dim_tags N3,N0,N1,N2 does
-tested   isl            hexahedra.py:164  row_major              row_major stores every cell at an address of Fin(ne*n**3)
-tested   isl            hexahedra.py:164  row_major              row_major stores no two cells at one address
-tested   isl            hexahedra.py:164  row_major              row_major stores a cell at every address of Fin(ne*n**3)
-tested   isl            hexahedra.py:171  as_row_major           dof_array stores every cell where row_major does
-decided  isl            hexahedra.py:188  metric                 w[q, e, k, j, i] is in bounds for every instance of w[q, e, k, j, i] = G[q, e, k, j, i] *
-                                                                   u[e, k, j, i] (hexahedra.py:188)
-decided  isl            hexahedra.py:188  metric                 G[q, e, k, j, i] is in bounds for every instance of w[q, e, k, j, i] = G[q, e, k, j, i] *
-                                                                   u[e, k, j, i] (hexahedra.py:188)
-decided  isl            hexahedra.py:188  metric                 u[e, k, j, i] is in bounds for every instance of w[q, e, k, j, i] = G[q, e, k, j, i] * u[e, k, j, i]
-                                                                   (hexahedra.py:188)
-decided  isl            hexahedra.py:188  metric                 distinct instances of w[q, e, k, j, i] = G[q, e, k, j, i] * u[e, k, j, i] (hexahedra.py:188) write
+tested   python         hexahedra.py:146  sum_factorization      the term computes what the annotations compute
+tested   isl            hexahedra.py:181  dof_array              dof_array stores every cell at an address of Fin(ne*n**3)
+tested   isl            hexahedra.py:181  dof_array              dof_array stores no two cells at one address
+tested   isl            hexahedra.py:181  dof_array              dof_array stores a cell at every address of Fin(ne*n**3)
+tested   isl            hexahedra.py:188  as_dim_tags            dof_array stores every cell where dim_tags N3,N0,N1,N2 does
+tested   isl            hexahedra.py:191  row_major              row_major stores every cell at an address of Fin(ne*n**3)
+tested   isl            hexahedra.py:191  row_major              row_major stores no two cells at one address
+tested   isl            hexahedra.py:191  row_major              row_major stores a cell at every address of Fin(ne*n**3)
+tested   isl            hexahedra.py:198  as_row_major           dof_array stores every cell where row_major does
+decided  isl            hexahedra.py:215  metric                 w[q, e, k, j, i] is in bounds for every instance of w[q, e, k, j, i] = G[q, e, k, j, i] *
+                                                                   u[e, k, j, i] (hexahedra.py:215)
+decided  isl            hexahedra.py:215  metric                 G[q, e, k, j, i] is in bounds for every instance of w[q, e, k, j, i] = G[q, e, k, j, i] *
+                                                                   u[e, k, j, i] (hexahedra.py:215)
+decided  isl            hexahedra.py:215  metric                 u[e, k, j, i] is in bounds for every instance of w[q, e, k, j, i] = G[q, e, k, j, i] * u[e, k, j, i]
+                                                                   (hexahedra.py:215)
+decided  isl            hexahedra.py:215  metric                 distinct instances of w[q, e, k, j, i] = G[q, e, k, j, i] * u[e, k, j, i] (hexahedra.py:215) write
                                                                    distinct cells of w
-decided  isl            hexahedra.py:180  metric                 the source order runs every dependence forward in time
-tested   interpreter    hexahedra.py:180  metric                 the traced term computes what the body computes
-decided  isl            hexahedra.py:199  contravariant          w[d, e, k, j, i] is in bounds for every instance of w[d, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:199)
-decided  isl            hexahedra.py:199  contravariant          G[3*x + d, e, k, j, i] is in bounds for every x in Fin(3)
-                                                                   and every instance of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:199)
-decided  isl            hexahedra.py:199  contravariant          f[x, e, k, j, i] is in bounds for every x in Fin(3)
-                                                                   and every instance of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:199)
-decided  isl            hexahedra.py:199  contravariant          distinct instances of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:199) write
+decided  isl            hexahedra.py:207  metric                 the source order runs every dependence forward in time
+tested   interpreter    hexahedra.py:207  metric                 the traced term computes what the body computes
+decided  isl            hexahedra.py:226  contravariant          w[d, e, k, j, i] is in bounds for every instance of w[d, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:226)
+decided  isl            hexahedra.py:226  contravariant          G[3*x + d, e, k, j, i] is in bounds for every x in Fin(3)
+                                                                   and every instance of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:226)
+decided  isl            hexahedra.py:226  contravariant          f[x, e, k, j, i] is in bounds for every x in Fin(3)
+                                                                   and every instance of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:226)
+decided  isl            hexahedra.py:226  contravariant          distinct instances of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:226) write
                                                                    distinct cells of w
-decided  isl            hexahedra.py:191  contravariant          the source order runs every dependence forward in time
-tested   interpreter    hexahedra.py:191  contravariant          the traced term computes what the body computes
-decided  isl            hexahedra.py:212  along_r                v[q, e, k, j, i] is in bounds for every instance of v[q, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:212)
-decided  isl            hexahedra.py:212  along_r                Fr[q, i, a] is in bounds for every instance of v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:212)
-decided  isl            hexahedra.py:212  along_r                w[q, e, k, j, a] is in bounds for every instance of v[q, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:212)
-decided  isl            hexahedra.py:212  along_r                distinct instances of v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:212) write
+decided  isl            hexahedra.py:218  contravariant          the source order runs every dependence forward in time
+tested   interpreter    hexahedra.py:218  contravariant          the traced term computes what the body computes
+decided  isl            hexahedra.py:239  along_r                v[q, e, k, j, i] is in bounds for every instance of v[q, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:239)
+decided  isl            hexahedra.py:239  along_r                Fr[q, i, a] is in bounds for every instance of v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:239)
+decided  isl            hexahedra.py:239  along_r                w[q, e, k, j, a] is in bounds for every instance of v[q, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:239)
+decided  isl            hexahedra.py:239  along_r                distinct instances of v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:239) write
                                                                    distinct cells of v
-decided  isl            hexahedra.py:204  along_r                the source order runs every dependence forward in time
-decided  type           hexahedra.py:212  along_r                the accumulation into v[q, e, k, j, i] over a is approx
-tested   interpreter    hexahedra.py:204  along_r                the traced term computes what the body computes
-decided  isl            hexahedra.py:225  along_s                vs[q, e, k, j, i] is in bounds for every instance of vs[q, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:225)
-decided  isl            hexahedra.py:225  along_s                Fs[q, j, b] is in bounds for every instance of vs[q, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:225)
-decided  isl            hexahedra.py:225  along_s                v[q, e, k, b, i] is in bounds for every instance of vs[q, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:225)
-decided  isl            hexahedra.py:225  along_s                distinct instances of vs[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:225) write
+decided  isl            hexahedra.py:231  along_r                the source order runs every dependence forward in time
+decided  type           hexahedra.py:239  along_r                the accumulation into v[q, e, k, j, i] over a is approx
+tested   interpreter    hexahedra.py:231  along_r                the traced term computes what the body computes
+decided  isl            hexahedra.py:252  along_s                vs[q, e, k, j, i] is in bounds for every instance of vs[q, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:252)
+decided  isl            hexahedra.py:252  along_s                Fs[q, j, b] is in bounds for every instance of vs[q, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:252)
+decided  isl            hexahedra.py:252  along_s                v[q, e, k, b, i] is in bounds for every instance of vs[q, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:252)
+decided  isl            hexahedra.py:252  along_s                distinct instances of vs[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:252) write
                                                                    distinct cells of vs
-decided  isl            hexahedra.py:217  along_s                the source order runs every dependence forward in time
-decided  type           hexahedra.py:225  along_s                the accumulation into vs[q, e, k, j, i] over b is approx
-tested   interpreter    hexahedra.py:217  along_s                the traced term computes what the body computes
-decided  isl            hexahedra.py:238  gradient_along_t       grad[x, e, k, j, i] is in bounds for every instance of grad[x, e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:238)
-decided  isl            hexahedra.py:238  gradient_along_t       Ft[3*x + d, k, c] is in bounds for every d in Fin(3)
-                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:238)
-decided  isl            hexahedra.py:238  gradient_along_t       vs[3*x + d, e, c, j, i] is in bounds for every d in Fin(3)
-                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:238)
-decided  isl            hexahedra.py:238  gradient_along_t       distinct instances of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:238) write
+decided  isl            hexahedra.py:244  along_s                the source order runs every dependence forward in time
+decided  type           hexahedra.py:252  along_s                the accumulation into vs[q, e, k, j, i] over b is approx
+tested   interpreter    hexahedra.py:244  along_s                the traced term computes what the body computes
+decided  isl            hexahedra.py:265  gradient_along_t       grad[x, e, k, j, i] is in bounds for every instance of grad[x, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:265)
+decided  isl            hexahedra.py:265  gradient_along_t       Ft[3*x + d, k, c] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:265)
+decided  isl            hexahedra.py:265  gradient_along_t       vs[3*x + d, e, c, j, i] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:265)
+decided  isl            hexahedra.py:265  gradient_along_t       distinct instances of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:265) write
                                                                    distinct cells of grad
-decided  isl            hexahedra.py:230  gradient_along_t       the source order runs every dependence forward in time
-decided  type           hexahedra.py:238  gradient_along_t       the accumulation into grad[x, e, k, j, i] over c is approx for every d in Fin(3)
-tested   interpreter    hexahedra.py:230  gradient_along_t       the traced term computes what the body computes
-decided  isl            hexahedra.py:255  divergence_along_t     div[e, k, j, i] is in bounds for every instance of div[e, k, j, i] = reduce_sum(...)
-                                                                   (hexahedra.py:255)
-decided  isl            hexahedra.py:255  divergence_along_t     Ft[d, k, c] is in bounds for every d in Fin(3)
-                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:255)
-decided  isl            hexahedra.py:255  divergence_along_t     vs[d, e, c, j, i] is in bounds for every d in Fin(3)
-                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:255)
-decided  isl            hexahedra.py:255  divergence_along_t     distinct instances of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:255) write
+decided  isl            hexahedra.py:257  gradient_along_t       the source order runs every dependence forward in time
+decided  type           hexahedra.py:265  gradient_along_t       the accumulation into grad[x, e, k, j, i] over c is approx for every d in Fin(3)
+tested   interpreter    hexahedra.py:257  gradient_along_t       the traced term computes what the body computes
+decided  isl            hexahedra.py:282  divergence_along_t     div[e, k, j, i] is in bounds for every instance of div[e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:282)
+decided  isl            hexahedra.py:282  divergence_along_t     Ft[d, k, c] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:282)
+decided  isl            hexahedra.py:282  divergence_along_t     vs[d, e, c, j, i] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:282)
+decided  isl            hexahedra.py:282  divergence_along_t     distinct instances of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:282) write
                                                                    distinct cells of div
-decided  isl            hexahedra.py:247  divergence_along_t     the source order runs every dependence forward in time
-decided  type           hexahedra.py:255  divergence_along_t     the accumulation into div[e, k, j, i] over c is approx for every d in Fin(3)
-tested   interpreter    hexahedra.py:247  divergence_along_t     the traced term computes what the body computes
-decided  isl            hexahedra.py:294  weak_grad              every cell of w that along_r reads, metric stored before it
-decided  isl            hexahedra.py:295  weak_grad              every cell of v that along_s reads, along_r stored before it
-decided  isl            hexahedra.py:296  weak_grad              every cell of vs that gradient_along_t reads, along_s stored before it
-decided  isl            hexahedra.py:188  weak_grad              metric stores no cell of w twice, and reads none before its store
-decided  isl            hexahedra.py:212  weak_grad              along_r stores no cell of v twice, and reads none before its store
-decided  isl            hexahedra.py:225  weak_grad              along_s stores no cell of vs twice, and reads none before its store
-decided  isl            hexahedra.py:238  weak_grad              gradient_along_t stores no cell of grad twice, and reads none before its store
-tested   native         hexahedra.py:263  weak_grad              forall x in Fin(3), e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n).
+decided  isl            hexahedra.py:274  divergence_along_t     the source order runs every dependence forward in time
+decided  type           hexahedra.py:282  divergence_along_t     the accumulation into div[e, k, j, i] over c is approx for every d in Fin(3)
+tested   interpreter    hexahedra.py:274  divergence_along_t     the traced term computes what the body computes
+decided  isl            hexahedra.py:321  passes                 every cell of w that along_r reads, metric stored before it
+decided  isl            hexahedra.py:322  passes                 every cell of v that along_s reads, along_r stored before it
+decided  isl            hexahedra.py:323  passes                 every cell of vs that gradient_along_t reads, along_s stored before it
+decided  isl            hexahedra.py:215  passes                 metric stores no cell of w twice, and reads none before its store
+decided  isl            hexahedra.py:239  passes                 along_r stores no cell of v twice, and reads none before its store
+decided  isl            hexahedra.py:252  passes                 along_s stores no cell of vs twice, and reads none before its store
+decided  isl            hexahedra.py:265  passes                 gradient_along_t stores no cell of grad twice, and reads none before its store
+tested   native         hexahedra.py:290  passes                 forall x in Fin(3), e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n).
                                                                    grad[x, e, k, j, i]
                                                                    == sum(Ft[3*x + d, k, c]*Fs[3*x + d, j, b]*Fr[3*x + d, i, a]*G[3*x + d, e, c, b, a]*u[e, c, b, a]
-                                                                     for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n))
-tested   interpreter    hexahedra.py:263  weak_grad              the traced term computes what the body computes
-decided  isl            hexahedra.py:290  weak_grad              every cell of weak_grad.w that weak_grad reads, weak_grad.metric has stored by the time it is read,
-                                                                   so weak_grad runs without the zeros weak_grad.w is made with
-decided  isl            hexahedra.py:291  weak_grad              every cell of weak_grad.v that weak_grad reads, weak_grad.along_r has stored by the time it is read,
-                                                                   so weak_grad runs without the zeros weak_grad.v is made with
-decided  isl            hexahedra.py:292  weak_grad              every cell of weak_grad.vs that weak_grad reads,
-                                                                   weak_grad.along_s has stored by the time it is read,
-                                                                   so weak_grad runs without the zeros weak_grad.vs is made with
-decided  isl            hexahedra.py:341  weak_grad              fuse(weak_grad.metric.j, weak_grad.along_r.j) renames the instances of weak_grad one for one
-decided  isl            hexahedra.py:341  weak_grad              the order after fuse(weak_grad.metric.j, weak_grad.along_r.j) runs every dependence of
-                                                                   weak_grad forward
-decided  isl            hexahedra.py:342  weak_grad              fuse(weak_grad.along_r.k, weak_grad.along_s.k) renames the instances of weak_grad one for one
-decided  isl            hexahedra.py:342  weak_grad              the order after fuse(weak_grad.along_r.k, weak_grad.along_s.k) runs every dependence of
-                                                                   weak_grad forward
-decided  isl            hexahedra.py:346  weak_grad              no read of weak_grad.w sees its slot overwritten after
-                                                                   contract(weak_grad.w, lambda q, e, k, j, i: i):
-                                                                   weak_grad.w kept in n cells, w[q, e, k, j, i] in slot i
-decided  isl            hexahedra.py:346  weak_grad              no read of weak_grad.v sees its slot overwritten after
-                                                                   contract(weak_grad.v, lambda q, e, k, j, i: (j, i)):
-                                                                   weak_grad.v kept in n*n cells, v[q, e, k, j, i] in slot (j, i)
-decided  isl            hexahedra.py:327  weak_div               every cell of w that along_r reads, contravariant stored before it
-decided  isl            hexahedra.py:328  weak_div               every cell of v that along_s reads, along_r stored before it
-decided  isl            hexahedra.py:329  weak_div               every cell of vs that divergence_along_t reads, along_s stored before it
-decided  isl            hexahedra.py:199  weak_div               contravariant stores no cell of w twice, and reads none before its store
-decided  isl            hexahedra.py:212  weak_div               along_r stores no cell of v twice, and reads none before its store
-decided  isl            hexahedra.py:225  weak_div               along_s stores no cell of vs twice, and reads none before its store
-decided  isl            hexahedra.py:255  weak_div               divergence_along_t stores no cell of div twice, and reads none before its store
-tested   native         hexahedra.py:299  weak_div               forall e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n).
+                                                                     for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n)), to the approx tolerance
+tested   interpreter    hexahedra.py:290  passes                 the traced term computes what the body computes
+decided  isl            hexahedra.py:317  passes                 every cell of passes.w that passes reads, passes.metric has stored by the time it is read,
+                                                                   so passes runs without the zeros passes.w is made with
+decided  isl            hexahedra.py:318  passes                 every cell of passes.v that passes reads, passes.along_r has stored by the time it is read,
+                                                                   so passes runs without the zeros passes.v is made with
+decided  isl            hexahedra.py:319  passes                 every cell of passes.vs that passes reads, passes.along_s has stored by the time it is read,
+                                                                   so passes runs without the zeros passes.vs is made with
+decided  isl            hexahedra.py:454  passes                 fuse(passes.metric.j, passes.along_r.j) renames the instances of passes one for one
+decided  isl            hexahedra.py:454  passes                 the order after fuse(passes.metric.j, passes.along_r.j) runs every dependence of passes forward
+decided  isl            hexahedra.py:455  passes                 fuse(passes.along_r.k, passes.along_s.k) renames the instances of passes one for one
+decided  isl            hexahedra.py:455  passes                 the order after fuse(passes.along_r.k, passes.along_s.k) runs every dependence of passes forward
+decided  isl            hexahedra.py:459  passes                 no read of passes.w sees its slot overwritten after contract(passes.w, lambda q, e, k, j, i: i):
+                                                                   passes.w kept in n cells, w[q, e, k, j, i] in slot i
+decided  isl            hexahedra.py:459  passes                 no read of passes.v sees its slot overwritten after
+                                                                   contract(passes.v, lambda q, e, k, j, i: (j, i)):
+                                                                   passes.v kept in n*n cells, v[q, e, k, j, i] in slot (j, i)
+decided  isl            hexahedra.py:354  div_passes             every cell of w that along_r reads, contravariant stored before it
+decided  isl            hexahedra.py:355  div_passes             every cell of v that along_s reads, along_r stored before it
+decided  isl            hexahedra.py:356  div_passes             every cell of vs that divergence_along_t reads, along_s stored before it
+decided  isl            hexahedra.py:226  div_passes             contravariant stores no cell of w twice, and reads none before its store
+decided  isl            hexahedra.py:239  div_passes             along_r stores no cell of v twice, and reads none before its store
+decided  isl            hexahedra.py:252  div_passes             along_s stores no cell of vs twice, and reads none before its store
+decided  isl            hexahedra.py:282  div_passes             divergence_along_t stores no cell of div twice, and reads none before its store
+tested   native         hexahedra.py:326  div_passes             forall e in Fin(ne), k in Fin(n), j in Fin(n), i in Fin(n).
                                                                    div[e, k, j, i] ==
                                                                    sum(Ft[d, k, c]*Fs[d, j, b]*Fr[d, i, a]*sum(G[3*x + d, e, c, b, a]*f[x, e, c, b, a]
-                                                                       for x in Fin(3)) for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n))
-tested   interpreter    hexahedra.py:299  weak_div               the traced term computes what the body computes
-decided  isl            hexahedra.py:354  metric_along_r         every cell of w that along_r reads, metric stored before it
-tested   interpreter    hexahedra.py:349  metric_along_r         the traced term computes what the body computes
-decided  isl            hexahedra.py:362  contravariant_along_r  every cell of w that along_r reads, contravariant stored before it
-tested   interpreter    hexahedra.py:357  contravariant_along_r  the traced term computes what the body computes
+                                                                       for x in Fin(3)) for d in Fin(3), c in Fin(n), b in Fin(n), a in Fin(n)),
+                                                                   to the approx tolerance
+tested   interpreter    hexahedra.py:326  div_passes             the traced term computes what the body computes
+decided  isl            hexahedra.py:383  weak_grad              w[x, d, e, k, j, i] is in bounds for every instance of w[x, d, e, k, j, i] = G[x, d, e, k, j, i] *
+                                                                   u[e, k, j, i] (hexahedra.py:383)
+decided  isl            hexahedra.py:383  weak_grad              G[x, d, e, k, j, i] is in bounds for every instance of w[x, d, e, k, j, i] = G[x, d, e, k, j, i] *
+                                                                   u[e, k, j, i] (hexahedra.py:383)
+decided  isl            hexahedra.py:383  weak_grad              u[e, k, j, i] is in bounds for every instance of w[x, d, e, k, j, i] = G[x, d, e, k, j, i] *
+                                                                   u[e, k, j, i] (hexahedra.py:383)
+decided  isl            hexahedra.py:385  weak_grad              grad[x_0, e_0, k_0, j_0, i_0] is in bounds
+                                                                   for every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided  isl            hexahedra.py:385  weak_grad              Ft[d, k_0, c] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided  isl            hexahedra.py:385  weak_grad              Fs[d, j_0, b] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided  isl            hexahedra.py:385  weak_grad              Fr[d, i_0, a] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided  isl            hexahedra.py:385  weak_grad              w[x_0, d, e_0, c, b, a] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided  isl            hexahedra.py:383  weak_grad              distinct instances of w[x, d, e, k, j, i] = G[x, d, e, k, j, i] * u[e, k, j, i] (hexahedra.py:383)
+                                                                   write distinct cells of w
+decided  isl            hexahedra.py:385  weak_grad              distinct instances of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385) write
+                                                                   distinct cells of grad
+decided  isl            hexahedra.py:385  weak_grad              every cell of w that grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385) reads was written
+                                                                   before the read, by w[x, d, e, k, j, i] = G[x, d, e, k, j, i] * u[e, k, j, i] (hexahedra.py:383)
+decided  isl            hexahedra.py:365  weak_grad              the source order runs every dependence forward in time
+decided  type           hexahedra.py:385  weak_grad              the accumulation into grad[x_0, e_0, k_0, j_0, i_0] over c, b, a is approx for every d in Fin(3)
+tested   interpreter    hexahedra.py:365  weak_grad              the traced term computes what the body computes
+tested   interpreter    hexahedra.py:435  weak_grad              rewrite(grad, by=sum_factorization, keep=(r_pass, s_pass)):
+                                                                   over the reals, the passes leave in grad what weak_grad's statement says, unfolded through r_pass
+                                                                   and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], Ft := Ft[d], u := w[x, d, e],
+                                                                   for d = 0, 1 and 2
+decided  isl            hexahedra.py:385  weak_grad              no cell of grad is stored twice, or read before its store
+decided  isl            hexahedra.py:435  weak_grad              no cell of r_pass is stored twice, or read before its store
+decided  isl            hexahedra.py:435  weak_grad              no cell of s_pass is stored twice, or read before its store
+decided  isl            hexahedra.py:383  weak_grad              no cell of w is stored twice, or read before its store
+decided  isl            hexahedra.py:435  weak_grad              r_pass[x_1, d_1, e_1, c_0, b_0, i_1] is in bounds
+                                                                   for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+decided  isl            hexahedra.py:435  weak_grad              Fr[d_1, i_1, a_0] is in bounds for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...)
+                                                                   (hexahedra.py:435)
+decided  isl            hexahedra.py:435  weak_grad              w[x_1, d_1, e_1, c_0, b_0, a_0] is in bounds
+                                                                   for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+decided  isl            hexahedra.py:435  weak_grad              s_pass[x_2, d_2, e_2, c_1, j_1, i_2] is in bounds
+                                                                   for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+decided  isl            hexahedra.py:435  weak_grad              Fs[d_2, j_1, b_1] is in bounds for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:435)
+decided  isl            hexahedra.py:435  weak_grad              r_pass[x_2, d_2, e_2, c_1, b_1, i_2] is in bounds
+                                                                   for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+decided  isl            hexahedra.py:385  weak_grad              s_pass[x_0, d, e_0, c, j_0, i_0] is in bounds for every d in Fin(3)
+                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided  isl            hexahedra.py:435  weak_grad              distinct instances of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435) write
+                                                                   distinct cells of r_pass
+decided  isl            hexahedra.py:435  weak_grad              distinct instances of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435) write
+                                                                   distinct cells of s_pass
+decided  isl            hexahedra.py:435  weak_grad              every cell of r_pass that s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435) reads was
+                                                                   written before the read, by r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+decided  isl            hexahedra.py:385  weak_grad              every cell of s_pass that grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385) reads was written
+                                                                   before the read, by s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+decided  isl            hexahedra.py:435  weak_grad              n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j
+                                                                   and every i, which sum_factorization needs
+decided  type           hexahedra.py:435  weak_grad              after rewrite(grad, ...), grad is compared at approx (it was approx)
+tested   run            hexahedra.py:435  weak_grad              the compiled factored agrees with the native weak_grad in grad at approx,
+                                                                   within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+decided  isl            hexahedra.py:440  weak_grad              fuse(weak_grad.r_pass.c, weak_grad.s_pass.c) renames the instances of weak_grad one for one
+decided  isl            hexahedra.py:440  weak_grad              the order after fuse(weak_grad.r_pass.c, weak_grad.s_pass.c) runs every dependence of
+                                                                   weak_grad forward
+decided  isl            hexahedra.py:443  weak_grad              for contract(weak_grad.r_pass), every cell of weak_grad.arrays.r_pass that weak_grad reads,
+                                                                   r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435) has stored by the time it is read
+decided  isl            hexahedra.py:443  weak_grad              no read of weak_grad.arrays.r_pass sees its slot overwritten after
+                                                                   contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i)):
+                                                                   weak_grad.arrays.r_pass kept in n*n cells, r_pass[x, d, e, c, b, i] in slot (b, i)
+decided  isl            hexahedra.py:414  weak_div               w[d, e, k, j, i] is in bounds for every instance of w[d, e, k, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:414)
+decided  isl            hexahedra.py:414  weak_div               G[x, d, e, k, j, i] is in bounds for every x in Fin(3)
+                                                                   and every instance of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:414)
+decided  isl            hexahedra.py:414  weak_div               f[x, e, k, j, i] is in bounds for every x in Fin(3)
+                                                                   and every instance of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:414)
+decided  isl            hexahedra.py:418  weak_div               div[e_0, k_0, j_0, i_0] is in bounds
+                                                                   for every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided  isl            hexahedra.py:418  weak_div               Ft[d, k_0, c] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided  isl            hexahedra.py:418  weak_div               Fs[d, j_0, b] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided  isl            hexahedra.py:418  weak_div               Fr[d, i_0, a] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided  isl            hexahedra.py:418  weak_div               w[d, e_0, c, b, a] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided  isl            hexahedra.py:414  weak_div               distinct instances of w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:414) write
+                                                                   distinct cells of w
+decided  isl            hexahedra.py:418  weak_div               distinct instances of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418) write
+                                                                   distinct cells of div
+decided  isl            hexahedra.py:418  weak_div               every cell of w that div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418) reads was written before
+                                                                   the read, by w[d, e, k, j, i] = reduce_sum(...) (hexahedra.py:414)
+decided  isl            hexahedra.py:396  weak_div               the source order runs every dependence forward in time
+decided  type           hexahedra.py:418  weak_div               the accumulation into div[e_0, k_0, j_0, i_0] over c, b, a is approx for every d in Fin(3)
+tested   interpreter    hexahedra.py:396  weak_div               the traced term computes what the body computes
+tested   interpreter    hexahedra.py:446  weak_div               rewrite(div, by=sum_factorization, keep=(r_pass, s_pass)):
+                                                                   over the reals, the passes leave in div what weak_div's statement says, unfolded through r_pass
+                                                                   and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], Ft := Ft[d], u := w[d, e],
+                                                                   for d = 0, 1 and 2
+decided  isl            hexahedra.py:418  weak_div               no cell of div is stored twice, or read before its store
+decided  isl            hexahedra.py:446  weak_div               no cell of r_pass is stored twice, or read before its store
+decided  isl            hexahedra.py:446  weak_div               no cell of s_pass is stored twice, or read before its store
+decided  isl            hexahedra.py:414  weak_div               no cell of w is stored twice, or read before its store
+decided  isl            hexahedra.py:446  weak_div               r_pass[d_1, e_1, c_0, b_0, i_1] is in bounds
+                                                                   for every instance of r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446)
+decided  isl            hexahedra.py:446  weak_div               Fr[d_1, i_1, a_0] is in bounds for every instance of r_pass[d, e, c, b, i] = reduce_sum(...)
+                                                                   (hexahedra.py:446)
+decided  isl            hexahedra.py:446  weak_div               w[d_1, e_1, c_0, b_0, a_0] is in bounds
+                                                                   for every instance of r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446)
+decided  isl            hexahedra.py:446  weak_div               s_pass[d_2, e_2, c_1, j_1, i_2] is in bounds
+                                                                   for every instance of s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446)
+decided  isl            hexahedra.py:446  weak_div               Fs[d_2, j_1, b_1] is in bounds for every instance of s_pass[d, e, c, j, i] = reduce_sum(...)
+                                                                   (hexahedra.py:446)
+decided  isl            hexahedra.py:446  weak_div               r_pass[d_2, e_2, c_1, b_1, i_2] is in bounds
+                                                                   for every instance of s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446)
+decided  isl            hexahedra.py:418  weak_div               s_pass[d, e_0, c, j_0, i_0] is in bounds for every d in Fin(3)
+                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided  isl            hexahedra.py:446  weak_div               distinct instances of r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446) write
+                                                                   distinct cells of r_pass
+decided  isl            hexahedra.py:446  weak_div               distinct instances of s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446) write
+                                                                   distinct cells of s_pass
+decided  isl            hexahedra.py:446  weak_div               every cell of r_pass that s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446) reads was
+                                                                   written before the read, by r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446)
+decided  isl            hexahedra.py:418  weak_div               every cell of s_pass that div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418) reads was written
+                                                                   before the read, by s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446)
+decided  isl            hexahedra.py:446  weak_div               n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j
+                                                                   and every i, which sum_factorization needs
+decided  type           hexahedra.py:446  weak_div               after rewrite(div, ...), div is compared at approx (it was approx)
+tested   run            hexahedra.py:446  weak_div               the compiled factored_div agrees with the native weak_div in div at approx,
+                                                                   within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+decided  isl            hexahedra.py:467  metric_along_r         every cell of w that along_r reads, metric stored before it
+tested   interpreter    hexahedra.py:462  metric_along_r         the traced term computes what the body computes
+decided  isl            hexahedra.py:475  contravariant_along_r  every cell of w that along_r reads, contravariant stored before it
+tested   interpreter    hexahedra.py:470  contravariant_along_r  the traced term computes what the body computes
 
-81 facts: 59 decided, 22 tested
+151 facts: 123 decided, 28 tested
 
-WITHOUT LEAN: sum_factorization and 65 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
-WITHOUT MATHLIB: sum_factorization and 2 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+WITHOUT LEAN: sum_factorization and 125 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: sum_factorization and 4 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
 ### loopty run examples/hexahedra.py
 
 ```console
 $ uv run loopty run examples/hexahedra.py
-weak_grad: Schedule(weak_grad, target='c').fuse(weak_grad.metric.j, weak_grad.along_r.j).fuse(weak_grad.along_r.k, weak_grad.along_s.k)
-  grad: difference 0 within 1e-06 (approx) -> tested
-weak_grad: Schedule(weak_grad, target='c').fuse(weak_grad.metric.j, weak_grad.along_r.j).fuse(weak_grad.along_r.k, weak_grad.along_s.k).contract(weak_grad.w, lambda q, e, k, j, i: i).contract(weak_grad.v, lambda q, e, k, j, i: (j, i))
-  grad: difference 0 within 1e-06 (approx) -> tested
+weak_grad: Schedule(weak_grad, target='c').rewrite(weak_grad.grad, by=sum_factorization, keep=('r_pass', 's_pass'))
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  grad: difference at roundoff within 1e-06 of each value (approx) -> tested
+weak_grad: Schedule(weak_grad, target='c').rewrite(weak_grad.grad, by=sum_factorization, keep=('r_pass', 's_pass')).fuse(weak_grad.r_pass.c, weak_grad.s_pass.c)
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  grad: difference at roundoff within 1e-06 of each value (approx) -> tested
+weak_grad: Schedule(weak_grad, target='c').rewrite(weak_grad.grad, by=sum_factorization, keep=('r_pass', 's_pass')).fuse(weak_grad.r_pass.c, weak_grad.s_pass.c).contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i))
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  grad: difference at roundoff within 1e-06 of each value (approx) -> tested
+weak_div: Schedule(weak_div, target='c').rewrite(weak_div.div, by=sum_factorization, keep=('r_pass', 's_pass'))
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  div: difference at roundoff within 1e-06 of each value (approx) -> tested
+passes: Schedule(passes, target='c').fuse(passes.metric.j, passes.along_r.j).fuse(passes.along_r.k, passes.along_s.k)
+  grad: difference 0 within 1e-06 of each value (approx) -> tested
+passes: Schedule(passes, target='c').fuse(passes.metric.j, passes.along_r.j).fuse(passes.along_r.k, passes.along_s.k).contract(passes.w, lambda q, e, k, j, i: i).contract(passes.v, lambda q, e, k, j, i: (j, i))
+  grad: difference 0 within 1e-06 of each value (approx) -> tested
 metric: Schedule(metric, target='c')
-  w: difference 0 within 1e-06 (approx) -> tested
+  w: difference 0 within 1e-06 of each value (approx) -> tested
 contravariant: Schedule(contravariant, target='c')
-  w: difference 0 within 1e-06 (approx) -> tested
+  w: difference 0 within 1e-06 of each value (approx) -> tested
 along_r: Schedule(along_r, target='c')
-  v: difference 0 within 1e-06 (approx) -> tested
+  v: difference 0 within 1e-06 of each value (approx) -> tested
 along_s: Schedule(along_s, target='c')
-  vs: difference 0 within 1e-06 (approx) -> tested
+  vs: difference 0 within 1e-06 of each value (approx) -> tested
 gradient_along_t: Schedule(gradient_along_t, target='c')
-  grad: difference 0 within 1e-06 (approx) -> tested
+  grad: difference 0 within 1e-06 of each value (approx) -> tested
 divergence_along_t: Schedule(divergence_along_t, target='c')
-  div: difference 0 within 1.01e-06 (approx) -> tested
-weak_div: Schedule(weak_div, target='c')
-  div: difference 0 within 1e-06 (approx) -> tested
+  div: difference 0 within 1e-06 of each value (approx) -> tested
+div_passes: Schedule(div_passes, target='c')
+  div: difference 0 within 1e-06 of each value (approx) -> tested
 metric_along_r: Schedule(metric_along_r, target='c')
-  v: difference 0 within 1e-06 (approx) -> tested
+  v: difference 0 within 1e-06 of each value (approx) -> tested
 contravariant_along_r: Schedule(contravariant_along_r, target='c')
-  v: difference 0 within 1e-06 (approx) -> tested
+  v: difference 0 within 1e-06 of each value (approx) -> tested
 
-STATUS   BY     WHERE             OWNER                  STATEMENT
--------  -----  ----------------  ---------------------  ----------------------------------------------------------------------------------------------------
-decided  isl    hexahedra.py:290  weak_grad              every cell of weak_grad.w that weak_grad reads, weak_grad.metric has stored by the time it is read,
-                                                           so weak_grad runs without the zeros weak_grad.w is made with
-decided  isl    hexahedra.py:291  weak_grad              every cell of weak_grad.v that weak_grad reads, weak_grad.along_r has stored by the time it is read,
-                                                           so weak_grad runs without the zeros weak_grad.v is made with
-decided  isl    hexahedra.py:292  weak_grad              every cell of weak_grad.vs that weak_grad reads,
-                                                           weak_grad.along_s has stored by the time it is read,
-                                                           so weak_grad runs without the zeros weak_grad.vs is made with
-decided  isl    hexahedra.py:341  weak_grad              fuse(weak_grad.metric.j, weak_grad.along_r.j) renames the instances of weak_grad one for one
-decided  isl    hexahedra.py:341  weak_grad              the order after fuse(weak_grad.metric.j, weak_grad.along_r.j) runs every dependence of
-                                                           weak_grad forward
-decided  isl    hexahedra.py:342  weak_grad              fuse(weak_grad.along_r.k, weak_grad.along_s.k) renames the instances of weak_grad one for one
-decided  isl    hexahedra.py:342  weak_grad              the order after fuse(weak_grad.along_r.k, weak_grad.along_s.k) runs every dependence of
-                                                           weak_grad forward
-tested   loopy  hexahedra.py:342  weak_grad              the scheduled run of weak_grad agrees with the native run to the accuracy its types state
-decided  isl    hexahedra.py:346  weak_grad              no read of weak_grad.w sees its slot overwritten after
-                                                           contract(weak_grad.w, lambda q, e, k, j, i: i):
-                                                           weak_grad.w kept in n cells, w[q, e, k, j, i] in slot i
-decided  isl    hexahedra.py:346  weak_grad              no read of weak_grad.v sees its slot overwritten after
-                                                           contract(weak_grad.v, lambda q, e, k, j, i: (j, i)):
-                                                           weak_grad.v kept in n*n cells, v[q, e, k, j, i] in slot (j, i)
-tested   loopy  hexahedra.py:346  weak_grad              the scheduled run of weak_grad agrees with the native run to the accuracy its types state
-tested   loopy  hexahedra.py:180  metric                 the scheduled run of metric agrees with the native run to the accuracy its types state
-tested   loopy  hexahedra.py:191  contravariant          the scheduled run of contravariant agrees with the native run to the accuracy its types state
-tested   loopy  hexahedra.py:204  along_r                the scheduled run of along_r agrees with the native run to the accuracy its types state
-tested   loopy  hexahedra.py:217  along_s                the scheduled run of along_s agrees with the native run to the accuracy its types state
-tested   loopy  hexahedra.py:230  gradient_along_t       the scheduled run of gradient_along_t agrees with the native run to the accuracy its types state
-tested   loopy  hexahedra.py:247  divergence_along_t     the scheduled run of divergence_along_t agrees with the native run to the accuracy its types state
-decided  isl    hexahedra.py:323  weak_div               every cell of weak_div.w that weak_div reads,
-                                                           weak_div.contravariant has stored by the time it is read,
-                                                           so weak_div runs without the zeros weak_div.w is made with
-decided  isl    hexahedra.py:324  weak_div               every cell of weak_div.v that weak_div reads, weak_div.along_r has stored by the time it is read,
-                                                           so weak_div runs without the zeros weak_div.v is made with
-decided  isl    hexahedra.py:325  weak_div               every cell of weak_div.vs that weak_div reads, weak_div.along_s has stored by the time it is read,
-                                                           so weak_div runs without the zeros weak_div.vs is made with
-tested   loopy  hexahedra.py:299  weak_div               the scheduled run of weak_div agrees with the native run to the accuracy its types state
-decided  isl    hexahedra.py:352  metric_along_r         every cell of metric_along_r.w that metric_along_r reads,
-                                                           metric_along_r.metric has stored by the time it is read,
-                                                           so metric_along_r runs without the zeros metric_along_r.w is made with
-tested   loopy  hexahedra.py:349  metric_along_r         the scheduled run of metric_along_r agrees with the native run to the accuracy its types state
-decided  isl    hexahedra.py:360  contravariant_along_r  every cell of contravariant_along_r.w that contravariant_along_r reads,
-                                                           contravariant_along_r.contravariant has stored by the time it is read,
-                                                           so contravariant_along_r runs without the zeros contravariant_along_r.w is made with
-tested   loopy  hexahedra.py:357  contravariant_along_r  the scheduled run of contravariant_along_r agrees with the native run to the
-                                                           accuracy its types state
+STATUS                          EFFECTIVE  BY           WHERE             OWNER                  STATEMENT
+------------------------------  ---------  -----------  ----------------  ---------------------  ----------------------------------------------------------------------------------------------------
+tested under sum_factorization  assumed    interpreter  hexahedra.py:435  weak_grad              rewrite(grad, by=sum_factorization, keep=(r_pass, s_pass)):
+                                                                                                   over the reals, the passes leave in grad what weak_grad's statement says, unfolded through r_pass
+                                                                                                   and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], Ft := Ft[d], u := w[x, d, e],
+                                                                                                   for d = 0, 1 and 2
+decided                         decided    isl          hexahedra.py:385  weak_grad              no cell of grad is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:435  weak_grad              no cell of r_pass is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:435  weak_grad              no cell of s_pass is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:383  weak_grad              no cell of w is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:435  weak_grad              r_pass[x_1, d_1, e_1, c_0, b_0, i_1] is in bounds
+                                                                                                   for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:435  weak_grad              Fr[d_1, i_1, a_0] is in bounds for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...)
+                                                                                                   (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:435  weak_grad              w[x_1, d_1, e_1, c_0, b_0, a_0] is in bounds
+                                                                                                   for every instance of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:435  weak_grad              s_pass[x_2, d_2, e_2, c_1, j_1, i_2] is in bounds
+                                                                                                   for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:435  weak_grad              Fs[d_2, j_1, b_1] is in bounds for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...)
+                                                                                                   (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:435  weak_grad              r_pass[x_2, d_2, e_2, c_1, b_1, i_2] is in bounds
+                                                                                                   for every instance of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:385  weak_grad              s_pass[x_0, d, e_0, c, j_0, i_0] is in bounds for every d in Fin(3)
+                                                                                                   and every instance of grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385)
+decided                         decided    isl          hexahedra.py:435  weak_grad              distinct instances of r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435) write
+                                                                                                   distinct cells of r_pass
+decided                         decided    isl          hexahedra.py:435  weak_grad              distinct instances of s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435) write
+                                                                                                   distinct cells of s_pass
+decided                         decided    isl          hexahedra.py:435  weak_grad              every cell of r_pass that s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435) reads was
+                                                                                                   written before the read, by r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:385  weak_grad              every cell of s_pass that grad[x, e, k, j, i] = reduce_sum(...) (hexahedra.py:385) reads was written
+                                                                                                   before the read, by s_pass[x, d, e, c, j, i] = reduce_sum(...) (hexahedra.py:435)
+decided                         decided    isl          hexahedra.py:435  weak_grad              n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j
+                                                                                                   and every i, which sum_factorization needs
+decided                         decided    type         hexahedra.py:435  weak_grad              after rewrite(grad, ...), grad is compared at approx (it was approx)
+tested                          tested     run          hexahedra.py:435  weak_grad              the compiled factored agrees with the native weak_grad in grad at approx,
+                                                                                                   within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+tested                          tested     loopy        hexahedra.py:435  weak_grad              the scheduled run of weak_grad agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:440  weak_grad              fuse(weak_grad.r_pass.c, weak_grad.s_pass.c) renames the instances of weak_grad one for one
+decided                         decided    isl          hexahedra.py:440  weak_grad              the order after fuse(weak_grad.r_pass.c, weak_grad.s_pass.c) runs every dependence of
+                                                                                                   weak_grad forward
+tested                          tested     loopy        hexahedra.py:440  weak_grad              the scheduled run of weak_grad agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:443  weak_grad              for contract(weak_grad.r_pass), every cell of weak_grad.arrays.r_pass that weak_grad reads,
+                                                                                                   r_pass[x, d, e, c, b, i] = reduce_sum(...) (hexahedra.py:435) has stored by the time it is read
+decided                         decided    isl          hexahedra.py:443  weak_grad              no read of weak_grad.arrays.r_pass sees its slot overwritten after
+                                                                                                   contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i)):
+                                                                                                   weak_grad.arrays.r_pass kept in n*n cells, r_pass[x, d, e, c, b, i] in slot (b, i)
+tested                          tested     loopy        hexahedra.py:443  weak_grad              the scheduled run of weak_grad agrees with the native run to the accuracy its types state
+tested under sum_factorization  assumed    interpreter  hexahedra.py:446  weak_div               rewrite(div, by=sum_factorization, keep=(r_pass, s_pass)):
+                                                                                                   over the reals, the passes leave in div what weak_div's statement says, unfolded through r_pass
+                                                                                                   and s_pass; sum_factorization at Fr := Fr[d], Fs := Fs[d], Ft := Ft[d], u := w[d, e],
+                                                                                                   for d = 0, 1 and 2
+decided                         decided    isl          hexahedra.py:418  weak_div               no cell of div is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:446  weak_div               no cell of r_pass is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:446  weak_div               no cell of s_pass is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:414  weak_div               no cell of w is stored twice, or read before its store
+decided                         decided    isl          hexahedra.py:446  weak_div               r_pass[d_1, e_1, c_0, b_0, i_1] is in bounds
+                                                                                                   for every instance of r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:446  weak_div               Fr[d_1, i_1, a_0] is in bounds for every instance of r_pass[d, e, c, b, i] = reduce_sum(...)
+                                                                                                   (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:446  weak_div               w[d_1, e_1, c_0, b_0, a_0] is in bounds
+                                                                                                   for every instance of r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:446  weak_div               s_pass[d_2, e_2, c_1, j_1, i_2] is in bounds
+                                                                                                   for every instance of s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:446  weak_div               Fs[d_2, j_1, b_1] is in bounds for every instance of s_pass[d, e, c, j, i] = reduce_sum(...)
+                                                                                                   (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:446  weak_div               r_pass[d_2, e_2, c_1, b_1, i_2] is in bounds
+                                                                                                   for every instance of s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:418  weak_div               s_pass[d, e_0, c, j_0, i_0] is in bounds for every d in Fin(3)
+                                                                                                   and every instance of div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418)
+decided                         decided    isl          hexahedra.py:446  weak_div               distinct instances of r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446) write
+                                                                                                   distinct cells of r_pass
+decided                         decided    isl          hexahedra.py:446  weak_div               distinct instances of s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446) write
+                                                                                                   distinct cells of s_pass
+decided                         decided    isl          hexahedra.py:446  weak_div               every cell of r_pass that s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446) reads was
+                                                                                                   written before the read, by r_pass[d, e, c, b, i] = reduce_sum(...) (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:418  weak_div               every cell of s_pass that div[e, k, j, i] = reduce_sum(...) (hexahedra.py:418) reads was written
+                                                                                                   before the read, by s_pass[d, e, c, j, i] = reduce_sum(...) (hexahedra.py:446)
+decided                         decided    isl          hexahedra.py:446  weak_div               n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j
+                                                                                                   and every i, which sum_factorization needs
+decided                         decided    type         hexahedra.py:446  weak_div               after rewrite(div, ...), div is compared at approx (it was approx)
+tested                          tested     run          hexahedra.py:446  weak_div               the compiled factored_div agrees with the native weak_div in div at approx,
+                                                                                                   within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+tested                          tested     loopy        hexahedra.py:446  weak_div               the scheduled run of weak_div agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:317  passes                 every cell of passes.w that passes reads, passes.metric has stored by the time it is read,
+                                                                                                   so passes runs without the zeros passes.w is made with
+decided                         decided    isl          hexahedra.py:318  passes                 every cell of passes.v that passes reads, passes.along_r has stored by the time it is read,
+                                                                                                   so passes runs without the zeros passes.v is made with
+decided                         decided    isl          hexahedra.py:319  passes                 every cell of passes.vs that passes reads, passes.along_s has stored by the time it is read,
+                                                                                                   so passes runs without the zeros passes.vs is made with
+decided                         decided    isl          hexahedra.py:454  passes                 fuse(passes.metric.j, passes.along_r.j) renames the instances of passes one for one
+decided                         decided    isl          hexahedra.py:454  passes                 the order after fuse(passes.metric.j, passes.along_r.j) runs every dependence of passes forward
+decided                         decided    isl          hexahedra.py:455  passes                 fuse(passes.along_r.k, passes.along_s.k) renames the instances of passes one for one
+decided                         decided    isl          hexahedra.py:455  passes                 the order after fuse(passes.along_r.k, passes.along_s.k) runs every dependence of passes forward
+tested                          tested     loopy        hexahedra.py:455  passes                 the scheduled run of passes agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:459  passes                 no read of passes.w sees its slot overwritten after contract(passes.w, lambda q, e, k, j, i: i):
+                                                                                                   passes.w kept in n cells, w[q, e, k, j, i] in slot i
+decided                         decided    isl          hexahedra.py:459  passes                 no read of passes.v sees its slot overwritten after
+                                                                                                   contract(passes.v, lambda q, e, k, j, i: (j, i)):
+                                                                                                   passes.v kept in n*n cells, v[q, e, k, j, i] in slot (j, i)
+tested                          tested     loopy        hexahedra.py:459  passes                 the scheduled run of passes agrees with the native run to the accuracy its types state
+tested                          tested     loopy        hexahedra.py:207  metric                 the scheduled run of metric agrees with the native run to the accuracy its types state
+tested                          tested     loopy        hexahedra.py:218  contravariant          the scheduled run of contravariant agrees with the native run to the accuracy its types state
+tested                          tested     loopy        hexahedra.py:231  along_r                the scheduled run of along_r agrees with the native run to the accuracy its types state
+tested                          tested     loopy        hexahedra.py:244  along_s                the scheduled run of along_s agrees with the native run to the accuracy its types state
+tested                          tested     loopy        hexahedra.py:257  gradient_along_t       the scheduled run of gradient_along_t agrees with the native run to the accuracy its types state
+tested                          tested     loopy        hexahedra.py:274  divergence_along_t     the scheduled run of divergence_along_t agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:350  div_passes             every cell of div_passes.w that div_passes reads,
+                                                                                                   div_passes.contravariant has stored by the time it is read,
+                                                                                                   so div_passes runs without the zeros div_passes.w is made with
+decided                         decided    isl          hexahedra.py:351  div_passes             every cell of div_passes.v that div_passes reads,
+                                                                                                   div_passes.along_r has stored by the time it is read,
+                                                                                                   so div_passes runs without the zeros div_passes.v is made with
+decided                         decided    isl          hexahedra.py:352  div_passes             every cell of div_passes.vs that div_passes reads,
+                                                                                                   div_passes.along_s has stored by the time it is read,
+                                                                                                   so div_passes runs without the zeros div_passes.vs is made with
+tested                          tested     loopy        hexahedra.py:326  div_passes             the scheduled run of div_passes agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:465  metric_along_r         every cell of metric_along_r.w that metric_along_r reads,
+                                                                                                   metric_along_r.metric has stored by the time it is read,
+                                                                                                   so metric_along_r runs without the zeros metric_along_r.w is made with
+tested                          tested     loopy        hexahedra.py:462  metric_along_r         the scheduled run of metric_along_r agrees with the native run to the accuracy its types state
+decided                         decided    isl          hexahedra.py:473  contravariant_along_r  every cell of contravariant_along_r.w that contravariant_along_r reads,
+                                                                                                   contravariant_along_r.contravariant has stored by the time it is read,
+                                                                                                   so contravariant_along_r runs without the zeros contravariant_along_r.w is made with
+tested                          tested     loopy        hexahedra.py:470  contravariant_along_r  the scheduled run of contravariant_along_r agrees with the native run to the
+                                                                                                   accuracy its types state
 
-25 facts: 14 decided, 11 tested
+71 facts: 52 decided, 19 tested
 
-WITHOUT LEAN: 14 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT LEAN: 50 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: 2 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
 
@@ -1851,16 +2253,41 @@ neighbor's value through the face maps, `u[nbr[e, f], outside[f, a, b, 0],
 Python writes it, `vn * (inside if vn > 0 else outside)`: one statement,
 whose value the condition chooses, `?:` in C. The inverse mass is pushed inward, as grudge PR #362 rewrites it:
 the volume term is one pass of `D = M^-1 S^T` along each axis and a face's
-term the column `M^-1 e` of its end, and the two theorems
+term the column `M^-1 e` of its end, and the two claims
 `inverse_mass_inward` and `lift_inward` state that rearrangement for every
-order. A third, `lift_is_the_gather_transposed`, says that adding each face
+order, under one condition, stated once as `@condition inverse_of_the_mass`
+and assumed by both in a `with inverse_of_the_mass as (n, Mi, M,
+inverse):` block: `M^-1` is the mass's inverse, `M^-1 M` one on its
+diagonal and zero off it. A third,
+`lift_is_the_gather_transposed`, says that adding each face
 node's value into the node it sits on, as `lift_on_faces` lifts with the
 GLL quadrature's mass, is the transpose of the face gather the flux reads
 through, for any face map and every order; with the field `1`, the lift
-keeps the element's total. With Mathlib all three read `proved`.
-`benchmarks/advection.py` compares the right-hand side with grudge's
-own on a warped periodic mesh, where it agrees to a few units in the 15th
+keeps the element's total; `main` checks it on the face maps. With Mathlib
+the third reads `proved`; the first two read `tested`, since proving them
+collapses a sum against the identity, which lanky has no fact for yet
+(lanky#181). `benchmarks/advection.py` compares the right-hand side with
+grudge's own on a warped periodic mesh, where it agrees to a few units in the 15th
 digit.
+
+`weak_rhs` is grudge's operator as the math says it, dense: the inverse
+mass on every axis of the weak divergence, less the face mass. It stores
+the field times the velocity along each axis with that axis last, so each
+direction's term is one Kronecker product, `M (x) M (x) S^T`, which
+`inverse_mass_inward` matches in all three, and `lift_inward` matches all
+six faces, each over its own two axes. `derived =
+Schedule(weak_rhs).rewrite(weak_rhs.rhs, by=(inverse_mass_inward,
+lift_inward), keep=("D", "L"))` reads "weak_rhs, with rhs rewritten by the
+inverse mass pushed inward and the lift pushed inward, keeping D and L",
+and compiles to what `volume` and `lift` compute. Its rows are each
+claim's step, under `inverse_of_the_mass`, over the reals wherever `M^-1 M`
+is the identity; that
+condition on the tables, tested at their digits on the example inputs
+(`np.linalg.inv`'s inverse is one to the last digits, not exactly); `D`
+and `L`, the sums of tables the right sides read, computed once before the
+elements and read where the sums were; and the compiled run against the
+native dense kernel. The mass, cancelled, is read nowhere: the schedule
+takes it, and the compiled code does not.
 
 The lift at a node reads the fluxes of the six faces through it, so the flux
 kernel fuses with the volume term and the lift on the element and no
@@ -1882,14 +2309,19 @@ $ uv run python examples/advection.py
 order 3, 2**3 periodic hexahedra: the right-hand side is grudge's, inverse mass and all, to 1e-13 of the largest value: True (M^-1 M is the identity: True)
 the lift onto the face nodes is the transpose of the face gather on these maps: True
 
-refused: fuse(advection_rhs.upwind.b, advection_rhs.volume.i) illegal: flux[e, f, a, b] = upwind_flux(...) (advection.py:303) at e=0, f=1, a=0, b=0 writes flux[0, 1, 0, 0], read by rhs[e, k, j, i] = ... (advection.py:355) at e=0, k=0, j=0, i=0, scheduled earlier (at n=4, ne=8, as hinted); fuse(advection_rhs.upwind.f, advection_rhs.volume.k, shift=(0, 5)) runs every dependence between them forward
+derived: Schedule(weak_rhs, target='c').rewrite(weak_rhs.rhs, by=(inverse_mass_inward, lift_inward), keep=('D', 'L'))
+  D computed once, before rhs
+  L computed once, before rhs
+  the compiled derived rhs is volume and lift's, from the same fluxes, to 1e-13 of the largest value: True
+
+refused: fuse(advection_rhs.upwind.b, advection_rhs.volume.i) illegal: flux[e, f, a, b] = upwind_flux(...) (advection.py:332) at e=0, f=1, a=0, b=0 writes flux[0, 1, 0, 0], read by rhs[e, k, j, i] = ... (advection.py:384) at e=0, k=0, j=0, i=0, scheduled earlier (at n=4, ne=8, as hinted); fuse(advection_rhs.upwind.f, advection_rhs.volume.k, shift=(0, 5)) runs every dependence between them forward
 
 accepted: Schedule(advection_rhs, target='c').substitute(advection_rhs.V).substitute(advection_rhs.vn).fuse(advection_rhs.volume.i, advection_rhs.lift.i).fuse(advection_rhs.upwind.e, advection_rhs.volume.e).contract(advection_rhs.flux, lambda e, f, a, b: (f, a, b))
   flux kept in lambda e, f, a, b: (f, a, b)
-  rhs: difference 0 within 1.01e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 
 libParanumal's lift onto the face nodes, a face's nodes on the work items:
-  refused: tag({lift_on_faces.e: 'g.0', lift_on_faces.a: 'l.1', lift_on_faces.b: 'l.0'}) illegal: rhs[e, last, a, b] -= ... (advection.py:383) at e=0, a=1, b=0 and rhs[e, a, b, 0] -= ... (advection.py:385) at e=0, a=3, b=1 both update rhs[0, 3, 1, 0] (at n=4, ne=8, as hinted), and the loop lift_on_faces.b on l.0 runs them on two work items, so one can overwrite what the other added; make the updates atomic, with atomic(lift_on_faces.rhs) before this step
+  refused: tag({lift_on_faces.e: 'g.0', lift_on_faces.a: 'l.1', lift_on_faces.b: 'l.0'}) illegal: rhs[e, last, a, b] -= ... (advection.py:412) at e=0, a=1, b=0 and rhs[e, a, b, 0] -= ... (advection.py:414) at e=0, a=3, b=1 both update rhs[0, 3, 1, 0] (at n=4, ne=8, as hinted), and the loop lift_on_faces.b on l.0 runs them on two work items, so one can overwrite what the other added; make the updates atomic, with atomic(lift_on_faces.rhs) before this step
   accepted: atomic(lift_on_faces.rhs).tag({lift_on_faces.e: 'g.0', lift_on_faces.a: 'l.1', lift_on_faces.b: 'l.0'}): 3 facts, all decided
 
 on a device, each split's launches, every node on a work item:
@@ -1910,189 +2342,314 @@ on a device, each split's launches, every node on a work item:
 $ uv run lanky check examples/advection.py
 STATUS   BY             WHERE             OWNER                          STATEMENT
 -------  -------------  ----------------  -----------------------------  ----------------------------------------------------------------------------------------------------
-tested   property-test  advection.py:129  inverse_mass_inward            n : Nat, Mi : Fn[Fin(n), Fin(n), Real], S : Fn[Fin(n), Fin(n), Real], M : Fn[Fin(n), Fin(n), Real],
-                                                                           w : Fn[Fin(n), Fin(n), Fin(n), Real], k : Fin(n), j : Fin(n), i : Fin(n)
+tested   property-test  advection.py:155  inverse_of_the_mass            can hold: n : Nat, Mi : Fn[Fin(n), Fin(n), Real], M : Fn[Fin(n), Fin(n), Real]
+                                                                         | inverse: (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                             and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0)
+tested   property-test  advection.py:176  inverse_mass_inward            under inverse_of_the_mass (inverse):
+                                                                           S : Fn[Fin(n), Fin(n), Real], w : Fn[Fin(n), Fin(n), Fin(n), Real], k : Fin(n),
+                                                                           j : Fin(n), i : Fin(n)
                                                                          |- sum(Mi[k, c]*Mi[j, b]*Mi[i, a]*sum(M[c, t]*M[b, s]*S[a, r]*w[t, s, r] for t in Fin(n),
                                                                                  s in Fin(n), r in Fin(n)) for c in Fin(n), b in Fin(n), a in Fin(n))
-                                                                             == sum(sum(Mi[k, c]*M[c, t] for c in Fin(n))*sum(Mi[j, b]*M[b, s]
-                                                                                 for b in Fin(n))*sum(Mi[i, a]*S[a, r] for a in Fin(n))*w[t, s, r] for t in Fin(n),
-                                                                               s in Fin(n), r in Fin(n))
-tested   python         advection.py:129  inverse_mass_inward            the term computes what the annotations compute
-tested   property-test  advection.py:171  lift_inward                    n : Nat, Mi : Fn[Fin(n), Fin(n), Real], M : Fn[Fin(n), Fin(n), Real], end : Fn[Fin(n), Real],
-                                                                           g : Fn[Fin(n), Fin(n), Real], k : Fin(n), j : Fin(n), i : Fin(n)
+                                                                             == sum(sum(Mi[i, a]*S[a, r] for a in Fin(n))*w[k, j, r] for r in Fin(n))
+tested   python         advection.py:176  inverse_mass_inward            the term computes what the annotations compute
+tested   property-test  advection.py:208  lift_inward                    under inverse_of_the_mass (inverse):
+                                                                           end : Fn[Fin(n), Real], g : Fn[Fin(n), Fin(n), Real], k : Fin(n), j : Fin(n), i : Fin(n)
                                                                          |- sum(Mi[k, c]*Mi[j, b]*Mi[i, a]*(end[a]*sum(M[c, t]*M[b, s]*g[t, s] for t in Fin(n), s in Fin(n)))
-                                                                               for c in Fin(n), b in Fin(n), a in Fin(n))
-                                                                             == sum(Mi[i, a]*end[a]
-                                                                               for a in Fin(n))*sum(sum(Mi[k, c]*M[c, t] for c in Fin(n))*sum(Mi[j, b]*M[b, s]
-                                                                                 for b in Fin(n))*g[t, s] for t in Fin(n), s in Fin(n))
-tested   python         advection.py:171  lift_inward                    the term computes what the annotations compute
-tested   property-test  advection.py:206  lift_is_the_gather_transposed  faces : Nat, n : Nat, nodes : Nat, node : Fn[Fin(faces), Fin(n), Fin(n), Fin(nodes)],
+                                                                               for c in Fin(n), b in Fin(n), a in Fin(n)) == sum(Mi[i, a]*end[a] for a in Fin(n))*g[k, j]
+tested   python         advection.py:208  lift_inward                    the term computes what the annotations compute
+tested   property-test  advection.py:235  lift_is_the_gather_transposed  faces : Nat, n : Nat, nodes : Nat, node : Fn[Fin(faces), Fin(n), Fin(n), Fin(nodes)],
                                                                            g : Fn[Fin(faces), Fin(n), Fin(n), Real], u : Fn[Fin(nodes), Real]
                                                                          |- sum(sum(g[f, a, b] for f in Fin(faces), a in Fin(n), b in Fin(n) if node[f, a, b] == x)*u[x]
                                                                                for x in Fin(nodes))
                                                                              == sum(g[f, a, b]*u[node[f, a, b]] for f in Fin(faces), a in Fin(n), b in Fin(n))
-tested   python         advection.py:206  lift_is_the_gather_transposed  the term computes what the annotations compute
-decided  isl            advection.py:260  reference_velocity             V[d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             G[d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             v[0] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             G[3 + d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             v[1] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             G[6 + d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             v[2] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:260)
-decided  isl            advection.py:260  reference_velocity             distinct instances of V[d, e, k, j, i] = ... (advection.py:260) write distinct cells of V
-decided  isl            advection.py:248  reference_velocity             the source order runs every dependence forward in time
-tested   interpreter    advection.py:248  reference_velocity             the traced term computes what the body computes
-decided  isl            advection.py:276  normal_velocity                vn[e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                sJ[e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                normal[0, e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                v[0] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                normal[1, e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                v[1] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                normal[2, e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                v[2] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:276)
-decided  isl            advection.py:276  normal_velocity                distinct instances of vn[e, f, a, b] = ... (advection.py:276) write distinct cells of vn
-decided  isl            advection.py:267  normal_velocity                the source order runs every dependence forward in time
-tested   interpreter    advection.py:267  normal_velocity                the traced term computes what the body computes
-decided  isl            advection.py:303  upwind                         flux[e, f, a, b] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         vn[e, f, a, b] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
-                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:303)
+tested   python         advection.py:235  lift_is_the_gather_transposed  the term computes what the annotations compute
+decided  isl            advection.py:289  reference_velocity             V[d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             G[d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             v[0] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             G[3 + d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             v[1] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             G[6 + d, e, k, j, i] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             v[2] is in bounds for every instance of V[d, e, k, j, i] = ... (advection.py:289)
+decided  isl            advection.py:289  reference_velocity             distinct instances of V[d, e, k, j, i] = ... (advection.py:289) write distinct cells of V
+decided  isl            advection.py:277  reference_velocity             the source order runs every dependence forward in time
+tested   interpreter    advection.py:277  reference_velocity             the traced term computes what the body computes
+decided  isl            advection.py:305  normal_velocity                vn[e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                sJ[e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                normal[0, e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                v[0] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                normal[1, e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                v[1] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                normal[2, e, f, a, b] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                v[2] is in bounds for every instance of vn[e, f, a, b] = ... (advection.py:305)
+decided  isl            advection.py:305  normal_velocity                distinct instances of vn[e, f, a, b] = ... (advection.py:305) write distinct cells of vn
+decided  isl            advection.py:296  normal_velocity                the source order runs every dependence forward in time
+tested   interpreter    advection.py:296  normal_velocity                the traced term computes what the body computes
+decided  isl            advection.py:332  upwind                         flux[e, f, a, b] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         vn[e, f, a, b] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
+                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:332)
                                                                            (inside[f, a, b, 0] : Fin(n), inside[f, a, b, 1] : Fin(n), inside[f, a, b, 2] : Fin(n), by type)
-decided  isl            advection.py:303  upwind                         inside[f, a, b, 0] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         inside[f, a, b, 1] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         inside[f, a, b, 2] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  type           advection.py:303  upwind                         u[nbr[e, f], outside[f, a, b, 0], outside[f, a, b, 1], outside[f, a, b, 2]] is in bounds by type
+decided  isl            advection.py:332  upwind                         inside[f, a, b, 0] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         inside[f, a, b, 1] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         inside[f, a, b, 2] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  type           advection.py:332  upwind                         u[nbr[e, f], outside[f, a, b, 0], outside[f, a, b, 1], outside[f, a, b, 2]] is in bounds by type
                                                                            (nbr[e, f] : Fin(ne), outside[f, a, b, 0] : Fin(n), outside[f, a, b, 1] : Fin(n),
                                                                              outside[f, a, b, 2] : Fin(n))
-decided  isl            advection.py:303  upwind                         nbr[e, f] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:303)
-decided  isl            advection.py:303  upwind                         outside[f, a, b, 0] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         outside[f, a, b, 1] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         outside[f, a, b, 2] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
-                                                                           (advection.py:303)
-decided  isl            advection.py:303  upwind                         distinct instances of flux[e, f, a, b] = upwind_flux(...) (advection.py:303) write
+decided  isl            advection.py:332  upwind                         nbr[e, f] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:332)
+decided  isl            advection.py:332  upwind                         outside[f, a, b, 0] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         outside[f, a, b, 1] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         outside[f, a, b, 2] is in bounds for every instance of flux[e, f, a, b] = upwind_flux(...)
+                                                                           (advection.py:332)
+decided  isl            advection.py:332  upwind                         distinct instances of flux[e, f, a, b] = upwind_flux(...) (advection.py:332) write
                                                                            distinct cells of flux
-decided  isl            advection.py:292  upwind                         the source order runs every dependence forward in time
-tested   interpreter    advection.py:292  upwind                         the traced term computes what the body computes
-decided  isl            advection.py:330  volume                         rhs[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         invJ[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         D[i, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         V[0, e, k, j, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         u[e, k, j, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         D[j, b] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         V[1, e, k, b, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         u[e, k, b, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         D[k, c] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         V[2, e, c, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         u[e, c, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:330)
-decided  isl            advection.py:330  volume                         distinct instances of rhs[e, k, j, i] = ... (advection.py:330) write distinct cells of rhs
-decided  isl            advection.py:320  volume                         the source order runs every dependence forward in time
-decided  type           advection.py:330  volume                         the accumulation into rhs[e, k, j, i] over a is approx
-decided  type           advection.py:330  volume                         the accumulation into rhs[e, k, j, i] over b is approx
-decided  type           advection.py:330  volume                         the accumulation into rhs[e, k, j, i] over c is approx
-tested   interpreter    advection.py:320  volume                         the traced term computes what the body computes
-decided  isl            advection.py:355  lift                           rhs[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           invJ[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           L[0, k] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           flux[e, 0, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           L[1, k] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           flux[e, 1, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           L[0, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           flux[e, 2, k, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           L[1, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           flux[e, 3, k, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           L[0, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           flux[e, 4, k, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           L[1, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           flux[e, 5, k, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:355)
-decided  isl            advection.py:355  lift                           distinct instances of rhs[e, k, j, i] = ... (advection.py:355) write distinct cells of rhs
-decided  isl            advection.py:346  lift                           the source order runs every dependence forward in time
-tested   interpreter    advection.py:346  lift                           the traced term computes what the body computes
-decided  isl            advection.py:382  lift_on_faces                  rhs[e, 0, a, b] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:382)
-decided  isl            advection.py:382  lift_on_faces                  invJ[e, 0, a, b] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:382)
-decided  isl            advection.py:382  lift_on_faces                  ends[0] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:382)
-decided  isl            advection.py:382  lift_on_faces                  flux[e, 0, a, b] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:382)
-decided  isl            advection.py:383  lift_on_faces                  rhs[e, n - 1, a, b] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:383)
-decided  isl            advection.py:383  lift_on_faces                  invJ[e, n - 1, a, b] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:383)
-decided  isl            advection.py:383  lift_on_faces                  ends[1] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:383)
-decided  isl            advection.py:383  lift_on_faces                  flux[e, 1, a, b] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:383)
-decided  isl            advection.py:385  lift_on_faces                  rhs[e, a, b, 0] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:385)
-decided  isl            advection.py:385  lift_on_faces                  invJ[e, a, b, 0] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:385)
-decided  isl            advection.py:385  lift_on_faces                  ends[0] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:385)
-decided  isl            advection.py:385  lift_on_faces                  flux[e, 2, a, b] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:385)
-decided  isl            advection.py:386  lift_on_faces                  rhs[e, a, b, n - 1] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:386)
-decided  isl            advection.py:386  lift_on_faces                  invJ[e, a, b, n - 1] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:386)
-decided  isl            advection.py:386  lift_on_faces                  ends[1] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:386)
-decided  isl            advection.py:386  lift_on_faces                  flux[e, 3, a, b] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:386)
-decided  isl            advection.py:388  lift_on_faces                  rhs[e, a, 0, b] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:388)
-decided  isl            advection.py:388  lift_on_faces                  invJ[e, a, 0, b] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:388)
-decided  isl            advection.py:388  lift_on_faces                  ends[0] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:388)
-decided  isl            advection.py:388  lift_on_faces                  flux[e, 4, a, b] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:388)
-decided  isl            advection.py:389  lift_on_faces                  rhs[e, a, n - 1, b] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:389)
-decided  isl            advection.py:389  lift_on_faces                  invJ[e, a, n - 1, b] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:389)
-decided  isl            advection.py:389  lift_on_faces                  ends[1] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:389)
-decided  isl            advection.py:389  lift_on_faces                  flux[e, 5, a, b] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:389)
-decided  isl            advection.py:382  lift_on_faces                  distinct instances of rhs[e, 0, a, b] -= ... (advection.py:382) write distinct cells of rhs
-decided  isl            advection.py:383  lift_on_faces                  distinct instances of rhs[e, last, a, b] -= ... (advection.py:383) write distinct cells of rhs
-decided  isl            advection.py:385  lift_on_faces                  distinct instances of rhs[e, a, b, 0] -= ... (advection.py:385) write distinct cells of rhs
-decided  isl            advection.py:386  lift_on_faces                  distinct instances of rhs[e, a, b, last] -= ... (advection.py:386) write distinct cells of rhs
-decided  isl            advection.py:388  lift_on_faces                  distinct instances of rhs[e, a, 0, b] -= ... (advection.py:388) write distinct cells of rhs
-decided  isl            advection.py:389  lift_on_faces                  distinct instances of rhs[e, a, last, b] -= ... (advection.py:389) write distinct cells of rhs
-decided  isl            advection.py:366  lift_on_faces                  the source order runs every dependence forward in time
-tested   interpreter    advection.py:366  lift_on_faces                  the traced term computes what the body computes
-decided  isl            advection.py:303  advection_rhs                  u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
-                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:303),
-                                                                           where upwind is called at advection.py:401
-decided  isl            advection.py:402  advection_rhs                  every cell of V that volume reads, reference_velocity stored before it
-decided  isl            advection.py:401  advection_rhs                  every cell of vn that upwind reads, normal_velocity stored before it
-decided  isl            advection.py:403  advection_rhs                  every cell of flux that lift reads, upwind stored before it
-tested   interpreter    advection.py:392  advection_rhs                  the traced term computes what the body computes
-decided  isl            advection.py:396  advection_rhs                  every cell of advection_rhs.V that advection_rhs reads,
+decided  isl            advection.py:321  upwind                         the source order runs every dependence forward in time
+tested   interpreter    advection.py:321  upwind                         the traced term computes what the body computes
+decided  isl            advection.py:359  volume                         rhs[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         invJ[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         D[i, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         V[0, e, k, j, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         u[e, k, j, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         D[j, b] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         V[1, e, k, b, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         u[e, k, b, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         D[k, c] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         V[2, e, c, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         u[e, c, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:359)
+decided  isl            advection.py:359  volume                         distinct instances of rhs[e, k, j, i] = ... (advection.py:359) write distinct cells of rhs
+decided  isl            advection.py:349  volume                         the source order runs every dependence forward in time
+decided  type           advection.py:359  volume                         the accumulation into rhs[e, k, j, i] over a is approx
+decided  type           advection.py:359  volume                         the accumulation into rhs[e, k, j, i] over b is approx
+decided  type           advection.py:359  volume                         the accumulation into rhs[e, k, j, i] over c is approx
+tested   interpreter    advection.py:349  volume                         the traced term computes what the body computes
+decided  isl            advection.py:384  lift                           rhs[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           invJ[e, k, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           L[0, k] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           flux[e, 0, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           L[1, k] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           flux[e, 1, j, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           L[0, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           flux[e, 2, k, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           L[1, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           flux[e, 3, k, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           L[0, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           flux[e, 4, k, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           L[1, j] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           flux[e, 5, k, i] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:384)
+decided  isl            advection.py:384  lift                           distinct instances of rhs[e, k, j, i] = ... (advection.py:384) write distinct cells of rhs
+decided  isl            advection.py:375  lift                           the source order runs every dependence forward in time
+tested   interpreter    advection.py:375  lift                           the traced term computes what the body computes
+decided  isl            advection.py:411  lift_on_faces                  rhs[e, 0, a, b] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:411)
+decided  isl            advection.py:411  lift_on_faces                  invJ[e, 0, a, b] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:411)
+decided  isl            advection.py:411  lift_on_faces                  ends[0] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:411)
+decided  isl            advection.py:411  lift_on_faces                  flux[e, 0, a, b] is in bounds for every instance of rhs[e, 0, a, b] -= ... (advection.py:411)
+decided  isl            advection.py:412  lift_on_faces                  rhs[e, n - 1, a, b] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:412)
+decided  isl            advection.py:412  lift_on_faces                  invJ[e, n - 1, a, b] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:412)
+decided  isl            advection.py:412  lift_on_faces                  ends[1] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:412)
+decided  isl            advection.py:412  lift_on_faces                  flux[e, 1, a, b] is in bounds for every instance of rhs[e, last, a, b] -= ... (advection.py:412)
+decided  isl            advection.py:414  lift_on_faces                  rhs[e, a, b, 0] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:414)
+decided  isl            advection.py:414  lift_on_faces                  invJ[e, a, b, 0] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:414)
+decided  isl            advection.py:414  lift_on_faces                  ends[0] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:414)
+decided  isl            advection.py:414  lift_on_faces                  flux[e, 2, a, b] is in bounds for every instance of rhs[e, a, b, 0] -= ... (advection.py:414)
+decided  isl            advection.py:415  lift_on_faces                  rhs[e, a, b, n - 1] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:415)
+decided  isl            advection.py:415  lift_on_faces                  invJ[e, a, b, n - 1] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:415)
+decided  isl            advection.py:415  lift_on_faces                  ends[1] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:415)
+decided  isl            advection.py:415  lift_on_faces                  flux[e, 3, a, b] is in bounds for every instance of rhs[e, a, b, last] -= ... (advection.py:415)
+decided  isl            advection.py:417  lift_on_faces                  rhs[e, a, 0, b] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:417)
+decided  isl            advection.py:417  lift_on_faces                  invJ[e, a, 0, b] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:417)
+decided  isl            advection.py:417  lift_on_faces                  ends[0] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:417)
+decided  isl            advection.py:417  lift_on_faces                  flux[e, 4, a, b] is in bounds for every instance of rhs[e, a, 0, b] -= ... (advection.py:417)
+decided  isl            advection.py:418  lift_on_faces                  rhs[e, a, n - 1, b] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:418)
+decided  isl            advection.py:418  lift_on_faces                  invJ[e, a, n - 1, b] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:418)
+decided  isl            advection.py:418  lift_on_faces                  ends[1] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:418)
+decided  isl            advection.py:418  lift_on_faces                  flux[e, 5, a, b] is in bounds for every instance of rhs[e, a, last, b] -= ... (advection.py:418)
+decided  isl            advection.py:411  lift_on_faces                  distinct instances of rhs[e, 0, a, b] -= ... (advection.py:411) write distinct cells of rhs
+decided  isl            advection.py:412  lift_on_faces                  distinct instances of rhs[e, last, a, b] -= ... (advection.py:412) write distinct cells of rhs
+decided  isl            advection.py:414  lift_on_faces                  distinct instances of rhs[e, a, b, 0] -= ... (advection.py:414) write distinct cells of rhs
+decided  isl            advection.py:415  lift_on_faces                  distinct instances of rhs[e, a, b, last] -= ... (advection.py:415) write distinct cells of rhs
+decided  isl            advection.py:417  lift_on_faces                  distinct instances of rhs[e, a, 0, b] -= ... (advection.py:417) write distinct cells of rhs
+decided  isl            advection.py:418  lift_on_faces                  distinct instances of rhs[e, a, last, b] -= ... (advection.py:418) write distinct cells of rhs
+decided  isl            advection.py:395  lift_on_faces                  the source order runs every dependence forward in time
+tested   interpreter    advection.py:395  lift_on_faces                  the traced term computes what the body computes
+decided  isl            advection.py:446  weak_rhs                       w[0, e, k, j, i] is in bounds for every instance of w[0, e, k, j, i] = V[0, e, k, j, i] *
+                                                                           u[e, k, j, i] (advection.py:446)
+decided  isl            advection.py:446  weak_rhs                       V[0, e, k, j, i] is in bounds for every instance of w[0, e, k, j, i] = V[0, e, k, j, i] *
+                                                                           u[e, k, j, i] (advection.py:446)
+decided  isl            advection.py:446  weak_rhs                       u[e, k, j, i] is in bounds for every instance of w[0, e, k, j, i] = V[0, e, k, j, i] * u[e, k, j, i]
+                                                                           (advection.py:446)
+decided  isl            advection.py:447  weak_rhs                       w[1, e, k, i, j] is in bounds for every instance of w[1, e, k, i, j] = V[1, e, k, j, i] *
+                                                                           u[e, k, j, i] (advection.py:447)
+decided  isl            advection.py:447  weak_rhs                       V[1, e, k, j, i] is in bounds for every instance of w[1, e, k, i, j] = V[1, e, k, j, i] *
+                                                                           u[e, k, j, i] (advection.py:447)
+decided  isl            advection.py:447  weak_rhs                       u[e, k, j, i] is in bounds for every instance of w[1, e, k, i, j] = V[1, e, k, j, i] * u[e, k, j, i]
+                                                                           (advection.py:447)
+decided  isl            advection.py:448  weak_rhs                       w[2, e, j, i, k] is in bounds for every instance of w[2, e, j, i, k] = V[2, e, k, j, i] *
+                                                                           u[e, k, j, i] (advection.py:448)
+decided  isl            advection.py:448  weak_rhs                       V[2, e, k, j, i] is in bounds for every instance of w[2, e, j, i, k] = V[2, e, k, j, i] *
+                                                                           u[e, k, j, i] (advection.py:448)
+decided  isl            advection.py:448  weak_rhs                       u[e, k, j, i] is in bounds for every instance of w[2, e, j, i, k] = V[2, e, k, j, i] * u[e, k, j, i]
+                                                                           (advection.py:448)
+decided  isl            advection.py:450  weak_rhs                       rhs[e_0, k_0, j_0, i_0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       invJ[e_0, k_0, j_0, i_0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[k_0, c] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[j_0, b] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[i_0, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       M[c, t] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       M[b, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       S[a, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       w[0, e_0, t, s, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[i_0, b] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[j_0, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       w[1, e_0, t, s, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[j_0, c] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       Mi[k_0, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       w[2, e_0, t, s, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       ends[0, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       flux[e_0, 0, t, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       ends[1, a] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       flux[e_0, 1, t, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       flux[e_0, 2, t, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       flux[e_0, 3, t, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       flux[e_0, 4, t, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       flux[e_0, 5, t, s] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:446  weak_rhs                       distinct instances of w[0, e, k, j, i] = V[0, e, k, j, i] * u[e, k, j, i] (advection.py:446) write
+                                                                           distinct cells of w
+decided  isl            advection.py:447  weak_rhs                       distinct instances of w[1, e, k, i, j] = V[1, e, k, j, i] * u[e, k, j, i] (advection.py:447) write
+                                                                           distinct cells of w
+decided  isl            advection.py:448  weak_rhs                       distinct instances of w[2, e, j, i, k] = V[2, e, k, j, i] * u[e, k, j, i] (advection.py:448) write
+                                                                           distinct cells of w
+decided  isl            advection.py:450  weak_rhs                       distinct instances of rhs[e, k, j, i] = ... (advection.py:450) write distinct cells of rhs
+decided  isl            advection.py:450  weak_rhs                       every cell of w that rhs[e, k, j, i] = ...
+                                                                           (advection.py:450) reads was written before the read,
+                                                                           by w[0, e, k, j, i] = V[0, e, k, j, i] * u[e, k, j, i] (advection.py:446),
+                                                                           w[1, e, k, i, j] = V[1, e, k, j, i] * u[e, k, j, i] (advection.py:447)
+                                                                           or w[2, e, j, i, k] = V[2, e, k, j, i] * u[e, k, j, i] (advection.py:448)
+decided  isl            advection.py:421  weak_rhs                       the source order runs every dependence forward in time
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s, r is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s, r is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s, r is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over c, b, a is approx
+decided  type           advection.py:450  weak_rhs                       the accumulation into rhs[e_0, k_0, j_0, i_0] over t, s is approx
+tested   interpreter    advection.py:421  weak_rhs                       the traced term computes what the body computes
+tested   interpreter    advection.py:647  weak_rhs                       rewrite(rhs, by=inverse_mass_inward), under inverse_of_the_mass:
+                                                                           over the reals, what rhs stores is unchanged wherever
+                                                                           (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                           and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0):
+                                                                           sum(Mi[k, c]*Mi[j, b]*Mi[i,
+                                                                               a]*sum(M[c, t]*M[...,
+                                                                                 sum(Mi[k, c]*Mi[i, b]*Mi[j,
+                                                                                     a]*sum(M[c, t]*M[... and 1 more become their inverse mass inwards, in 3 places
+tested   interpreter    advection.py:647  weak_rhs                       rewrite(rhs, by=lift_inward), under inverse_of_the_mass:
+                                                                           over the reals, what rhs stores is unchanged wherever
+                                                                           (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                           and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0):
+                                                                           sum(Mi[j, c]*Mi[i, b]*Mi[k, a]*(ends[0, a]*su...,
+                                                                               sum(Mi[j, c]*Mi[i, b]*Mi[k, a]*(ends[1, a]*su...
+                                                                                   and 4 more become their lift inwards, in 6 places
+tested   interpreter    advection.py:647  weak_rhs                       keep=(D, L): D and L are computed once, before rhs, over the indices each reads,
+                                                                           and rhs reads them where their sums were (D in 3 places and L in 6 places):
+                                                                           what rhs stores is unchanged
+decided  isl            advection.py:647  weak_rhs                       no cell of D is stored twice, or read before its store
+decided  isl            advection.py:647  weak_rhs                       no cell of L is stored twice, or read before its store
+decided  isl            advection.py:450  weak_rhs                       no cell of rhs is stored twice, or read before its store
+decided  isl            advection.py:446  weak_rhs                       no cell of w is stored twice, or read before its store
+decided  isl            advection.py:647  weak_rhs                       D[i_1, r_0] is in bounds for every instance of D[i, r] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:647  weak_rhs                       Mi[i_1, a_0] is in bounds for every instance of D[i, r] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:647  weak_rhs                       S[a_0, r_0] is in bounds for every instance of D[i, r] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:647  weak_rhs                       L[k_1, p] is in bounds for every instance of L[k, p] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:647  weak_rhs                       Mi[k_1, a_1] is in bounds for every instance of L[k, p] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:647  weak_rhs                       ends[p, a_1] is in bounds for every instance of L[k, p] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:450  weak_rhs                       L[k_0, 0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       L[k_0, 1] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       L[i_0, 0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       L[i_0, 1] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       L[j_0, 0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       L[j_0, 1] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       D[i_0, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       D[j_0, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:450  weak_rhs                       D[k_0, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided  isl            advection.py:647  weak_rhs                       distinct instances of D[i, r] = reduce_sum(...) (advection.py:647) write distinct cells of D
+decided  isl            advection.py:647  weak_rhs                       distinct instances of L[k, p] = reduce_sum(...) (advection.py:647) write distinct cells of L
+decided  isl            advection.py:450  weak_rhs                       every cell of D that rhs[e, k, j, i] = ...
+                                                                           (advection.py:450) reads was written before the read,
+                                                                           by D[i, r] = reduce_sum(...) (advection.py:647)
+decided  isl            advection.py:450  weak_rhs                       every cell of L that rhs[e, k, j, i] = ...
+                                                                           (advection.py:450) reads was written before the read,
+                                                                           by L[k, p] = reduce_sum(...) (advection.py:647)
+tested   run            advection.py:647  weak_rhs                       (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                           and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0),
+                                                                           which inverse_mass_inward and lift_inward need, at the tables' digits, on the example inputs
+decided  isl            advection.py:647  weak_rhs                       n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j
+                                                                           and every i, which inverse_mass_inward and lift_inward need
+decided  type           advection.py:647  weak_rhs                       after rewrite(rhs, ...), rhs is compared at approx (it was approx)
+tested   run            advection.py:647  weak_rhs                       the compiled derived agrees with the native weak_rhs in rhs at approx,
+                                                                           within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+decided  isl            advection.py:332  advection_rhs                  u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
+                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:332),
+                                                                           where upwind is called at advection.py:612
+decided  isl            advection.py:613  advection_rhs                  every cell of V that volume reads, reference_velocity stored before it
+decided  isl            advection.py:612  advection_rhs                  every cell of vn that upwind reads, normal_velocity stored before it
+decided  isl            advection.py:614  advection_rhs                  every cell of flux that lift reads, upwind stored before it
+tested   interpreter    advection.py:603  advection_rhs                  the traced term computes what the body computes
+decided  isl            advection.py:607  advection_rhs                  every cell of advection_rhs.V that advection_rhs reads,
                                                                            advection_rhs.reference_velocity has stored by the time it is read,
                                                                            so advection_rhs runs without the zeros advection_rhs.V is made with
-decided  isl            advection.py:397  advection_rhs                  every cell of advection_rhs.vn that advection_rhs reads,
+decided  isl            advection.py:608  advection_rhs                  every cell of advection_rhs.vn that advection_rhs reads,
                                                                            advection_rhs.normal_velocity has stored by the time it is read,
                                                                            so advection_rhs runs without the zeros advection_rhs.vn is made with
-decided  isl            advection.py:398  advection_rhs                  every cell of advection_rhs.flux that advection_rhs reads,
+decided  isl            advection.py:609  advection_rhs                  every cell of advection_rhs.flux that advection_rhs reads,
                                                                            advection_rhs.upwind has stored by the time it is read,
                                                                            so advection_rhs runs without the zeros advection_rhs.flux is made with
-decided  isl            advection.py:424  advection_rhs                  substitute(advection_rhs.V) renames the instances of advection_rhs one for one
-decided  isl            advection.py:424  advection_rhs                  the order after substitute(advection_rhs.V) runs every dependence of advection_rhs forward
-decided  isl            advection.py:425  advection_rhs                  substitute(advection_rhs.vn) renames the instances of advection_rhs one for one
-decided  isl            advection.py:425  advection_rhs                  the order after substitute(advection_rhs.vn) runs every dependence of advection_rhs forward
-decided  isl            advection.py:426  advection_rhs                  fuse(advection_rhs.volume.i, advection_rhs.lift.i) renames the instances of
+decided  isl            advection.py:635  advection_rhs                  substitute(advection_rhs.V) renames the instances of advection_rhs one for one
+decided  isl            advection.py:635  advection_rhs                  the order after substitute(advection_rhs.V) runs every dependence of advection_rhs forward
+decided  isl            advection.py:636  advection_rhs                  substitute(advection_rhs.vn) renames the instances of advection_rhs one for one
+decided  isl            advection.py:636  advection_rhs                  the order after substitute(advection_rhs.vn) runs every dependence of advection_rhs forward
+decided  isl            advection.py:637  advection_rhs                  fuse(advection_rhs.volume.i, advection_rhs.lift.i) renames the instances of
                                                                            advection_rhs one for one
-decided  isl            advection.py:426  advection_rhs                  the order after fuse(advection_rhs.volume.i, advection_rhs.lift.i) runs every dependence of
+decided  isl            advection.py:637  advection_rhs                  the order after fuse(advection_rhs.volume.i, advection_rhs.lift.i) runs every dependence of
                                                                            advection_rhs forward
-decided  isl            advection.py:427  advection_rhs                  fuse(advection_rhs.upwind.e, advection_rhs.volume.e) renames the instances of
+decided  isl            advection.py:638  advection_rhs                  fuse(advection_rhs.upwind.e, advection_rhs.volume.e) renames the instances of
                                                                            advection_rhs one for one
-decided  isl            advection.py:427  advection_rhs                  the order after fuse(advection_rhs.upwind.e, advection_rhs.volume.e) runs every dependence of
+decided  isl            advection.py:638  advection_rhs                  the order after fuse(advection_rhs.upwind.e, advection_rhs.volume.e) runs every dependence of
                                                                            advection_rhs forward
-decided  isl            advection.py:431  advection_rhs                  no read of advection_rhs.flux sees its slot overwritten after
+decided  isl            advection.py:642  advection_rhs                  no read of advection_rhs.flux sees its slot overwritten after
                                                                            contract(advection_rhs.flux, lambda e, f, a, b: (f, a, b)):
                                                                            advection_rhs.flux kept in 6*n*n cells, flux[e, f, a, b] in slot (f, a, b)
-decided  isl            advection.py:303  folded_rhs                     u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
-                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:303),
-                                                                           where upwind is called at advection.py:410
-decided  isl            advection.py:412  folded_rhs                     every cell of flux that lift reads, upwind stored before it
-tested   interpreter    advection.py:406  folded_rhs                     the traced term computes what the body computes
-decided  isl            advection.py:303  surface                        u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
-                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:303),
-                                                                           where upwind is called at advection.py:438
-decided  isl            advection.py:439  surface                        every cell of flux that lift reads, upwind stored before it
-tested   interpreter    advection.py:434  surface                        the traced term computes what the body computes
-tested   interpreter    advection.py:442  volume_and_lift                the traced term computes what the body computes
+decided  isl            advection.py:332  folded_rhs                     u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
+                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:332),
+                                                                           where upwind is called at advection.py:621
+decided  isl            advection.py:623  folded_rhs                     every cell of flux that lift reads, upwind stored before it
+tested   interpreter    advection.py:617  folded_rhs                     the traced term computes what the body computes
+decided  isl            advection.py:332  surface                        u[e, inside[f, a, b, 0], inside[f, a, b, 1], inside[f, a, b, 2]] is in bounds
+                                                                           for every instance of flux[e, f, a, b] = upwind_flux(...) (advection.py:332),
+                                                                           where upwind is called at advection.py:656
+decided  isl            advection.py:657  surface                        every cell of flux that lift reads, upwind stored before it
+tested   interpreter    advection.py:652  surface                        the traced term computes what the body computes
+tested   interpreter    advection.py:660  volume_and_lift                the traced term computes what the body computes
 
-131 facts: 115 decided, 16 tested
+219 facts: 196 decided, 23 tested
 
-WITHOUT LEAN: inverse_mass_inward, lift_inward, lift_is_the_gather_transposed and 111 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
-WITHOUT MATHLIB: inverse_mass_inward, lift_inward and lift_is_the_gather_transposed are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+WITHOUT LEAN: inverse_mass_inward, lift_inward, lift_is_the_gather_transposed and 175 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: inverse_mass_inward, lift_inward, lift_is_the_gather_transposed and 3 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
 ### loopty run examples/advection.py
@@ -2100,74 +2657,132 @@ WITHOUT MATHLIB: inverse_mass_inward, lift_inward and lift_is_the_gather_transpo
 ```console
 $ uv run loopty run examples/advection.py
 advection_rhs: Schedule(advection_rhs, target='c').substitute(advection_rhs.V).substitute(advection_rhs.vn).fuse(advection_rhs.volume.i, advection_rhs.lift.i).fuse(advection_rhs.upwind.e, advection_rhs.volume.e)
-  rhs: difference 0 within 1.01e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 advection_rhs: Schedule(advection_rhs, target='c').substitute(advection_rhs.V).substitute(advection_rhs.vn).fuse(advection_rhs.volume.i, advection_rhs.lift.i).fuse(advection_rhs.upwind.e, advection_rhs.volume.e).contract(advection_rhs.flux, lambda e, f, a, b: (f, a, b))
-  rhs: difference 0 within 1.01e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
+weak_rhs: Schedule(weak_rhs, target='c').rewrite(weak_rhs.rhs, by=(inverse_mass_inward, lift_inward), keep=('D', 'L'))
+  w: difference 0 within 1e-06 of each value (approx) -> tested
+  rhs: difference at roundoff within 1e-06 of each value (approx) -> tested
 reference_velocity: Schedule(reference_velocity, target='c')
-  V: difference 0 within 1.07e-06 (approx) -> tested
+  V: difference 0 within 1e-06 of each value (approx) -> tested
 normal_velocity: Schedule(normal_velocity, target='c')
-  vn: difference 0 within 1.07e-06 (approx) -> tested
+  vn: difference 0 within 1e-06 of each value (approx) -> tested
 upwind: Schedule(upwind, target='c')
-  flux: difference 0 within 1e-06 (approx) -> tested
+  flux: difference 0 within 1e-06 of each value (approx) -> tested
 volume: Schedule(volume, target='c')
-  rhs: difference 0 within 1e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 lift: Schedule(lift, target='c')
-  rhs: difference 0 within 1.35e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 lift_on_faces: Schedule(lift_on_faces, target='c')
-  rhs: difference 0 within 1.04e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 folded_rhs: Schedule(folded_rhs, target='c')
-  rhs: difference 0 within 1.01e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 surface: Schedule(surface, target='c')
-  rhs: difference 0 within 1.01e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 volume_and_lift: Schedule(volume_and_lift, target='c')
-  rhs: difference 0 within 1.03e-06 (approx) -> tested
+  rhs: difference 0 within 1e-06 of each value (approx) -> tested
 
-STATUS   BY     WHERE             OWNER               STATEMENT
--------  -----  ----------------  ------------------  --------------------------------------------------------------------------------------------------
-decided  isl    advection.py:396  advection_rhs       every cell of advection_rhs.V that advection_rhs reads,
-                                                        advection_rhs.reference_velocity has stored by the time it is read,
-                                                        so advection_rhs runs without the zeros advection_rhs.V is made with
-decided  isl    advection.py:397  advection_rhs       every cell of advection_rhs.vn that advection_rhs reads,
-                                                        advection_rhs.normal_velocity has stored by the time it is read,
-                                                        so advection_rhs runs without the zeros advection_rhs.vn is made with
-decided  isl    advection.py:398  advection_rhs       every cell of advection_rhs.flux that advection_rhs reads,
-                                                        advection_rhs.upwind has stored by the time it is read,
-                                                        so advection_rhs runs without the zeros advection_rhs.flux is made with
-decided  isl    advection.py:424  advection_rhs       substitute(advection_rhs.V) renames the instances of advection_rhs one for one
-decided  isl    advection.py:424  advection_rhs       the order after substitute(advection_rhs.V) runs every dependence of advection_rhs forward
-decided  isl    advection.py:425  advection_rhs       substitute(advection_rhs.vn) renames the instances of advection_rhs one for one
-decided  isl    advection.py:425  advection_rhs       the order after substitute(advection_rhs.vn) runs every dependence of advection_rhs forward
-decided  isl    advection.py:426  advection_rhs       fuse(advection_rhs.volume.i, advection_rhs.lift.i) renames the instances of
-                                                        advection_rhs one for one
-decided  isl    advection.py:426  advection_rhs       the order after fuse(advection_rhs.volume.i, advection_rhs.lift.i) runs every dependence of
-                                                        advection_rhs forward
-decided  isl    advection.py:427  advection_rhs       fuse(advection_rhs.upwind.e, advection_rhs.volume.e) renames the instances of
-                                                        advection_rhs one for one
-decided  isl    advection.py:427  advection_rhs       the order after fuse(advection_rhs.upwind.e, advection_rhs.volume.e) runs every dependence of
-                                                        advection_rhs forward
-tested   loopy  advection.py:427  advection_rhs       the scheduled run of advection_rhs agrees with the native run to the accuracy its types state
-decided  isl    advection.py:431  advection_rhs       no read of advection_rhs.flux sees its slot overwritten after
-                                                        contract(advection_rhs.flux, lambda e, f, a, b: (f, a, b)):
-                                                        advection_rhs.flux kept in 6*n*n cells, flux[e, f, a, b] in slot (f, a, b)
-tested   loopy  advection.py:431  advection_rhs       the scheduled run of advection_rhs agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:248  reference_velocity  the scheduled run of reference_velocity agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:267  normal_velocity     the scheduled run of normal_velocity agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:292  upwind              the scheduled run of upwind agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:320  volume              the scheduled run of volume agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:346  lift                the scheduled run of lift agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:366  lift_on_faces       the scheduled run of lift_on_faces agrees with the native run to the accuracy its types state
-decided  isl    advection.py:409  folded_rhs          every cell of folded_rhs.flux that folded_rhs reads,
-                                                        folded_rhs.upwind has stored by the time it is read,
-                                                        so folded_rhs runs without the zeros folded_rhs.flux is made with
-tested   loopy  advection.py:406  folded_rhs          the scheduled run of folded_rhs agrees with the native run to the accuracy its types state
-decided  isl    advection.py:437  surface             every cell of surface.flux that surface reads, surface.upwind has stored by the time it is read,
-                                                        so surface runs without the zeros surface.flux is made with
-tested   loopy  advection.py:434  surface             the scheduled run of surface agrees with the native run to the accuracy its types state
-tested   loopy  advection.py:442  volume_and_lift     the scheduled run of volume_and_lift agrees with the native run to the accuracy its types state
+STATUS                            EFFECTIVE  BY           WHERE             OWNER               STATEMENT
+--------------------------------  ---------  -----------  ----------------  ------------------  ---------------------------------------------------------------------------------------------------
+decided                           decided    isl          advection.py:607  advection_rhs       every cell of advection_rhs.V that advection_rhs reads,
+                                                                                                  advection_rhs.reference_velocity has stored by the time it is read,
+                                                                                                  so advection_rhs runs without the zeros advection_rhs.V is made with
+decided                           decided    isl          advection.py:608  advection_rhs       every cell of advection_rhs.vn that advection_rhs reads,
+                                                                                                  advection_rhs.normal_velocity has stored by the time it is read,
+                                                                                                  so advection_rhs runs without the zeros advection_rhs.vn is made with
+decided                           decided    isl          advection.py:609  advection_rhs       every cell of advection_rhs.flux that advection_rhs reads,
+                                                                                                  advection_rhs.upwind has stored by the time it is read,
+                                                                                                  so advection_rhs runs without the zeros advection_rhs.flux is made with
+decided                           decided    isl          advection.py:635  advection_rhs       substitute(advection_rhs.V) renames the instances of advection_rhs one for one
+decided                           decided    isl          advection.py:635  advection_rhs       the order after substitute(advection_rhs.V) runs every dependence of advection_rhs forward
+decided                           decided    isl          advection.py:636  advection_rhs       substitute(advection_rhs.vn) renames the instances of advection_rhs one for one
+decided                           decided    isl          advection.py:636  advection_rhs       the order after substitute(advection_rhs.vn) runs every dependence of advection_rhs forward
+decided                           decided    isl          advection.py:637  advection_rhs       fuse(advection_rhs.volume.i, advection_rhs.lift.i) renames the instances of
+                                                                                                  advection_rhs one for one
+decided                           decided    isl          advection.py:637  advection_rhs       the order after fuse(advection_rhs.volume.i, advection_rhs.lift.i) runs every dependence of
+                                                                                                  advection_rhs forward
+decided                           decided    isl          advection.py:638  advection_rhs       fuse(advection_rhs.upwind.e, advection_rhs.volume.e) renames the instances of
+                                                                                                  advection_rhs one for one
+decided                           decided    isl          advection.py:638  advection_rhs       the order after fuse(advection_rhs.upwind.e, advection_rhs.volume.e) runs every dependence of
+                                                                                                  advection_rhs forward
+tested                            tested     loopy        advection.py:638  advection_rhs       the scheduled run of advection_rhs agrees with the native run to the accuracy its types state
+decided                           decided    isl          advection.py:642  advection_rhs       no read of advection_rhs.flux sees its slot overwritten after
+                                                                                                  contract(advection_rhs.flux, lambda e, f, a, b: (f, a, b)):
+                                                                                                  advection_rhs.flux kept in 6*n*n cells, flux[e, f, a, b] in slot (f, a, b)
+tested                            tested     loopy        advection.py:642  advection_rhs       the scheduled run of advection_rhs agrees with the native run to the accuracy its types state
+tested under inverse_mass_inward  assumed    interpreter  advection.py:647  weak_rhs            rewrite(rhs, by=inverse_mass_inward), under inverse_of_the_mass:
+                                                                                                  over the reals, what rhs stores is unchanged wherever
+                                                                                                  (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                                                  and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0):
+                                                                                                  sum(Mi[k, c]*Mi[j, b]*Mi[i,
+                                                                                                      a]*sum(M[c, t]*M[...,
+                                                                                                        sum(Mi[k, c]*Mi[i, b]*Mi[j,
+                                                                                                            a]*sum(M[c, t]*M[... and 1 more become their inverse mass inwards, in 3 places
+tested under lift_inward          assumed    interpreter  advection.py:647  weak_rhs            rewrite(rhs, by=lift_inward), under inverse_of_the_mass:
+                                                                                                  over the reals, what rhs stores is unchanged wherever
+                                                                                                  (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                                                  and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0):
+                                                                                                  sum(Mi[j, c]*Mi[i, b]*Mi[k, a]*(ends[0, a]*su...,
+                                                                                                      sum(Mi[j, c]*Mi[i, b]*Mi[k, a]*(ends[1, a]*su...
+                                                                                                          and 4 more become their lift inwards, in 6 places
+tested                            tested     interpreter  advection.py:647  weak_rhs            keep=(D, L): D and L are computed once, before rhs, over the indices each reads,
+                                                                                                  and rhs reads them where their sums were (D in 3 places and L in 6 places):
+                                                                                                  what rhs stores is unchanged
+decided                           decided    isl          advection.py:647  weak_rhs            no cell of D is stored twice, or read before its store
+decided                           decided    isl          advection.py:647  weak_rhs            no cell of L is stored twice, or read before its store
+decided                           decided    isl          advection.py:450  weak_rhs            no cell of rhs is stored twice, or read before its store
+decided                           decided    isl          advection.py:446  weak_rhs            no cell of w is stored twice, or read before its store
+decided                           decided    isl          advection.py:647  weak_rhs            D[i_1, r_0] is in bounds for every instance of D[i, r] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:647  weak_rhs            Mi[i_1, a_0] is in bounds for every instance of D[i, r] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:647  weak_rhs            S[a_0, r_0] is in bounds for every instance of D[i, r] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:647  weak_rhs            L[k_1, p] is in bounds for every instance of L[k, p] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:647  weak_rhs            Mi[k_1, a_1] is in bounds for every instance of L[k, p] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:647  weak_rhs            ends[p, a_1] is in bounds for every instance of L[k, p] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:450  weak_rhs            L[k_0, 0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            L[k_0, 1] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            L[i_0, 0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            L[i_0, 1] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            L[j_0, 0] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            L[j_0, 1] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            D[i_0, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            D[j_0, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:450  weak_rhs            D[k_0, r] is in bounds for every instance of rhs[e, k, j, i] = ... (advection.py:450)
+decided                           decided    isl          advection.py:647  weak_rhs            distinct instances of D[i, r] = reduce_sum(...) (advection.py:647) write distinct cells of D
+decided                           decided    isl          advection.py:647  weak_rhs            distinct instances of L[k, p] = reduce_sum(...) (advection.py:647) write distinct cells of L
+decided                           decided    isl          advection.py:450  weak_rhs            every cell of D that rhs[e, k, j, i] = ...
+                                                                                                  (advection.py:450) reads was written before the read,
+                                                                                                  by D[i, r] = reduce_sum(...) (advection.py:647)
+decided                           decided    isl          advection.py:450  weak_rhs            every cell of L that rhs[e, k, j, i] = ...
+                                                                                                  (advection.py:450) reads was written before the read,
+                                                                                                  by L[k, p] = reduce_sum(...) (advection.py:647)
+tested                            tested     run          advection.py:647  weak_rhs            (forall p in Fin(n). sum(Mi[p, c]*M[c, p] for c in Fin(n)) == 1)
+                                                                                                  and (forall p in Fin(n), q in Fin(n) where p != q. sum(Mi[p, c]*M[c, q] for c in Fin(n)) == 0),
+                                                                                                  which inverse_mass_inward and lift_inward need, at the tables' digits, on the example inputs
+decided                           decided    isl          advection.py:647  weak_rhs            n >= 0 and (k >= 0 and k < n) and (j >= 0 and j < n) and (i >= 0 and i < n) for every k and every j
+                                                                                                  and every i, which inverse_mass_inward and lift_inward need
+decided                           decided    type         advection.py:647  weak_rhs            after rewrite(rhs, ...), rhs is compared at approx (it was approx)
+tested                            tested     run          advection.py:647  weak_rhs            the compiled derived agrees with the native weak_rhs in rhs at approx,
+                                                                                                  within 1e-06 of each value (measured at roundoff), on its example inputs and 3 drawn ones
+tested                            tested     loopy        advection.py:647  weak_rhs            the scheduled run of weak_rhs agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:277  reference_velocity  the scheduled run of reference_velocity agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:296  normal_velocity     the scheduled run of normal_velocity agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:321  upwind              the scheduled run of upwind agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:349  volume              the scheduled run of volume agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:375  lift                the scheduled run of lift agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:395  lift_on_faces       the scheduled run of lift_on_faces agrees with the native run to the accuracy its types state
+decided                           decided    isl          advection.py:620  folded_rhs          every cell of folded_rhs.flux that folded_rhs reads,
+                                                                                                  folded_rhs.upwind has stored by the time it is read,
+                                                                                                  so folded_rhs runs without the zeros folded_rhs.flux is made with
+tested                            tested     loopy        advection.py:617  folded_rhs          the scheduled run of folded_rhs agrees with the native run to the accuracy its types state
+decided                           decided    isl          advection.py:655  surface             every cell of surface.flux that surface reads, surface.upwind has stored by the time it is read,
+                                                                                                  so surface runs without the zeros surface.flux is made with
+tested                            tested     loopy        advection.py:652  surface             the scheduled run of surface agrees with the native run to the accuracy its types state
+tested                            tested     loopy        advection.py:660  volume_and_lift     the scheduled run of volume_and_lift agrees with the native run to the accuracy its types state
 
-25 facts: 14 decided, 11 tested
+56 facts: 39 decided, 17 tested
 
-WITHOUT LEAN: 14 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT LEAN: 40 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: 3 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
 ## calls.py
@@ -2221,7 +2836,7 @@ the loop nest loopy generates for it:
 refused: matvec_by calls dot at calls.py:211: axis 0 of its b is n long there, and z, which it is given, has p; nothing says the two agree
 
 schedule: Schedule(matvec, target='c').split(matvec.i, 4)
-  y: difference 0 within 1.01e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/calls.py
@@ -2286,32 +2901,36 @@ decided  decided    isl          calls.py:129  element_mass   distinct instances
                                                                 write distinct cells of Me
 decided  decided    isl          calls.py:122  element_mass   the source order runs every dependence forward in time
 decided  decided    type         calls.py:129  element_mass   the accumulation into Me[j, k] over q is approx
-tested   tested     native       calls.py:122  element_mass   Me[0, 0] == Me[0, 0] and Me[0, 1] == Me[1, 0] and Me[0, 2] == Me[2, 0] and Me[1, 0] == Me[0, 1]
-                                                                and Me[1, 1] == Me[1, 1] and Me[1, 2] == Me[2, 1] and Me[2, 0] == Me[0, 2]
-                                                                and Me[2, 1] == Me[1, 2] and Me[2, 2] == Me[2, 2]
+tested   tested     native       calls.py:122  element_mass   forall j in Fin(3), k in Fin(3). Me[j, k] == Me[k, j]
 tested   tested     interpreter  calls.py:122  element_mass   the traced term computes what the body computes
 decided  decided    isl          calls.py:129  mass_matrices  M[c, j, k] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 1]] is in bounds by type (cell[c, 1] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 1] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 0]] is in bounds by type (cell[c, 0] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 0] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 2]] is in bounds by type (cell[c, 2] : Fin(nv))
 decided  decided    isl          calls.py:129  mass_matrices  cell[c, 2] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 0]] is in bounds by type (cell[c, 0] : Fin(nv))
 decided  decided    type         calls.py:129  mass_matrices  X[cell[c, 2]] is in bounds by type (cell[c, 2] : Fin(nv))
 decided  decided    type         calls.py:129  mass_matrices  Y[cell[c, 1]] is in bounds by type (cell[c, 1] : Fin(nv))
-decided  decided    isl          calls.py:129  mass_matrices  W[q] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+decided  decided    isl          calls.py:129  mass_matrices  W[q] is in bounds for every instance of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    isl          calls.py:129  mass_matrices  PHI[q, j] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
 decided  decided    isl          calls.py:129  mass_matrices  PHI[q, k] is in bounds for every instance of Me[j, k] = area *
-                                                                integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
-decided  decided    isl          calls.py:129  mass_matrices  distinct instances of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k]) (calls.py:129)
-                                                                write distinct cells of M
+                                                                integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141)
+decided  decided    isl          calls.py:129  mass_matrices  distinct instances of Me[j, k] = area * integrate(lambda q: PHI[q, j] * PHI[q, k])
+                                                                (calls.py:129, mass_matrices.element_mass called at calls.py:141) write distinct cells of M
 decided  decided    isl          calls.py:132  mass_matrices  the source order runs every dependence forward in time
 decided  decided    type         calls.py:129  mass_matrices  the accumulation into M[c, j, k] over q is approx
 decided  decided    isl          calls.py:141  mass_matrices  cell[c], the indices of the cells passed as X
@@ -2320,10 +2939,8 @@ decided  decided    type         calls.py:141  mass_matrices  the cells X[cell[c
 decided  decided    type         calls.py:141  mass_matrices  the cells Y[cell[c]] picks, passed as Y, are in bounds by type (the entries of cell : Fin(nv))
 decided  decided    isl          calls.py:141  mass_matrices  M[c], the row passed to element_mass as Me,
                                                                 is in bounds wherever element_mass is called at calls.py:141
-decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141: M[c, 0, 0] == M[c, 0, 0]
-                                                                and M[c, 0, 1] == M[c, 1, 0] and M[c, 0, 2] == M[c, 2, 0] and M[c, 1, 0] == M[c, 0, 1]
-                                                                and M[c, 1, 1] == M[c, 1, 1] and M[c, 1, 2] == M[c, 2, 1] and M[c, 2, 0] == M[c, 0, 2]
-                                                                and M[c, 2, 1] == M[c, 1, 2] and M[c, 2, 2] == M[c, 2, 2]
+decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141: forall j_0 in Fin(3), k_0 in Fin(3).
+                                                                M[c, j_0, k_0] == M[c, k_0, j_0]
 tested   tested     interpreter  calls.py:132  mass_matrices  the traced term computes what the body computes
 
 68 facts: 61 decided, 7 tested
@@ -2340,15 +2957,15 @@ rule on its own writes its value into a one-cell array, `result`.
 $ uv run loopty run examples/calls.py
 integrate: takes the function f, so it is compiled where a kernel calls it, inlined
 matvec: Schedule(matvec, target='c').split(matvec.i, 4)
-  y: difference 0 within 1.01e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 dot: Schedule(dot, target='c')
-  result: difference 0 within 1.26e-06 (approx) -> tested
+  result: difference 0 within 1e-06 of each value (approx) -> tested
 csr: Schedule(csr, target='c')
-  y: difference 0 within 1e-06 (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 element_mass: Schedule(element_mass, target='c')
-  Me: difference 0 within 1.08e-06 (approx) -> tested
+  Me: difference 0 within 1e-06 of each value (approx) -> tested
 mass_matrices: Schedule(mass_matrices, target='c')
-  M: difference 0 within 1.02e-06 (approx) -> tested
+  M: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE         OWNER          STATEMENT
 -------  -----  ------------  -------------  ---------------------------------------------------------------------------------------------
@@ -2379,21 +2996,31 @@ firedrake's PyOP2 test of the P1 mass kernel, `mass_ffc`, and the assembly
 loop around it: per cell, the kernel called on the cell's corners, the rows of
 `coords` the cell map picks, and the cell's matrix applied to `u` and added
 into the nodes, `y[cell[c, a]] += ...`. The kernel is a kernel of its own,
-inlined where it is called. The file's theorems are the mathematics the loop
+inlined where it is called. The file's claims are the mathematics the loop
 rests on: the 3-point rule integrates every quadratic exactly, a cell's mass
 matrix is `|J| (1 + delta_jk) / 24`, and the scatter keeps the total on every
-mesh. With Mathlib all three are proved; the transcripts below have no Lean,
-and read `tested`.
+mesh. With Mathlib the first and the last are proved; the element's mass,
+stated of the rule's tables, reads `tested`, since lanky's ladder proves each
+of its nine equations alone and not the nine together (lanky#180). The
+transcripts below have no Lean: sympy, lanky's `cas` extra, decides that the rule is exact on
+quadratics, `decided (heuristic)` by `cas`, and the other two read `tested`.
 
 `mass_ffc` promises the element's mass in closed form, `|J| (1 + delta_jk) /
-24`, which it computes from FFC's 15-digit tables, so to the last digits
-only. Its postcondition is compared as its compiled run is with its native
-one, at the approx tolerance, `|a - b| <= 1e-6 (|b| + 1)`, and its row says
-so (`..., to the approx tolerance`): `tested` on its runs, and, with Mathlib,
-`proved` by Lean over the reals from what the kernel stores, with each table
-at the value it holds, resting on `no cell of A is stored twice, or read
+24`, by `element_mass`, which it cites (`@kernel(uses=[element_mass])`). The
+claim is about tables that are the rule, the P1 basis at its points and its
+weights in exact rationals (`tabulated`); FFC's tables round them to 15
+digits, so at the kernel the hypothesis is a condition on the tables, a row of
+its own tested at their digits: `0.666666666666667` is `2/3` to the last
+digit. The postcondition reads `..., by element_mass`: `tested` on its runs,
+at the approx tolerance, `|a - b| <= 1e-6 (|b| + 1)`, as its compiled run is
+compared with its native one, and, with Mathlib, `proved` by Lean over the
+reals from what the kernel stores, with its tables as the claim takes them,
+resting on the condition's row, on `no cell of A is stored twice, or read
 before its store` and on the kernel's trace. After each call it is restated
-of the cell's `Ae[c]`.
+of the cell's `Ae[c]`. It does not cite `element_mass`: the claim is about
+the rule, and FFC's tables round it. Citing it would take the tables'
+values as a condition, `FE0` the P1 basis at the rule's points and `W3` its
+weights to their digits, which `python` checks and no row states yet (#342).
 
 Two cells that share a node add into one cell of `y`. Such a statement is an
 update: either order of two updates of one cell gives the same sum, to the
@@ -2422,7 +3049,7 @@ W3 and FE0 are the rule to 3.3e-16: True
 mass_ffc's postcondition, its matrix |J| (1 + delta_jk) / 24 to the approx tolerance -> tested
 
 Schedule(mass_action).split(mass_action.c, 32).tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'}) ->
-  IllegalCast: tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'}) illegal: y[cell[c, a]] += reduce_sum(...) (assembly.py:269) at c=0, a=2 and at c=1, a=1 both update y[3] on example_inputs() (nc=2, nv=4), where cell[0, 2] = 3 and cell[1, 1] = 3, and the loop mass_action.c.inner on l.0 runs them on two work items, so one can overwrite what the other added; make the updates atomic, with atomic(mass_action.y) before this step
+  IllegalCast: tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'}) illegal: y[cell[c, a]] += reduce_sum(...) (assembly.py:282) at c=0, a=2 and at c=1, a=1 both update y[3] on example_inputs() (nc=2, nv=4), where cell[0, 2] = 3 and cell[1, 1] = 3, and the loop mass_action.c.inner on l.0 runs them on two work items, so one can overwrite what the other added; make the updates atomic, with atomic(mass_action.y) before this step
 
 accepted: Schedule(mass_action, target='c').assume(mass_action.nc >= 1).atomic(mass_action.y).split(mass_action.c, 32).tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'})
   assumed  -    mass_action.nc >= 1, which mass_action is scheduled assuming
@@ -2434,8 +3061,8 @@ accepted: Schedule(mass_action, target='c').assume(mass_action.nc >= 1).atomic(m
   buildable on c: False: the loops mass_action.c.outer on g.0 and mass_action.c.inner on l.0 are on hardware axes, and the C target has none
 
 schedule: Schedule(mass_action, target='c').assume(mass_action.nc % 4 == 0).atomic(mass_action.y).split(mass_action.c, 4).tag(mass_action.c.inner, 'ilp')
-  Ae: difference 0 within 1e-06 (approx) -> tested
-  y: difference 0 within 1.01e-06 (approx) -> tested
+  Ae: difference 0 within 1e-06 of each value (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/assembly.py
@@ -2444,43 +3071,58 @@ schedule: Schedule(mass_action, target='c').assume(mass_action.nc % 4 == 0).atom
 $ uv run lanky check examples/assembly.py
 STATUS                                         EFFECTIVE  BY             WHERE            OWNER                STATEMENT
 ---------------------------------------------  ---------  -------------  ---------------  -------------------  ----------------------------------------------------------------------------------------------------
-tested                                         tested     property-test  assembly.py:160  exact_to_degree_two  a : Real, b : Real, c : Real, d : Real, e : Real, f : Real
+decided (heuristic)                            tested     cas            assembly.py:163  exact_to_degree_two  a : Real, b : Real, c : Real, d : Real, e : Real, f : Real
                                                                                                                |- (a + b*(1/6) + c*(1/6) + d*(1/6)*(1/6) + e*(1/6)*(1/6) + f*(1/6)*(1/6) + a + b*(1/6) + c*(2/3) +
                                                                                                                      d*(1/6)*(1/6) + e*(1/6)*(2/3) + f*(2/3)*(2/3) + a + b*(2/3) + c*(1/6) + d*(2/3)*(2/3) +
                                                                                                                      e*(2/3)*(1/6) + f*(1/6)*(1/6)) / 6 == a / 2 + b / 6 + c / 6 + d / 12 + e / 24 + f / 12
-tested                                         tested     python         assembly.py:160  exact_to_degree_two  the term computes what the annotations compute
-tested                                         tested     property-test  assembly.py:173  element_mass         J : Real, u : Fn[Fin(3), Real]
-                                                                                                               |- abs(J)*((2/3*(u[0]*(2/3) + u[1]*(1/6) + u[2]*(1/6)) + 1/6*(u[0]*(1/6) + u[1]*(1/6) + u[2]*(2/3))
-                                                                                                                       + 1/6*(u[0]*(1/6) + u[1]*(2/3) + u[2]*(1/6))) / 6)
-                                                                                                                   == abs(J)*(u[0] + u[0] + u[1] + u[2]) / 24
-                                                                                                                   and abs(J)*((1/6*(u[0]*(2/3) + u[1]*(1/6) + u[2]*(1/6)) +
-                                                                                                                       1/6*(u[0]*(1/6) + u[1]*(1/6) + u[2]*(2/3)) + 2/3*(u[0]*(1/6) + u[1]*(2/3) + u[2]*(1/6))) /
-                                                                                                                     6) == abs(J)*(u[1] + u[0] + u[1] + u[2]) / 24
-                                                                                                                   and abs(J)*((1/6*(u[0]*(2/3) + u[1]*(1/6) + u[2]*(1/6)) +
-                                                                                                                       2/3*(u[0]*(1/6) + u[1]*(1/6) + u[2]*(2/3)) + 1/6*(u[0]*(1/6) + u[1]*(2/3) + u[2]*(1/6))) /
-                                                                                                                     6) == abs(J)*(u[2] + u[0] + u[1] + u[2]) / 24
-tested                                         tested     python         assembly.py:173  element_mass         the term computes what the annotations compute
-tested                                         tested     property-test  assembly.py:187  conservation         nc : Nat, nv : Nat, d : Nat, cell : Fn[Fin(nc), Fin(d), Fin(nv)], yl : Fn[Fin(nc), Fin(d), Real],
+tested                                         tested     python         assembly.py:163  exact_to_degree_two  the term computes what the annotations compute
+tested                                         tested     property-test  assembly.py:176  element_mass         J : Real, FE : Fn[Fin(3), Fin(3), Real], W : Fn[Fin(3), Real]
+                                                                                                               | tabulated: (FE[0, 0] == 2/3 and FE[0, 1] == 1/6 and FE[0, 2] == 1/6 and FE[1, 0] == 1/6
+                                                                                                                     and FE[1, 1] == 1/6 and FE[1, 2] == 2/3 and FE[2, 0] == 1/6 and FE[2, 1] == 2/3
+                                                                                                                     and FE[2, 2] == 1/6) and (W[0] == 1/6 and W[1] == 1/6 and W[2] == 1/6)
+                                                                                                               |- 0 + FE[0, 0]*FE[0, 0]*W[0]*abs(J) + FE[1, 0]*FE[1, 0]*W[1]*abs(J) + FE[2, 0]*FE[2, 0]*W[2]*abs(J)
+                                                                                                                   == abs(J)*2 / 24 and 0 + FE[0, 0]*FE[0, 1]*W[0]*abs(J) + FE[1, 0]*FE[1, 1]*W[1]*abs(J) +
+                                                                                                                   FE[2, 0]*FE[2, 1]*W[2]*abs(J) == abs(J)*1 / 24
+                                                                                                                   and 0 + FE[0, 0]*FE[0, 2]*W[0]*abs(J) + FE[1, 0]*FE[1, 2]*W[1]*abs(J) +
+                                                                                                                   FE[2, 0]*FE[2, 2]*W[2]*abs(J) == abs(J)*1 / 24
+                                                                                                                   and 0 + FE[0, 1]*FE[0, 0]*W[0]*abs(J) + FE[1, 1]*FE[1, 0]*W[1]*abs(J) +
+                                                                                                                   FE[2, 1]*FE[2, 0]*W[2]*abs(J) == abs(J)*1 / 24
+                                                                                                                   and 0 + FE[0, 1]*FE[0, 1]*W[0]*abs(J) + FE[1, 1]*FE[1, 1]*W[1]*abs(J) +
+                                                                                                                   FE[2, 1]*FE[2, 1]*W[2]*abs(J) == abs(J)*2 / 24
+                                                                                                                   and 0 + FE[0, 1]*FE[0, 2]*W[0]*abs(J) + FE[1, 1]*FE[1, 2]*W[1]*abs(J) +
+                                                                                                                   FE[2, 1]*FE[2, 2]*W[2]*abs(J) == abs(J)*1 / 24
+                                                                                                                   and 0 + FE[0, 2]*FE[0, 0]*W[0]*abs(J) + FE[1, 2]*FE[1, 0]*W[1]*abs(J) +
+                                                                                                                   FE[2, 2]*FE[2, 0]*W[2]*abs(J) == abs(J)*1 / 24
+                                                                                                                   and 0 + FE[0, 2]*FE[0, 1]*W[0]*abs(J) + FE[1, 2]*FE[1, 1]*W[1]*abs(J) +
+                                                                                                                   FE[2, 2]*FE[2, 1]*W[2]*abs(J) == abs(J)*1 / 24
+                                                                                                                   and 0 + FE[0, 2]*FE[0, 2]*W[0]*abs(J) + FE[1, 2]*FE[1, 2]*W[1]*abs(J) +
+                                                                                                                   FE[2, 2]*FE[2, 2]*W[2]*abs(J) == abs(J)*2 / 24
+tested                                         tested     python         assembly.py:176  element_mass         the term computes what the annotations compute
+tested                                         tested     property-test  assembly.py:199  conservation         nc : Nat, nv : Nat, d : Nat, cell : Fn[Fin(nc), Fin(d), Fin(nv)], yl : Fn[Fin(nc), Fin(d), Real],
                                                                                                                  y : Fn[Fin(nv), Real]
                                                                                                                | scatter: forall i in Fin(nv). y[i]
                                                                                                                    == sum(yl[c][k] for c in Fin(nc), k in Fin(d) if cell[c][k] == i)
                                                                                                                |- sum(y[i] for i in Fin(nv)) == sum(yl[c][k] for c in Fin(nc), k in Fin(d))
-tested                                         tested     python         assembly.py:187  conservation         the term computes what the annotations compute
-decided                                        decided    isl            assembly.py:252  mass_ffc             A[j, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             x[1, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             x[0, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             x[2, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             x[0, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             x[2, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             x[1, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_ffc             distinct instances of A[j, k] = reduce_sum(...) (assembly.py:252) write distinct cells of A
-decided                                        decided    isl            assembly.py:237  mass_ffc             the source order runs every dependence forward in time
-decided                                        decided    type           assembly.py:252  mass_ffc             the accumulation into A[j, k] over ip is approx
-decided                                        decided    isl            assembly.py:252  mass_ffc             no cell of A is stored twice, or read before its store
-tested                                         tested     native         assembly.py:237  mass_ffc             (A[0, 0] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) - (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) /
+tested                                         tested     python         assembly.py:199  conservation         the term computes what the annotations compute
+decided                                        decided    isl            assembly.py:265  mass_ffc             A[j, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             x[1, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             x[0, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             x[2, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             x[0, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             x[2, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             x[1, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:265)
+decided                                        decided    isl            assembly.py:265  mass_ffc             distinct instances of A[j, k] = reduce_sum(...) (assembly.py:265) write distinct cells of A
+decided                                        decided    isl            assembly.py:249  mass_ffc             the source order runs every dependence forward in time
+decided                                        decided    type           assembly.py:265  mass_ffc             the accumulation into A[j, k] over ip is approx
+decided                                        decided    isl            assembly.py:265  mass_ffc             no cell of A is stored twice, or read before its store
+tested                                         tested     run            assembly.py:249  mass_ffc             (FE0[0, 0] == 2/3 and FE0[0, 1] == 1/6 and FE0[0, 2] == 1/6 and FE0[1, 0] == 1/6
+                                                                                                                   and FE0[1, 1] == 1/6 and FE0[1, 2] == 2/3 and FE0[2, 0] == 1/6 and FE0[2, 1] == 2/3
+                                                                                                                   and FE0[2, 2] == 1/6) and (W3[0] == 1/6 and W3[1] == 1/6 and W3[2] == 1/6),
+                                                                                                                 which element_mass needs, at the tables' digits
+tested                                         tested     native         assembly.py:249  mass_ffc             (A[0, 0] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) - (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) /
                                                                                                                    12 and A[1, 1] ==
                                                                                                                    abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) - (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) / 12
                                                                                                                    and A[2, 2] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) -
@@ -2496,44 +3138,59 @@ tested                                         tested     native         assembl
                                                                                                                    and A[2, 0] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) -
                                                                                                                      (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) / 24
                                                                                                                    and A[2, 1] == abs((x[1, 0] - x[0, 0])*(x[2, 1] - x[0, 1]) -
-                                                                                                                     (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) / 24), to the approx tolerance
-tested                                         tested     interpreter    assembly.py:237  mass_ffc             the traced term computes what the body computes
-decided                                        decided    isl            assembly.py:252  mass_action          Ae[c, j, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          coords[cell[c, 1], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:252) (cell[c, 1] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:252  mass_action          cell[c, 1] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          coords[cell[c, 0], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:252) (cell[c, 0] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:252  mass_action          cell[c, 0] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          coords[cell[c, 2], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:252) (cell[c, 2] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:252  mass_action          cell[c, 2] is in bounds for every instance of A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:252  mass_action          coords[cell[c, 0], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:252) (cell[c, 0] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:252  mass_action          coords[cell[c, 2], 0] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:252) (cell[c, 2] : Fin(nv), by type)
-decided                                        decided    isl            assembly.py:252  mass_action          coords[cell[c, 1], 1] is in bounds
-                                                                                                                 for every instance of A[j, k] = reduce_sum(...) (assembly.py:252) (cell[c, 1] : Fin(nv), by type)
-decided                                        decided    type           assembly.py:269  mass_action          y[cell[c, a]] is in bounds by type (cell[c, a] : Fin(nv))
-decided                                        decided    isl            assembly.py:269  mass_action          cell[c, a] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:269)
-decided                                        decided    isl            assembly.py:269  mass_action          Ae[c, a, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:269)
-decided                                        decided    type           assembly.py:269  mass_action          u[cell[c, b]] is in bounds by type (cell[c, b] : Fin(nv))
-decided                                        decided    isl            assembly.py:269  mass_action          cell[c, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:269)
-decided                                        decided    isl            assembly.py:252  mass_action          distinct instances of A[j, k] = reduce_sum(...) (assembly.py:252) write distinct cells of Ae
-decided                                        decided    isl            assembly.py:269  mass_action          every cell of Ae that y[cell[c, a]] += reduce_sum(...) (assembly.py:269) reads was written before
-                                                                                                                 the read, by A[j, k] = reduce_sum(...) (assembly.py:252)
-decided                                        decided    isl            assembly.py:257  mass_action          the source order runs every dependence forward in time
-decided                                        decided    type           assembly.py:252  mass_action          the accumulation into Ae[c, j, k] over ip is approx
-decided                                        decided    type           assembly.py:269  mass_action          the accumulation into y[cell[c, a]] over c, a is approx
-decided                                        decided    type           assembly.py:269  mass_action          the accumulation into y[cell[c, a]] over b is approx
-decided                                        decided    isl            assembly.py:267  mass_action          cell[c], the indices of the cells passed as x,
-                                                                                                                 is in bounds wherever mass_ffc is called at assembly.py:267
-decided                                        decided    type           assembly.py:267  mass_action          the cells coords[cell[c]] picks, passed as x, are in bounds by type (the entries of cell : Fin(nv))
-decided                                        decided    isl            assembly.py:267  mass_action          Ae[c], the row passed to mass_ffc as A, is in bounds wherever mass_ffc is called at assembly.py:267
-decided                                        tested     call           assembly.py:267  mass_action          after each call mass_ffc(coords[cell[c]], Ae[c]) at assembly.py:267:
+                                                                                                                     (x[2, 0] - x[0, 0])*(x[1, 1] - x[0, 1])) / 24), by element_mass
+tested                                         tested     interpreter    assembly.py:249  mass_ffc             the traced term computes what the body computes
+decided                                        decided    isl            assembly.py:265  mass_action          Ae[c, j, k] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, j] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          FE0[ip, k] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          W3[ip] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 1], 0] is in bounds
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 1] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 1] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 0], 0] is in bounds
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 0] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 0] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 2], 1] is in bounds
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 2] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          cell[c, 2] is in bounds for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 0], 1] is in bounds
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 0] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 2], 0] is in bounds
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 2] : Fin(nv), by type)
+decided                                        decided    isl            assembly.py:265  mass_action          coords[cell[c, 1], 1] is in bounds
+                                                                                                                 for every instance of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) (cell[c, 1] : Fin(nv), by type)
+decided                                        decided    type           assembly.py:282  mass_action          y[cell[c, a]] is in bounds by type (cell[c, a] : Fin(nv))
+decided                                        decided    isl            assembly.py:282  mass_action          cell[c, a] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
+decided                                        decided    isl            assembly.py:282  mass_action          Ae[c, a, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
+decided                                        decided    type           assembly.py:282  mass_action          u[cell[c, b]] is in bounds by type (cell[c, b] : Fin(nv))
+decided                                        decided    isl            assembly.py:282  mass_action          cell[c, b] is in bounds for every instance of y[cell[c, a]] += reduce_sum(...) (assembly.py:282)
+decided                                        decided    isl            assembly.py:265  mass_action          distinct instances of A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280) write distinct cells of Ae
+decided                                        decided    isl            assembly.py:282  mass_action          every cell of Ae that y[cell[c, a]] += reduce_sum(...) (assembly.py:282) reads was written before
+                                                                                                                 the read, by A[j, k] = reduce_sum(...)
+                                                                                                                 (assembly.py:265, mass_action.mass_ffc called at assembly.py:280)
+decided                                        decided    isl            assembly.py:270  mass_action          the source order runs every dependence forward in time
+decided                                        decided    type           assembly.py:265  mass_action          the accumulation into Ae[c, j, k] over ip is approx
+decided                                        decided    type           assembly.py:282  mass_action          the accumulation into y[cell[c, a]] over c, a is approx
+decided                                        decided    type           assembly.py:282  mass_action          the accumulation into y[cell[c, a]] over b is approx
+decided                                        decided    isl            assembly.py:280  mass_action          cell[c], the indices of the cells passed as x,
+                                                                                                                 is in bounds wherever mass_ffc is called at assembly.py:280
+decided                                        decided    type           assembly.py:280  mass_action          the cells coords[cell[c]] picks, passed as x, are in bounds by type (the entries of cell : Fin(nv))
+decided                                        decided    isl            assembly.py:280  mass_action          Ae[c], the row passed to mass_ffc as A, is in bounds wherever mass_ffc is called at assembly.py:280
+decided                                        tested     call           assembly.py:280  mass_action          after each call mass_ffc(coords[cell[c]], Ae[c]) at assembly.py:280:
                                                                                                                  (Ae[c, 0, 0] == abs((coords[cell[c, 1], 0] - coords[cell[c, 0], 0])*(coords[cell[c, 2], 1] -
                                                                                                                        coords[cell[c, 0], 1]) -
                                                                                                                      (coords[cell[c, 2], 0] - coords[cell[c, 0], 0])*(coords[cell[c, 1], 1] -
@@ -2570,16 +3227,16 @@ decided                                        tested     call           assembl
                                                                                                                        coords[cell[c, 0], 1]) -
                                                                                                                      (coords[cell[c, 2], 0] - coords[cell[c, 0], 0])*(coords[cell[c, 1], 1] -
                                                                                                                        coords[cell[c, 0], 1])) / 24), to the approx tolerance
-tested                                         tested     interpreter    assembly.py:257  mass_action          the traced term computes what the body computes
-assumed                                        assumed    -              assembly.py:387  mass_action          mass_action.nc % 4 == 0, which mass_action is scheduled assuming
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:389  mass_action          split(mass_action.c, 4) renames the instances of mass_action one for one
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:389  mass_action          the order after split(mass_action.c, 4) runs every dependence of mass_action forward
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:390  mass_action          tag(mass_action.c.inner, 'ilp') renames the instances of mass_action one for one
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:390  mass_action          the order after tag(mass_action.c.inner, 'ilp') runs every dependence of mass_action forward
-decided                                        decided    isl            assembly.py:390  mass_action          atomic updates of mass_action.y run at the same time after tag(mass_action.c.inner, 'ilp'),
+tested                                         tested     interpreter    assembly.py:270  mass_action          the traced term computes what the body computes
+assumed                                        assumed    -              assembly.py:400  mass_action          mass_action.nc % 4 == 0, which mass_action is scheduled assuming
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:402  mass_action          split(mass_action.c, 4) renames the instances of mass_action one for one
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:402  mass_action          the order after split(mass_action.c, 4) runs every dependence of mass_action forward
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:403  mass_action          tag(mass_action.c.inner, 'ilp') renames the instances of mass_action one for one
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl            assembly.py:403  mass_action          the order after tag(mass_action.c.inner, 'ilp') runs every dependence of mass_action forward
+decided                                        decided    isl            assembly.py:403  mass_action          atomic updates of mass_action.y run at the same time after tag(mass_action.c.inner, 'ilp'),
                                                                                                                  so their sum is reassociated and compared at 'reassoc'
 
-57 facts: 1 assumed, 47 decided, 9 tested
+58 facts: 1 assumed, 48 decided, 9 tested
 
 WITHOUT LEAN: exact_to_degree_two, element_mass, conservation and 39 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: exact_to_degree_two, element_mass, conservation and 1 more row are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
@@ -2590,22 +3247,22 @@ WITHOUT MATHLIB: exact_to_degree_two, element_mass, conservation and 1 more row 
 ```console
 $ uv run loopty run examples/assembly.py
 mass_action: Schedule(mass_action, target='c').assume(mass_action.nc % 4 == 0).atomic(mass_action.y).split(mass_action.c, 4).tag(mass_action.c.inner, 'ilp')
-  Ae: difference 0 within 1e-06 (approx) -> tested
-  y: difference 0 within 1.01e-06 (approx) -> tested
+  Ae: difference 0 within 1e-06 of each value (approx) -> tested
+  y: difference 0 within 1e-06 of each value (approx) -> tested
 mass_ffc: Schedule(mass_ffc, target='c')
-  A: difference 0 within 1.13e-06 (approx) -> tested
+  A: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS                                         EFFECTIVE  BY     WHERE            OWNER        STATEMENT
 ---------------------------------------------  ---------  -----  ---------------  -----------  --------------------------------------------------------------------------------------------
-assumed                                        assumed    -      assembly.py:387  mass_action  mass_action.nc % 4 == 0, which mass_action is scheduled assuming
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:389  mass_action  split(mass_action.c, 4) renames the instances of mass_action one for one
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:389  mass_action  the order after split(mass_action.c, 4) runs every dependence of mass_action forward
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:390  mass_action  tag(mass_action.c.inner, 'ilp') renames the instances of mass_action one for one
-decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:390  mass_action  the order after tag(mass_action.c.inner, 'ilp') runs every dependence of mass_action forward
-decided                                        decided    isl    assembly.py:390  mass_action  atomic updates of mass_action.y run at the same time after tag(mass_action.c.inner, 'ilp'),
+assumed                                        assumed    -      assembly.py:400  mass_action  mass_action.nc % 4 == 0, which mass_action is scheduled assuming
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:402  mass_action  split(mass_action.c, 4) renames the instances of mass_action one for one
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:402  mass_action  the order after split(mass_action.c, 4) runs every dependence of mass_action forward
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:403  mass_action  tag(mass_action.c.inner, 'ilp') renames the instances of mass_action one for one
+decided under assume(mass_action.nc % 4 == 0)  assumed    isl    assembly.py:403  mass_action  the order after tag(mass_action.c.inner, 'ilp') runs every dependence of mass_action forward
+decided                                        decided    isl    assembly.py:403  mass_action  atomic updates of mass_action.y run at the same time after tag(mass_action.c.inner, 'ilp'),
                                                                                                  so their sum is reassociated and compared at 'reassoc'
-tested                                         tested     loopy  assembly.py:390  mass_action  the scheduled run of mass_action agrees with the native run to the accuracy its types state
-tested                                         tested     loopy  assembly.py:237  mass_ffc     the scheduled run of mass_ffc agrees with the native run to the accuracy its types state
+tested                                         tested     loopy  assembly.py:403  mass_action  the scheduled run of mass_action agrees with the native run to the accuracy its types state
+tested                                         tested     loopy  assembly.py:249  mass_ffc     the scheduled run of mass_ffc agrees with the native run to the accuracy its types state
 
 8 facts: 1 assumed, 5 decided, 2 tested
 
@@ -2616,7 +3273,7 @@ WITHOUT LEAN: 4 rows are not proved. To have Lean prove what it can: pip install
 
 The demo's flagship: sumpy's L2P for the 2-D Laplace kernel, the evaluation of
 each leaf box's local expansion at the targets the box owns, in one file and
-one ledger, from the theorem about the expansion to the kernels that compute
+one ledger, from the claim about the expansion to the kernels that compute
 it to the schedule that runs them. The file is read top to bottom, and its
 docstring has the long form and the permalinks into sumpy at the commit it
 mirrors.
@@ -2627,16 +3284,35 @@ mirrors.
   the table of derivatives, for any table that satisfies Laplace's equation.
   `on_every_triangle` is its form box by box on the triangle `a + b <= p`,
   which a kernel of order `p` cites. Lean proves both for every order, with
-  Mathlib; without it, the rows are `assumed`.
+  Mathlib; without it, the rows are `assumed`. `compressed_taylor`'s body is
+  its proof, as a textbook writes it, a loop over the points of its
+  conclusion, in order:
+
+  ```python
+  for a, b in compressed_taylor.conclusion.domain:
+      if a < 2:
+          yield by(stored)
+      else:
+          yield by(recurrence, compressed_taylor.conclusion[a - 2, b + 2], pde)
+  ```
+
+  Where `a < 2` the point is what is stored; otherwise it follows from the
+  recurrence, the conclusion at `(a - 2, b + 2)` and the PDE, and lanky
+  finds the point at which each of the two hypotheses applies, `(a - 2, b)`.
+  `(a - 2, b + 2)` is earlier in the loop than `(a, b)`, because `a`, the
+  outer variable, is smaller: citing the conclusion there is the induction,
+  and lanky checks that it is earlier. The proof reads like `reconstruct`'s
+  body below, `for box, a, b in R.dom:`, which fills the same table in the
+  same order.
 - `storage_index` is sumpy's `get_storage_index`, a layout of two pieces whose
   three facts say it stores the `2p + 1` derivatives one for one onto their
   addresses. `unpack` reads each box's coefficients through it into the
-  table the theorem's `stored` is about, and its postcondition, decided from
+  table the claim's `stored` is about, and its postcondition, decided from
   what it stores, is sumpy's storage order: `C[i, a, b] == coeffs[i, 2*(a +
   b) - 1 + a]` after the value at the centre.
 - `reconstruct` fills each box's triangle. Its postcondition, the copies and
   the recurrence, is decided by isl from what its statements store, and it
-  is the theorem's hypotheses about the kernel, so the theorem applies: the
+  is the claim's hypotheses about the kernel, so the claim applies: the
   row `by on_every_triangle, for every D with pde and stored` says the
   triangle is the table of derivatives of any harmonic `D` whose entries
   the stored table holds. `evaluate` sums the Taylor polynomial at each
@@ -2679,9 +3355,9 @@ $ uv run python examples/l2p.py
 order 10: 16 boxes, 97 targets, 21 coefficients stored per box, 66 on its triangle
 largest error against the charges' potential: 4.1e-13
 
-refused: interchange(reconstruct.b, reconstruct.a) illegal: R[box, a, b] = C[box, a, b] (l2p.py:271) at box=0, a=1, b=9 writes R[0, 1, 9], read by R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273) at box=0, a=3, b=7, scheduled earlier (at nb=1, isl's choice)
+refused: interchange(reconstruct.b, reconstruct.a) illegal: R[box, a, b] = C[box, a, b] (l2p.py:283) at box=0, a=1, b=9 writes R[0, 1, 9], read by R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=3, b=7, scheduled earlier (at nb=1, isl's choice)
 
-refused: contract(l2p.R, lambda box, a, b: b) illegal: R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273) at box=0, a=9, b=0 reads R[0, 7, 2], which the same statement at box=0, a=7, b=2 stored in slot 2, after the same statement at box=0, a=8, b=2 stored R[0, 8, 2] there (at nb=1, isl's choice); contract(l2p.R) finds the smallest window that keeps every read, lambda box, a, b: (a, b)
+refused: contract(l2p.R, lambda box, a, b: b) illegal: R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=9, b=0 reads R[0, 7, 2], which the same statement at box=0, a=7, b=2 stored in slot 2, after the same statement at box=0, a=8, b=2 stored R[0, 8, 2] there (at nb=1, isl's choice); contract(l2p.R) finds the smallest window that keeps every read, lambda box, a, b: (a, b)
 
 schedule: Schedule(l2p, target='c').fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box).contract(l2p.R, lambda box, a, b: (a, b)).contract(l2p.C, lambda box, a, b: (a, b))
   decided  isl  every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read, so l2p runs without the zeros l2p.C is made with
@@ -2690,7 +3366,7 @@ schedule: Schedule(l2p, target='c').fuse(l2p.unpack.box, l2p.reconstruct.box, l2
   decided  isl  the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every dependence of l2p forward
   decided  isl  no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)): l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
   decided  isl  no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)): l2p.C kept in 22 cells, C[box, a, b] in slot (a, b)
-  pot: difference 0 within 1.1e-06 (approx) -> tested
+  pot: difference 0 within 1e-06 of each value (approx) -> tested
 
 on a device, each box a work group keeping its windows: on_groups(l2p.unpack.box): 2 facts, all decided by isl
 
@@ -2701,33 +3377,41 @@ on a GPU, each box a work group, as sumpy's: Schedule(l2p, target='opencl').fuse
 
 ### lanky check examples/l2p.py
 
-Without Lean, the two theorems are `assumed` and the application is
-`decided` by `theorem`, worth what the theorem is. With Lean and Mathlib
+Without Lean, the two claims are `assumed` and the application is
+`decided` by `claim`, worth what the claim is. With Lean and Mathlib
 (`LANKY_LEAN_MATHLIB`, and lanky's `cas` extra, whose sympy finds the
 induction's steps), every row isl decided is `proved` by Lean, and so are
-both theorems and the application: `56 facts: 3 decided, 46 proved, 7
+both claims and the application: `56 facts: 3 decided, 46 proved, 7
 tested`, the three left decided being the class of the Taylor sum, by type,
 and the two postconditions restated after their calls, by the call. That
 takes Lean about two minutes from an empty proof cache. `lanky check
 examples/l2p.py --show-lean compressed_taylor` prints the induction Lean
 checked: on `a`, two at a time, each step a `linear_combination` of the
 recurrence, the PDE and the hypothesis at `(a, b + 2)`, whose multipliers
-Python found. Each statement is printed whole, the theorems a part to a
-line, with each hypothesis under its name. Under the table, the `WITHOUT`
-lines say what this machine lacks for Lean to prove the rows it did not,
-and the command that installs it.
+Python found. lanky's search proves `compressed_taylor` alone, and its
+body is checked as well: its row has a line, `by its proof, l2p.py:152-156:
+induction on a, 2 cases, 2 steps`, and `lanky check examples/l2p.py --steps
+compressed_taylor` prints its outline, each step at its line with the point
+of each fact it cites: `by recurrence at (a - 2, b), the claim at (a - 2, b
++ 2) and pde at (a - 2, b)`. Without Lean the proof is not checked by Lean, and a
+`NOT CHECKED` line says so: lanky ran it at drawn tables instead, and every
+step held.
+Each statement is printed whole, the claims a part to a line, with each
+hypothesis under its name. Under the table, the `WITHOUT` lines say what
+this machine lacks for Lean to prove the rows it did not, and the command
+that installs it.
 
 ```console
 $ uv run lanky check examples/l2p.py
 STATUS                           EFFECTIVE  BY           WHERE       OWNER              STATEMENT
 -------------------------------  ---------  -----------  ----------  -----------------  ----------------------------------------------------------------------------------------------------
-assumed                          assumed    -            l2p.py:129  compressed_taylor  D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
+assumed                          assumed    -            l2p.py:137  compressed_taylor  D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
                                                                                         | pde: forall a in Nat, b in Nat. D[a + 2, b] + D[a, b + 2] == 0
                                                                                         | stored: forall a in Nat, b in Nat where a < 2. R[a, b] == D[a, b]
                                                                                         | recurrence: forall a in Nat, b in Nat. R[a + 2, b] == -R[a, b + 2]
                                                                                         |- forall a in Nat, b in Nat. R[a, b] == D[a, b]
-tested                           tested     python       l2p.py:129  compressed_taylor  the term computes what the annotations compute
-assumed                          assumed    -            l2p.py:147  on_every_triangle  n : Nat, p : Nat, c : Fn[Nat, Nat, Nat, Real], D : Fn[Nat, Nat, Nat, Real],
+tested                           tested     python       l2p.py:137  compressed_taylor  the term computes what the annotations compute
+assumed                          assumed    -            l2p.py:159  on_every_triangle  n : Nat, p : Nat, c : Fn[Nat, Nat, Nat, Real], D : Fn[Nat, Nat, Nat, Real],
                                                                                           R : Fn[Nat, Nat, Nat, Real]
                                                                                         | pde: forall i in Fin(n), a in Nat, b in Nat. D[i, a + 2, b] + D[i, a, b + 2] == 0
                                                                                         | stored: forall i in Fin(n), a in Nat, b in Nat where a < 2 and a + b <= p.
@@ -2737,96 +3421,98 @@ assumed                          assumed    -            l2p.py:147  on_every_tr
                                                                                         | recurrence: forall i in Fin(n), a in Nat, b in Nat where a + b + 2 <= p.
                                                                                             R[i, a + 2, b] == -R[i, a, b + 2]
                                                                                         |- forall i in Fin(n), a in Nat, b in Nat where a + b <= p. R[i, a, b] == D[i, a, b]
-tested                           tested     python       l2p.py:147  on_every_triangle  the term computes what the annotations compute
-decided                          decided    isl          l2p.py:198  storage_index      storage_index stores every cell at an address of Fin(21)
-decided                          decided    isl          l2p.py:198  storage_index      storage_index stores no two cells at one address
-decided                          decided    isl          l2p.py:198  storage_index      storage_index stores a cell at every address of Fin(21)
-decided                          decided    isl          l2p.py:241  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
-                                                                                          coeffs[box, centre(a, b)] (l2p.py:241)
-decided                          decided    isl          l2p.py:241  unpack             coeffs[box, 0] is in bounds for every instance of C[box, a, b] =
-                                                                                          coeffs[box, centre(a, b)] (l2p.py:241)
-decided                          decided    isl          l2p.py:243  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
-                                                                                          coeffs[box, derivatives((a, b))] (l2p.py:243)
-decided                          decided    isl          l2p.py:243  unpack             coeffs[box, 2*(a + b) - 1 + a] is in bounds
-                                                                                          for every instance of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:243)
-decided                          decided    isl          l2p.py:241  unpack             distinct instances of C[box, a, b] = coeffs[box, centre(a, b)] (l2p.py:241) write
+tested                           tested     python       l2p.py:159  on_every_triangle  the term computes what the annotations compute
+decided                          decided    isl          l2p.py:210  storage_index      storage_index stores every cell at an address of Fin(21)
+decided                          decided    isl          l2p.py:210  storage_index      storage_index stores no two cells at one address
+decided                          decided    isl          l2p.py:210  storage_index      storage_index stores a cell at every address of Fin(21)
+decided                          decided    isl          l2p.py:253  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
+                                                                                          coeffs[box, centre(a, b)] (l2p.py:253)
+decided                          decided    isl          l2p.py:253  unpack             coeffs[box, 0] is in bounds for every instance of C[box, a, b] =
+                                                                                          coeffs[box, centre(a, b)] (l2p.py:253)
+decided                          decided    isl          l2p.py:255  unpack             C[box, a, b] is in bounds for every instance of C[box, a, b] =
+                                                                                          coeffs[box, derivatives((a, b))] (l2p.py:255)
+decided                          decided    isl          l2p.py:255  unpack             coeffs[box, 2*(a + b) - 1 + a] is in bounds
+                                                                                          for every instance of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:255)
+decided                          decided    isl          l2p.py:253  unpack             distinct instances of C[box, a, b] = coeffs[box, centre(a, b)] (l2p.py:253) write
                                                                                           distinct cells of C
-decided                          decided    isl          l2p.py:243  unpack             distinct instances of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:243) write
+decided                          decided    isl          l2p.py:255  unpack             distinct instances of C[box, a, b] = coeffs[box, derivatives((a, b))] (l2p.py:255) write
                                                                                           distinct cells of C
-decided                          decided    isl          l2p.py:221  unpack             the source order runs every dependence forward in time
-decided                          decided    isl          l2p.py:241  unpack             no cell of C is stored twice, or read before its store
-decided                          decided    isl          l2p.py:221  unpack             (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
+decided                          decided    isl          l2p.py:233  unpack             the source order runs every dependence forward in time
+decided                          decided    isl          l2p.py:253  unpack             no cell of C is stored twice, or read before its store
+decided                          decided    isl          l2p.py:233  unpack             (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
                                                                                           and (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b >= 1 and a + b <= 10.
                                                                                             C[i, a, b] == coeffs[i, 2*(a + b) - 1 + a])
-tested                           tested     interpreter  l2p.py:221  unpack             the traced term computes what the body computes
-decided                          decided    isl          l2p.py:271  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:271)
-decided                          decided    isl          l2p.py:271  reconstruct        C[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:271)
-decided                          decided    isl          l2p.py:273  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273)
-decided                          decided    isl          l2p.py:273  reconstruct        R[box, a - 2, b + 2] is in bounds
-                                                                                          for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273)
-decided                          decided    isl          l2p.py:271  reconstruct        distinct instances of R[box, a, b] = C[box, a, b] (l2p.py:271) write distinct cells of R
-decided                          decided    isl          l2p.py:273  reconstruct        distinct instances of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273) write distinct cells of R
-decided                          decided    isl          l2p.py:273  reconstruct        every cell of R that R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:273) reads was written before the
-                                                                                          read, by R[box, a, b] = C[box, a, b] (l2p.py:271) or itself
-decided                          decided    isl          l2p.py:246  reconstruct        the source order runs every dependence forward in time
-decided                          decided    isl          l2p.py:271  reconstruct        no cell of R is stored twice, or read before its store
-decided                          decided    isl          l2p.py:246  reconstruct        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
+tested                           tested     interpreter  l2p.py:233  unpack             the traced term computes what the body computes
+decided                          decided    isl          l2p.py:283  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:283)
+decided                          decided    isl          l2p.py:283  reconstruct        C[box, a, b] is in bounds for every instance of R[box, a, b] = C[box, a, b] (l2p.py:283)
+decided                          decided    isl          l2p.py:285  reconstruct        R[box, a, b] is in bounds for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285)
+decided                          decided    isl          l2p.py:285  reconstruct        R[box, a - 2, b + 2] is in bounds
+                                                                                          for every instance of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285)
+decided                          decided    isl          l2p.py:283  reconstruct        distinct instances of R[box, a, b] = C[box, a, b] (l2p.py:283) write distinct cells of R
+decided                          decided    isl          l2p.py:285  reconstruct        distinct instances of R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) write distinct cells of R
+decided                          decided    isl          l2p.py:285  reconstruct        every cell of R that R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) reads was written before the
+                                                                                          read, by R[box, a, b] = C[box, a, b] (l2p.py:283) or itself
+decided                          decided    isl          l2p.py:258  reconstruct        the source order runs every dependence forward in time
+decided                          decided    isl          l2p.py:283  reconstruct        no cell of R is stored twice, or read before its store
+decided                          decided    isl          l2p.py:258  reconstruct        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
                                                                                           and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
                                                                                             R[i, a + 2, b] == -R[i, a, b + 2])
-decided under on_every_triangle  assumed    theorem      l2p.py:246  reconstruct        by on_every_triangle, for every D with pde and stored:
+decided under on_every_triangle  assumed    claim        l2p.py:258  reconstruct        by on_every_triangle, for every D with pde and stored:
                                                                                           forall i in Fin(nb), a in Nat, b in Nat where a + b <= 10. R[i, a, b] == D[i, a, b]
-tested                           tested     interpreter  l2p.py:246  reconstruct        the traced term computes what the body computes
-decided                          decided    isl          l2p.py:303  evaluate           pot[box, target] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           R[box, a, b] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           tx[box, target] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           cx[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           ty[box, target] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           cy[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           INV_FACT[a] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           INV_FACT[b] is in bounds for every instance of pot[box, target] = SCALING *
-                                                                                          reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           cnt[box], the length of row box that bounds the loop over target, is in bounds
-                                                                                          for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:303)
-decided                          decided    isl          l2p.py:303  evaluate           distinct instances of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:303) write
+tested                           tested     interpreter  l2p.py:258  reconstruct        the traced term computes what the body computes
+decided                          decided    isl          l2p.py:315  evaluate           pot[box, target] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                                          reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           R[box, a, b] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                                          reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           tx[box, target] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                                          reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           cx[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           ty[box, target] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                                          reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           cy[box] is in bounds for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           INV_FACT[a] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                                          reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           INV_FACT[b] is in bounds for every instance of pot[box, target] = SCALING *
+                                                                                          reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           cnt[box], the length of row box that bounds the loop over target, is in bounds
+                                                                                          for every instance of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315)
+decided                          decided    isl          l2p.py:315  evaluate           distinct instances of pot[box, target] = SCALING * reduce_sum(...) (l2p.py:315) write
                                                                                           distinct cells of pot
-decided                          decided    isl          l2p.py:283  evaluate           the source order runs every dependence forward in time
-decided                          decided    type         l2p.py:303  evaluate           the accumulation into pot[box, target] over a, b is approx
-tested                           tested     interpreter  l2p.py:283  evaluate           the traced term computes what the body computes
-decided                          decided    call         l2p.py:310  l2p                after unpack(...) in l2p: (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
+decided                          decided    isl          l2p.py:295  evaluate           the source order runs every dependence forward in time
+decided                          decided    type         l2p.py:315  evaluate           the accumulation into pot[box, target] over a, b is approx
+tested                           tested     interpreter  l2p.py:295  evaluate           the traced term computes what the body computes
+decided                          decided    call         l2p.py:322  l2p                after unpack(...) in l2p: (forall i in Fin(nb). C[i, 0, 0] == coeffs[i, 0])
                                                                                           and (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b >= 1 and a + b <= 10.
                                                                                             C[i, a, b] == coeffs[i, 2*(a + b) - 1 + a])
-decided                          decided    call         l2p.py:310  l2p                after reconstruct(...) in l2p:
+decided                          decided    call         l2p.py:322  l2p                after reconstruct(...) in l2p:
                                                                                           (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
                                                                                           and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
                                                                                             R[i, a + 2, b] == -R[i, a, b + 2])
-decided                          decided    isl          l2p.py:316  l2p                every cell of C that reconstruct reads, unpack stored before it
-decided                          decided    isl          l2p.py:317  l2p                every cell of R that evaluate reads, reconstruct stored before it
-tested                           tested     interpreter  l2p.py:310  l2p                the traced term computes what the body computes
-decided                          decided    isl          l2p.py:313  l2p                every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read,
+decided                          decided    isl          l2p.py:328  l2p                every cell of C that reconstruct reads, unpack stored before it
+decided                          decided    isl          l2p.py:329  l2p                every cell of R that evaluate reads, reconstruct stored before it
+tested                           tested     interpreter  l2p.py:322  l2p                the traced term computes what the body computes
+decided                          decided    isl          l2p.py:325  l2p                every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read,
                                                                                           so l2p runs without the zeros l2p.C is made with
-decided                          decided    isl          l2p.py:314  l2p                every cell of l2p.R that l2p reads, l2p.reconstruct has stored by the time it is read,
+decided                          decided    isl          l2p.py:326  l2p                every cell of l2p.R that l2p reads, l2p.reconstruct has stored by the time it is read,
                                                                                           so l2p runs without the zeros l2p.R is made with
-decided                          decided    isl          l2p.py:328  l2p                fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) renames the instances of l2p one for one
-decided                          decided    isl          l2p.py:328  l2p                the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every
+decided                          decided    isl          l2p.py:340  l2p                fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) renames the instances of l2p one for one
+decided                          decided    isl          l2p.py:340  l2p                the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every
                                                                                           dependence of l2p forward
-decided                          decided    isl          l2p.py:334  l2p                no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
+decided                          decided    isl          l2p.py:346  l2p                no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
                                                                                           l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
-decided                          decided    isl          l2p.py:334  l2p                no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)):
+decided                          decided    isl          l2p.py:346  l2p                no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)):
                                                                                           l2p.C kept in 22 cells, C[box, a, b] in slot (a, b)
-decided                          decided    isl          l2p.py:342  l2p                on_groups(l2p.unpack.box) renames the instances of l2p one for one
-decided                          decided    isl          l2p.py:342  l2p                the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
-tested                           tested     upstream     l2p.py:464  l2p                the native run of l2p agrees with sumpy_l2p in pot within 1e-14 of the largest value,
+decided                          decided    isl          l2p.py:354  l2p                on_groups(l2p.unpack.box) renames the instances of l2p one for one
+decided                          decided    isl          l2p.py:354  l2p                the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
+tested                           tested     upstream     l2p.py:476  l2p                the native run of l2p agrees with sumpy_l2p in pot within 1e-14 of the largest value,
                                                                                           on its example inputs
 
 56 facts: 2 assumed, 47 decided, 7 tested
 
 WITHOUT LEAN: compressed_taylor, on_every_triangle and 44 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: compressed_taylor, on_every_triangle and 3 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+
+NOT CHECKED compressed_taylor at l2p.py:137: without Lean, its proof was not checked by Lean; it was run at 8 drawn values instead, and every step held.
 ```
 
 ### loopty run examples/l2p.py
@@ -2834,38 +3520,38 @@ WITHOUT MATHLIB: compressed_taylor, on_every_triangle and 3 more rows are not pr
 ```console
 $ uv run loopty run examples/l2p.py
 l2p: Schedule(l2p, target='c').fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box)
-  pot: difference 0 within 1.1e-06 (approx) -> tested
+  pot: difference 0 within 1e-06 of each value (approx) -> tested
 l2p: Schedule(l2p, target='c').fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box).contract(l2p.R, lambda box, a, b: (a, b)).contract(l2p.C, lambda box, a, b: (a, b))
-  pot: difference 0 within 1.1e-06 (approx) -> tested
+  pot: difference 0 within 1e-06 of each value (approx) -> tested
 l2p: Schedule(l2p, target='opencl').fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box).on_groups(l2p.unpack.box)
   not run here: running on a device needs pyopencl, which is not installed; its facts are checked all the same
 unpack: Schedule(unpack, target='c')
-  C: difference 0 within 1e-06 (approx) -> tested
+  C: difference 0 within 1e-06 of each value (approx) -> tested
 reconstruct: Schedule(reconstruct, target='c')
-  R: difference 0 within 1e-06 (approx) -> tested
+  R: difference 0 within 1e-06 of each value (approx) -> tested
 evaluate: Schedule(evaluate, target='c')
-  pot: difference 0 within 1e-06 (approx) -> tested
+  pot: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE       OWNER        STATEMENT
 -------  -----  ----------  -----------  ----------------------------------------------------------------------------------------------------
-decided  isl    l2p.py:313  l2p          every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read,
+decided  isl    l2p.py:325  l2p          every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read,
                                            so l2p runs without the zeros l2p.C is made with
-decided  isl    l2p.py:314  l2p          every cell of l2p.R that l2p reads, l2p.reconstruct has stored by the time it is read,
+decided  isl    l2p.py:326  l2p          every cell of l2p.R that l2p reads, l2p.reconstruct has stored by the time it is read,
                                            so l2p runs without the zeros l2p.R is made with
-decided  isl    l2p.py:328  l2p          fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) renames the instances of l2p one for one
-decided  isl    l2p.py:328  l2p          the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every
+decided  isl    l2p.py:340  l2p          fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) renames the instances of l2p one for one
+decided  isl    l2p.py:340  l2p          the order after fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box) runs every
                                            dependence of l2p forward
-tested   loopy  l2p.py:328  l2p          the scheduled run of l2p agrees with the native run to the accuracy its types state
-decided  isl    l2p.py:334  l2p          no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
+tested   loopy  l2p.py:340  l2p          the scheduled run of l2p agrees with the native run to the accuracy its types state
+decided  isl    l2p.py:346  l2p          no read of l2p.R sees its slot overwritten after contract(l2p.R, lambda box, a, b: (a, b)):
                                            l2p.R kept in 121 cells, R[box, a, b] in slot (a, b)
-decided  isl    l2p.py:334  l2p          no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)):
+decided  isl    l2p.py:346  l2p          no read of l2p.C sees its slot overwritten after contract(l2p.C, lambda box, a, b: (a, b)):
                                            l2p.C kept in 22 cells, C[box, a, b] in slot (a, b)
-tested   loopy  l2p.py:334  l2p          the scheduled run of l2p agrees with the native run to the accuracy its types state
-decided  isl    l2p.py:342  l2p          on_groups(l2p.unpack.box) renames the instances of l2p one for one
-decided  isl    l2p.py:342  l2p          the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
-tested   loopy  l2p.py:221  unpack       the scheduled run of unpack agrees with the native run to the accuracy its types state
-tested   loopy  l2p.py:246  reconstruct  the scheduled run of reconstruct agrees with the native run to the accuracy its types state
-tested   loopy  l2p.py:283  evaluate     the scheduled run of evaluate agrees with the native run to the accuracy its types state
+tested   loopy  l2p.py:346  l2p          the scheduled run of l2p agrees with the native run to the accuracy its types state
+decided  isl    l2p.py:354  l2p          on_groups(l2p.unpack.box) renames the instances of l2p one for one
+decided  isl    l2p.py:354  l2p          the order after on_groups(l2p.unpack.box) runs every dependence of l2p forward, within one work item
+tested   loopy  l2p.py:233  unpack       the scheduled run of unpack agrees with the native run to the accuracy its types state
+tested   loopy  l2p.py:258  reconstruct  the scheduled run of reconstruct agrees with the native run to the accuracy its types state
+tested   loopy  l2p.py:295  evaluate     the scheduled run of evaluate agrees with the native run to the accuracy its types state
 
 13 facts: 8 decided, 5 tested
 
@@ -2876,7 +3562,7 @@ WITHOUT LEAN: 8 rows are not proved. To have Lean prove what it can: pip install
 
 The seed of the demo's flagship, `l2p.py`: sumpy's compressed Taylor
 reconstruction for the 2-D Laplace kernel, on one triangle, in one file and
-one ledger, from the theorem about the
+one ledger, from the claim about the
 expansion to the kernel that computes it to the schedule that runs it.
 
 - `on_the_triangle` is a lanky theorem: a table `R` that copies the table `c`
@@ -2889,13 +3575,13 @@ expansion to the kernel that computes it to the schedule that runs it.
   recurrence, is what its statements store, so it is decided by `isl` from
   the term, each equation of reals an atom, resting on the fact that no cell
   of `R` is stored twice or read before its store.
-- `@kernel(uses=[on_the_triangle])` applies the theorem to the postcondition:
-  the copies and the recurrence are two of the theorem's hypotheses, so its
+- `@kernel(uses=[on_the_triangle])` applies the claim to the postcondition:
+  the copies and the recurrence are two of the claim's hypotheses, so its
   conclusion, `R[a, b] == D(a)(b)` on the triangle, holds of the kernel's
   `R` for every `D` the other two hold of. The row reads `by
   on_the_triangle, for every D with pde and stored: ...`, rests on the
-  theorem's proof and on the postcondition, and with Lean, Lean applies the
-  theorem as it was proved and checks that it gives the claim. A kernel
+  claim's proof and on the postcondition, and with Lean, Lean applies the
+  claim as it was proved and checks that it gives the row. A kernel
   that computed something else, a recurrence off by one, would get no such
   row: every hypothesis about what the kernel writes has to be a conjunct
   of its postcondition.
@@ -2916,14 +3602,14 @@ schedule: Schedule(reconstruct, target='c').split(reconstruct.a, 2)
   decided  isl  the order after split(reconstruct.a, 2) runs every dependence of reconstruct forward
 interchange(b, a) -> IllegalCast: interchange(reconstruct.b, reconstruct.a) illegal: R[a, b] = c[a, b] (taylor_reconstruction.py:135) at a=1, b=2 writes R[1, 2], read by R[a, b] = -R[a - 2, b + 2] (taylor_reconstruction.py:137) at a=3, b=0, scheduled earlier (at p=3, isl's choice)
 
-  R: difference 0 within 1e-06 (approx) -> tested
+  R: difference 0 within 1e-06 of each value (approx) -> tested
 ```
 
 ### lanky check examples/taylor_reconstruction.py
 
-Without Lean, the theorem is `assumed` (lanky's tester cannot draw a table
+Without Lean, the claim is `assumed` (lanky's tester cannot draw a table
 over all of `Nat`), the kernel's facts `decided` by `isl`, and the
-application `decided` by `theorem`, worth what the theorem is. With Lean and
+application `decided` by `claim`, worth what the claim is. With Lean and
 Mathlib (`LANKY_LEAN_MATHLIB`), every row but the readings and the trace's is
 `proved`: `16 facts: 14 proved, 2 tested`. That takes Lean about a minute and
 a half the first time. Checked again with nothing changed, every answer is
@@ -2957,7 +3643,7 @@ decided                        decided    isl          taylor_reconstruction.py:
 decided                        decided    isl          taylor_reconstruction.py:135  reconstruct      no cell of R is stored twice, or read before its store
 decided                        decided    isl          taylor_reconstruction.py:116  reconstruct      (forall a in Fin(p + 1), b in Fin(p + 1) where a < 2 and a + b <= p. R[a, b] == c[a, b])
                                                                                                         and (forall a in Fin(p + 1), b in Fin(p + 1) where a + b + 2 <= p. R[a + 2, b] == -R[a, b + 2])
-decided under on_the_triangle  assumed    theorem      taylor_reconstruction.py:116  reconstruct      by on_the_triangle, for every D with pde and stored:
+decided under on_the_triangle  assumed    claim        taylor_reconstruction.py:116  reconstruct      by on_the_triangle, for every D with pde and stored:
                                                                                                         forall a in Fin(p + 1), b in Fin(p + 1) where a + b <= p. R[a, b] == D(a)(b)
 tested                         tested     interpreter  taylor_reconstruction.py:116  reconstruct      the traced term computes what the body computes
 decided                        decided    isl          taylor_reconstruction.py:184  reconstruct      split(reconstruct.a, 2) renames the instances of reconstruct one for one
@@ -2974,7 +3660,7 @@ WITHOUT MATHLIB: on_the_triangle and 2 more rows are not proved, since only Lean
 ```console
 $ uv run loopty run examples/taylor_reconstruction.py
 reconstruct: Schedule(reconstruct, target='c').split(reconstruct.a, 2)
-  R: difference 0 within 1e-06 (approx) -> tested
+  R: difference 0 within 1e-06 of each value (approx) -> tested
 
 STATUS   BY     WHERE                         OWNER        STATEMENT
 -------  -----  ----------------------------  -----------  -------------------------------------------------------------------------------------------

@@ -108,7 +108,8 @@ import ast
 import inspect
 import textwrap
 import warnings
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import pymbolic.primitives as prim
@@ -121,13 +122,16 @@ if TYPE_CHECKING:
 __all__ = [
     "Array",
     "Call",
+    "Kept",
     "Condition",
     "Handle",
     "Loop",
+    "LoopExpression",
     "Names",
     "ShadowedName",
     "Size",
     "SizeExpression",
+    "Statement",
     "binders_of",
     "callsites_of",
     "scope",
@@ -453,12 +457,21 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
         _NAMED[id(term)] = (term, named)
         return named
     calls: dict[str, tuple[str, ...]] = {}
+    inlined_at: dict[str, str] = {}
     for found in term.scopes:
         for stmt_id in found.statements:
             calls[stmt_id] = (found.call,)
+    sites = {(*call.within, call.label): call.where for call in term.calls}
     for call in term.calls:
+        scope = (*call.within, call.label)
+        chain = ", ".join(
+            f"{index.scope_path(scope[:depth])} called at {sites[scope[:depth]]}"
+            for depth in range(len(scope), 0, -1)
+            if scope[:depth] in sites
+        )
         for stmt_id in call.statements:
-            calls.setdefault(stmt_id, (*call.within, call.label))
+            calls.setdefault(stmt_id, scope)
+            inlined_at.setdefault(stmt_id, chain)
 
     def called(stmt_id: str) -> str:
         labels = calls.get(stmt_id)
@@ -477,6 +490,7 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
         calls=lambda label: index.scope_path((label,)),
         arrays=arrays,
         binders=term.binders,
+        inlined_at=inlined_at,
     )
 
 
@@ -530,7 +544,41 @@ class Handle:
     __str__ = __repr__
 
 
-class Loop(Handle):
+class _IndexArithmetic:
+    """Arithmetic shared by size conditions and scoped affine coordinates."""
+
+    def _binary(self, other: Any, build: Any) -> Any:
+        raise NotImplementedError
+
+    def __add__(self, other: Any) -> Any:
+        return self._binary(other, lambda a, b: prim.Sum((a, b)))
+
+    def __radd__(self, other: Any) -> Any:
+        return self._binary(other, lambda a, b: prim.Sum((b, a)))
+
+    def __sub__(self, other: Any) -> Any:
+        return self._binary(other, lambda a, b: prim.Sum((a, prim.Product((-1, b)))))
+
+    def __rsub__(self, other: Any) -> Any:
+        return self._binary(other, lambda a, b: prim.Sum((b, prim.Product((-1, a)))))
+
+    def __mul__(self, other: Any) -> Any:
+        return self._binary(other, lambda a, b: prim.Product((a, b)))
+
+    def __rmul__(self, other: Any) -> Any:
+        return self._binary(other, lambda a, b: prim.Product((b, a)))
+
+    def __floordiv__(self, other: Any) -> Any:
+        return self._binary(other, prim.FloorDiv)
+
+    def __mod__(self, other: Any) -> Any:
+        return self._binary(other, prim.Remainder)
+
+    def __neg__(self) -> Any:
+        return self._binary(-1, lambda a, b: prim.Product((b, a)))
+
+
+class Loop(Handle, _IndexArithmetic):
     """A loop of the source, or a loop a step made of one.
 
     ``binder`` is the loop's record in the term (:class:`loopty.term.Binder`),
@@ -555,6 +603,9 @@ class Loop(Handle):
 
     def _key(self) -> tuple:
         return (self._binder, self._made, self._part)
+
+    def _binary(self, other: Any, build: Any) -> Any:
+        return LoopExpression.from_loop(self)._binary(other, build)
 
     @property
     def binder(self) -> Binder | None:
@@ -637,6 +688,18 @@ class Array(Handle):
             return "" if site is None else site.where
         return getattr(self._index.root, "where", "") or self._index.term.where
 
+    @property
+    def writes(self) -> tuple[Statement, ...]:
+        """The statements writing this array, in source order within its scope."""
+        term = self._index.term
+        scoped = _call_statements(term, self._labels) if self._labels else None
+        stmts = [
+            stmt for stmt in term.stmts
+            if stmt.assignee.array == self.name
+            and (scoped is None or stmt.id in scoped)
+        ]
+        return tuple(Statement(self, stmt, pos) for pos, stmt in enumerate(stmts))
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -654,6 +717,42 @@ class Array(Handle):
             f"{self.path} is an array, which has no {name}; a step that takes "
             f"an array takes {self.path} itself"
         )
+
+
+def _call_statements(term: Term, labels: tuple[str, ...]) -> set[str]:
+    ids = {
+        stmt for call in term.calls if (*call.within, call.label) == labels
+        for stmt in call.statements
+    }
+    if len(labels) == 1:
+        ids.update(stmt for scope in term.scopes if scope.call == labels[0]
+                   for stmt in scope.statements)
+    return ids
+
+
+class Statement(Handle):
+    """One traced write identified through its array and source location."""
+
+    def __init__(self, array: Array, stmt: Any, position: int):
+        super().__init__(array._index)
+        self._array = array
+        self._stmt = stmt
+        self._position = position
+
+    @property
+    def id(self) -> str:
+        return self._stmt.id
+
+    @property
+    def path(self) -> str:
+        return f"{self._array.path}.writes[{self._position}]"
+
+    @property
+    def where(self) -> str:
+        return self._stmt.where
+
+    def _key(self) -> tuple:
+        return (self.id,)
 
 
 class _Scoped(Handle):
@@ -748,6 +847,25 @@ class Call(_Scoped):
         writes the array, ``fuse(p.reverse_quiet.i, p.gather.checks.idx)``.
         """
         return Names(self._index, self._labels, "check")
+
+
+class Kept(Call):
+    """An array a math step keeps, and the nest that stores it (``keep=``).
+
+    ``factored.r_pass`` is both: a step that takes an array takes it,
+    ``contract(factored.r_pass)``, and its loops are the nest's, by the names
+    the source gives them, ``factored.r_pass.c``
+    (:meth:`loopty.schedule.Schedule.rewrite`).
+    """
+
+    def __init__(self, index: _Index, labels: tuple[str, ...], name: str) -> None:
+        super().__init__(index, labels)
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        """The term's array this is."""
+        return self._name
 
 
 #: What a call's short form yields to: its own attributes.
@@ -973,7 +1091,7 @@ def short_name(root: Any, name: str) -> Any:
 # {{{ sizes and conditions
 
 
-class SizeExpression:
+class SizeExpression(_IndexArithmetic):
     """An expression of sizes: ``2 * n + 1``, written with size handles.
 
     Arithmetic builds a larger one, a comparison a :class:`Condition`.
@@ -1004,37 +1122,12 @@ class SizeExpression:
         return NotImplemented
 
     def _binary(self, other: Any, build: Any) -> Any:
+        if isinstance(other, Loop | LoopExpression):
+            return other._binary(self, lambda lhs, rhs: build(rhs, lhs))
         value = self._other(other)
         if value is NotImplemented:
             return NotImplemented
         return SizeExpression(self._index, build(self._expression, value))
-
-    def __add__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((a, b)))
-
-    def __radd__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((b, a)))
-
-    def __sub__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((a, prim.Product((-1, b)))))
-
-    def __rsub__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((b, prim.Product((-1, a)))))
-
-    def __mul__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Product((a, b)))
-
-    def __rmul__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Product((b, a)))
-
-    def __floordiv__(self, other: Any) -> Any:
-        return self._binary(other, prim.FloorDiv)
-
-    def __mod__(self, other: Any) -> Any:
-        return self._binary(other, prim.Remainder)
-
-    def __neg__(self) -> SizeExpression:
-        return SizeExpression(self._index, prim.Product((-1, self._expression)))
 
     def _compare(self, other: Any, operator: str) -> Any:
         value = self._other(other)
@@ -1074,6 +1167,57 @@ class SizeExpression:
         return _shown(self._expression, self._index)
 
     __str__ = __repr__
+
+
+class LoopExpression(_IndexArithmetic):
+    """A coordinate expression retaining each loop's handle until scheduling."""
+
+    def __init__(self, index: _Index, expression: Any, loops: Mapping[str, Loop]):
+        self._index = index
+        self._expression = expression
+        self._loops = MappingProxyType(dict(loops))
+
+    @property
+    def expression(self) -> Any:
+        return self._expression
+
+    @property
+    def loops(self) -> Mapping[str, Loop]:
+        return self._loops
+
+    @classmethod
+    def from_loop(cls, loop: Loop) -> LoopExpression:
+        return cls(loop._index, prim.Variable(loop.path), {loop.path: loop})
+
+    def _binary(self, other: Any, build: Any) -> Any:
+        if isinstance(other, Loop):
+            other = self.from_loop(other)
+        if isinstance(other, LoopExpression | SizeExpression):
+            if self._index.root is not other._index.root:
+                raise ValueError(f"{self!r} and {other!r} belong to different kernels")
+            more = other._loops if isinstance(other, LoopExpression) else {}
+            return LoopExpression(
+                self._index,
+                build(self.expression, other.expression),
+                self._loops | more,
+            )
+        if isinstance(other, int) and not isinstance(other, bool):
+            return LoopExpression(
+                self._index, build(self.expression, other), self.loops
+            )
+        return NotImplemented
+
+    def __bool__(self) -> bool:
+        raise TypeError("a loop coordinate depends on the current iteration")
+
+    def __repr__(self) -> str:
+        from pymbolic.mapper.substitutor import substitute
+
+        sizes = {
+            name: prim.Variable(self._index.size_path(name))
+            for name in self._index.term.sizes
+        }
+        return _python(substitute(self.expression, sizes))
 
 
 class Size(SizeExpression, Handle):

@@ -39,16 +39,26 @@ fact reads as well. Every element has to pass. The scale is deliberately local:
 an earlier version scaled one tolerance by the 1-norm of the whole expected
 output, which made a big output easy to agree with (a million ones bought a
 tolerance of 1.0) and tied the verdict for one cell to values it has nothing to
-do with. The ``difference ... within ...`` line a run prints reports the element
-that came closest to its own allowance, so the two numbers beside each other are
-a claim about one cell rather than about an average.
+do with. The figures a run records, its ``difference`` and ``tolerance``, are
+those of the element that came closest to its own allowance, so the two numbers
+beside each other are a claim about one cell rather than about an average.
+
+The line a run prints for each output (:func:`differences`) says the difference
+in words every machine prints alike, ``0`` or ``at roundoff``, beside the
+class's allowance, which is relative: ``grad: difference at roundoff within
+1e-06 of each value (approx) -> tested``. The digits of roundoff are the
+processor's, and a transcript that printed them would hold on one machine only.
+``loopty run --verbose`` adds the figures, and ``--json`` writes them; a
+disagreement prints them always.
 """
 
 from __future__ import annotations
 
+import re
 import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -64,6 +74,7 @@ from loopty.term import Term
 from loopty.tolerance import (
     TOLERANCE,
     TOLERANCE_FLOOR,
+    described,
     disagreement,
     output_class,
 )
@@ -76,6 +87,7 @@ __all__ = [
     "TOLERANCE",
     "LoopyExecutor",
     "agreement",
+    "differences",
     "emit_code",
     "exactness_of_output",
 ]
@@ -275,7 +287,8 @@ def _call_arguments(
     and the table of row starts and the starts of its pieces that the
     lowering takes as arguments. Such a kernel is also given every size the
     call determines that it takes as a value argument, since a flat buffer
-    has no shape for loopy to read a size off.
+    has no shape for loopy to read a size off; so is one with an array a
+    math step set aside, whose shape the code no longer has.
     """
     from loopty.arr import Arr
     from loopty.contract import resolve_sizes
@@ -298,7 +311,15 @@ def _call_arguments(
         if getattr(arg, "shape", "missing") is None
     }
     out: dict[str, np.ndarray] = {}
+    declared = {arg.name for arg in lowering.kernel.default_entrypoint.args}
+    aside = False
+    omittable = term.omittable_inputs
     for name, value in supplied.items():
+        if name in omittable and name not in declared:
+            # a math step left it unread, and the compiled code takes no such
+            # argument (loopty.term.Term.set_aside)
+            aside = True
+            continue
         if isinstance(value, Arr) and value.domain is not None:
             storage = lowering.storage.get(name, "box")
             layout = layouts[name]
@@ -325,7 +346,8 @@ def _call_arguments(
         layout = layouts[array]
         packed = lowering.storage[array] == "packed"
         out[argument] = (layout.table_bases if packed else layout.box_bases)[piece]
-    if lowering.storage:
+    if lowering.storage or aside:
+        # a size an array set aside carried has no shape left to be read off
         sizes = resolve_sizes(dict(term.params), supplied)
         for name in lowering.value_args:
             if name not in out and name in sizes:
@@ -376,10 +398,9 @@ def _pad_empty_arrays(
     Only arguments loopy declares *without* a shape are padded, which for a
     lowered term means the flat buffer of a ragged axis and nothing else. An
     argument that does have a declared shape is how loopy infers the size
-    parameters, and lengthening one would make it infer the wrong size. That
-    leaves the fully degenerate case (a kernel run with zero rows, so that the
-    shape-bearing arrays are empty too) still unrunnable on the C target, which
-    is loopy's limit rather than something to paper over here.
+    parameters, and lengthening one would make it infer the wrong size. The C
+    call passes an empty shaped buffer as a typed null pointer after loopy
+    has checked that size (:mod:`loopty.isl_reading`).
     """
     shapeless = {
         arg.name
@@ -432,6 +453,42 @@ def _check_assumptions(obj: Any, term: Any, supplied: dict[str, Any]) -> None:
                 f"{obj!r} assumes {expr} of its sizes, and here {at}: its casts "
                 "were checked, and its code generated, where the assumption holds"
             )
+
+
+def _check_allocations(term: Term, supplied: Mapping[str, Any]) -> None:
+    """Check each allocation in source order and run its prefix on failure."""
+    from loopty.contract import made_extents, made_fibers, resolve_sizes
+    from loopty.interpret import interpret
+
+    sizes = resolve_sizes(dict(term.params), supplied)
+    fibers = {}
+    for fiber in term.fibers:
+        fibers.setdefault(fiber.made, []).append(fiber)
+    for name, typ in term.temporaries:
+        try:
+            made_fibers(fibers.get(name, ()), sizes)
+            made_extents(((name, typ),), sizes)
+        except (ValueError, IndexError):
+            # The failed allocation cannot appear even as an unused compiled
+            # buffer. Replay the preceding source operations on the caller's
+            # arrays. A checked point or arithmetic failure there takes priority.
+            born = next((s for s in term.stmts if s.id == f"{name}.zeros"), None)
+            if born is not None:
+                stmts = tuple(s for s in term.stmts if s.order[0] < born.order[0])
+                if stmts:
+                    written = {s.assignee.array for s in stmts}
+                    prefix = replace(
+                        term,
+                        stmts=stmts,
+                        temporaries=tuple(
+                            t for t in term.temporaries if t[0] in written
+                        ),
+                        requirements=tuple(
+                            r for r in term.requirements if r.flag in written
+                        ),
+                    )
+                    interpret(prefix, supplied)
+            raise
 
 
 class LoopyExecutor:
@@ -489,9 +546,9 @@ class LoopyExecutor:
         arithmetic beside a numpy integer whose type does not hold it, is
         refused before anything is compiled
         (:func:`loopty.refusal.refuse_where_native_does`, #153), or, for a
-        program's call after a checked point, once the run has shown the
-        point passed: where it failed, the point's error is raised, as
-        natively. Such a run is of the program stopped where it reaches the
+        program's later call, after the preceding calls' writes and checked
+        points. Where a checked point failed, its error is raised, as natively.
+        Such a run is of the program stopped where it reaches the
         call (:func:`loopty.compose.stopped_at`, #176), so that the caller's
         arrays hold what the calls before it wrote, as natively, and not what
         the refused call and the calls after it computed.
@@ -512,23 +569,18 @@ class LoopyExecutor:
             _entry_offsets(term, lowering),
             written=lowering.results,
         )
-        if term.temporaries:
-            # A program's own array whose length the sizes make negative,
-            # which numpy refuses natively when the program makes it, or
-            # whose length is read off a fiber the sizes leave out.
-            from loopty.contract import made_extents, made_fibers, resolve_sizes
-
-            sizes = resolve_sizes(dict(term.params), supplied)
-            made_fibers(term.fibers, sizes)
-            made_extents(term.temporaries, sizes)
         # The differential runs on copies; this run writes in place.
         writeable_outputs(dict(term.params), supplied, lowering.results)
         inherited_storage(term.array_types, term.temporaries_like, supplied)
         checked_storage(term, supplied)
         _check_assumptions(obj, term, supplied)
+        if term.temporaries:
+            _check_allocations(term, supplied)
         from loopty.refusal import naming_the_fix, refuse_where_native_does
 
-        refused = refuse_where_native_does(term, supplied)
+        refused = refuse_where_native_does(
+            term, supplied, kernel=kernel, lowering=lowering
+        )
         if refused is not None:
             # A program's call refused after a checked point (#176): natively
             # the program stops in it, with what the calls before it wrote,
@@ -656,6 +708,25 @@ class LoopyExecutor:
 
         context = cl.create_some_context(interactive=False)
         queue = cl.CommandQueue(context)
+        device = queue.device
+        if (
+            device.type & cl.device_type.CPU
+            and re.search(r"\bPoCL 7\.[01]\b", device.platform.version)
+            and any(
+                insn.predicates and insn.reduction_inames()
+                for insn in lowering.kernel.default_entrypoint.instructions
+            )
+        ):
+            # These CPU optimizers lose the inner loop on the first active
+            # row after a skipped row. Inspect the original reduction even
+            # when scheduling has since realized it into assignments (#331).
+            import loopy as lp
+
+            options = kernel.default_entrypoint.options.build_options
+            if "-cl-opt-disable" not in options:
+                kernel = lp.set_options(
+                    kernel, build_options=[*options, "-cl-opt-disable"]
+                )
         _event, results = kernel.executor(context)(queue, **call)
         return self._collect(lowering, call, results)
 
@@ -773,13 +844,19 @@ class LoopyExecutor:
 def exactness_of_output(term: Term, schedule: Any, name: str) -> str:
     """The exactness class the comparison of one output is judged by.
 
-    The weakest of three: the class of the element sort, the class of the
-    accumulation that writes it, and ``reassoc`` if the schedule realized that
-    accumulation as a tree. Weakest wins because error does not cancel. See
+    The weakest of four: the class of the element sort, the class of the
+    accumulation that writes it, ``reassoc`` if the schedule realized that
+    accumulation as a tree, and ``approx`` if a math step of the schedule
+    rewrote what it stores. Weakest wins because error does not cancel. See
     :func:`loopty.tolerance.output_class`, which the faithfulness fact asks
     too.
     """
-    return output_class(term, name, getattr(schedule, "reassociated", frozenset()))
+    return output_class(
+        term,
+        name,
+        getattr(schedule, "reassociated", frozenset()),
+        getattr(schedule, "rewritten", frozenset()),
+    )
 
 
 def _compare(
@@ -902,6 +979,57 @@ def agreement(
     if not ok:
         provenance["reason"] = "\n".join(disagreements)
     return _agreement_fact(term, schedule, ok, provenance)
+
+
+def differences(fact: Any, *, verbose: bool = False) -> list[str]:
+    """What a run's agreement fact measured, a line per output, as a run prints it.
+
+    ``grad: difference at roundoff within 1e-06 of each value (approx) ->
+    tested``: the difference in the words of
+    :func:`loopty.tolerance.described`, ``0`` or ``at roundoff`` or none,
+    which every machine prints alike; the class's allowance, ``eps_class``
+    of each value (:data:`TOLERANCE`), relative as it says, so that a cell
+    of ``1e9`` is allowed about ``1e3``; the class; and the fact's status.
+    An ``exact`` output is allowed no difference: ``within 0 (exact)``. A
+    disagreement prints the figures of its cell, a claim about that cell that
+    the fix starts from:
+    ``y: difference 7, allowed 2.2e-05 (approx) -> refuted``.
+
+    ``verbose`` adds the figures to an agreeing line too, those of the cell
+    that came closest to its allowance:
+    ``; measured 7.22e-16 where 1.01e-06 is allowed``. They are in the
+    fact's provenance either way, which ``--json`` writes.
+
+    A demo prints a run as ``loopty run`` does::
+
+        fact = LoopyExecutor().differential(spmv, rows_split, inputs)
+        for line in differences(fact):
+            print(f"  {line}")
+    """
+    status = fact.status.value
+    lines: list[str] = []
+    for name, detail in fact.provenance.get("outputs", {}).items():
+        exactness = detail["exactness"]
+        difference = detail["difference"]
+        allowed = detail["tolerance"]
+        if not detail.get("agree", True):
+            lines.append(
+                f"{name}: difference {difference:.3g}, allowed {allowed:.3g} "
+                f"({exactness}) -> {status}"
+            )
+            continue
+        epsilon = TOLERANCE.get(exactness, 0.0)
+        # The cell's own magnitude, |expected| + FLOOR, which its allowance
+        # scales: roundoff is roundoff of that cell.
+        scale = allowed / epsilon if epsilon else TOLERANCE_FLOOR
+        words = described(difference, scale)
+        size = f"difference {words}" if words else "difference"
+        within = f"within {epsilon:g} of each value" if epsilon else "within 0"
+        line = f"{name}: {size} {within} ({exactness}) -> {status}"
+        if verbose and difference != 0:
+            line += f"; measured {difference:.3g} where {allowed:.3g} is allowed"
+        lines.append(line)
+    return lines
 
 
 def _refused_agreement(

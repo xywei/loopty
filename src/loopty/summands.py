@@ -521,14 +521,19 @@ def _premises(series: Series) -> list[str]:
 
 def series_statement(owner: str, term: Term, series: Series) -> str:
     """The ledger's words for a row: the kernel, the theorem's terms, for what."""
-    theorem = getattr(series.theorem, "__name__", "theorem")
+    from loopty.hypotheses import held_under
+
+    theorem = getattr(series.theorem, "__name__", "claim")
     bound = {name for name, _ in series.bindings}
     free = [name for name, _ in series.theorem.variables if name not in bound]
-    hypotheses = _premises(series)
+    under, given = held_under(series.theorem)
+    hypotheses = [name for name in _premises(series) if name not in given]
     words = (
         f"{owner} adds {theorem}'s {series.family}({series.binder}) for "
         f"{series.binder} in {_orders_text(series.orders)}"
     )
+    if under:
+        words += f", {under}"
     if free:
         words += f", for every {_listed(free)}"
         if hypotheses:
@@ -548,6 +553,10 @@ class SeriesTerms:
     rewrites by the identities, applies the theorem with its variables given
     by name, and closes what is left with the hypotheses or arithmetic. A
     claim about reals or complex numbers is Mathlib's.
+
+    The theorem's and the identities' hypotheses are citations
+    (:func:`loopty.obligations.cited`): lanky restates each from the text
+    its own command proved, not by printing it again.
     """
 
     term: Term
@@ -557,7 +566,13 @@ class SeriesTerms:
     def lean_obligation(self) -> Any:
         """The parts, one per order (see :mod:`lanky.obligations`)."""
         from loopty.hypotheses import _fresh, substitute
-        from loopty.obligations import Claim, _declined, _lanky_obligations, _obligation
+        from loopty.obligations import (
+            Claim,
+            _declined,
+            _lanky_obligations,
+            _obligation,
+            cited,
+        )
 
         lanky = _lanky_obligations()
         if "rewrites" not in getattr(lanky.Hints, "__dataclass_fields__", {}):
@@ -574,7 +589,7 @@ class SeriesTerms:
         theorem = series.theorem
         theorem_term = getattr(theorem, "term", None)
         if theorem_term is None:
-            return _declined("the theorem has no statement to apply")
+            return _declined("the claim has no statement to apply")
         sorts: dict[str, Any] = {}
         for name, typ in self.term.params:
             sort = _number_sort(typ)
@@ -608,6 +623,7 @@ class SeriesTerms:
             ]
             rewritten.append((identity_term, values))
         family = mapping[series.family]
+        theorems = (theorem, *(identity.theorem for identity, _ in series.rewrites))
         parts = []
         for order, added in series.terms:
             claim = Claim(self.term, sorts=sorts)
@@ -623,7 +639,7 @@ class SeriesTerms:
                     for term, values in rewritten
                 )
             except ValueError:
-                return _declined("a theorem is no hypothesis of its own part")
+                return _declined("a claim is no hypothesis of its own part")
             hints = lanky.Hints(
                 applications=(lanky.Application(index, tuple(mapping.items())),),
                 rewrites=rewrites,
@@ -636,6 +652,7 @@ class SeriesTerms:
                     closed,
                     hints,
                     mathlib=True,
+                    **cited(guards, theorems),
                 )
             )
         return _obligation(
@@ -686,7 +703,7 @@ def series_facts(
                     getattr(identity, "__name__", "an identity")
                     for identity in identities
                 ]
-            ) + " rewrites the theorem's term into the kernel's"
+            ) + " rewrites the claim's term into the kernel's"
         detail = f"{identifier}:{series.stmt.id}"
         count = seen.get(detail, 0)
         seen[detail] = count + 1
@@ -700,7 +717,7 @@ def series_facts(
                 statement=series_statement(owner, term, series),
                 term=SeriesTerms(term, series, owner),
                 status=Status.DECIDED,
-                decided_by="theorem",
+                decided_by="claim",
                 provenance={
                     "theorem": identifier,
                     "identities": [

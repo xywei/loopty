@@ -34,11 +34,15 @@ a kernel of the same name defined somewhere else has an id of its own.
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import sys
+from collections.abc import Iterable, Iterator
+from types import FunctionType
 from typing import Any
 
 import numpy as np
+import pymbolic.primitives as prim
 from lanky.check import module_name
 from lanky.ledger import Fact, Status, fact_id
 from lanky.plugins import registry
@@ -81,6 +85,32 @@ __all__ = [
     "program",
     "schedule_facts",
 ]
+
+
+def _annotations(fn: Any) -> dict[str, Any]:
+    """Retain finite binders in the postcondition when reading annotations."""
+    if "quantified" in inspect.signature(evaluate_annotations).parameters:
+        return evaluate_annotations(fn, quantified=("return",))
+    # The 0.6 reader binds literal domains through a context manager.
+    # Give each annotation to that reader once and keep the author's globals.
+    from lanky.terms import _binding_literals
+
+    annotations = inspect.get_annotations(fn, eval_str=False)
+    if "return" not in annotations or not isinstance(annotations["return"], str):
+        return evaluate_annotations(fn)
+    view = FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    view.__qualname__ = fn.__qualname__
+    view.__kwdefaults__ = fn.__kwdefaults__
+    view.__annotations__ = {
+        name: a for name, a in annotations.items() if name != "return"
+    }
+    found = evaluate_annotations(view)
+    view.__annotations__ = {"return": annotations["return"]}
+    with _binding_literals():
+        found.update(evaluate_annotations(view))
+    return found
 
 
 class _Decorated:
@@ -185,11 +215,45 @@ class _Decorated:
         makes (:func:`loopty.math.as_traced`).
         """
         from loopty.math import as_traced
+        from loopty.table import annotation_tables
 
-        evaluated = evaluate_annotations(self.fn)
+        with annotation_tables() as tables:
+            # The finite proof-by-enumeration path instantiates literal conjuncts.
+            evaluated = (
+                evaluate_annotations(self.fn) if self.uses else _annotations(self.fn)
+            )
+        self._annotation_tables = tables
+        for name, annotation in evaluated.items():
+            if name == "return" or not isinstance(annotation, prim.Subscript):
+                continue
+            constructor = annotation.aggregate
+            if (
+                isinstance(constructor, prim.Variable)
+                and constructor.name not in evaluated
+                and constructor.name not in self.fn.__globals__
+            ):
+                raise TraceError(
+                    f"the annotation of {name} in {self.qualname} uses "
+                    f"{constructor.name}, which is undefined in the module. "
+                    f"Import {constructor.name} at module level"
+                )
         if "return" in evaluated:
             evaluated["return"] = as_traced(evaluated["return"])
         return evaluated
+
+    @property
+    def term(self) -> Term:
+        """The traced term, built once and kept. A trace error names its source."""
+        if self._term is None:
+            try:
+                self.trace()
+            except AttributeError as exc:
+                # An AttributeError escaping a property invokes handle lookup,
+                # which needs this very term. Keep the original body error.
+                message = f"{self.qualname}: {type(exc).__name__}: {exc}"
+                raise TraceError(message) from exc
+        assert self._term is not None
+        return self._term
 
 
 class Kernel(_Decorated):
@@ -344,6 +408,8 @@ class Kernel(_Decorated):
                 kwargs = dict(kwargs)
                 filled = kwargs.pop(name)
         value = self._native(args, kwargs)
+        if self.returns is not None:
+            value = native_scalar(self.returns, value)
         if filled is not None:
             buffer = filled.numpy() if isinstance(filled, Arr) else filled
             buffer.reshape(-1)[0] = value
@@ -581,14 +647,6 @@ class Kernel(_Decorated):
         self._facts = None
         return self._term
 
-    @property
-    def term(self) -> Term:
-        """The traced term, built once and kept."""
-        if self._term is None:
-            self.trace()
-        assert self._term is not None
-        return self._term
-
     # }}}
 
     def facts(self) -> tuple[Fact, ...]:
@@ -723,7 +781,11 @@ class Kernel(_Decorated):
                     f"reading the terms {term.name} adds raised "
                     f"{type(exc).__name__}: {exc}"
                 )
-        at = next(
+        real = next(
+            (k for k, fact in enumerate(facts) if fact.kind == "real-postcondition"),
+            None,
+        )
+        at = real if real is not None else next(
             (k for k, fact in enumerate(facts) if fact.kind == "postcondition"), None
         )
         post = None if at is None else facts[at]
@@ -774,7 +836,11 @@ class Kernel(_Decorated):
         """
         from lanky.ledger import Status
 
-        from loopty.dataflow import decide_postcondition, stores
+        from loopty.dataflow import (
+            decide_postcondition,
+            scoped_real_postcondition,
+            stores,
+        )
 
         at = next(
             (k for k, fact in enumerate(facts) if fact.kind == "postcondition"), None
@@ -806,6 +872,36 @@ class Kernel(_Decorated):
             found = None
             if stored is not None:
                 faithful = fact_id(FAITHFUL, self.qualname, **key)
+                # concluded by a theorem the kernel cites, under conditions on
+                # its tables (loopty.reals.cited_over_the_reals)
+                cited = None
+                if self.uses:
+                    from loopty.reals import cited_over_the_reals
+
+                    def identifier(detail: str) -> str:
+                        return fact_id(detail, self.qualname, **key)
+
+                    try:
+                        cited = cited_over_the_reals(
+                            term,
+                            facts[at],
+                            stored,
+                            faithful,
+                            self.uses,
+                            self.qualname,
+                            identifier,
+                        )
+                    except Exception:  # noqa: BLE001 - the runs' verdict stands
+                        cited = None
+                if cited is not None:
+                    over, needed, conditions = cited
+                    return [
+                        *facts[:at],
+                        *needed,
+                        *conditions,
+                        over,
+                        *facts[at + 1 :],
+                    ]
                 try:
                     found = proved_over_the_reals(term, facts[at], stored, faithful)
                 except Exception:  # noqa: BLE001 - the runs' verdict stands
@@ -843,7 +939,8 @@ class Kernel(_Decorated):
             owner=post.owner,
             rests_on=decision.rests_on,
         )
-        return [*facts[:at], *needed, decided, *facts[at + 1 :]]
+        verdicts = scoped_real_postcondition(term, post, decided, self.uses)
+        return [*facts[:at], *needed, *verdicts, *facts[at + 1 :]]
 
     def __repr__(self) -> str:
         return f"<kernel {self.__name__} at {self.where}>"
@@ -941,7 +1038,10 @@ class Program(_Decorated):
         kernel's loops have no place for.
         """
         tracer = current_tracer()
-        if tracer is not None and current_recorder() is None:
+        recorder = current_recorder()
+        if recorder is not None:
+            return recorder.nested(self, args, kwargs)
+        if tracer is not None:
             raise TraceError(
                 f"the kernel {tracer.name} calls the program {self.__name__} at "
                 f"{_where_of(sys._getframe(1))}. A kernel calls kernels, each "
@@ -959,14 +1059,6 @@ class Program(_Decorated):
         """
         self._term = trace_program(self)
         self._facts = None
-        return self._term
-
-    @property
-    def term(self) -> Term:
-        """The program's term, built once and kept."""
-        if self._term is None:
-            self.trace()
-        assert self._term is not None
         return self._term
 
     def callees(self) -> tuple[Kernel, ...]:
@@ -1064,7 +1156,7 @@ class Program(_Decorated):
                         f"after {callee.__name__}(...) in {self.__name__}: "
                         f"{rules.postcondition_statement(callee.term, post)}"
                     ),
-                    term=rules.AfterCall(callee.__name__, post),
+                    term=rules.RestatedPostcondition(callee.__name__, post),
                     status=Status.DECIDED,
                     decided_by="call",
                     provenance={
@@ -1102,6 +1194,7 @@ class Program(_Decorated):
         else:
             out.extend(rules.requirement_facts(term, self.qualname, **key))
             out.extend(rules.scoped_in_bounds_facts(term, self.qualname, **key))
+            out.extend(rules.evaluation_bounds(term, self.qualname, **key))
             out.extend(rules.layout_facts(term, self.qualname, **key))
             out.extend(rules.definedness_facts(term, self.qualname, **key))
             observed: list[Any] | None = None if term.post is None else []
@@ -1151,7 +1244,11 @@ class Program(_Decorated):
 
         from lanky.terms import render
 
-        from loopty.dataflow import decide_postcondition, program_stores
+        from loopty.dataflow import (
+            decide_postcondition,
+            program_stores,
+            scoped_real_postcondition,
+        )
         from loopty.faithful import postcondition_fact
         from loopty.hypotheses import free_in
         from loopty.unfolding import unfolded
@@ -1163,6 +1260,7 @@ class Program(_Decorated):
             {name for name, _ in term.params}
             | set(term.sizes)
             | {name for name, _ in term.reflected}
+            | {name for name, _ in term.tables}
         )
         unknown = sorted(free_in(term.post) - known)
         if unknown:
@@ -1193,7 +1291,6 @@ class Program(_Decorated):
             observed,
             owner=self.qualname,
             where=self.where,
-            at_class=True,
             **key,
         )
         if tested.status is Status.REFUTED:
@@ -1202,8 +1299,18 @@ class Program(_Decorated):
             stored = program_stores(term, self.qualname, **key)
         except Exception as exc:  # noqa: BLE001 - the runs' verdict stands, with why
             return [tested.with_status(tested.status, undecided=f"{exc}")]
+        from loopty.dataflow import exact, real_names
+
+        # A callee equality compared at a rounding tolerance cannot be assumed
+        # as an exact equality of stored floats at the end of the program.
+        reals = real_names(term)
+        retained = tuple(h for h in term.exit_hypotheses if exact(h.claim, reals))
         try:
             decision = decide_postcondition(term, stored.equations, theorems=self.uses)
+            if isinstance(decision, str) and retained:
+                decision = decide_postcondition(
+                    term, (*stored.equations, *retained), theorems=self.uses
+                )
         except Exception as exc:  # noqa: BLE001 - stated for Lean instead, below
             decision = f"{type(exc).__name__}: {exc}"
         if not isinstance(decision, str):
@@ -1227,9 +1334,10 @@ class Program(_Decorated):
                 owner=tested.owner,
                 rests_on=decision.rests_on,
             )
-            return [*needed, decided]
+            verdicts = scoped_real_postcondition(term, tested, decided, self.uses)
+            return [*needed, *verdicts]
         try:
-            found = unfolded(term, stored.equations, self.uses)
+            found = unfolded(term, stored.equations, self.uses, retained)
         except Exception as exc:  # noqa: BLE001 - the runs' verdict stands, with why
             found = f"{type(exc).__name__}: {exc}"
         if isinstance(found, str):
@@ -1304,6 +1412,18 @@ class KernelTheory:
         return ()
 
 
+    def module_facts(self, module: Any) -> tuple:
+        """The casts written here for kernels or terms from another module."""
+        namespace = vars(module)
+        return _cast_facts(
+            (source, schedule)
+            for source, schedule in _public_schedules(namespace)
+            if schedule._author_namespace is namespace
+            and getattr(getattr(source, "fn", None), "__globals__", None)
+            is not namespace
+        )
+
+
 def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
     """The casts of every schedule of ``obj`` its file holds at module level, each once.
 
@@ -1316,24 +1436,39 @@ def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tupl
     by the same id (:meth:`loopty.schedule.Schedule.fact_id`), and each id
     is given once, after the ids in ``taken``, the object's own.
     """
+    namespace = getattr(obj.fn, "__globals__", None) or {}
+    return _cast_facts(
+        ((source, schedule) for source, schedule in _public_schedules(namespace)
+         if source is obj),
+        {(id(obj), fact_id) for fact_id in taken},
+    )
+
+
+def _public_schedules(namespace: dict) -> Iterator[tuple[Any, Any]]:
+    """The source of each publicly bound schedule, including rebuilt schedules."""
     from loopty.schedule import Schedule
 
-    globals_ = getattr(obj.fn, "__globals__", None) or {}
-    seen = set(taken)
-    out: list[Fact] = []
-    for name, value in list(globals_.items()):
-        if name.startswith("_") or not isinstance(value, Schedule):
+    for name, schedule in list(namespace.items()):
+        if name.startswith("_") or not isinstance(schedule, Schedule):
             continue
-        source = value.source
+        source = schedule.source
         while isinstance(source, Schedule):
             source = source.source
-        if source is not obj:
-            continue
-        for fact in value.facts():
-            if fact.id in seen:
-                continue
-            seen.add(fact.id)
-            out.append(fact)
+        yield source, schedule
+
+
+def _cast_facts(
+    schedules: Iterable[tuple[Any, Any]], taken: Iterable[tuple[int, str]] = (),
+) -> tuple:
+    """Preserve genuine id collisions between distinct kernel instances."""
+    seen = set(taken)
+    out: list[Fact] = []
+    for source, schedule in schedules:
+        for fact in schedule.facts():
+            key = id(source), fact.id
+            if key not in seen:
+                seen.add(key)
+                out.append(fact)
     return tuple(out)
 
 
@@ -1379,7 +1514,7 @@ def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
         return decorate
     if not callable(fn) or getattr(fn, "__code__", None) is None:
         raise TypeError(
-            f"@kernel decorates a function, and was given {fn!r}; the theorems a "
+            f"@kernel decorates a function, and was given {fn!r}; the claims a "
             "kernel cites go in uses=[...]"
         )
     return registry.register_object(Kernel(fn, uses=uses))
@@ -1402,7 +1537,7 @@ def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
         return decorate
     if not callable(fn) or getattr(fn, "__code__", None) is None:
         raise TypeError(
-            f"@program decorates a function, and was given {fn!r}; the theorems "
+            f"@program decorates a function, and was given {fn!r}; the claims "
             "a program cites go in uses=[...]"
         )
     return registry.register_object(Program(fn, uses=uses))
@@ -1418,7 +1553,7 @@ def _theorems(uses: Any, owner: str) -> tuple[Any, ...]:
     """
     if uses is None:
         raise TypeError(
-            f"uses=None names no theorem for {owner}; a program that cites none "
+            f"uses=None names no claim for {owner}; a program that cites none "
             "leaves uses= out"
         )
     entries = [uses] if _is_statement(uses) or isinstance(uses, str) else list(uses)
@@ -1426,9 +1561,9 @@ def _theorems(uses: Any, owner: str) -> tuple[Any, ...]:
     for entry in entries:
         if not _is_statement(entry):
             raise TypeError(
-                f"uses= of {owner} names theorems, which are offered as "
+                f"uses= of {owner} names claims, which are offered as "
                 f"hypotheses by their statements, and {entry!r} states nothing a "
-                "program can instantiate; pass the theorem itself, as "
+                "program can instantiate; pass the claim itself, as "
                 "uses=[scan_monotone]"
             )
         if not any(entry is seen for seen in out):

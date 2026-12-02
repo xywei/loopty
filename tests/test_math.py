@@ -153,10 +153,10 @@ def numpys_sqrt(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
 
 
 @kernel
-def numpys_tanh(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
-    """numpy's tanh, which loopty.math has not."""
+def numpys_cbrt(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    """numpy's cbrt, which loopty.math has not."""
     for i in y.dom:
-        y[i] = np.tanh(x[i])
+        y[i] = np.cbrt(x[i])
 
 
 @kernel
@@ -345,7 +345,6 @@ def test_a_complex_power_by_a_natural_number_is_numpys_products(exponent) -> Non
 def test_opencl_code_writes_a_complex_power_as_products() -> None:
     # loopy writes a complex power by 1, 5 or 7 as cdouble_powr, exp(n log z),
     # and only 2 to 4 as products; loopty writes every natural one as products.
-    pytest.importorskip("pyopencl")
     import loopy as lp
 
     from loopty.isl_reading import declining
@@ -372,6 +371,7 @@ def test_on_an_opencl_device_complex_functions_agree_with_numpy() -> None:
         of_complex, Schedule(of_complex, target="opencl"), inputs
     )
     assert fact.status is Status.TESTED, fact.provenance
+
     k = np.array([0, 1, 2, 9, 1000], np.int64)
     fact = LoopyExecutor(target="opencl").differential(
         of_integers,
@@ -381,15 +381,48 @@ def test_on_an_opencl_device_complex_functions_agree_with_numpy() -> None:
     assert fact.status is Status.TESTED, fact.provenance
 
 
+@pytest.mark.parametrize(("kern", "dtype"), [
+    (of_singles, np.complex64), (of_complex, np.complex128),
+])
+def test_opencl_sqrt_uses_the_signed_side_of_the_real_axis(kern, dtype) -> None:
+    code = LoopyExecutor(target="opencl").emit_code(kern)
+    assert "copysign(magnitude, z.imag)" in code
+    cl = pytest.importorskip("pyopencl")
+    try:
+        cl.create_some_context(interactive=False)
+    except cl.Error:
+        pytest.skip("no OpenCL device")
+    values = np.array([
+        complex(-4, -0.0), complex(-4, 0.0), complex(0, -0.0),
+        complex(-0.0, 0.0), complex(4, -0.0), complex(4, 0.0),
+    ], dtype)
+    if dtype == np.complex64:
+        inputs = {"x": np.ones(len(values), np.float32), "z": values,
+                  "y": np.zeros((len(values), 3), np.float32),
+                  "w": np.zeros((len(values), 2), dtype)}
+    else:
+        inputs = {"z": values, "w": np.zeros((len(values), 8), dtype)}
+    LoopyExecutor(target="opencl").run(kern, **inputs)
+    got = inputs["w"][:, 0]
+    expected = np.sqrt(values)
+    assert np.array_equal(got, expected)
+    assert np.array_equal(np.signbit(got.real), np.signbit(expected.real))
+    assert np.array_equal(np.signbit(got.imag), np.signbit(expected.imag))
+
+
+
 def test_a_postcondition_calls_the_functions_the_body_calls() -> None:
     # The claim is evaluated after each native run with numpy's sqrt, where
     # it was "not evaluated: UnknownVariableError: sqrt" and stayed assumed.
     (post,) = [fact for fact in roots.facts() if fact.kind == "postcondition"]
-    assert post.statement.endswith("y[i] == sqrt(x[i])")
-    assert post.provenance["native"] == "tested", post.provenance
-    # and decided from the term (#113): what y stores is the claim, an
-    # equation of reals isl reads as an atom
-    assert post.status is Status.DECIDED, post.provenance
+    assert post.statement.endswith("y[i] == sqrt(x[i]), to the approx tolerance")
+    assert post.status is Status.TESTED, post.provenance
+    (over_reals,) = [
+        fact for fact in roots.facts() if fact.kind == "real-postcondition"
+    ]
+    assert over_reals.status is Status.DECIDED, over_reals.provenance
+    assert over_reals.provenance["numeric_domain"] == "real numbers"
+
 
 
 
@@ -404,14 +437,14 @@ def test_a_theorem_reads_them_as_the_functions_they_are() -> None:
     A family named ``conj`` would make the claim about any function at all.
     Natively, and in a kernel's trace, they are numpy's and a call.
     """
-    from lanky import theorem
+    from lanky import claim
     from lanky.plugins import registry
     from lanky.prelude import Complex
     from lanky.terms import Call, Elementary
 
     with registry.collecting():
 
-        @theorem
+        @claim
         def conjugate(
             alpha: Complex, beta: Complex, away: alpha != 0  # noqa: F821
         ) -> _ratio(alpha, beta) == -beta / alpha:  # noqa: F821
@@ -472,25 +505,14 @@ def test_a_functions_value_compares_in_a_guard() -> None:
     ("kern", "message"),
     [
         (
-            numpys_sqrt,
-            r"numpy.sqrt of a traced value at test_math.py:\d+: numpy's "
-            r"functions compute on numbers, .* Write sqrt\(...\) from "
-            r"loopty.math \(from loopty.math import sqrt\)",
-        ),
-        (
-            numpys_tanh,
-            r"numpy.tanh of a traced value at test_math.py:\d+: .* loopty.math "
-            r"has sqrt, exp, log, sin, cos, real, imag and conj, .* and no tanh",
+            numpys_cbrt,
+            r"numpy.cbrt of a traced value at test_math.py:\d+: .* loopty.math "
+            r"has sqrt, .* and no cbrt",
         ),
         (
             pythons_sqrt,
             r"a traced value was made a Python number at test_math.py:\d+, as "
             r"float\(\) does, and math.sqrt .* Call loopty.math's functions",
-        ),
-        (
-            real_part,
-            r"z\[i\].real at test_math.py:\d+: while a kernel is traced z\[i\] "
-            r"is a term, which has no attribute real. Write real\(z\[i\]\)",
         ),
     ],
 )
@@ -503,6 +525,42 @@ def test_numpy_and_pythons_math_name_loopty_math_when_traced(
     # attribute 'real'".
     with pytest.raises(TraceError, match=message):
         kern.trace()
+
+
+@kernel
+def native_numpy_math(
+    z: Arr[Fin[n], np.complex128],  # noqa: F821
+    w: Arr[Fin[n], Fin[6], np.complex128],  # noqa: F821
+):
+    for i in z.dom:
+        w[i, 0] = np.exp(np.log(z[i]))
+        w[i, 1] = np.sin(z[i]) + np.cos(z[i])
+        w[i, 2] = np.conj(z[i])
+        w[i, 3] = z[i].conjugate()
+        w[i, 4] = z[i].imag
+        w[i, 5] = np.real(z[i]) + np.imag(z[i])
+
+
+def test_numpy_math_and_complex_attributes_build_the_same_calls():
+    z = Arr.from_numpy(np.array([1+2j, 3-4j]))
+    agrees(native_numpy_math, {"z": z, "w": Arr.zeros((2, 6), np.complex128)})
+    agrees(numpys_sqrt, {"x": Arr.from_numpy(np.array([4.0, 9.0])), "y": Arr.zeros(2)})
+    agrees(real_part, {"z": z, "y": Arr.zeros(2)})
+
+
+def test_numpy_methods_are_only_visible_inside_a_tracing_thread():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from lanky.terms import Var
+
+    from loopty.trace import _writing_differences
+
+    value = Var("value")
+    with _writing_differences():
+        assert np.sqrt(value).function.name == "sqrt"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert not pool.submit(hasattr, value, "sqrt").result()
+    assert not hasattr(value, "sqrt")
 
 
 # {{{ ipow: an integer power, multiplied out as loopy does it

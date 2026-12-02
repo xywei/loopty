@@ -271,12 +271,13 @@ class Plan:
 
     conjunct: Any
     steps: tuple[Step, ...]
+    premises: tuple[Any, ...] = ()
 
     @property
     def hypotheses(self) -> tuple[Any, ...]:
         """The theorems the steps take, then the equations, each once, in order."""
-        out: list[Any] = []
-        seen: set[Any] = set()
+        out: list[Any] = list(self.premises)
+        seen = {structural_key(p) for p in out}
         for step in sorted(self.steps, key=lambda step: step.theorem is None):
             key = structural_key(step.hypothesis)
             if key not in seen:
@@ -683,7 +684,8 @@ class Unfolded:
     reals, with the steps as :class:`lanky.obligations.Rewrite` hints. It
     prints as the postcondition, and is offered to Lean alone: no other
     oracle takes it, so without Lean the fact keeps what the native runs
-    found.
+    found. Each theorem is a citation (:func:`loopty.obligations.cited`),
+    which lanky restates from the text the theorem's own command proved.
     """
 
     term: Term
@@ -692,7 +694,13 @@ class Unfolded:
 
     def lean_obligation(self) -> Any:
         """The parts, one per conjunct, stated from the equations and the theorems."""
-        from loopty.obligations import Claim, _declined, _lanky_obligations, _obligation
+        from loopty.obligations import (
+            Claim,
+            _declined,
+            _lanky_obligations,
+            _obligation,
+            cited,
+        )
 
         lanky = _lanky_obligations()
         fields = getattr(lanky.Part, "__dataclass_fields__", {})
@@ -731,6 +739,7 @@ class Unfolded:
                     closed,
                     lanky.Hints(rewrites=tuple(rewrites)),
                     mathlib=True,
+                    **cited(guards, plan_.theorems),
                 )
             )
         return _obligation(parts, rests_on=self.rests_on, decider="")
@@ -740,7 +749,10 @@ class Unfolded:
 
 
 def unfolded(
-    term: Term, equations: Sequence[Hypothesis], theorems: Sequence[Any]
+    term: Term,
+    equations: Sequence[Hypothesis],
+    theorems: Sequence[Any],
+    retained: Sequence[Hypothesis] = (),
 ) -> tuple[Unfolded, tuple[Hypothesis, ...], str] | str:
     """The postcondition of a program's ``term`` stated for Lean, or why it is not.
 
@@ -765,16 +777,23 @@ def unfolded(
         except Unstatable as exc:
             return str(exc)
         if found is None:
-            return (
-                f"what the calls store does not unfold {render(conjunct)}: it reads "
-                "no array a call stores once, or reads it through a recurrence"
-            )
+            names = _names(conjunct)
+            premises = tuple(h.claim for h in retained if names & h.mentions)
+            if not premises:
+                return (
+                    f"what the calls store does not unfold {render(conjunct)}: "
+                    "it reads no array a call stores once, or reads it through "
+                    "a recurrence"
+                )
+            found = Plan(conjunct, (), premises)
         plans.append(found)
     keys = {
         structural_key(hypothesis) for found in plans for hypothesis in found.hypotheses
     }
     used = tuple(
-        hypothesis for hypothesis, claim in statable if structural_key(claim) in keys
+        hypothesis for hypothesis, claim in (
+            *statable, *((h, h.claim) for h in retained)
+        ) if structural_key(claim) in keys
     )
     theorem_ids = tuple(
         dict.fromkeys(
@@ -793,7 +812,7 @@ def unfolded(
     )
     cited = sorted(
         {
-            getattr(theorem, "__name__", "a theorem")
+            getattr(theorem, "__name__", "a claim")
             for found in plans
             for theorem in found.theorems
         }

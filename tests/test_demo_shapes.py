@@ -128,6 +128,28 @@ def agrees(kern, schedule, inputs: dict) -> None:
     assert fact.status is Status.TESTED, fact.provenance
 
 
+def test_a_fixed_dot_product_has_a_schedulable_array_domain_spelling() -> None:
+    from loopty.lower import reductions_of
+
+    @kernel
+    def straight(w: Arr[Fin[4], Real], x: Arr[Fin[4], Real], y: Arr[Fin[1], Real]):
+        y[0] = reduce_sum(w[q] * x[q] for q in Fin[4])
+
+    @kernel
+    def looped(w: Arr[Fin[4], Real], x: Arr[Fin[4], Real], y: Arr[Fin[1], Real]):
+        y[0] = reduce_sum(w[q] * x[q] for q in w.dom)
+
+    assert not reductions_of(straight.term.stmts[0].expr)
+    (reduction,) = reductions_of(looped.term.stmts[0].expr)
+    assert reduction.inames == ("q",)
+    split = Schedule(looped).split(looped.q, 2).tag(looped.q.inner, "unr")
+    for schedule in (Schedule(straight), split):
+        out = LoopyExecutor().run(
+            schedule, w=np.arange(4.0), x=np.arange(4.0), y=np.zeros(1)
+        )
+        assert out["y"].tolist() == [14.0]
+
+
 def test_a_where_of_three_binders_under_an_equality_guard() -> None:
     rng = np.random.default_rng(1)
     coeffs = rng.normal(size=(NB, 2 * Q))

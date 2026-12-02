@@ -1,4 +1,4 @@
-"""sumpy's L2P for the 2-D Laplace kernel: the theorem, the kernels and the schedule.
+"""sumpy's L2P for the 2-D Laplace kernel: the claim, the kernels and the schedule.
 
 A fast multipole method ends by evaluating each leaf box's local expansion at
 the targets the box owns, the L2P. sumpy does it in ``E2PFromSingleBox``, for
@@ -16,14 +16,22 @@ L2P, read top to bottom, in three layers:
    form for a kernel of order ``p``: box by box, on the triangle ``a + b <=
    p``, what sumpy stores taken as a table ``c[i, a, b]``. Lean proves both,
    for every order, with Mathlib; ``lanky check --show-lean`` prints the Lean.
+   ``compressed_taylor``'s body is its proof, as a textbook writes it: a
+   loop over the points ``(a, b)`` of its conclusion, in order. Where
+   ``a < 2`` the point holds by what is stored; otherwise by the
+   recurrence, the conclusion at ``(a - 2, b + 2)`` and the PDE:
+   ``R[a, b]`` is ``-R[a - 2, b + 2]``, which is ``-D[a - 2, b + 2]``,
+   which is ``D[a, b]``. The point ``(a - 2, b + 2)`` comes earlier in the
+   loop than ``(a, b)``, since ``a``, the outer variable, is smaller, and
+   citing the conclusion there is the induction.
 2. **The kernels, in loopty.** ``unpack`` reads each box's ``2p + 1``
    coefficients, in sumpy's storage order, into that table: through sumpy's
    storage index, ``storage_index``, a layout whose three facts say it is one
    for one onto the ``2p + 1`` addresses, and its postcondition says which
    coefficient each cell holds. ``reconstruct`` fills each box's triangle
    from the table. Its postcondition is what it stores, decided from its
-   statements, and is the theorem's hypotheses about the kernel, so the
-   theorem applies: the triangle is the table of derivatives, for any
+   statements, and is the claim's conditions about the kernel, so the
+   claim applies: the triangle is the table of derivatives, for any
    harmonic table whose derivatives the coefficients hold. ``evaluate`` sums
    the Taylor polynomial at each target, and ``l2p`` runs the three in turn,
    the table and the triangles arrays it makes.
@@ -40,8 +48,8 @@ L2P, read top to bottom, in three layers:
    schedule for a GPU, each box a work group: ``fused`` with its box loop on
    ``g.0``, and no work item reads what another stored. ``on_a_device()`` is
    the same with each box's windows, ``contracted`` on ``g.0``, each work
-   item keeping its own; isl decides it, and Lean does not state a cast on
-   such windows yet (loopty #295).
+   item keeping its own; storage conflicts are ordered only between owners
+   that may share a slot, while reads still require their producer's owner.
 
 Run it three ways.
 
@@ -52,8 +60,8 @@ Run it three ways.
     ``on_a_device()``, and lists the facts of ``on_a_gpu``.
 
 ``lanky check examples/l2p.py``
-    The ledger: the theorems; the layout's facts; each kernel's accesses,
-    writes and postcondition; the theorem applied to it; the program's
+    The ledger: the claims; the layout's facts; each kernel's accesses,
+    writes and postcondition; the claim applied to it; the program's
     definedness; the casts of the schedules; and the row that compares
     ``l2p`` with sumpy's own kernel.
 
@@ -93,7 +101,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from lanky import theorem
+from lanky import by, claim
 from lanky.prelude import Fn, Nat, Real
 
 from loopty import (
@@ -126,7 +134,7 @@ SCALING = -1 / (2 * math.pi)
 # {{{ 1. the algorithm
 
 
-@theorem
+@claim
 def compressed_taylor(
     D: Fn[Nat, Nat, Real],
     R: Fn[Nat, Nat, Real],
@@ -139,12 +147,16 @@ def compressed_taylor(
     ``D[a, b]`` is any table that satisfies Laplace's equation at every
     order, as the derivatives ``d^(a+b) G / dx^a dy^b`` of a harmonic ``G``
     do. ``R`` agrees with it where sumpy stores, ``a < 2``, and follows the
-    recurrence everywhere else. By induction on ``a``, two at a time: the
-    recurrence, the induction hypothesis at ``(a, b + 2)`` and the PDE.
+    recurrence everywhere else.
     """
+    for a, b in compressed_taylor.conclusion.domain:
+        if a < 2:
+            yield by(stored)
+        else:
+            yield by(recurrence, compressed_taylor.conclusion[a - 2, b + 2], pde)
 
 
-@theorem
+@claim
 def on_every_triangle(
     n: Nat,
     p: Nat,
@@ -358,9 +370,9 @@ def on_a_device(target: str = "c") -> Schedule:
     Each work item keeps its own windows, as loopy keeps a private
     temporary, so the boxes need no order. Built for C here, which has no
     work groups; ``benchmarks/l2p.py`` retargets it onto OpenCL. isl decides
-    its tag; Lean does not state a cast on windows each work item keeps of
-    its own yet (loopty #295), so it is checked here and is no row of the
-    ledger.
+    its tag; Lean states storage-conflict order only for owners that may
+    share a slot, and still requires each read to share its producer's owner.
+    This helper is checked here and is no separate row of the ledger.
     """
     schedule = contracted if target == "c" else contracted.retarget(target)
     return schedule.on_groups(l2p.unpack.box)
@@ -482,7 +494,8 @@ def main() -> int:
     And list the facts of sumpy's schedule for a GPU, ``on_a_gpu``, whose run
     is ``loopty run``'s, where pyopencl is installed.
     """
-    from loopty.executor import LoopyExecutor
+    from loopty.executor import LoopyExecutor, differences
+    from loopty.obligations import prove, verdict_summary
     from loopty.schedule import IllegalCast
 
     data = example_inputs()["l2p"]
@@ -507,34 +520,31 @@ def main() -> int:
     for fact in contracted.facts():
         print(f"  {fact.status.value:8} {fact.decided_by or '-':4} {fact.statement}")
     run = LoopyExecutor().differential(l2p, contracted, example_inputs()["l2p"])
-    for name, detail in run.provenance["outputs"].items():
-        print(
-            f"  {name}: difference {detail['difference']:.3g} within "
-            f"{detail['tolerance']:.3g} ({detail['exactness']}) -> {run.status.value}"
-        )
+    for line in differences(run):
+        print(f"  {line}")
     print()
     windowed = on_a_device()
     # its own facts, the tag's, but whether C can build it: it cannot
     before = {fact.id for fact in contracted.facts()}
     added = [
-        fact
+        prove(fact)
         for fact in windowed.facts()
         if fact.id not in before and fact.kind != "buildable"
     ]
-    kept = all(fact.status.value == "decided" for fact in added)
+    settled = ("decided", "proved")
+    kept = all(fact.status.value in settled for fact in added)
     print(
         f"on a device, each box a work group keeping its windows: "
-        f"{windowed.history[-1]}: {len(added)} facts, all "
-        f"{'decided by isl' if kept else 'not decided'}"
+        f"{windowed.history[-1]}: {len(added)} facts, {verdict_summary(added)}"
     )
     print()
     # the fusions' facts are fused's, above; these are the tag's
     shown = {fact.id for fact in fused.facts()}
-    device = [fact for fact in on_a_gpu.facts() if fact.id not in shown]
+    device = [prove(fact) for fact in on_a_gpu.facts() if fact.id not in shown]
     print(f"on a GPU, each box a work group, as sumpy's: {on_a_gpu!r}")
     for fact in device:
         print(f"  {fact.status.value:8} {fact.decided_by or '-':4} {fact.statement}")
-    legal = all(fact.status.value == "decided" for fact in device)
+    legal = all(fact.status.value in settled for fact in device)
     tested = run.status.value == "tested"
     return 0 if error < 1e-8 and tested and kept and legal else 1
 

@@ -18,11 +18,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import Add
+from lanky.terms import Add, Product
 
 __all__ = [
     "COUNT_PARAM",
@@ -36,6 +37,7 @@ __all__ = [
     "Callsite",
     "Difference",
     "Expression",
+    "ExplicitProduct",
     "Fiber",
     "Hypothesis",
     "Reduction",
@@ -153,6 +155,10 @@ def declared_layout(
             continue
         out[name] = (counts, offsets)
     return out
+
+
+class ExplicitProduct(Product):
+    """A written multiplication by -1, distinct from a symbolic negation."""
 
 
 class Difference(Add):
@@ -351,17 +357,21 @@ class Stmt:
         _check_domains(self.domain, self.loop_domain, f"statement {self.id}")
 
 
-def commutes(stmt: Stmt) -> bool:
+def commutes(stmt: Stmt, term: Term | None = None) -> bool:
     """Whether two of ``stmt``'s updates of one cell may be reordered.
 
     An update (:attr:`Stmt.exactness`) whose class allows a reassociation:
     ``reassoc`` or ``approx``. Two such updates of one cell are no
     dependence of each other (:func:`loopty.flow.dependences`), since either
-    order gives the sum to that class. An ``exact`` update keeps its order,
-    as an ``exact`` reduction keeps its own: ``exact`` asks for the bits of
-    the order the source wrote.
+    order gives the sum to that class. Integral additions give the same bits
+    in every order, including at overflow. When the term provides the types,
+    its integral updates therefore commute even at ``exact``.
     """
-    return stmt.exactness in ("reassoc", "approx")
+    return stmt.exactness in ("reassoc", "approx") or (
+        stmt.exactness == "exact"
+        and term is not None
+        and stmt.id in term.integer_accumulations
+    )
 
 
 def _check_domains(domain: Any, loop_domain: Any, what: str) -> None:
@@ -689,8 +699,9 @@ class Call:
     outermost first, empty for a call the body makes itself. ``paths`` are
     the points of each path the call is made on, where its paths do not
     join into one (the ``else`` of ``if a and b:``) and isl states each:
-    ``domain`` is then where the answers they share hold, which is wider
-    than their union, where the call is made. Empty otherwise.
+    ``domain`` then holds their union, with a source description of each
+    disjunct. If a guard cannot be stated, the shared constraints still
+    bound the call and ``unnarrowed`` names the missing conditions.
     """
 
     callee: str
@@ -800,6 +811,14 @@ class Term:
 
     Both are empty for a term written by hand, whose statements' loops are
     then its binders, each named as the term names it.
+
+    And one is a schedule's alone:
+
+    * ``set_aside`` names the array parameters a math step left unread
+      (:meth:`loopty.schedule.Schedule.rewrite`): ``M`` once the inverse
+      mass has cancelled it. The schedule still takes them, as the kernel
+      does, so that both are called alike; the lowering declares no
+      argument for them, and the compiled run passes none.
     """
 
     name: str
@@ -821,6 +840,21 @@ class Term:
     result: str | None = None
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
+    set_aside: tuple[str, ...] = ()
+    exit_hypotheses: tuple[Hypothesis, ...] = ()
+    #: Conditions Python evaluated whose branches left no use in a statement.
+    #: They read at their source position and write no cell.
+    evaluations: tuple[Stmt, ...] = ()
+
+    @property
+    def omittable_inputs(self) -> frozenset[str]:
+        """Source arguments that may disappear from the checked device signature."""
+        from loopty.flow import statement_accesses
+
+        return frozenset(self.set_aside).union(
+            access[0] for event in self.evaluations
+            for access in statement_accesses(event, self)
+        )
 
     @property
     def param_names(self) -> tuple[str, ...]:
@@ -876,6 +910,59 @@ class Term:
         out.update((name, table_type(values)) for name, values in self.tables)
         return out
 
+    @cached_property
+    def access_check_sizes(self) -> tuple[isl.Set, ...] | None:
+        """Sizes at which an access may leave its array, or None when data decides."""
+        from loopty.refusal import access_check_sizes
+
+        return access_check_sizes(self)
+
+    @cached_property
+    def explicit_data_bounds(self) -> dict[str, Any]:
+        """Reflected data-dependent expressions outside the declared ragged layout."""
+        from loopty.flow import _bound_rows
+        from loopty.trace import accesses_in
+
+        if not self.reflected:
+            return {}
+        layout = _bound_rows(self)
+        return {
+            name: value for name, value in self.reflected
+            if name not in layout and accesses_in(value)
+        }
+
+    @cached_property
+    def integer_accumulations(self) -> frozenset[str]:
+        """Updates and sums for which reordering addition preserves every bit.
+
+        An update must both compute and store an integer. A reduction has its
+        own accumulator type even when the surrounding expression is floating
+        point. Its key pairs the statement id with its outermost-first position.
+        """
+        from loopty.contract import native_storage
+        from loopty.promotion import Promotion
+        from loopty.trace import reductions_in
+
+        promotion = Promotion(self)
+        integral = set()
+        for stmt in self.stmts:
+            if stmt.exactness is not None or stmt.kind == "accumulate":
+                array = promotion.arrays.get(stmt.assignee.array)
+                storage = native_storage(array.dtype) if array is not None else None
+                dtype = promotion.types(stmt.expr)[1]
+                if (
+                    storage is not None
+                    and storage.kind in "iu"
+                    and dtype is not None
+                    and dtype.kind in "iu"
+                ):
+                    integral.add(stmt.id)
+            for position, reduction in enumerate(reductions_in(stmt.expr)):
+                dtype = promotion.types(reduction)[1]
+                if reduction.op == "sum" and dtype is not None and dtype.kind in "iu":
+                    integral.add(f"{stmt.id}:{position}")
+        return frozenset(integral)
+
     def offsets_of(self, counts: str) -> str | None:
         """The offsets array the rows over ``counts`` are indexed through.
 
@@ -888,6 +975,25 @@ class Term:
         if counts in stated:
             return stated[counts]
         return declared_offsets(self.params, counts)
+
+    @cached_property
+    def distinct_inputs(self) -> frozenset[str]:
+        """Index arrays whose verified injectivity remains true throughout the term."""
+        from loopty.contract import counts_family
+        from loopty.idx import Distinct
+
+        writes = {stmt.assignee.array for stmt in self.stmts}
+        inputs = set()
+        for name, typ in self.params:
+            if not isinstance(typ, ArrType) or not isinstance(typ.dtype, Distinct):
+                continue
+            family = counts_family(typ)
+            if name in writes or (
+                family and (family in writes or self.offsets_of(family) in writes)
+            ):
+                continue
+            inputs.add(name)
+        return frozenset(inputs)
 
     @property
     def reflections(self) -> Any:
@@ -925,7 +1031,7 @@ class Term:
 #: What to write instead of a builtin type name, by that name.
 _SORT_HINTS = {
     "float": "Real (from lanky.prelude) or a numpy type such as np.float64",
-    "complex": "a numpy type such as np.complex128",
+    "complex": "Complex (from lanky.prelude) or a numpy type such as np.complex128",
     "int": (
         "Nat or Int (from lanky.prelude), Fin[n] for an index, or a numpy "
         "type such as np.int64"

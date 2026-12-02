@@ -424,7 +424,7 @@ def narrowed_reference(a: np.ndarray) -> np.ndarray:
 def two_reductions_term() -> Term:
     """Two reductions into one array, with different exactness classes.
 
-    ``y[r] = sum_j c[r, j]`` is ``exact`` (``c`` holds integers) and
+    ``y[r] = sum_j c[r, j]`` requests ``exact`` for its floating-point sum and
     ``y[r] += sum_k v[r, k]`` is ``approx``. Asking "what is the exactness of the
     accumulation into ``y``" has two answers here, and a transformation of one
     reduction has to be judged by *its* answer rather than by whichever one comes
@@ -473,7 +473,7 @@ def two_reductions_term() -> Term:
     return Term(
         name="two_reductions",
         params=(
-            ("c", dense(V("n"), V("m"), dtype=INT)),
+            ("c", dense(V("n"), V("m"))),
             ("v", dense(V("n"), V("p"))),
             ("y", dense(V("n"))),
         ),

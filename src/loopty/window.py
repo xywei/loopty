@@ -51,12 +51,15 @@ store of its cell is on another work item. A window of a size, ``f_window[n]``, 
 one in global memory on OpenCL, for every work item, and a step that puts
 two accesses of one slot of it on two work items is refused with the pair.
 
-A window keeps a value stored once per cell. An update, ``f[j] += v`` or a
-scatter-add ``f[cell[c, k]] += v``, adds to the zeros the array was made
-with, which the window drops, and a slot holds another cell when the next
-cell's first update comes, so a window of an array that is updated is
-refused, naming the fix: store each cell once (a ``reduce_sum`` where the
-updates run over a loop), or keep the array whole. An update of another
+For repeated stores over a translated dense axis, each read selects its
+last strictly earlier writer in the original program. A later schedule
+must still run that writer before the read, with no write to the same
+slot between them. Other affine placements use the original conservative
+check over all candidate stores. A single dense FP64 update ``f[j] += v``
+keeps the program's zero fill. A checked fusion moves each zero onto its
+updating iteration; the same physical slot holds that zero until the actual
+addition and the accumulated value until each reader observes it. Scatter
+and unsupported numeric or reduction updates are refused. An update of another
 array may read a window, ``y[node[i]] += f[i + 1] - f[i - 1]``: its updates
 commute with each other as any update's do, and the window's slots keep
 their order all the same, which :meth:`~loopty.schedule.Schedule.atomic`
@@ -71,8 +74,9 @@ window along one loop, every access at a fixed distance from it
 has a constant index, which a GPU keeps in registers where an index computed
 at run time puts the array in memory.
 
-This is #970's ``compute`` reuse, the relation between the slots one step
-reads and the ones the next reuses, with the check ``compute`` leaves out.
+The storage reuse and its source-level obligations are separate from backend
+realization. Upstream materialization facilities may replace the realization
+while these independent obligations continue to describe the requested window.
 """
 
 from __future__ import annotations
@@ -401,6 +405,42 @@ def window_accesses(term: Term, window: Any) -> list[Access]:
     ]
 
 
+def point_update(term: Term, array: str) -> Stmt | None:
+    """A single sequential FP64 addition at its own dense cell."""
+    producers = [
+        stmt for stmt in term.stmts
+        if stmt.assignee.array == array and stmt.id != f"{array}.zeros"
+    ]
+    if len(producers) != 1:
+        return None
+    (writer,) = producers
+    dtype = term.array_types[array].dtype
+    if (
+        writer.kind != "accumulate"
+        or writer.exactness != "approx"
+        or getattr(dtype, "name", None) != "Real"
+        or getattr(dtype, "exactness", None) != "approx"
+        or writer.guard is not None or writer.unnarrowed or writer.unrolled
+        or source_offsets(producers) != (0,)
+    ):
+        return None
+    # The trace spells += as the previous value plus its operand. Additional
+    # reads are treated as ordinary versioned reads by the lifetime check.
+    e = writer.expr
+    if not isinstance(e, prim.Sum) or len(e.children) != 2:
+        return None
+    old = e.children[0]
+    if not (
+        isinstance(old, prim.Subscript)
+        and isinstance(old.aggregate, prim.Variable)
+        and old.aggregate.name == array
+        and isinstance(old.index, prim.Variable)
+        and old.index.name == writer.inames[0]
+    ):
+        return None
+    return writer
+
+
 def preconditions(
     term: Term,
     array: str,
@@ -460,11 +500,13 @@ def preconditions(
             f"{text}: nothing in {term.name} stores {array} but its zeros, which a "
             "window does not keep"
         )
+    updating = point_update(term, array)
+    if updating is not None and zeros not in gone:
+        producers = writers  # The dense source initialization is a live value version.
     for producer in producers:
-        if producer.kind != "assign":
-            # An update, f[j] += v, starts from the zeros, which a window drops,
-            # and its slot holds another cell when the next cell's first update
-            # comes: the window would add to that cell's value (#213).
+        if producer.kind != "assign" and producer is not updating:
+            # A scatter or unsupported update has no checked per-cell
+            # initialization and value lifetime in this fragment.
             shown = ", ".join(str(index) for index in producer.assignee.indices)
             cell = f"{array}[{shown}]"
             fix = (
@@ -475,8 +517,8 @@ def preconditions(
             )
             raise WindowError(
                 f"{text}: {named(producer.id)} updates {cell} in place, starting "
-                f"from the zeros {array} was made with, and a window keeps a value "
-                f"stored once, without them; {fix}"
+                f"from the zeros {array} was made with. The window can retain "
+                f"initialization for one dense pointwise FP64 addition; {fix}"
             )
         if not affine_indices(producer.assignee.indices):
             shown = ", ".join(str(index) for index in producer.assignee.indices)
@@ -547,8 +589,38 @@ def same_slot(first: isl.Map, second: isl.Map, placement: isl.Map) -> isl.Map:
     )
 
 
+def source_offsets(producers: Sequence[Stmt]) -> tuple[int, ...] | None:
+    """One source loop per producer, writing its coordinate plus a constant."""
+    if any(len(p.inames) != 1 or len(p.assignee.indices) != 1 for p in producers):
+        return None
+    try:
+        return tuple(
+            idx.translation_offset(p.assignee.indices[0], p.inames[0])
+            for p in producers
+        )
+    except ValueError:
+        return None
+
+
+def last_writers(reads: isl.Map, writes: isl.Map, source: isl.Map) -> isl.Map:
+    """The last source write before each (read, cell), including reads in sums."""
+    reads, writes, source = _aligned(reads, writes, source)
+    # Group by the cell as well as the reading instance. A reduction can
+    # observe several cells at the same instance, each with its own writer.
+    cell = reads.range_map()
+    reader = reads.domain_map()
+    same = cell.apply_range(writes.reverse())
+    earlier_time = isl.Map.lex_gt(source.get_space().range())
+    candidates = same.apply_range(source).intersect(
+        reader.apply_range(source).apply_range(earlier_time)
+    )
+    selected = candidates.lexmax().apply_range(source.reverse()).intersect(same)
+    return reader.reverse().apply_range(selected).coalesce()
+
+
 def clobbers(
-    reads: isl.Map, writes: isl.Map, placement: isl.Map, before: isl.Map
+    reads: isl.Map, writes: isl.Map, placement: isl.Map, before: isl.Map,
+    *, selected: isl.Map | None = None,
 ) -> isl.Map:
     """``{ r -> [w -> w'] }``: a read whose slot is overwritten before it.
 
@@ -559,24 +631,34 @@ def clobbers(
     reads, writes, placement, before = _aligned(reads, writes, placement, before)
     stored = reads.apply_range(writes.reverse())
     shared = same_slot(writes, writes, placement)
-    one_cell = writes.apply_range(writes.reverse())
-    shared, one_cell, stored = _aligned(shared, one_cell, stored)
-    other = shared.subtract(one_cell).intersect(before)
+    if selected is None:
+        one_cell = writes.apply_range(writes.reverse())
+        shared = shared.subtract(one_cell)
+    else:
+        # Any intervening writer, even another version of the same cell,
+        # replaces the value selected in the source program.
+        stored = selected
+    other = shared.intersect(before)
     late = before.reverse()
     stored, late, other = _aligned(stored, late, other)
-    return stored.range_product(late).intersect_range(other.wrap())
+    bad = stored.range_product(late).intersect_range(other.wrap())
+    if selected is not None:
+        # Report a producer moved past its reader as (reader, writer, writer).
+        misplaced = stored.subtract(late)
+        identical = isl.Map.identity(writes.get_space().domain().map_from_set())
+        bad = bad.union(misplaced.range_product(misplaced).intersect_range(
+            identical.wrap()
+        ))
+    return bad
 
 
-def live_pairs(reads: isl.Map, writes: isl.Map, before: isl.Map) -> isl.Map:
-    """``{ c -> c' }``: a cell read, and a cell stored after it and before the read.
-
-    The pairs of cells that are live at once: ``c`` was stored by ``w``, is
-    read by ``r``, and ``c'`` is stored by ``w'`` between the two. A
-    placement is safe for these reads exactly when it puts no two different
-    cells of a pair in one slot, which :func:`infer` reads a window off.
-    """
+def live_pairs(
+    reads: isl.Map, writes: isl.Map, before: isl.Map,
+    *, selected: isl.Map | None = None,
+) -> isl.Map:
+    """The cell read and cells written during the selected value's lifetime."""
     reads, writes, before = _aligned(reads, writes, before)
-    stored = reads.apply_range(writes.reverse())
+    stored = reads.apply_range(writes.reverse()) if selected is None else selected
     late = before.reverse()
     writers = writes.domain()
     between = before.intersect_domain(writers).intersect_range(writers)
@@ -584,6 +666,7 @@ def live_pairs(reads: isl.Map, writes: isl.Map, before: isl.Map) -> isl.Map:
     # w -> [r -> w'] with r reading what w stored and w' between them
     triples = stored.reverse().range_product(between).intersect_range(late.wrap())
     return triples.range_factor_range().apply_domain(writes).apply_range(writes)
+
 
 
 def _without_params(obj: isl.Set) -> isl.Set:

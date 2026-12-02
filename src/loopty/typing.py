@@ -308,7 +308,8 @@ def _justified_by_type(
 
 
 def in_bounds_facts(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term, owner: str, *, module: str | None = None, line: int | None = None,
+    include_temporaries: bool = False,
 ) -> list[Fact]:
     """One fact per array access: the cells it reaches are cells the array has.
 
@@ -358,7 +359,11 @@ def in_bounds_facts(
     from loopty.table import table_type
 
     types = dict(term.params)
-    types.update((name, table_type(values)) for name, values in term.tables)
+    if include_temporaries:
+        types.update(term.temporaries)
+    types.update(
+        (name, table_type(values, for_indices=True)) for name, values in term.tables
+    )
     sizes = flow.size_names(term)
     sorts = _element_sort_ids(term, owner, module=module, line=line)
     layouts = layout_fact_ids(term, owner, module=module, line=line)
@@ -909,6 +914,8 @@ def _layout_clause(how: str, part: str, row: str, users: Sequence[str]) -> str:
         if len(users) == 1
         else f"the loops over {_listed(users)}"
     )
+    if part == "extent":
+        return f"a value read to bound {loops}"
     if part == "length":
         return f"the length of row {row} that bounds {loops}"
     if part == "row":
@@ -2170,7 +2177,8 @@ def write_disjointness_facts(
             f"distinct instances of {stmt_name(stmt.id)} write distinct cells of "
             f"{footprint.array}"
         )
-        if _is_widened(footprint.relation, stmt.assignee.indices):
+        relation = footprint.equality_coordinates
+        if _is_widened(relation, stmt.assignee.indices):
             subscript = _access_text(footprint.array, stmt.assignee.indices)
             facts.append(
                 Fact(
@@ -2197,7 +2205,6 @@ def write_disjointness_facts(
                 )
             )
             continue
-        relation = footprint.relation
         identity = isl.Map.identity(relation.get_space().domain().map_from_set())
         collisions = flow.assume_sizes(
             relation.apply_range(relation.reverse()).subtract(
@@ -2205,6 +2212,22 @@ def write_disjointness_facts(
             ),
             sizes,
         )
+        if footprint.input_cells is not None and collisions.is_empty():
+            facts.append(Fact(
+                id=identifier, kind="disjoint-writes", statement=statement,
+                term=Empty(collisions, description=statement, labels=labels),
+                status=Status.DECIDED, decided_by="type",
+                provenance={
+                    "statement": stmt.id, "array": footprint.array,
+                    "kind": footprint.kind,
+                    "distinct_indices": tuple(
+                        name for name in footprint.index_arrays if name
+                    ),
+                },
+                where=stmt.where, owner=owner,
+                rests_on=layouts.get(footprint.array, ()),
+            ))
+            continue
         facts.append(
             Fact(
                 id=identifier,
@@ -2262,7 +2285,7 @@ def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
         if footprint.kind != "acc" or stmt.exactness is None:
             continue
         indices = tuple(stmt.assignee.indices)
-        relation = footprint.relation
+        relation = footprint.equality_coordinates
         if _is_widened(relation, indices):
             out[stmt.id] = tuple(stmt.inames)
             continue
@@ -2506,7 +2529,7 @@ def reduction_facts(
                         "exactness": stmt.exactness,
                         "op": "update",
                         "inames": list(loops),
-                        "commutes": commutes(stmt),
+                        "commutes": commutes(stmt, term),
                     },
                     where=stmt.where,
                     owner=owner,
@@ -2614,6 +2637,20 @@ class AfterCall:
 
     def __str__(self) -> str:
         return render(self.claim)
+
+
+class RestatedPostcondition(AfterCall):
+    """The callee owns the proof of a postcondition restated at its call."""
+
+    def lean_obligation(self) -> Any:
+        from lanky.obligations import Obligation
+
+        return Obligation(
+            declined=(
+                f"this row restates the postcondition of {self.kernel} at its call. "
+                f"See the postcondition row of {self.kernel} for its proof status"
+            )
+        )
 
 
 def postcondition_statement(term: Term, claim: Any) -> str:
@@ -2727,6 +2764,9 @@ def requirement_facts(
             line=line,
         )
         provenance: dict[str, Any] = {
+            "label": (
+                f"{owner}.{requirement.call}: {requirement.kind} {requirement.param}"
+            ),
             "call": requirement.call,
             "kernel": requirement.kernel,
             "param": requirement.param,
@@ -2735,6 +2775,9 @@ def requirement_facts(
             "writer": requirement.writer,
             "offered": [hypothesis.source for hypothesis in requirement.offered],
         }
+        if requirement.flag is not None:
+            provenance["runtime_check"] = True
+            provenance["passed_runtime_checks"] = [identifier]
         if requirement.decided:
             provenance["used"] = [h.source for h in requirement.used]
             statement = requirement.statement
@@ -3058,6 +3101,11 @@ def scoped_in_bounds_facts(
         for name, typ in term.params
         if not isinstance(typ, ArrType) and _integral(typ)
     }
+    guarded = {
+        requirement_id(owner, req.call, req.kind, req.param, module=module, line=line)
+        for req in term.requirements
+        if req.flag is not None
+    }
     stmt_name = _names(term)
     facts: list[Fact] = []
     for scope in term.scopes:
@@ -3132,6 +3180,10 @@ def scoped_in_bounds_facts(
                             "access": text,
                             "statement": stmt.id,
                             "call": scope.call,
+                            "passed_runtime_checks": [
+                                item for item in _rests_on(outcome.used)
+                                if item in guarded
+                            ],
                             "used": [h.source for h in outcome.used],
                         },
                         where=stmt.where,
@@ -3215,7 +3267,7 @@ def _call_facts(
     def row_fact(argument: Any, what: str) -> Fact | None:
         array = argument.array
         arrtype = types.get(array)
-        if not isinstance(arrtype, ArrType) or arrtype.domain is not None:
+        if not isinstance(arrtype, ArrType):
             return None
         prefix = tuple(argument.prefix)
         text = _access_text(array, prefix)
@@ -3229,6 +3281,10 @@ def _call_facts(
             axes=tuple(arrtype.axes[: len(prefix)]),
             dtype=arrtype.dtype,
             ragged=tuple(arrtype.ragged[: len(prefix)]),
+            domain=(
+                arrtype.domain.leading(len(prefix))
+                if arrtype.domain is not None else None
+            ),
         )
         reason = _justified_by_type(prefix, virtual, types)
         if reason is not None:
@@ -3384,7 +3440,7 @@ def _call_facts(
                     f"after each call {_call_text(call)} at {call.where}: "
                     f"{postcondition_statement(term, call.post)}"
                 ),
-                term=AfterCall(call.callee, call.post),
+                term=RestatedPostcondition(call.callee, call.post),
                 status=Status.DECIDED,
                 decided_by="call",
                 provenance={
@@ -3741,6 +3797,19 @@ def _in_cells(indices: Sequence[Any], arrtype: ArrType) -> Any:
 # }}}
 
 
+def evaluation_bounds(
+    term: Term, owner: str = "", *, module: str | None = None, line: int | None = None
+) -> list[Fact]:
+    """The reads Python made in discarded conditions, over their pre-branch paths."""
+    if not term.evaluations:
+        return []
+    observed = dataclasses.replace(
+        term, stmts=term.evaluations, evaluations=(),
+        params=(*term.params, *term.temporaries), temporaries=(),
+    )
+    return in_bounds_facts(observed, owner or term.name, module=module, line=line)
+
+
 def facts_for(
     term: Term,
     owner: str = "",
@@ -3763,6 +3832,7 @@ def facts_for(
     key = {"module": module, "line": line}
     return [
         *in_bounds_facts(term, owner, **key),
+        *evaluation_bounds(term, owner, **key),
         *element_sort_facts(term, owner, **key),
         *layout_facts(term, owner, **key),
         *write_disjointness_facts(term, owner, **key),

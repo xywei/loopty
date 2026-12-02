@@ -15,7 +15,9 @@ import textwrap
 
 import numpy as np
 import pytest
-from lanky.prelude import Nat, Real
+from lanky.prelude import Int, Nat, Real
+from lanky.terms import max_ as maximum
+from lanky.terms import min_ as minimum
 
 import hand_terms as ht
 from loopty import Arr, Fin, kernel
@@ -63,6 +65,131 @@ def test_every_hand_built_term_generates_code() -> None:
     ):
         code = code_for(term)
         assert term.name in code
+
+
+@kernel
+def clipped_extent(
+    x: Arr[Fin[max(n, m)], Real],  # noqa: F821
+    y: Arr[Fin[min(n, m)], Real],  # noqa: F821
+    n: Nat,
+    m: Nat,
+):
+    for i in y.dom:
+        y[i] = x[i]
+
+
+def test_the_c_signature_keeps_unused_scalars_in_their_abi_positions() -> None:
+    from loopty.executor import LoopyExecutor, emit_code
+
+    @kernel
+    def copy_with_metadata(
+        revision: Nat, x: Arr[Fin[n], Real], tag: Int, y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = x[i] + 1
+
+    code = emit_code(copy_with_metadata)
+    signature = next(
+        line for line in code.splitlines() if "void copy_with_metadata(" in line
+    )
+    assert signature.index("revision") < signature.index("*") < signature.index("tag")
+    assert signature.index("tag") < signature.rindex("*")
+    result = LoopyExecutor().run(
+        copy_with_metadata, revision=3, x=np.array([1.0, 2.0]), tag=-4, y=np.zeros(2)
+    )
+    np.testing.assert_array_equal(result["y"], [2, 3])
+
+
+def test_symbolic_min_and_max_size_the_loops_and_storage() -> None:
+    from lanky.ledger import Status
+
+    from loopty.oracle import IslOracle
+
+    for fact in clipped_extent.facts():
+        if fact.kind == "in-bounds":
+            assert IslOracle().establish(fact).status is Status.DECIDED
+    for n, m in ((4, 2), (1, 3), (0, 2)):
+        x = np.arange(max(n, m), dtype=np.float64) + 10
+        got = run(clipped_extent.term, x=x, y=np.zeros(min(n, m)), n=n, m=m)
+        np.testing.assert_array_equal(got["y"], x[: min(n, m)])
+
+
+@kernel
+def too_many_clipped_cells(
+    x: Arr[Fin[min(n, m)], Real], y: Arr[Fin[n], Real],  # noqa: F821
+    n: Nat, m: Nat,
+):
+    for i in y.dom:
+        y[i] = x[i]
+
+
+def test_the_piecewise_shape_check_rejects_an_actual_out_of_bounds_read() -> None:
+    from loopy.diagnostic import LoopyIndexError
+
+    with pytest.raises(LoopyIndexError, match="out-of-bounds"):
+        code_for(too_many_clipped_cells.term)
+
+
+def test_an_affine_expression_of_a_clipped_extent_remains_a_checked_shape():
+    from loopy.diagnostic import LoopyIndexError
+
+    @kernel
+    def scaled(
+        x: Arr[Fin[1 + 2 * min(n, m)], Real],  # noqa: F821
+        y: Arr[Fin[1 + 2 * n], Real], n: Nat, m: Nat,  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = x[i]
+
+    entry = lower(scaled.term).default_entrypoint
+    assert entry.arg_dict["x"].shape is not None
+    with pytest.raises(LoopyIndexError, match="out-of-bounds"):
+        code_for(scaled.term)
+
+
+@kernel
+def cell_extrema(
+    a: Arr[Fin[n], Real], b: Arr[Fin[n], Real], c: Arr[Fin[n], Real],  # noqa: F821
+    lo: Arr[Fin[n], Real], hi: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in lo.dom:
+        lo[i] = minimum(a[i], b[i], c[i])
+        hi[i] = maximum(a[i], b[i], c[i])
+
+
+def test_extrema_keep_pythons_nan_and_signed_zero_order() -> None:
+    from loopty.interpret import interpret
+
+    a = np.array([np.nan, 3, -0.0, +0.0, 1])
+    b = np.array([2, np.nan, +0.0, -0.0, 3])
+    c = np.array([1, 1, +0.0, -0.0, 2])
+    args = dict(a=a, b=b, c=c)
+    for execute in (
+        lambda: interpret(cell_extrema.term, args),
+        lambda: run(cell_extrema.term, **args),
+    ):
+        args.update(lo=np.zeros_like(a), hi=np.zeros_like(a))
+        outcome = execute()
+        for name, choose in (("lo", min), ("hi", max)):
+            values = zip(a, b, c, strict=True)
+            expected = np.array([choose(row) for row in values])
+            np.testing.assert_equal(outcome[name], expected)
+            zeros = expected == 0
+            np.testing.assert_equal(
+                np.signbit(outcome[name][zeros]), np.signbit(expected[zeros])
+            )
+
+
+@kernel
+def clipped_integers(x: Arr[Fin[n], Nat], y: Arr[Fin[n], Nat]):  # noqa: F821
+    for i in y.dom:
+        y[i] = minimum(x[i], maximum(i, 2))
+
+
+def test_a_nested_integral_extremum_runs_on_the_c_target() -> None:
+    x = np.array([3, 1, 1, 4, 8], dtype=np.int64)
+    result = run(clipped_integers.term, x=x, y=np.zeros_like(x))
+    np.testing.assert_array_equal(result["y"], [2, 1, 1, 3, 4])
 
 
 def test_axpy_runs_and_matches_numpy() -> None:
@@ -447,8 +574,7 @@ def test_a_programs_array_is_an_argument_the_executor_allocates_on_c() -> None:
     assert [arg.name for arg in entry.args][-1] == "t"
     assert "t" not in entry.temporary_variables
     assert allocations == {"t": ((5,), np.dtype(np.float64))}
-    # An empty one stays where it takes no room: loopy's C invoker cannot
-    # pass an empty array (note 3).
+    # An empty temporary needs no heap allocation.
     unmoved, none = heap_temporaries(kernel, term, {"n": 0})
     assert unmoved is kernel and none == {}
     code = emit_code(term)
