@@ -275,3 +275,26 @@ def test_weak_gradient_einsums_match_the_hexahedron_reference(tmp_path, target):
         **{name: Arr.from_numpy(value) for name, value in arrays.items()}, result=result
     )
     np.testing.assert_allclose(result.numpy(), expected, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("name", ["fmin", "fmax"])
+def test_math_extrema_preserve_nan_and_zero_selection(tmp_path, name):
+    from lanky.check import import_path
+
+    def extreme(xp, x, y):
+        return getattr(xp, name)(x, y)
+
+    x = np.array([-0.0, 0.0, np.nan, 1.0])
+    y = np.array([0.0, -0.0, 2.0, np.nan])
+    path = tmp_path / "extreme.py"
+    path.write_text(program_source(extreme, x=x, y=y))
+    expected = extreme(np, x, y)
+    for target in ("native", "c"):
+        output = Arr.zeros(expected.shape)
+        runner(import_path(path).extreme, target)(
+            x=Arr.from_numpy(x),
+            y=Arr.from_numpy(y),
+            result=output,
+        )
+        np.testing.assert_equal(output.numpy(), expected)
+        np.testing.assert_equal(np.signbit(output.numpy()), np.signbit(expected))
