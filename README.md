@@ -1067,17 +1067,21 @@ interface can change in a minor release; the CHANGELOG says when one does.
   storage=...)` and `Arr.from_cells` build such an array, and `Arr.cells()`
   reads it in one order whatever its layout. `examples/pairs.py` is the demo.
 - Elementary functions and complex parts, `loopty.math`: `sqrt`, `exp`,
-  `log`, `sin`, `cos`, `real`, `imag` and `conj`, numpy's natively and the
+  `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`,
+  `arcsin`, `arccos`, `arctan`, `arctan2`, `floor`, `ceil`, `fmin`, `fmax`,
+  `pow`, `real`, `imag` and `conj`, numpy's natively and the
   target library's compiled (`csqrt`, `clog`, `creal` on the C target,
   pyopencl's `cdouble_log` on OpenCL), each computed in the type numpy
   computes it in: `sqrt(k[i])` of an integer is a double, and `real`,
   `imag` and `conj` of a real are the number, `0` and the number. One numpy
   computes in half precision, `sqrt` of an `int8`, is a `TraceError` naming
-  `sqrt(1.0 * k[i])`. A value of one compares as any value does,
-  `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt` and the other supported scalar
-  functions trace to the same calls, as do `z[i].real`, `z[i].imag` and
-  `z[i].conjugate()`. Python's `math.sqrt` still requires a concrete float.
-  `examples/layer_potential.py` is pytential's QBX
+  `sqrt(1.0 * k[i])`. Complex inverse trigonometric functions use the C
+  target. OpenCL suggests selecting C or passing the operand's real part.
+  `floor`, `ceil` and `arctan2` take real operands. A result can be used
+  directly in a condition such as `if sqrt(x[i]) > 1.5:`. NumPy's `np.sqrt`
+  and supported scalar ufuncs trace to the same calls, as do `z[i].real`,
+  `z[i].imag` and `z[i].conjugate()`. Python's `math.sqrt` requires a concrete
+  float. `examples/layer_potential.py` is pytential's QBX
   single and double layer over complex points. `ipow(x, n)` is `x` to an
   integer power multiplied out as loopy multiplies one, by squaring, in both
   runs, so they agree bit for bit and the compiled kernel calls loopy's own

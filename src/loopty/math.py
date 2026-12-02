@@ -59,8 +59,12 @@ from typing import Any
 import numpy as np
 import pymbolic.primitives as prim
 
-__all__ = ["as_stated", "as_traced", "conj", "cos", "exp", "imag", "integer_power",
-           "ipow", "log", "real", "sin", "sqrt"]
+__all__ = [
+    "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
+    "ceil", "conj", "cos", "cosh", "exp", "floor", "fmax", "fmin", "imag",
+    "integer_power", "ipow", "log", "log2", "log10", "pow", "real", "sin", "sinh",
+    "sqrt", "tan", "tanh",
+]
 
 def integer_power(x: Any, n: Any) -> Any:
     """``x`` to the integer power ``n``, by squaring, as loopy's C does it.
@@ -117,14 +121,33 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "log": np.log,
     "sin": np.sin,
     "cos": np.cos,
+    "tan": np.tan,
+    "sinh": np.sinh,
+    "cosh": np.cosh,
+    "tanh": np.tanh,
+    "asin": np.arcsin,
+    "acos": np.arccos,
+    "atan": np.arctan,
+    "atan2": np.arctan2,
+    "log2": np.log2,
+    "log10": np.log10,
+    "floor": np.floor,
+    "ceil": np.ceil,
+    "fmin": np.fmin,
+    "fmax": np.fmax,
+    "pow": np.power,
     "real": np.real,
     "imag": np.imag,
     "conj": np.conj,
     "ipow": integer_power,
 }
 
+_PUBLIC_NAME = {
+    "asin": "arcsin", "acos": "arccos", "atan": "arctan", "atan2": "arctan2",
+}
 
-def _applied(name: str, value: Any) -> Any:
+
+def _applied(name: str, value: Any, *other: Any) -> Any:
     """``name`` of ``value``: numpy's natively, a recorded call when traced.
 
     The call is lanky's, as every traced value is, so that it compares and
@@ -135,17 +158,22 @@ def _applied(name: str, value: Any) -> Any:
 
     from loopty.arr import Arr
 
-    if isinstance(value, Arr) or isinstance(value, np.ndarray) and value.ndim:
-        raise TypeError(
-            f"loopty.math.{name} takes one value, such as {name}(x[i]), and not "
-            "an array: a kernel computes cell by cell"
-        )
-    stated = _statements_function(name, value)
-    if stated is not None:
-        return stated(value)
-    if isinstance(value, prim.ExpressionNode):
-        return Call(Var(name), (value,))
-    return FUNCTIONS[name](value)
+    operands = (value, *other)
+    for operand in operands:
+        if isinstance(operand, Arr) or isinstance(operand, np.ndarray) and operand.ndim:
+            shown = _PUBLIC_NAME.get(name, name)
+            cells = "x[i], y[i]" if other else "x[i]"
+            raise TypeError(
+                f"loopty.math.{shown} takes one value per operand, such as "
+                f"{shown}({cells}), and not an array: a kernel computes cell by cell"
+            )
+    if not other:
+        stated = _statements_function(name, value)
+        if stated is not None:
+            return stated(value)
+    if any(isinstance(operand, prim.ExpressionNode) for operand in operands):
+        return Call(Var(name), operands)
+    return FUNCTIONS[name](*operands)
 
 
 def _statements_function(name: str, value: Any) -> Any:
@@ -276,6 +304,81 @@ def sin(x: Any) -> Any:
 def cos(x: Any) -> Any:
     """The cosine, ``numpy.cos``."""
     return _applied("cos", x)
+
+
+def tan(x: Any) -> Any:
+    """Scalar ``numpy.tan`` in a kernel body."""
+    return _applied("tan", x)
+
+
+def sinh(x: Any) -> Any:
+    """Scalar ``numpy.sinh`` in a kernel body."""
+    return _applied("sinh", x)
+
+
+def cosh(x: Any) -> Any:
+    """Scalar ``numpy.cosh`` in a kernel body."""
+    return _applied("cosh", x)
+
+
+def tanh(x: Any) -> Any:
+    """Scalar ``numpy.tanh`` in a kernel body."""
+    return _applied("tanh", x)
+
+
+def arcsin(x: Any) -> Any:
+    """Scalar ``numpy.arcsin`` in a kernel body."""
+    return _applied("asin", x)
+
+
+def arccos(x: Any) -> Any:
+    """Scalar ``numpy.arccos`` in a kernel body."""
+    return _applied("acos", x)
+
+
+def arctan(x: Any) -> Any:
+    """Scalar ``numpy.arctan`` in a kernel body."""
+    return _applied("atan", x)
+
+
+def arctan2(x: Any, y: Any) -> Any:
+    """Scalar ``numpy.arctan2`` in a kernel body."""
+    return _applied("atan2", x, y)
+
+
+def log2(x: Any) -> Any:
+    """Scalar ``numpy.log2`` in a kernel body."""
+    return _applied("log2", x)
+
+
+def log10(x: Any) -> Any:
+    """Scalar ``numpy.log10`` in a kernel body."""
+    return _applied("log10", x)
+
+
+def floor(x: Any) -> Any:
+    """Scalar ``numpy.floor`` in a kernel body."""
+    return _applied("floor", x)
+
+
+def ceil(x: Any) -> Any:
+    """Scalar ``numpy.ceil`` in a kernel body."""
+    return _applied("ceil", x)
+
+
+def fmin(x: Any, y: Any) -> Any:
+    """Scalar ``numpy.fmin`` in a kernel body."""
+    return _applied("fmin", x, y)
+
+
+def fmax(x: Any, y: Any) -> Any:
+    """Scalar ``numpy.fmax`` in a kernel body."""
+    return _applied("fmax", x, y)
+
+
+def pow(x: Any, y: Any) -> Any:
+    """Scalar ``numpy.power`` in a kernel body."""
+    return _applied("pow", x, y)
 
 
 def real(x: Any) -> Any:
