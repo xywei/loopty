@@ -3339,6 +3339,46 @@ def test_a_negated_truth_value_is_refused_by_the_trace():
     agrees(negations, fixes)
 
 
+@kernel
+def times_negative_one(u: Arr[Fin[n], np.uint8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in u.dom:
+        y[i] = -1 * u[i]
+
+
+@kernel
+def times_boolean(b: Arr[Fin[n], Bool], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in b.dom:
+        y[i] = -1 * b[i]
+
+
+def test_explicit_multiplication_by_negative_one_has_its_numpy_meaning():
+    with pytest.raises(TraceError, match="Python integer -1 out of bounds for uint8"):
+        times_negative_one.trace()
+    with pytest.raises(OverflowError, match="-1 out of bounds for uint8"):
+        times_negative_one(u=np.array([3], np.uint8), y=np.zeros(1, np.int64))
+    agrees(times_boolean, lambda: {
+        "b": np.array([True, False]), "y": np.zeros(2, np.int64),
+    })
+
+
+@pytest.mark.parametrize(("operation", "fix"), [
+    (lambda k: True - k, "1 - k[i]"),
+    (lambda k: False + k, "0 + k[i]"),
+    (lambda k: k + True, "k[i] + 1"),
+    (lambda k: True * k, "1 * k[i]"),
+    (lambda k: k * np.False_, "k[i] * 0"),
+])
+def test_a_literal_bool_in_arithmetic_names_the_integer_spelling(operation, fix):
+    @kernel
+    def truth_operand(k: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
+        for i in k.dom:
+            y[i] = operation(k[i])
+
+    with pytest.raises(TraceError, match="at test_arithmetic.py:") as refused:
+        truth_operand.trace()
+    assert f"Write '{fix}'" in str(refused.value)
+
+
 # }}}
 
 

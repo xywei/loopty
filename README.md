@@ -1336,12 +1336,12 @@ interface can change in a minor release; the CHANGELOG says when one does.
   refusal and computed compiled (#166). So is a value stored into a signed
   integer array that does not hold it, a `uint64` past `2**63` into `Int`,
   an `Int` into an `np.int8` array, or a real past `2**63`, or a NaN, into
-  `Int`, whose value only the compiled kernel knows (#159). The written `-1 *
-  u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
-  it computes (#168). A numpy scalar keeps its dtype on either side of an
-  operator: `np.float64(0.1) * x[i]` multiplies a `float32` in double
-  precision, and `x[np.uint8(200) + i]` takes the sum round in `uint8`.
-  Two statements of one kernel whose lowered
+  `Int`, whose value only the compiled kernel knows (#159). For unsigned
+  `u`, NumPy and the trace both refuse the written `-1 * u[i]`. The unary
+  negation `-u[i]` wraps in the unsigned dtype. A numpy scalar keeps its
+  dtype on either side of an operator: `np.float64(0.1) * x[i]` multiplies
+  a `float32` in double precision, and `x[np.uint8(200) + i]` takes the
+  sum round in `uint8`. Two statements of one kernel whose lowered
   arithmetic differs only by the dtype of an equal literal are generated
   with the first one's literal, since loopy maps a subexpression to the
   result of an equal one, and pymbolic finds a numpy scalar equal to any
@@ -1583,14 +1583,11 @@ on the inputs it runs.
   repeats the statement's guard. In each case, widen the narrow value first,
   `a[i] * np.int64(1) + i * i`, which both runs compute alike, and store a
   `uint64` into an `np.uint64` array.
-- **A few spellings fail without naming the fix**
-  ([#172](https://github.com/xywei/loopty/issues/172),
-  [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
+- **A reduction in a branch predicate**
+  ([#172](https://github.com/xywei/loopty/issues/172)). A sum in a guard,
   `if reduce_sum(x[j] for j in x.dom) > 1:`, raises a source-located
-  `TraceError`. Compute the sum into an array in a statement of its own and
-  read that array in the condition. A truth value first in arithmetic,
-  `True - k[i]`, fails while tracing with Python's `TypeError`: write the
-  integer, `1 - k[i]`.
+  `TraceError`. Compute the sum into an array in a preceding statement and
+  read that cell in the condition.
 - **A refused program has written its outputs**
   ([#176](https://github.com/xywei/loopty/issues/176)). When a compiled
   program raises `RefusedNatively` for a call that follows one of its checks

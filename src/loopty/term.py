@@ -23,7 +23,7 @@ from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import Add
+from lanky.terms import Add, Product
 
 __all__ = [
     "COUNT_PARAM",
@@ -37,6 +37,7 @@ __all__ = [
     "Callsite",
     "Difference",
     "Expression",
+    "ExplicitProduct",
     "Fiber",
     "Hypothesis",
     "Reduction",
@@ -154,6 +155,10 @@ def declared_layout(
             continue
         out[name] = (counts, offsets)
     return out
+
+
+class ExplicitProduct(Product):
+    """A written multiplication by -1, distinct from a symbolic negation."""
 
 
 class Difference(Add):
