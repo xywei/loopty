@@ -3609,6 +3609,7 @@ class Schedule:
         #: the statements it took out of the kernel, which have no instances
         #: and no loops in the schedule any more.
         self._substituted: tuple[str, ...] = ()
+        self._substitution_input: Schedule | None = None
         self._gone: frozenset[str] = frozenset()
         #: The arrays :meth:`contract` keeps in a window, and each window.
         self._windows: dict[str, Window] = {}
@@ -6023,12 +6024,13 @@ class Schedule:
         dependences of the program as it now runs: the reads of the array are
         gone, and the reads that replace them are there. The kernel's
         instructions are ordered by those too
-        (:meth:`_ordered_by_dependences`). A substitution through two arrays,
-        one computed from the other, is refused, unless the first is computed
-        from arrays nothing in the term writes: then its value at a cell is
-        the same wherever it is computed, and nothing is carried through it
-        (grudge's ``v.n`` from the normals, read by the flux, read by the
-        lift, in ``examples/advection.py``). Keeping an array in the
+        (:meth:`_ordered_by_dependences`). Through two dense floating-point
+        intermediates, the reads carry the original producers' versions all
+        the way to their final consumers. Each stored conversion is retained
+        in the independently checked expanded kernel. The wider case of
+        read-only inputs also applies to grudge's ``v.n`` from the normals,
+        read by the flux and then the lift in ``examples/advection.py``.
+        Keeping an array in the
         window of cells that are live at once (:meth:`contract`) is the other
         way of storing it less, and an array is stored one way or the other.
         """
@@ -6142,6 +6144,62 @@ class Schedule:
                 and not self._computed_from_inputs(name)
             }
         )
+        names = {
+            name
+            for kind, name, _indices, _part in _accesses(producer, term)
+            if kind == "read" and name in self._substituted
+        }
+        composed = False
+        if (taken or names) and len(self._substituted) == 1:
+            from loopty.storage_input import (
+                UnsupportedInput,
+                check_substituted_kernel,
+                composed_source,
+            )
+
+            try:
+                check_substituted_kernel(self)
+            except UnsupportedInput:
+                # The previous read-only shortcut has no writable operands
+                # whose versions could move. Keep it for its wider inputs.
+                if taken or through:
+                    raise
+            else:
+                if names and self._steps[-1][0] == "substitute":
+                    # Resolve the downstream producer first. Then all of its
+                    # consumers explicitly read the upstream producer, whose
+                    # original instance is the version each must see.
+                    previous = self._substitution_input
+                    if previous is not None:
+                        earlier = self._steps[-1][1][0]
+                        result = previous.substitute(handle).substitute(earlier)
+                        # Keep the author's steps for display and retargeting.
+                        # The cast records retain the checked version order.
+                        result._steps = (*self._steps, recipe)
+                        result._steps_at = (*self._steps_at, _called_at())
+                        result._history = (*self._history, text)
+                        result._substituted = (*self._substituted, array)
+                        result._examples = self._examples
+                        check_substituted_kernel(result)
+                        return result
+                if taken:
+                    effective = composed_source(term, self._substituted)
+                    readers = [
+                        stmt
+                        for stmt in effective.stmts
+                        if stmt.id not in self._gone
+                        and stmt.id != producer.id
+                        and any(
+                            k == "read" and name == array
+                            for k, name, _, _ in _accesses(stmt, term)
+                        )
+                    ]
+                    if not readers:
+                        raise ValueError(
+                            f"{text}: no composed consumer reads {handle!r}"
+                        )
+                    taken = []
+                    composed = True
         if taken or through:
             how = (
                 f"{self._stmts_shown(taken[:1])} reads {handle!r} and runs no more"
@@ -6157,7 +6215,7 @@ class Schedule:
 
         # the zeros no read sees were dropped where the schedule was made, on
         # the fact a substitution asks, which it rests on as it stands
-        unseen = self._unseen.get(array)
+        unseen = None if composed else self._unseen.get(array)
         fact = unseen or self._definedness_fact(
             [producer], readers, array, text, recipe
         )
@@ -6170,6 +6228,7 @@ class Schedule:
             )
         gone = {stmt.id for stmt in writers}
         staged = self._clone()
+        staged._substitution_input = self
         staged._substituted = (*self._substituted, array)
         staged._gone = self._gone | gone
         # The statements taken out have no instances left, and the loops
@@ -6228,6 +6287,8 @@ class Schedule:
         staged._order = [loop for loop in self._order if loop in live]
         draft = staged._draft()
         if draft.kernel is not None:
+            if composed:
+                draft.kernel = lp.expand_subst(draft.kernel)
             ids = self._lowering.insn_ids
             removed = [
                 ids[stmt.id]
@@ -6245,7 +6306,7 @@ class Schedule:
             if reason is not None:
                 draft.unbuildable = reason
             draft.kernel = staged._ordered_by_dependences(draft)
-        return staged._commit(
+        result = staged._commit(
             draft,
             text,
             recipe,
@@ -6253,6 +6314,9 @@ class Schedule:
             gone=frozenset(gone),
             substituted=(array, producer, tuple(readers)),
         )
+        if composed:
+            check_substituted_kernel(result)
+        return result
 
     @property
     def substituted(self) -> tuple[str, ...]:
