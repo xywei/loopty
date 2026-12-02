@@ -720,6 +720,7 @@ class Collision:
     second: tuple[str, dict[str, int]]
     reads: tuple[str, ...] = ()
     relation: int = 0
+    through: str = ""
 
     @property
     def instances(self) -> str:
@@ -760,7 +761,8 @@ class Collision:
     @property
     def where(self) -> str:
         """``: cell[0, 1] = 1 and cell[1, 2] = 1``, or nothing."""
-        return f", where {' and '.join(self.reads)}" if self.reads else ""
+        values = f", where {' and '.join(self.reads)}" if self.reads else ""
+        return values + (f", through {self.through}" if self.through else "")
 
 
 def _instance(stmt_id: str, coords: Mapping[str, int]) -> str:
@@ -832,6 +834,83 @@ def collisions(
                 reads=_subscript_reads(by_stmt, logged, (first, touch), reads),
             )
         earlier.append(touch)
+
+
+def carried_collisions(term: Term, logged: Logged, dep: Any) -> Iterator[Collision]:
+    """Follow a consumed temporary cell back to the instance that supplied it.
+
+    Collision order is the producer read's original order relative to the
+    conflicting write. The scheduled dependence names the consumer in its
+    place, even when that consumer executes after the write in the source.
+    """
+    from lanky.terms import structurally_equal
+
+    from loopty.handles import statement_names
+    from loopty.source import instances_text
+
+    carried = dep.carried_read
+    if carried is None:
+        return
+    read_first = dep.kind == "war"
+    reader, writer = (dep.source, dep.sink) if read_first else (dep.sink, dep.source)
+    writer_indices = dep.sink_indices if read_first else dep.source_indices
+    # A later store supplies the next version of a cell. Initialization or a
+    # different store cannot license attributing a read to this producer.
+    supplier: dict[tuple, Touch] = {}
+    consumers: dict[tuple, dict[tuple, Touch]] = {}
+    for touch in logged.log:
+        if touch.array != dep.through:
+            continue
+        if touch.kind == "write":
+            if touch.stmt == carried.producer:
+                supplier[touch.cell] = touch
+            else:
+                supplier.pop(touch.cell, None)
+        elif (
+            touch.stmt == reader and touch.cell in supplier
+            and structurally_equal(touch.indices, carried.reader_indices)
+        ):
+            storing = supplier[touch.cell]
+            consumers.setdefault(storing.coords, {})[touch.coords, touch.cell] = touch
+    if not consumers:
+        return
+
+    def producer_read(touch: Touch) -> bool:
+        return (
+            touch.kind == "read" and touch.stmt == carried.producer
+            and touch.coords in consumers
+            and structurally_equal(touch.indices, carried.producer_indices)
+        )
+
+    def writing(touch: Touch) -> bool:
+        return (
+            touch.kind == "write" and touch.stmt == writer
+            and structurally_equal(touch.indices, writer_indices)
+        )
+
+    def wanted(first: Touch, second: Touch) -> bool:
+        read, write = (first, second) if read_first else (second, first)
+        return producer_read(read) and writing(write)
+
+    stmts = {stmt.id: stmt for stmt in term.stmts}
+    named = statement_names(term)
+    for found in collisions(
+        term, logged, dep.array, wanted, only=lambda t: producer_read(t) or writing(t),
+    ):
+        read = found.first if read_first else found.second
+        write = found.second if read_first else found.first
+        point = tuple(read[1][axis] for axis in stmts[carried.producer].inames)
+        for touch in consumers[point].values():
+            used = (reader, _coords(stmts, touch))
+            if used == write:
+                continue
+            first, second = (used, write) if read_first else (write, used)
+            cell = ", ".join(map(str, touch.cell))
+            producer, = instances_text(named, read)
+            yield dataclasses.replace(
+                found, first=first, second=second,
+                through=f"{dep.through}[{cell}] supplied by {producer}",
+            )
 
 
 def _coords(by_stmt: Mapping[str, Any], touch: Touch) -> dict[str, int]:

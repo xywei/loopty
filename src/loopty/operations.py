@@ -271,6 +271,36 @@ def numpy_arithmetic_preambles(preamble_info: Any) -> Iterator[tuple[str, str]]:
     """
     target = preamble_info.kernel.target
     for function in sorted(preamble_info.seen_functions, key=lambda f: f.c_name):
+        if function.name == "loopty_signed_pow":
+            base, exp = function.arg_dtypes
+            signed = target.dtype_to_typename(base)
+            exponent = target.dtype_to_typename(exp)
+            work = "uint" if base.numpy_dtype.itemsize < 8 else "ulong"
+            negative = ""
+            if exp.numpy_dtype.kind == "i":
+                # Preserve loopy's reciprocal-in-the-base-type behavior for
+                # negative exponents, without negating the smallest exponent.
+                negative = """
+  if (power < 0) {
+    if (value == 1) return 1;
+    if (value == -1) return (power & 1) ? -1 : 1;
+    return 0;
+  }"""
+            yield f"{_TAG}_{function.c_name}", f"""
+inline {signed} {function.c_name}({signed} value, {exponent} power)
+{{{negative}
+  {work} factor = ({work}) value;
+  {work} result = 1;
+  ulong remaining = (ulong) power;
+  while (remaining) {{
+    if (remaining & 1) result *= factor;
+    remaining >>= 1;
+    factor *= factor;
+  }}
+  return as_{signed}((u{signed}) result);
+}}
+"""
+            continue
         if function.name not in _DEFINITIONS:
             continue
         dtype = function.result_dtypes[0].numpy_dtype
@@ -439,10 +469,8 @@ class NumpyArithmetic:
         clang as an ``unsigned long``. Each is written as C writes ``INT_MIN``,
         ``(-2147483647 - 1)``, and ``(-9223372036854775807l - 1)``, in the type
         loopy gives it (:func:`_smallest`), where the target wraps round a
-        signed sum (:attr:`wraps`). OpenCL C does not, and its compilers fold
-        ``k[i] + (-2147483647 - 1)`` into ``k[i] | (-2147483647 - 1)``, which
-        a sum that cannot overflow is: the literal is left to loopy there,
-        whose wider type computes the sum without overflow.
+        signed sum (:attr:`wraps`). OpenCL expressions compute the sum in
+        unsigned arithmetic and reinterpret its bits in the signed dtype.
         """
         from loopy.symbolic import Literal
 

@@ -1930,6 +1930,7 @@ def _time(
     tags: Mapping[str, str],
     stmt_id: str,
     values: Mapping[str, Any],
+    unordered: frozenset[str] = frozenset(),
 ) -> list[Any]:
     """A statement's time vector at ``values``, as :func:`loopty.schedule._time_map`.
 
@@ -1939,7 +1940,7 @@ def _time(
     """
     schedule = _schedule_module()
     layout = schedule._Layout(stmt_ids=tuple(coords), coords=dict(coords))
-    nests = schedule._nests(layout, order, dict(tags))
+    nests = schedule._nests(layout, order, dict(tags), unordered)
     coefficients = schedule._coefficients(layout.stmt_ids, nests)
     depth = max((len(nest) for nest in nests.values()), default=0)
     nest = nests[stmt_id]
@@ -2097,6 +2098,76 @@ def _same_cell(
     return conjunction(parts)
 
 
+def _concurrent_update_obligation(
+    origin: Any, steps: Sequence[Any], array: str, witness: tuple
+) -> Any:
+    """Distinct updates to the same cell must run at different ordered times
+    on the same work item. Rebuild both instances from the source statements
+    and the recorded step maps, including steps that removed a writer.
+    """
+    from loopty.term import commutes
+
+    term = origin._term
+    gone = set(origin._gone).union(*(s.gone for s in steps))
+    writers = [
+        stmt
+        for stmt in term.stmts
+        if stmt.id not in gone and stmt.assignee.array == array and commutes(stmt)
+    ]
+    if any(_schedule_module()._unread(stmt.assignee.indices) for stmt in writers):
+        raise Unstatable(
+            f"an update of {array} has an index isl cannot read exactly"
+        )
+    step = steps[-1]
+    (source_id, source), (sink_id, sink), params = witness
+    parts = []
+    counterexample = None
+    for a in writers:
+        for b in writers:
+            claim = Claim(term)
+            claim.hypotheses.extend(step.assumptions)
+            first = _chain(claim, origin, a, steps, "a")
+            second = _chain(claim, origin, b, steps, "b")
+            claim.hypotheses.append(
+                lexicographically_before(
+                    _stage_time(origin, steps, 0, a.id, first[0]),
+                    _stage_time(origin, steps, 0, b.id, second[0]),
+                )
+            )
+            claim.hypotheses.append(
+                _equal(
+                    [substitute(plain(i), first[0]) for i in a.assignee.indices],
+                    [substitute(plain(i), second[0]) for i in b.assignee.indices],
+                )
+            )
+            times = _equal(
+                _stage_time(origin, steps, len(steps), a.id, first[-1]),
+                _stage_time(origin, steps, len(steps), b.id, second[-1]),
+            )
+            goals = [LogicalNot(times)]
+            if step.work is not None:
+                goals.append(
+                    _work_item_goal(
+                        claim, step.work, (a.id, "", first[-1]), (b.id, "", second[-1])
+                    )
+                )
+            label = f"updates of {array} by {_said(term, a.id)} and {_said(term, b.id)}"
+            part = _lanky_obligations().Part(
+                f"updates_{len(parts)}", label, claim.close(conjunction(goals))
+            )
+            parts.append(part)
+            if (a.id, b.id) == (source_id, sink_id):
+                try:
+                    values = dict(params)
+                    values |= _stages(origin, a, steps, source, params, "a", part)
+                    values |= _stages(origin, b, steps, sink, params, "b", part)
+                except (Unstatable, isl.Error, KeyError, ValueError):
+                    continue
+                text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+                counterexample = _counterexample(part, values, text)
+    return _obligation(parts, counterexample, refuted=True)
+
+
 def _class_label(term: Term, a: Stmt, b: Stmt, first: tuple, second: tuple) -> str:
     """``u[t, i - 1] read by ... (f.py:3) after u[t + 1, i] is written by the
     same statement``: each statement named as a message names it, and each
@@ -2117,6 +2188,15 @@ def _class_label(term: Term, a: Stmt, b: Stmt, first: tuple, second: tuple) -> s
         f"{verb[1]} by "
         + ("the same statement" if a.id == b.id else _said(term, a.id))
     )
+
+
+@dataclass
+class _RefusalBindings:
+    """Actual fresh variables and access sites in the independently stated parts."""
+
+    work: dict[str, dict[str, str]] = field(default_factory=dict)
+    within: dict[str, tuple] = field(default_factory=dict)
+    extra: dict[str, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
 
 
 def cast_obligation(cast: Any) -> Any:
@@ -2146,20 +2226,27 @@ def cast_obligation(cast: Any) -> Any:
     """
     origin = cast.schedule
     steps = tuple(cast.steps)
+    # Logical parameters can have different fresh names in isl and Lean.
+    # Record them as the independent part is stated, for concrete replay.
+    bindings = _RefusalBindings()
     try:
+        if cast.kind == "disjoint-writes":
+            return _concurrent_update_obligation(origin, steps, *cast.refusal)
         if cast.kind == "bijective":
             parts = _bijective_parts(origin, steps)
         else:
-            parts = _monotone_parts(origin, steps)
+            parts = _monotone_parts(origin, steps, bindings)
     except Unstatable as exc:
         return _declined(str(exc))
     counterexample = None
     if cast.refusal is not None:
-        counterexample = _refusal(origin, steps, cast.refusal, parts)
+        counterexample = _refusal(origin, steps, cast.refusal, parts, bindings)
     return _obligation(parts, counterexample, refuted=cast.refuted)
 
 
-def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
+def _monotone_parts(
+    origin: Any, steps: Sequence[Any], bindings: _RefusalBindings,
+) -> list[Any]:
     lanky = _lanky_obligations()
     term = origin._term
     parts = []
@@ -2184,6 +2271,10 @@ def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
             at_b = _footprint_place(
                 claim, b, list(chain_b[0].values()), second.inames, second.domain, "d"
             )
+            bindings.extra[found.name] = (
+                tuple(var.name for var in at_a[len(a.inames):]),
+                tuple(var.name for var in at_b[len(b.inames):]),
+            )
             placement = found.window.placement
             claim.hypotheses.append(
                 _equal(
@@ -2205,6 +2296,7 @@ def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
         elif found.kind == "carried":
             producer, at, stored_first = found.through
             p = claim.coordinates(producer.inames, "p")
+            bindings.extra[found.name] = (tuple(var.name for var in p),)
             domain = _described(
                 producer.domain, f"the loops of {_said(term, producer.id)}"
             )
@@ -2295,21 +2387,24 @@ def _monotone_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
             )
         parts.append(lanky.Part(found.name, found.label, claim.close(goal)))
         if work is not None and not private_conflict:
+            name = f"{found.name}_work_item"
+            bindings.work[name] = {}
             together = _work_item_goal(
                 claim,
                 work,
                 (a.id, found.first[3], chain_a[-1]),
                 (b.id, found.second[3], chain_b[-1]),
+                bound_parameters=bindings.work[name],
             )
             parts.append(
                 lanky.Part(
-                    f"{found.name}_work_item",
+                    name,
                     f"{found.label}, on one work item",
                     claim.close(together),
                 )
             )
     if work is not None:
-        parts += _within_parts(origin, steps, work)
+        parts += _within_parts(origin, steps, work, bindings.within)
     if not parts:
         # no two accesses a dependence can join: there is nothing to reverse
         parts.append(
@@ -2329,6 +2424,7 @@ def _work_item_goal(
     other: tuple[str, str, Mapping[str, Any]],
     *,
     may_share: bool = False,
+    bound_parameters: dict[str, str] | None = None,
 ) -> Any:
     """Two instances run on one work item of every hardware axis, as a proposition.
 
@@ -2351,9 +2447,12 @@ def _work_item_goal(
     def start(loop: str) -> Any:
         if loop not in starts:
             known = work.starts.get(loop)
-            starts[loop] = (
-                claim.fresh(f"start_{loop}") if known is None else plain(known)
-            )
+            if known is None:
+                starts[loop] = claim.fresh(f"start_{loop}")
+                if bound_parameters is not None:
+                    bound_parameters[starts[loop].name] = work.start_parameters[loop]
+            else:
+                starts[loop] = plain(known)
         return starts[loop]
 
     def at(end: tuple[str, str, Mapping[str, Any]], axis: str) -> Any:
@@ -2369,6 +2468,8 @@ def _work_item_goal(
             if axis not in results:
                 name = "".join(c if c.isalnum() else "_" for c in axis)
                 results[axis] = claim.fresh(f"result_{name}")
+                if bound_parameters is not None:
+                    bound_parameters[results[axis].name] = work.result_parameters[axis]
             return results[axis]
         return None
 
@@ -2385,7 +2486,9 @@ def _work_item_goal(
     return conjunction(equal)
 
 
-def _within_parts(origin: Any, steps: Sequence[Any], work: Any) -> list[Any]:
+def _within_parts(
+    origin: Any, steps: Sequence[Any], work: Any, cells: dict[str, tuple]
+) -> list[Any]:
     """A statement's sum reading a cell its own instruction writes, apart.
 
     One instance makes both accesses, so the pair is no dependence class, and
@@ -2460,6 +2563,7 @@ def _within_parts(origin: Any, steps: Sequence[Any], work: Any) -> list[Any]:
         same = _same_cell(origin, stmt, stmt, cell, write[2], chain[0], chain[0])
         claim.hypotheses.append(same)
         written = _cell(term, stmt, write[1], write[2])
+        cells[f"within_{count}"] = (stmt, cell, write)
         parts.append(
             lanky.Part(
                 f"within_{count}",
@@ -2486,7 +2590,7 @@ def _stage_time(
             origin._origin_layout.coords, origin._origin_order, {}, stmt_id, values
         )
     step = steps[stage - 1]
-    return _time(step.new, step.order, step.tags, stmt_id, values)
+    return _time(step.new, step.order, step.tags, stmt_id, values, step.unordered)
 
 
 @dataclass(frozen=True)
@@ -2729,8 +2833,100 @@ def _bijective_parts(origin: Any, steps: Sequence[Any]) -> list[Any]:
     return parts
 
 
+def _access_at(
+    inames: Sequence[str], domain: isl.Set, indices: Sequence[Any],
+    coords: Mapping[str, int], params: Mapping[str, int],
+) -> isl.Map:
+    """The exact access at the supplied loops, with sum binders still free."""
+    from loopty.window import affine_indices
+
+    if not affine_indices(indices):
+        raise Unstatable("an indirect access has no exact witness map")
+    relation = flow.access_relation(inames, domain, indices)
+    relation = _schedule_module()._at_sizes(relation, params)
+    for i, name in enumerate(inames):
+        if name in coords:
+            relation = relation.fix_val(isl.dim_type.in_, i, int(coords[name]))
+    return relation
+
+
+def _shared_access(
+    first: isl.Map, second: isl.Map, placement: Any = None,
+) -> Any:
+    """Concrete loops reaching the same cell, or the same slot when requested."""
+    from loopty.oracle import sample_pair
+    from loopty.window import _aligned
+
+    if placement is not None:
+        slot = placement.isl_map()
+        first = first.apply_range(slot)
+        second = second.apply_range(slot)
+    first, second = _aligned(first, second)
+    return sample_pair(first.apply_range(second.reverse()))
+
+
+def _carried_point(
+    origin: Any, found: _Class, source: Mapping[str, int], sink: Mapping[str, int],
+    params: Mapping[str, int], binders: Sequence[str],
+) -> dict[str, int] | None:
+    """A producer that supplied the read and has the dependence's original order."""
+    from lanky.terms import structurally_equal
+
+    from loopty.window import accesses, lift
+
+    producer, requested, stored_first = found.through
+    reader, read_at = (found.a, source) if stored_first else (found.b, sink)
+    writer, wrote_at = (found.b, sink) if stored_first else (found.a, source)
+    layout = origin._origin_layout
+    ordered = origin._before if stored_first else origin._before.reverse()
+    ordered = _schedule_module()._at_sizes(ordered, params)
+    ordered = ordered.fix_val(isl.dim_type.out, 0, layout.index(writer.id))
+    for k, name in enumerate(writer.inames, start=1):
+        ordered = ordered.fix_val(isl.dim_type.out, k, wrote_at[name])
+    allowed = ordered.domain().apply(
+        lift(producer, layout.index(producer.id), layout.width)
+    )
+    writing = _access_at(
+        producer.inames, producer.domain, producer.assignee.indices, {}, params
+    )
+    writing = writing.intersect_domain(allowed)
+    for access in accesses(origin._term, producer.assignee.array, (reader,)):
+        if access.kind != "read" or not structurally_equal(access.indices, requested):
+            continue
+        reading = _access_at(access.inames, access.domain, requested, read_at, params)
+        pair = _shared_access(reading, writing)
+        if pair is not None:
+            taken, stored = pair
+            values = _point(binders, stored)
+            # The original read spelling in the carried premise retains its
+            # enclosing sum binders. The statement's own loops have stage names.
+            own = len(reader.inames)
+            values.update(_point(access.inames[own:], taken[own:]))
+            return values
+    return None
+
+
+def _window_pair_point(
+    found: _Class, source: Mapping[str, int], sink: Mapping[str, int],
+    params: Mapping[str, int], names: tuple[tuple[str, ...], ...],
+) -> dict[str, int] | None:
+    """Reduction coordinates on each end of a cast that reordered one slot."""
+    a, b = found.accesses
+    left = _access_at(a.inames, a.domain, a.indices, source, params)
+    right = _access_at(b.inames, b.domain, b.indices, sink, params)
+    pair = _shared_access(left, right, found.window.placement)
+    if pair is None:
+        return None
+    x, y = pair
+    return {
+        **_point(names[0], x[len(a.stmt.inames):]),
+        **_point(names[1], y[len(b.stmt.inames):]),
+    }
+
+
 def _refusal(
-    origin: Any, steps: Sequence[Any], refusal: Any, parts: Sequence[Any]
+    origin: Any, steps: Sequence[Any], refusal: Any, parts: Sequence[Any],
+    bindings: _RefusalBindings,
 ) -> Any:
     """The refused class and isl's pair, as a counterexample to its part.
 
@@ -2740,7 +2936,8 @@ def _refusal(
     """
     from lanky.terms import structurally_equal
 
-    dep, witness = refusal
+    crossing = isinstance(refusal, _schedule_module()._WorkItemRefusal)
+    dep, witness = (refusal.dependence, refusal.witness) if crossing else refusal
     if not witness:
         return None
     (source_id, source), (sink_id, sink), params = witness
@@ -2750,31 +2947,71 @@ def _refusal(
         "waw": ("write", "write"),
     }
     wanted = kinds.get(dep.kind)
+    text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+    if crossing:
+        one, other = refusal.items
+        text += f", on work items {one} and {other} of {refusal.axis}"
+    if crossing and dep.within_read is not None:
+        for name, (stmt, cell, write) in bindings.within.items():
+            if (
+                stmt.id != source_id or stmt.id != sink_id or source != sink
+                or write[1] != dep.array
+                or not structurally_equal(cell, dep.within_read)
+                or not structurally_equal(write[2], dep.sink_indices)
+            ):
+                continue
+            part = next(p for p in parts if p.name == name)
+            try:
+                values = dict(params)
+                values.update(_stages(origin, stmt, steps, source, params, "a", part))
+            except (Unstatable, isl.Error, KeyError, ValueError):
+                return None
+            return _counterexample(part, values, text)
+        return None
     for found in _cast_classes(origin, steps):
         a, b, first, second = found.a, found.b, found.first, found.second
         if (found.kind == "window") != (getattr(dep, "window", None) is not None):
             continue
+        if (found.kind == "carried") != bool(dep.through):
+            continue
+        if found.kind == "carried" and found.through[0].assignee.array != dep.through:
+            continue
         if (a.id, b.id) != (dep.source, dep.sink) or (first[0], second[0]) != wanted:
+            continue
+        if crossing and (first[3], second[3]) != (dep.source_part, dep.sink_part):
             continue
         if first[1] != dep.array or not structurally_equal(
             tuple(first[2]), tuple(dep.source_indices)
         ) or not structurally_equal(tuple(second[2]), tuple(dep.sink_indices)):
             continue
-        if found.kind == "carried" or (
-            found.kind == "window" and "sum" in (first[3], second[3])
-        ):
-            # the producer's instance, a sum's binders: no point isl gave
-            return None
-        part = next((p for p in parts if p.name == found.name), None)
+        name = f"{found.name}_work_item" if crossing else found.name
+        part = next((p for p in parts if p.name == name), None)
         if part is None:
             return None
         try:
             values = dict(params)
             for stmt, coords, tag in ((a, source, "a"), (b, sink, "b")):
                 values |= _stages(origin, stmt, steps, coords, params, tag, part)
+            extra = {}
+            if found.kind == "carried":
+                extra = _carried_point(
+                    origin, found, source, sink, params, bindings.extra[found.name][0]
+                )
+            elif found.kind == "window" and "sum" in (first[3], second[3]):
+                extra = _window_pair_point(
+                    found, source, sink, params, bindings.extra[found.name]
+                )
+            if extra is None:
+                continue
+            values.update(extra)
         except (Unstatable, isl.Error, KeyError, ValueError):
             return None
-        text = _pair_text(origin, (source_id, source), (sink_id, sink), params)
+        if crossing:
+            values |= {
+                binder: refusal.hidden[parameter]
+                for binder, parameter in bindings.work[name].items()
+                if parameter in refusal.hidden
+            }
         return _counterexample(part, values, text)
     return None
 
@@ -3236,8 +3473,11 @@ def _radix_onto_hints(layout: Any, address: Any) -> Any:
 
 def layout_bounds_obligation(layout: Any, verdict: Any) -> Any:
     """Every cell of a layout is at an address of its buffer: a part per piece."""
+    from loopty.layout import _cell_at, _explained, _fixed
+
     lanky = _lanky_obligations()
     parts = []
+    counterexample = None
     try:
         for k, piece in enumerate(layout.pieces):
             claim = _layout_claim(layout)
@@ -3256,9 +3496,29 @@ def layout_bounds_obligation(layout: Any, verdict: Any) -> Any:
                     hints,
                 )
             )
-    except Unstatable as exc:
+            if (
+                not verdict.ok and verdict.witness and counterexample is None
+                and not layout.polynomial
+            ):
+                # The failed subset is of addresses. The part quantifies over
+                # one piece's cells; read an actual preimage in that piece.
+                params = dict(verdict.parameters or {})
+                address, = verdict.witness
+                cell = _cell_at(layout, address, params)
+                if cell is not None:
+                    relation = _fixed(piece.relation(), params)
+                    relation = relation.fix_val(isl.dim_type.out, 0, address)
+                    for i, value in enumerate(cell):
+                        relation = relation.fix_val(isl.dim_type.in_, i, value)
+                    if not relation.is_empty():
+                        values = {**params, **_point([v.name for v in coords], cell)}
+                        text = _explained(layout, "in-bounds", verdict)
+                        counterexample = _counterexample(
+                            parts[-1], values, text or str(cell)
+                        )
+    except (Unstatable, isl.Error) as exc:
         return _declined(str(exc))
-    return _obligation(parts, refuted=verdict.ok is False)
+    return _obligation(parts, counterexample, refuted=verdict.ok is False)
 
 
 def layout_injective_obligation(layout: Any, verdict: Any) -> Any:
@@ -3357,7 +3617,17 @@ def layout_onto_obligation(layout: Any, verdict: Any) -> Any:
         )
     except (Unstatable, isl.Error) as exc:
         return _declined(str(exc))
-    return _obligation([part], refuted=verdict.ok is False)
+    counterexample = None
+    if not verdict.ok and verdict.witness:
+        from loopty.layout import _explained
+
+        address, = verdict.witness
+        params = dict(verdict.parameters or {})
+        counterexample = _counterexample(
+            part, {**params, x.name: address},
+            _explained(layout, "onto", verdict) or f"address {address}",
+        )
+    return _obligation([part], counterexample, refuted=verdict.ok is False)
 
 
 def _isl_inverse(layout: Any, x: Any) -> Any:
@@ -3516,6 +3786,7 @@ def window_obligation(window: Any) -> Any:
         if access.kind == "read"
     ]
     parts = []
+    sum_binders = {}
     try:
         for k, access in enumerate(found):
             for p, first in enumerate(producers):
@@ -3573,12 +3844,17 @@ def window_obligation(window: Any) -> Any:
                             f", stored by {_said(term, first.id)}, then by "
                             f"{_said(term, second.id)}"
                         )
+                    sum_binders[name] = tuple(
+                        var.name for var in at_r[len(access.stmt.inames):]
+                    )
                     parts.append(lanky.Part(name, label, claim.close(goal)))
     except Unstatable as exc:
         return _declined(str(exc))
     counterexample = None
     if window.refusal is not None:
-        counterexample = _window_refusal(origin, steps, window, found, parts)
+        counterexample = _window_refusal(
+            origin, steps, window, found, parts, sum_binders
+        )
     return _obligation(parts, counterexample, refuted=window.refuted)
 
 
@@ -3588,14 +3864,15 @@ def _window_refusal(
     window: Any,
     found: Sequence[Any],
     parts: Sequence[Any],
+    sum_binders: Mapping[str, tuple[str, ...]],
 ) -> Any:
     """isl's triple of a refused window, as a counterexample to its read's part.
 
-    A read in a sum reads at its binders too, which the triple does not
-    give, and is not stated.
+    A read in a sum also binds the reduction indices at which the producer's
+    stored cell was read.
     """
     k, triple = window.refusal
-    if not triple or not 0 <= k < len(found) or found[k].part == "sum":
+    if not triple or not 0 <= k < len(found):
         return None
     access = found[k]
     (reader, at), (stored_by, stored), (written_by, other), params = triple
@@ -3617,6 +3894,17 @@ def _window_refusal(
             (producers[written_by], other, "v"),
         ):
             values |= _stages(origin, stmt, steps, coords, params, tag, part)
+        if access.part == "sum":
+            producer = producers[stored_by]
+            read = _access_at(access.inames, access.domain, access.indices, at, params)
+            write = _access_at(
+                producer.inames, producer.domain, producer.assignee.indices,
+                stored, params,
+            )
+            pair = _shared_access(read, write)
+            if pair is None:
+                return None
+            values.update(_point(sum_binders[name], pair[0][len(access.stmt.inames):]))
     except (Unstatable, isl.Error, KeyError, ValueError):
         return None
     from loopty.source import instances_text

@@ -76,7 +76,8 @@ has no imaginary part, and an entry of ``Bool`` stored as a number is ``0`` or
 (:func:`native_scalar`), and :func:`scalar_parameters` asks it the same two
 questions.
 
-Nothing here checks array *shapes* against each other; see
+Non-affine dense extents are checked when the other axes determine their
+factors. For the other limits on checking array shapes against each other see
 ``docs/loopy-notes.md`` for why lowering has to declare some arrays without
 one, and the README's status list for the consequence. One thing about a shape
 is checked, because the facts rest on it: an axis written ``Fin[n + 1]`` is
@@ -1851,6 +1852,21 @@ def check_arguments(
     ragged_arguments(types, supplied, offsets_args)
     sizes_not_negative(types, supplied)
     sizes = resolve_sizes(types, supplied)
+    # A compiled array with a product extent can be declared by its reflected
+    # bound, or without a shape. Tie that bound to the caller's other axes
+    # whenever they determine it, before the body can touch the buffer.
+    from loopty.idx import is_affine
+
+    for name, typ in types.items():
+        if isinstance(typ, ArrType) and typ.domain is None and name in supplied:
+            for expr, extent in _axis_extents_of(supplied[name], typ):
+                if not is_affine(expr):
+                    expected = _evaluate_bound(expr, sizes)
+                    if expected is not None and extent != expected:
+                        raise ValueError(
+                            f"{name} has extent {extent} on its axis {expr}, "
+                            f"which the other arguments give extent {expected}"
+                        )
     domain_arguments(types, supplied, sizes)
     extents = axis_extents(types, supplied)
     element_types(types, supplied, sizes, extents)

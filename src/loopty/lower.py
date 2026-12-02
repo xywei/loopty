@@ -93,7 +93,7 @@ from loopty.flow import (
     ragged_bound_params,
     statement_accesses,
 )
-from loopty.idx import linearize
+from loopty.idx import is_affine, linearize
 from loopty.isl_reading import affine_form, declining, require_active
 from loopty.names import check_names, rename
 from loopty.operations import (
@@ -543,8 +543,43 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
     :meth:`map_comparison`.
     """
 
-    #: OpenCL C has no ``-fwrapv``; see :meth:`NumpyArithmetic.map_constant`.
-    wraps = False
+    # OpenCL's signed operations can be represented with unsigned arithmetic
+    # followed by a bit-preserving conversion. Signed literals stay signed.
+    wraps = True
+
+    def _signed_operation(self, expr: Any, type_context: Any) -> Any:
+        """Compute a signed sum or product modulo its inferred integer width."""
+        dtype = self.infer_type(expr).numpy_dtype
+        if dtype.kind != "i":
+            return None
+        identity = 0 if isinstance(expr, prim.Sum) else 1
+        children = tuple(
+            child for child in expr.children
+            if not (isinstance(child, int | np.integer) and child == identity)
+        )
+        if not children:
+            return identity
+        if len(children) == 1 and self.infer_type(children[0]).numpy_dtype == dtype:
+            return self.rec(children[0], type_context)
+        # uint avoids the promotion of ushort * ushort to signed int.
+        name = self.kernel.target.dtype_to_typename(self.infer_type(expr))
+        work = "ulong" if dtype.itemsize == 8 else "uint"
+        convert = prim.Variable(f"convert_{work}")
+        operands = tuple(
+            convert(self.rec(child, type_context)) for child in children
+        )
+        total = type(expr)(operands)
+        if dtype.itemsize < 4:
+            total = prim.Variable(f"convert_u{name}")(total)
+        return prim.Variable(f"as_{name}")(total)
+
+    def map_sum(self, expr: Any, type_context: Any) -> Any:
+        wrapped = self._signed_operation(expr, type_context)
+        return super().map_sum(expr, type_context) if wrapped is None else wrapped
+
+    def map_product(self, expr: Any, type_context: Any) -> Any:
+        wrapped = self._signed_operation(expr, type_context)
+        return super().map_product(expr, type_context) if wrapped is None else wrapped
 
     def map_comparison(self, expr: Any, type_context: Any) -> Any:
         """``==`` and ``!=`` of complex operands, part by part (#158).
@@ -609,6 +644,18 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         (:func:`_natural_power`); any other is loopy's.
         """
         exponent = expr.exponent
+        dtype = self.infer_type(expr)
+        power_type = self.infer_type(exponent)
+        if dtype.numpy_dtype.kind == "i" and power_type.numpy_dtype.kind in "iu":
+            from loopy.codegen import SeenFunction
+
+            name = f"loopty_pow_{dtype.numpy_dtype}_{power_type.numpy_dtype}"
+            self.codegen_state.seen_functions.add(
+                SeenFunction("loopty_signed_pow", name, (dtype, power_type), (dtype,))
+            )
+            return prim.Variable(name)(
+                self.rec(expr.base, type_context), self.rec(exponent, type_context)
+            )
         if isinstance(exponent, ScalarLiteral):
             exponent = exponent.value
         if (
@@ -2728,6 +2775,8 @@ class _Builder:
     def fresh_argument(self, base: str) -> str:
         """``base``, suffixed while it is a name the kernel already uses."""
         taken = set(dict(self.term.params)) | set(self.term.sizes)
+        taken.update(name for name, _ in self.term.tables)
+        taken.update(name for name, _ in self.term.temporaries)
         taken |= {iname for stmt in self.term.stmts for iname in stmt.inames}
         taken |= {symbol for symbol, _ in self.term.reflected}
         taken |= {arg.name for arg in self.extra_args}
@@ -3781,7 +3830,22 @@ def lower_generic(
         insn_ids[stmt.id] = insn_id
         predicates = frozenset()
         if stmt.guard is not None:
-            predicates = frozenset([expr.condition(stmt.guard)])
+            condition = expr.condition(stmt.guard)
+            if written in _names_in(condition):
+                from lanky.terms import render
+
+                cell = render(
+                    prim.Subscript(prim.Variable(written), stmt.assignee.indices)
+                )
+                text = stmt.text or f"{cell} = {render(stmt.expr)}"
+                raise LoweringError(
+                    f"{text} at {stmt.where}: its guard {render(stmt.guard)} "
+                    f"reads {written}, the array this statement writes. "
+                    f"For an in-bounds cell, write {cell} = "
+                    f"({render(stmt.expr)} if {render(stmt.guard)} else {cell}). "
+                    "For a conditional address, save the guard in a separate array"
+                )
+            predicates = frozenset([condition])
         insns.append(
             lp.Assignment(
                 assignee=assignee,
@@ -4492,6 +4556,19 @@ def _arguments(
             shape = tuple(_plain(extent) for extent in typ.domain.box())
         else:
             shape = tuple(_plain(size) for size in typ.axes)
+        # loopy checks declared extents in isl, whose constraints cannot
+        # contain a product of named sizes. Reuse the loop's reflected
+        # integer if it actually appears in the device signature.
+        dimensions = []
+        for size in shape:
+            if is_affine(size):
+                dimensions.append(size)
+            else:
+                bound = term.reflections.symbol(size)
+                if bound not in declared or bound not in dict(term.reflected):
+                    return None
+                dimensions.append(prim.Variable(bound))
+        shape = tuple(dimensions)
         free: set[str] = set()
         for size in shape:
             free |= {name for name in _names_in(size)}
@@ -4504,20 +4581,22 @@ def _arguments(
         mentions, ``coords: Arr[Fin[nv], Fin[2], Real]`` read only as
         ``coords[cell[c, k], d]``, is declared without a shape (see
         :func:`_used_names`), and loopy then indexes it in one dimension only.
-        Its strides need only the extents after the first, so where those are
-        declared, they are given instead: ``stride:2,stride:1``. ``None``
-        where they are not, or the array has one axis, or no box of axes.
+        Its strides need only the extents after the first. Give the known
+        strides directly and let loopy pass other strides from the supplied
+        buffer. Such a stride is a device argument even for a constant index.
         """
         if ragged or typ.domain is not None or len(typ.axes) < 2:
             return None
         trailing = [_plain(size) for size in typ.axes[1:]]
-        for size in trailing:
-            if not _names_in(size) <= declared | scalars:
-                return None
         strides: list[Any] = [1]
         for size in reversed(trailing):
             strides.insert(0, size * strides[0] if strides[0] != 1 else size)
-        return ",".join(f"stride:{stride}" for stride in strides)
+        return ",".join(
+            f"stride:{stride}"
+            if _names_in(stride) <= declared | scalars
+            else "stride:auto"
+            for stride in strides
+        )
 
     for name, typ in term.params:
         if not isinstance(typ, ArrType):
