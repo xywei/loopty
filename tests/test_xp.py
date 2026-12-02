@@ -105,3 +105,13 @@ def test_shared_symbolic_extent_can_change_between_invocations(tmp_path):
             result=result,
         )
         np.testing.assert_equal(np.asarray(result), blend(np, data, weights))
+
+
+def test_materialized_source_variable_has_a_scoped_name_and_location():
+    import inspect
+
+    code = program_source(transformed, u=np.arange(6.0), bias=np.arange(2.0))
+    line = inspect.getsourcelines(transformed)[1] + 1
+    assert f"# transformed.shifted at 'test_xp.py' line {line}" in code
+    assert "shifted = Arr.zeros(" in code
+    assert "def shifted_kernel(" in code
