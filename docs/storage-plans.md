@@ -66,9 +66,9 @@ removing an instruction or changing a dtype fails even with a rebound digest.
 
 This check is deliberately narrow. Source-level definedness licenses removal
 of initialization, and no-clobber establishes lifetime legality. Register-shift
-correspondence is explicitly unsupported. Later dependency ordering and loopy
-scheduling need separate checks. The retained result can be requested as a phase fact, described below. It is
-not a certified artifact and does not complete source-to-generated-code assurance.
+correspondence is explicitly unsupported. The window phase ends before dependency ordering. The opt-in
+checks below cover the retained rewrite and one sequential execution pattern.
+Code generation remains a separate obligation.
 
 # Retained phase facts
 
@@ -131,3 +131,36 @@ retained rewrite objects refute the checkpoint-validity claim, not the program's
 mathematical correctness. Unknown schemas and changed tool versions decline;
 unexpected checker exceptions are
 reported through lanky's existing error path. No result here is certified.
+
+# Sequential execution order
+
+For the fused Burgers three-slot window, `scheduled_facts()` checks the
+executable Loopy kernel on C or OpenCL. The example joins the result to the
+source, schedule, storage input, and symbolic caller contract in one ledger.
+
+```python
+execution, = windowed.scheduled_facts()
+ledger = Ledger([
+    *burgers.facts(), *windowed.facts(),
+    *windowed.storage_facts(include_inputs=True), execution,
+])
+print(execution.status, ledger.support(execution).effective)
+```
+
+The local decision covers one launch and one sequential loop. The checker
+reconstructs the writer and reader from the typed source, checks every
+guarded instance through the retained input and window, and requires the
+writer-to-reader dependency on the actual physical kernel. It then reads
+Loopy's preprocessed and linearized program. Its launch, loop and both
+instructions must execute the complete source order. The checker compares
+guards, arithmetic, domains, storage ownership, tags and the callable's
+inferred argument interface. A reversed sequence or missing endpoint refutes
+the schedule claim even when a new identity is computed for the changed
+program.
+
+The record binds the source and storage checkpoint, physical input, final
+schedule, target and checker versions. The Burgers caller contract keeps the
+combined ledger conditional. Other loop nests, register shifts and hardware
+mappings carry an explicit limit. Precise reduction-body endpoints, workgroup
+synchronization and memory fences require further rules. Generated C and
+OpenCL code are subsequent phases.

@@ -6701,6 +6701,21 @@ class Schedule:
             )
         return out
 
+    def scheduled_facts(self) -> tuple[Any, ...]:
+        """Opt-in evidence for execution order in the actual linearized kernel.
+
+        The first supported fragment is one fused sequential loop carrying a
+        checked modulo window. Its input and caller prerequisites are available
+        from ``storage_facts(include_inputs=True)``.
+        """
+        from lanky.check import establish
+        from lanky.plugins import registry
+
+        from loopty.execution_evidence import SequentialScheduleCheck
+
+        registry.load_entry_points()
+        return (establish(SequentialScheduleCheck.capture(self).fact()),)
+
     def storage_facts(self, *, include_inputs: bool = False) -> tuple[Any, ...]:
         """Opt-in facts about retained storage phases, rechecked when requested.
 
