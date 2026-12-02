@@ -1340,11 +1340,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
   negation `-u[i]` wraps in the unsigned dtype. A numpy scalar keeps its
   dtype on either side of an operator: `np.float64(0.1) * x[i]` multiplies
   a `float32` in double precision, and `x[np.uint8(200) + i]` takes the
-  sum round in `uint8`. Two statements of one kernel whose lowered
-  arithmetic differs only by the dtype of an equal literal are generated
-  with the first one's literal, since loopy maps a subexpression to the
-  result of an equal one, and pymbolic finds a numpy scalar equal to any
-  number of its value (#170). See notes 19, 20, 23 and 25 in
+  sum round in `uint8`.
+  Equal literals of different dtypes keep their own types across statements
+  when loopy caches a common subexpression (#170). See notes 19, 20, 23 and 25 in
   `docs/loopy-notes.md`.
 - A polyhedral domain is an array's whole index set, so it cannot sit beside
   a dense axis (`Arr[Fin[k], Where[...], Real]` is refused; write the axis as

@@ -1511,7 +1511,9 @@ trace names the same refusal. Unary `-u[i]` keeps its unsigned wrap (#168).
 loopy maps a subexpression of an instruction to the result of an equal one
 of an earlier instruction (`lp.make_kernel` caches by the expression), and
 pymbolic finds `np.uint64(1)` equal to `np.float64(1.0)`: `-1 * 1ul` in one
-statement was generated as the `-1.0 * 1.0` of another (#170). A term built
+statement was generated as the `-1.0 * 1.0` of another (#170). Loopty now
+identifies such collisions before `make_kernel`, preserves the dtype and exact
+bits of each differing literal, and emits each with its own target type. A term built
 outside a trace, by hand, has no differences, and its sums are read as
 written. A comparison of `abs` of an element traces, on either side
 (`abs(k[i]) > 2`, `127 == abs(c[i])`): since lanky 0.2.0,

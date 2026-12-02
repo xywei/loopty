@@ -56,6 +56,7 @@ import atexit
 import copy
 import dataclasses
 import functools
+import math
 import os
 import re
 import shutil
@@ -71,8 +72,8 @@ import pymbolic.primitives as prim
 from constantdict import constantdict
 from loopy.kernel.function_interface import CallableKernel, ScalarCallable
 from loopy.kernel.tools import CallablesIDCollector
+from loopy.symbolic import IdentityMapper, TypeCast, set_to_cond_expr
 from loopy.symbolic import Reduction as LoopyReduction
-from loopy.symbolic import TypeCast, set_to_cond_expr
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
 from loopy.target.c.c_execution import CCompiler
 from loopy.target.c.codegen.expression import (
@@ -106,6 +107,7 @@ from loopty.operations import (
     CODE_DIGEST,
     OPERATIONS,
     NumpyArithmetic,
+    ScalarLiteral,
     numpy_arithmetic_preambles,
 )
 from loopty.promotion import MATH_FUNCTIONS, Promotion
@@ -577,6 +579,15 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
             return identity
         if len(children) == 1 and self.infer_type(children[0]).numpy_dtype == dtype:
             return self.rec(children[0], type_context)
+        if all(isinstance(child, int | np.integer) for child in children):
+            # OpenCL array dimensions at file scope must be integer constant
+            # expressions. Builtins such as as_int do not qualify, even when
+            # every operand is a literal. Fold in the same signed width.
+            combine = sum if isinstance(expr, prim.Sum) else math.prod
+            value = combine(int(child) for child in children)
+            half = 1 << (8 * dtype.itemsize - 1)
+            signed = (value + half) % (2 * half) - half
+            return self.rec(dtype.type(signed), type_context)
         # uint avoids the promotion of ushort * ushort to signed int.
         name = self.kernel.target.dtype_to_typename(self.infer_type(expr))
         work = "ulong" if dtype.itemsize == 8 else "uint"
@@ -644,6 +655,8 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
             return prim.Variable(name)(
                 self.rec(expr.base, type_context), self.rec(exponent, type_context)
             )
+        if isinstance(exponent, ScalarLiteral):
+            exponent = exponent.value
         if (
             isinstance(exponent, int | np.integer)
             and not isinstance(exponent, bool)
@@ -868,6 +881,55 @@ def walk(expr: Any) -> Iterator[Any]:
     yield expr
     for child in _children(expr):
         yield from walk(child)
+
+
+def _distinguish_scalars(insns: list[Any]) -> list[Any]:
+    """Protect equal subexpressions whose immediate literals have different types.
+
+    Loopy caches rebuilt expressions by ordinary pymbolic equality, which
+    equates numpy constants across dtypes. Keep the usual literal IR wherever
+    that cache would agree with the intended dtype (#170).
+    """
+    def scalars(items: tuple[Any, ...]) -> Iterator[Any]:
+        for item in items:
+            if _is_literal(item):
+                yield item
+            elif isinstance(item, tuple):
+                yield from scalars(item)
+
+    seen: dict[Any, tuple[Any, ...]] = {}
+    protect: set[int] = set()
+    for insn in insns:
+        exprs = (insn.assignee, insn.expression, tuple(insn.predicates))
+        for node in walk(exprs):
+            if not isinstance(node, prim.ExpressionNode):
+                continue
+            values = tuple(scalars(_children(node)))
+            if not values:
+                continue
+            before = seen.setdefault(node, values)
+            if before is values:
+                continue
+            for left, right in zip(before, values, strict=True):
+                if type(left) is not type(right) or (
+                    isinstance(left, np.generic) and left.tobytes() != right.tobytes()
+                ):
+                    protect.update(
+                        id(v) for v in (left, right) if isinstance(v, np.generic)
+                    )
+    if not protect:
+        return insns
+
+    class ProtectScalars(IdentityMapper):
+        def get_cache_key(self, expr: Any) -> int:
+            # The old expression's equality is precisely what this pass repairs.
+            return id(expr)
+
+        def map_constant(self, expr: Any) -> Any:
+            return ScalarLiteral.of(expr) if id(expr) in protect else expr
+
+    mapper = ProtectScalars()
+    return [insn.with_transformed_expressions(mapper) for insn in insns]
 
 
 # ``arrays_of`` used to live here, walking one expression for the array names in
@@ -4048,7 +4110,7 @@ def lower_generic(
     preambles = () if contraction else _no_contraction_preambles(target)
     kernel = lp.make_kernel(
         merged,
-        insns,
+        _distinguish_scalars(insns),
         args,
         target=target_for(target),
         lang_version=_LANG_VERSION,

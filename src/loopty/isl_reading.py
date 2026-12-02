@@ -200,6 +200,10 @@ def _map_type_cast(self: Any, expr: Any, *args: Any, **kwargs: Any) -> Any:
     one its dispatch falls back to.
     """
     if active():
+        from loopty.operations import ScalarLiteral
+
+        if isinstance(expr, ScalarLiteral):
+            return self.map_constant(expr.value)
         raise TypeError(
             f"the conversion in '{expr}' is not read as affine: an expression "
             "computed in another type is generated as it is written"
