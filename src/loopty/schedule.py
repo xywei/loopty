@@ -943,6 +943,9 @@ class _Dep:
     #: producer's read, made again at the reader, which no run of the term
     #: makes, so no pair of an input's run is one of its pairs.
     through: str = ""
+    # A sum inside the same instance reports the written cell at both ends.
+    # Keep the actual read expression to select its independent Lean part.
+    within_read: tuple[Any, ...] | None = None
 
     def verbs(self) -> tuple[str, str]:
         """How to say, in the rejection message, what each end did."""
@@ -1256,6 +1259,7 @@ def _within_instances(
                         relation=relation.coalesce(),
                         source_part="sum",
                         sink_part="",
+                        within_read=r_indices,
                     )
                 )
     return tuple(out)
@@ -1398,6 +1402,8 @@ class _WorkItems:
     known: frozenset[str]
     hidden: frozenset[str]
     starts: Mapping[str, Any] = field(default_factory=dict)
+    start_parameters: Mapping[str, str] = field(default_factory=dict)
+    result_parameters: Mapping[str, str] = field(default_factory=dict)
 
     def placed(self, part: str, axis: str) -> isl.Map:
         """The work items along ``axis`` of an access made in ``part``.
@@ -1543,6 +1549,9 @@ def _work_items(
         known=frozenset(known),
         hidden=frozenset(hidden),
         starts=expressions,
+        start_parameters={name: start[0] for name, start in starts.items()
+                          if name not in known},
+        result_parameters=results,
     )
 
 
@@ -3345,6 +3354,17 @@ class _Settled:
     ok: bool
 
 
+@dataclass(frozen=True)
+class _WorkItemRefusal:
+    """A dependence whose two accesses occupy distinct items on this axis."""
+
+    dependence: _Dep
+    witness: tuple
+    axis: str
+    items: tuple[int, int]
+    hidden: Mapping[str, int]
+
+
 @dataclass(frozen=True, eq=False)
 class Cast:
     """The claim of a cast fact, for Lean: the schedule's steps up to this one.
@@ -3355,7 +3375,7 @@ class Cast:
     kernel's term, its source order and its first layout, and ``steps`` are
     every step from there to this one. ``refuted`` says that isl refused the
     cast, and a refused ``monotone`` cast carries the dependence it reverses
-    and isl's pair as ``refusal``, at which Lean proves it false; a refused
+    or runs on two work items, with isl's pair as ``refusal``; a refused
     cast with no such pair is not offered to Lean. Lean states it from those
     (:func:`loopty.obligations.cast_obligation`); isl decided it when the
     step was taken, so the question is not asked again.
@@ -7461,6 +7481,7 @@ class Schedule:
                                         sink_part="",
                                         carried_read=carried_read,
                                         through=array,
+                                        within_read=moved,
                                     )
                                 )
         return (*kept, *carried), tuple(within)
@@ -8030,6 +8051,7 @@ class Schedule:
         # to explain a refusal, so it is asked only when there is one to explain.
         bad = None if overall.ok else self._first_violation(schedule, deps)
         refused = bad is not None or not overall.ok
+        refusal = None if bad is None else (bad[0], bad[1])
         witness = overall.witness if bad is None else bad[1]
         detail = overall.detail if bad is None else bad[2]
         if bad is not None:
@@ -8042,7 +8064,7 @@ class Schedule:
             crossing = self._first_crossing(text, reindex, work, deps, total)
             if crossing is not None:
                 refused = True
-                message, witness, detail = crossing
+                message, witness, detail, refusal = crossing
         within = "" if work is None else ", within one work item"
         facts.append(
             self._fact(
@@ -8059,7 +8081,7 @@ class Schedule:
                     self._first(),
                     records,
                     "monotone",
-                    refusal=None if bad is None else (bad[0], bad[1]),
+                    refusal=refusal,
                     refuted=refused,
                 ),
             )
@@ -8841,7 +8863,7 @@ class Schedule:
         work: _WorkItems,
         deps: Sequence[_Dep] | None = None,
         total: isl.Map | None = None,
-    ) -> tuple[str, tuple, str] | None:
+    ) -> tuple[str, tuple, str, _WorkItemRefusal | None] | None:
         """A dependence the schedule puts on two work items, or ``None``.
 
         Asked of the union of the dependences first, with every part of a
@@ -8852,7 +8874,8 @@ class Schedule:
         what ``loopy.flow`` finds besides with the union's. The pairs within
         one instance that only work items separate (see
         :func:`_within_instances`) are asked as dependences are. Returns the
-        message, the witness and the detail of the refusal. ``reindex`` takes
+        message, the witness, the detail and any attributed proof witness.
+        ``reindex`` takes
         the term's instances to the schedule's; ``deps`` and ``total`` are the
         dependences and their union, the schedule's where not given (see
         :meth:`_per_work_item`).
@@ -8922,7 +8945,7 @@ class Schedule:
         axis: str,
         reindex: isl.Map,
         work: _WorkItems,
-    ) -> tuple[str, tuple, str]:  # pragma: no cover - loopy.flow agrees here
+    ) -> tuple[str, tuple, str, None]:  # pragma: no cover - loopy.flow agrees here
         """A crossing only ``loopy.flow``'s dependences have, which name no cell.
 
         The schedule is checked against the union of both (see
@@ -8930,7 +8953,7 @@ class Schedule:
         too, with the pair of instances and no array cell.
         """
         spread = work.spread[axis]
-        witness, _ = self._crossing_witness(
+        witness, _, _ = self._crossing_witness(
             relation, axis, reindex, work, spread, spread
         )
         message = (
@@ -8938,7 +8961,7 @@ class Schedule:
             f"items of {axis}, and nothing in a kernel orders two work items "
             "through global memory"
         )
-        return message, witness, f"a dependence joins two work items of {axis}"
+        return message, witness, f"a dependence joins two work items of {axis}", None
 
     def _crossing_witness(
         self,
@@ -8948,7 +8971,7 @@ class Schedule:
         work: _WorkItems,
         source: isl.Map,
         sink: isl.Map,
-    ) -> tuple[tuple, tuple[int, int]]:
+    ) -> tuple[tuple, tuple[int, int], dict[str, int]]:
         """A pair of ``relation`` on two work items of ``axis``, and the two.
 
         ``source`` and ``sink`` give the work items each end runs on (see
@@ -8956,7 +8979,8 @@ class Schedule:
         together, at the size hint where there is a point there, and the
         parameters that stand for a start loopy could not say, or for the
         work item a sum's statement runs on, are dropped first, since a
-        witness is read at sizes and not at those.
+        witness is read at sizes and not at those. Then recover their concrete
+        values at that exact point for the proof's independently bound variables.
         """
         pairs = (
             reindex.apply_range(source)
@@ -8964,7 +8988,8 @@ class Schedule:
             .intersect_domain(relation.wrap())
             .intersect_range(isl.Map(_OTHER_WORK_ITEM).wrap())
         )
-        points = pairs.wrap().flatten()
+        full = pairs.wrap().flatten()
+        points = full
         for name in work.hidden:
             names = points.get_var_names(isl.dim_type.param)
             if name in names:
@@ -8978,20 +9003,31 @@ class Schedule:
             )
         point = isl_oracle.sample_point(points)
         if point is None:  # pragma: no cover - the pairs are known to be there
-            return (), (0, 0)
+            return (), (0, 0), {}
         params = dict(zip(names, point[:n_params], strict=True))
         width = self._origin_layout.width + 1
         values = point[n_params:]
         source_instance = self._name_instance(values[:width])
         sink_instance = self._name_instance(values[width : 2 * width])
-        return (source_instance, sink_instance, params), (
-            values[2 * width],
-            values[2 * width + 1],
-        )
+        hidden = {}
+        if work.hidden:
+            fixed = full
+            for k, value in enumerate(values):
+                fixed = fixed.fix_val(isl.dim_type.set, k, value)
+            for name, value in params.items():
+                k = fixed.find_dim_by_name(isl.dim_type.param, name)
+                fixed = fixed.fix_val(isl.dim_type.param, k, value)
+            hidden = {
+                name: value
+                for name, value in isl_oracle.sample_parameters(fixed).items()
+                if name in work.hidden
+            }
+        items = values[2 * width], values[2 * width + 1]
+        return (source_instance, sink_instance, params), items, hidden
 
     def _render_crossing(
         self, text: str, dep: _Dep, axis: str, reindex: isl.Map, work: _WorkItems
-    ) -> tuple[str, tuple, str]:
+    ) -> tuple[str, tuple, str, _WorkItemRefusal]:
         """The refusal of a dependence between two work items, and its witness.
 
         Which instance, which cell, and why the two run on two work items:
@@ -9000,7 +9036,7 @@ class Schedule:
         or a sum on the axis runs the access on every work item of it and the
         statement's own instruction on one.
         """
-        witness, (first, second) = self._crossing_witness(
+        witness, (first, second), hidden = self._crossing_witness(
             dep.relation,
             axis,
             reindex,
@@ -9008,6 +9044,7 @@ class Schedule:
             work.placed(dep.source_part, axis),
             work.placed(dep.sink_part, axis),
         )
+        refusal = _WorkItemRefusal(dep, witness, axis, (first, second), hidden)
         apart = dep.relation.intersect(
             _apart(
                 reindex,
@@ -9119,7 +9156,7 @@ class Schedule:
         detail = (
             f"a {dep.kind} dependence on {dep.array} joins two work items of {axis}"
         )
-        return message, witness, detail
+        return message, witness, detail, refusal
 
     # }}}
 

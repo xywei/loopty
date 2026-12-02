@@ -307,8 +307,13 @@ stays `decided`.
   `examples/hexahedra.py`'s DOFArray is proved so in core Lean, and its two
   layouts the same, `n**3 * e + (i + n * j + n**2 * k)` and `((e * n + k) *
   n + j) * n + i`, by multiplying out alone.
-- **The counterexample of a refuted fact,** which Lean proves false by
-  `decide`, evaluating the statement at the point in the kernel.
+- **Counterexamples.** A refused substitution carries the producer instance
+  that supplied the read. A refused window read inside a reduction carries
+  the reduction indices that reach the overwritten cell. The layout checker
+  recovers the cell stored outside a buffer, or the buffer address missing
+  a cell. Lean checks the independently stated claim at these concrete
+  values with `decide` or `omega`.
+
 
 ## What stays trusted
 
@@ -537,8 +542,3 @@ asked about, and claims core Lean has no words for; each says so with
   split by the part of the tile's map over its loop, which isl computes; a
   cast with such a step is left `decided`; none of the examples has one;
   issue [#189](https://github.com/xywei/loopty/issues/189).
-- **Some counterexamples:** a cast refused on a class a substitution carries
-  over, or a window refused at a read in a sum, is refuted by isl with
-  instances that do not give every variable of the part (the producer's
-  instance, a sum's binders), so Lean is not asked; issue
-  [#215](https://github.com/xywei/loopty/issues/215).

@@ -125,6 +125,11 @@ def test_a_stencil_step_on_two_work_items_is_refused(plain_opencl, axis) -> None
     assert fact.provenance["detail"] == (
         f"a raw dependence on u joins two work items of {axis}"
     )
+    counterexample = fact.term.lean_obligation().counterexample
+    assert counterexample.part.endswith("_work_item")
+    assert (counterexample.point["i_a"], counterexample.point["i_b"]) == (
+        source["i"], sink["i"]
+    )
 
 
 @pytest.mark.parametrize("axis", ["g.0", "l.0"])
