@@ -10598,6 +10598,36 @@ def _affine_kernel(
         if pieces is None
         else {_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()}
     )
+    # A two-dimensional triangular map can move a row and its fiber one
+    # domain at a time. Project the relation itself so that the row-bound
+    # instruction (which also runs for empty rows) sees the exact outer map.
+    inputs = _dim_names(mapping, isl.dim_type.in_)
+    outputs = _dim_names(mapping, isl.dim_type.out)
+    uniform = pieces is None or all(
+        piece.is_equal(mapping) for piece in pieces.values()
+    )
+    if uniform and (
+        len(inputs) == len(outputs) == 2 and set(inputs).isdisjoint(outputs)
+    ):
+        outer, inner = inputs
+        nested = any(
+            inner in domain.get_var_names(isl.dim_type.set)
+            and outer in domain.get_var_names(isl.dim_type.param)
+            for domain in entry.domains
+        )
+        if nested and mapping.domain().plain_is_universe():
+            first = mapping.project_out(isl.dim_type.in_, 1, 1).project_out(
+                isl.dim_type.out, 1, 1
+            )
+            if first.is_single_valued() and first.is_injective():
+                second = mapping.project_out(isl.dim_type.in_, 0, 1).move_dims(
+                    isl.dim_type.param, mapping.dim(isl.dim_type.param),
+                    isl.dim_type.out, 0, 1,
+                )
+                moved, reason = _affine_kernel(kernel, first, sizes=sizes)
+                if reason is None:
+                    moved, reason = _affine_kernel(moved, second, sizes=sizes)
+                return (kernel if reason else moved), reason
     try:
         if len(taken) > 1:
             assert pieces is not None

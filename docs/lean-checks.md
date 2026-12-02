@@ -143,7 +143,7 @@ its own, in parallel.
 | definedness of a substitution or a window | read of the array | the producer, or one of a window's producers (the copy and the recurrence of a triangle), stored the cell read before the read, in the program's order |
 | no read sees its slot overwritten (a window) | read of the array, and pair of producers | three instances, the read, a producer's that stored the cell it reads, and a producer's that stored a different cell into the same slot after it: that one does not run before the read, in the order the steps leave; the slot is the placement, `j % 3`, or `(a, b)` for one box's triangle `R[i, a, b]` |
 | a rewritten layout, by the row starts | statement that writes the offsets | where the offsets start at 0 and step by the counts, as the contract checks on entry, the value written is the value the cell holds: the induction step, its base case the contract's check |
-| a rewritten layout, by induction | statement that writes the layout | the rows in order before the write imply them in order after it, at the cells the write reads |
+| a rewritten layout, by induction | statement that writes the layout | the row ordering or pairwise disjoint intervals and bounds are preserved by each write, at the cells it reads |
 | a declared layout | piece, or pair of pieces | every cell's address is in the buffer; two cells at one address are one cell; and every address of the buffer has a cell (an existential); at every size, `n**3 * e + (i + n * j + n**2 * k)`, as the layout writes it (below) |
 | two layouts the same | pair of pieces | a cell of both is stored at one address by each, and a cell of one is a cell of the other; at every size a polynomial identity |
 | the source order | pair of accesses | the source runs the pair in the order the dependence says, which is its definition |
@@ -558,3 +558,35 @@ asked about, and claims core Lean has no words for; each says so with
   satisfies all remaining conjuncts at every size. A tile has this property,
   so Lean checks its projected split and subsequent casts. Other projected
   maps can stay `decided isl` when the discarded constraints need a witness.
+
+### Binary64 roundoff on bounded inputs
+
+A real postcondition can also have a `binary64-postcondition` row. For
+example, this guard bounds every input to a mean computed with a table of
+rounded thirds.
+
+```python
+@kernel
+def bounded_thirds(x: Arr[Fin[3], Real], y: Arr[Fin[1], Real]) -> (
+    ~((abs(x[0]) <= 1) & (abs(x[1]) <= 1) & (abs(x[2]) <= 1))
+    | (y[0] == (x[0] + x[1] + x[2]) / 3)
+):
+    y[0] = reduce_sum(W[q] * x[q] for q in W.dom)
+```
+
+With each entry of `W` equal to `0.333333333333333`, the absolute residual
+is below `2e-15` for every binary64 input in that box. This is smaller than
+the `approx` allowance even under cancellation. The forward analysis accounts
+for arithmetic in the writer and the expression being compared, including
+the last subtraction in the tolerance test. It records each intermediate's
+magnitude and rounding error, or the exact binary64 value of a constant
+operation. Mathlib can replay the final residual inequality. The Python
+postcondition keeps its native evidence and the trace comparison.
+
+The model uses the traced order, round-to-nearest, and gradual underflow.
+It accepts addition, subtraction, multiplication, absolute value, and division
+by a nonzero binary64 literal. A guarded input range must cover every scalar
+or concrete array cell read. The closed form of each of the nine FFC mass
+entries has such a bound when all six input coordinates lie in `[-1, 1]`.
+The unbounded example keeps its real-arithmetic proof, since large finite
+coordinates can overflow during the determinant computation.

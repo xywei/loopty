@@ -1393,7 +1393,13 @@ def layout_facts(
         }
         question = _row_starts_question(term, counts, family)
         if isinstance(question, str):
+            invariant = "ordered"
             induced = _layout_by_induction(term, counts, family)
+            if isinstance(induced, str) and counts in term.array_types:
+                apart = _layout_by_induction(term, counts, family, apart=True)
+                if not isinstance(apart, str):
+                    induced = apart
+                    invariant = "apart"
             if isinstance(induced, str):
                 provenance["reason"] = (
                     f"{said} {write} {written}, which the rows of "
@@ -1408,7 +1414,7 @@ def layout_facts(
             else:
                 question, rule, ordered = induced
                 provenance["rule"] = rule
-                provenance["ordered"] = ordered
+                provenance[invariant] = ordered
         else:
             question, restated, fixed = question
             provenance["rule"] = _row_starts_rule(
@@ -1899,7 +1905,7 @@ def _may_write_a_read(writer: Any, reads: Sequence[Any]) -> bool:
 
 
 def _layout_by_induction(
-    term: Term, counts: str, family: Mapping[str, Any]
+    term: Term, counts: str, family: Mapping[str, Any], *, apart: bool = False,
 ) -> tuple[Empty, str, list[str]] | str:
     """The question that decides a layout by induction over the run, or why not.
 
@@ -2026,7 +2032,26 @@ def _layout_by_induction(
         return FinType(bound)
 
     off = starts
-    if by_counts:
+    p = Var(fresh("other_row")) if apart else None
+
+    def disjoint(start: Any, length: Any, other: Any) -> Any:
+        return LogicalOr((
+            Comparison(length, "==", 0), Comparison(at(counts, other), "==", 0),
+            below(start + length, at(off, other)),
+            below(at(off, other) + at(counts, other), start),
+        ))
+
+    if apart:
+        assert by_counts and p is not None
+        laid = f"the rows are in the buffer and each distinct pair is disjoint, {named}"
+        order = LogicalAnd((
+            Forall(((q, rows_of(rows)),), below(0, at(off, q))),
+            Forall(((q, rows_of(rows)),), below(0, at(counts, q))),
+            Forall(((q, rows_of(rows)),), below(at(off, q) + at(counts, q), buffer)),
+            Forall(((q, rows_of(rows)), (p, rows_of(rows))),
+                   disjoint(at(off, q), at(counts, q), p), Comparison(q, "!=", p)),
+        ))
+    elif by_counts:
         laid = (
             f"{off}[q] + {counts}[q] <= {off}[q + 1] for every row q but the "
             f"last, and 0 <= {off}[q], 0 <= {counts}[q] and {off}[q] + "
@@ -2059,8 +2084,8 @@ def _layout_by_induction(
         )
     before = Hypothesis(
         claim=order,
-        source=f"the rows of {_listed(arrays)} in order inside the buffer before "
-        "the write",
+        source=f"the rows of {_listed(arrays)} "
+               f"{'apart' if apart else 'in order'} inside the buffer before the write",
     )
     sorts: list[Hypothesis] = []
     for name, typ in types.items():
@@ -2101,6 +2126,8 @@ def _layout_by_induction(
         if not isinstance(sort, ArrType) and integral_sort(sort)
     }
     known = {*sizes, *scalars, buffer.name}
+    if apart:
+        known.add(p.name)
 
     def unless(*conditions: Any) -> Any:
         return lambda claim: LogicalOr((*conditions, claim))
@@ -2123,7 +2150,23 @@ def _layout_by_induction(
         (c,) = stmt.assignee.indices
         v = stmt.expr
         inside = unless(Comparison(c, "<", 0), Comparison(c, ">=", rows))
-        if stmt.assignee.array == starts and by_counts:
+        if apart:
+            start = v if stmt.assignee.array == starts else at(off, c)
+            length = v if stmt.assignee.array == counts else at(counts, c)
+            parts = [
+                inside(below(0, start)), inside(below(0, length)),
+                inside(below(start + length, buffer)),
+            ]
+            # With a short fixed row domain, use the actual row coordinates.
+            # At a symbolic index, isl treats off[p] and off[1] as separate
+            # parameters even in a branch where p = 1.
+            others = range(rows) if isinstance(rows, int) and 0 <= rows <= 16 else (p,)
+            for other in others:
+                parts.append(inside(unless(
+                    Comparison(other, "<", 0), Comparison(other, ">=", rows),
+                    Comparison(other, "==", c),
+                )(disjoint(start, length, other))))
+        elif stmt.assignee.array == starts and by_counts:
             parts = [
                 inside(below(0, v)),
                 inside(below(v + at(counts, c), buffer)),
@@ -2176,8 +2219,8 @@ def _layout_by_induction(
             reflected=reflected,
             description=(
                 f"instances of {stmt_name(stmt.id)} whose write of {cell_text} "
-                "breaks the "
-                f"order of the rows of {_listed(arrays)} where it held"
+                f"breaks the {'disjointness' if apart else 'order'} "
+                f"of the rows of {_listed(arrays)} where it held"
             ),
         )
         if not outcome.decided:
@@ -2214,7 +2257,7 @@ def _layout_by_induction(
         flow.assume_sizes(found, {*sizes, buffer.name}),
         description=(
             f"instances of {stmt_name.listed(writers)} whose write breaks the "
-            "order of the "
+            f"{'disjointness' if apart else 'order'} of the "
             f"rows of {_listed(arrays)} where it held"
         ),
         labels=labels,
@@ -2225,6 +2268,12 @@ def _layout_by_induction(
     rule = _INDUCTION_RULE.format(
         arrays=_listed(arrays), laid=laid, writers=stmt_name.listed(writers)
     )
+    if apart:
+        rule = (
+            f"each of {stmt_name.listed(writers)} preserves pairwise disjoint row "
+            f"intervals and their buffer bounds for {_listed(arrays)}; the contract "
+            "establishes the initial layout"
+        )
     return question, rule, writers
 
 
