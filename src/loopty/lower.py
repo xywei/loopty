@@ -2884,7 +2884,7 @@ class _Builder:
                     f"piece of the union {domain} is chosen by an integer"
                 )
             position = int(position)
-            rest = tuple(indices[1:])
+            rest = tuple(indices[1 : 1 + pieces[position].ndim])
         else:
             position, rest = 0, tuple(indices)
         variable = prim.Variable(name)
