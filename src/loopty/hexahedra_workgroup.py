@@ -26,9 +26,10 @@ from loopy.schedule import (
     ReturnFromKernel,
     RunInstruction,
 )
-from loopy.symbolic import IdentityMapper, Reduction
+from loopy.symbolic import IdentityMapper, Reduction, get_access_map
 from loopy.tools import LoopyKeyBuilder
 from pymbolic import var
+from pymbolic.primitives import Subscript
 
 from loopty.isl_reading import declining
 from loopty.named import as_isl
@@ -212,6 +213,76 @@ def _instructions(kernel, sizes):
     return out, barrier.id
 
 
+def _reduction_dependencies(sources, kernel, phases):
+    """Compare logical and physical pairs at reduction-body and writer endpoints."""
+    from loopty.window import _walk
+
+    outer = (q, e, k, j, i)
+    owner = (q, e, k)
+
+    def cells(entry, insn, coordinates, address):
+        _check(
+            insn.within_inames <= {v.name for v in coordinates},
+            "missing endpoint coordinate",
+        )
+        axes = frozenset(v.name for v in coordinates)
+        domain = entry.get_inames_domain(axes).to_set()
+        domain = domain.intersect_params(entry.assumptions.to_set())
+        domain = domain.project_out_except(axes, [isl.dim_type.set])
+        # Domains may list their inames in different orders in the two kernels.
+        instances = get_access_map(domain, coordinates)
+        return instances.reverse().apply_range(get_access_map(domain, address))
+
+    def index(insn, name):
+        accesses = [
+            node.index_tuple
+            for node in _walk(insn.expression)
+            if isinstance(node, Subscript) and node.aggregate == var(name)
+        ]
+        _check(len(accesses) == 1, f"expected one reduction-body read of {name}")
+        return accesses[0]
+
+    r_source, s_source = (unit.default_entrypoint for unit in sources)
+    (r_stmt,), (s_stmt,) = r_source.instructions, s_source.instructions
+    r_store = kernel.id_to_insn[phases["r"][2]]
+    s_body = kernel.id_to_insn[phases["s"][1]]
+    logical_write = cells(r_source, r_stmt, outer, r_stmt.assignee.index_tuple)
+    logical_read = cells(s_source, s_stmt, (*outer, b), index(s_stmt, "v"))
+    expected = logical_write.apply_range(logical_read.reverse())
+    local_write = cells(kernel, r_store, outer, (*owner, *r_store.assignee.index_tuple))
+    local_read = cells(kernel, s_body, (*outer, b), (*owner, *index(s_body, "tile")))
+    actual = local_write.apply_range(local_read.reverse())
+
+    def edge(producer, consumer, required, transported):
+        _check(
+            required.is_equal(transported),
+            "incomplete or misbound reduction dependency",
+        )
+        return {"producer": producer, "consumer": consumer, "pairs": str(transported)}
+
+    dependencies = {
+        "r-result-to-s-body": edge(r_store.id, s_body.id, expected, actual),
+    }
+    for name, axis, source, stmt in (
+        ("r", a, r_source, r_stmt),
+        ("s", b, s_source, s_stmt),
+    ):
+        update, store = (kernel.id_to_insn[id_] for id_ in phases[name][1:])
+        # The logical reduction contributes each body instance to its source
+        # output cell. The final private scalar is shared only by that lane.
+        address = stmt.assignee.index_tuple
+        required = cells(source, stmt, (*outer, axis), address).apply_range(
+            cells(source, stmt, outer, address).reverse()
+        )
+        transported = cells(kernel, update, (*outer, axis), outer).apply_range(
+            cells(kernel, store, outer, outer).reverse()
+        )
+        dependencies[f"{name}-body-to-result"] = edge(
+            update.id, store.id, required, transported
+        )
+    return dependencies
+
+
 def _schedule(kernel, phases, barrier_id):
     stack, positions, loops, barriers = [], {}, [], []
     stream = kernel.linearization
@@ -279,6 +350,12 @@ class WorkgroupPasses:
         _check(_NO_CONTRACTION in entry.preambles, "changed floating-point contraction")
         phases, barrier = _instructions(entry, self.sizes)
         _schedule(entry, phases, barrier)
+        _check(
+            self.fact.provenance.get("dependency_checker") == "hexahedra-reduction-v1"
+            and self.fact.provenance.get("reduction_dependencies")
+            == _reduction_dependencies(self.sources, entry, phases),
+            "recorded reduction dependency endpoints or instance pairs changed",
+        )
         key = LoopyKeyBuilder()
         _check(
             [key(unit) for unit in self.sources] == self.fact.provenance["source_keys"]
@@ -355,6 +432,10 @@ def workgroup_passes(along_r, along_s, *, n, ne, nq):
         )
         scheduled = _linearized(fused)
         baseline = tuple(_linearized(_tag(unit)) for unit in sources)
+        phases, _ = _instructions(scheduled.default_entrypoint, sizes)
+        dependencies = _reduction_dependencies(
+            sources, scheduled.default_entrypoint, phases
+        )
         key = LoopyKeyBuilder()
         fact = Fact(
             id=f"hexahedra-rs:{n}:{ne}:{nq}",
@@ -363,6 +444,8 @@ def workgroup_passes(along_r, along_s, *, n, ne, nq):
             status=Status.DECIDED,
             decided_by="loopy-schedule",
             provenance={
+                "dependency_checker": "hexahedra-reduction-v1",
+                "reduction_dependencies": dependencies,
                 "source_keys": [key(unit) for unit in sources],
                 "baseline_keys": [key(unit) for unit in baseline],
                 "scheduled_key": key(scheduled),
