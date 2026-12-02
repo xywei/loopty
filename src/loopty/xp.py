@@ -200,12 +200,7 @@ def _expression(expr, bindings, indices):
         name = expr.function.name.removeprefix("loopty.math.").removeprefix(
             "pytato.c99."
         )
-        name = {
-            "asin": "arcsin",
-            "acos": "arccos",
-            "atan": "arctan",
-            "atan2": "arctan2",
-        }.get(name, name)
+        name = _PUBLIC_NAME.get(name, name)
         if name in _MATH:
             return f"lm.{name}({', '.join(map(read, expr.parameters))})"
     if isinstance(expr, Reduce) and isinstance(expr.op, SumReductionOperation):
