@@ -361,7 +361,9 @@ def in_bounds_facts(
     types = dict(term.params)
     if include_temporaries:
         types.update(term.temporaries)
-    types.update((name, table_type(values)) for name, values in term.tables)
+    types.update(
+        (name, table_type(values, for_indices=True)) for name, values in term.tables
+    )
     sizes = flow.size_names(term)
     sorts = _element_sort_ids(term, owner, module=module, line=line)
     layouts = layout_fact_ids(term, owner, module=module, line=line)

@@ -1125,6 +1125,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   digit. A program holds one table for every call that reads it. Natively
   a table is read as an array is, and it is no argument: an array of its
   values is passed instead, `Arr.from_numpy(W.values.copy())`.
+  A declared `perm = table([2, 0, 1], dtype=np.int16, sort=Fin[3])`
+  checks the stored integers against `[0, 3)` once. An access such as
+  `x[perm[i]]` is then in bounds by type for a three-cell `x`. Postconditions
+  and theorems can read the same table as `perm[q]` with a symbolic `q`.
   `examples/quadrature.py` is firedrake's P1 mass kernel.
 - Claims settled by running them, `loopty.tested`: a function that takes
   nothing and returns whether its claim held, alone or with what it
@@ -1375,13 +1379,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   is.
 - An index expression isl cannot express widens the footprint to the whole
   array. That is sound, but it can reject a legal schedule.
-- A constant table's values are read in its dtype and have no sort beyond
-  it: an index read from a table of integers, `x[perm[i]]` with `perm =
-  table([2, 0, 1])`, is not in bounds by type, as one read from an array of
-  `Fin[m]` is, and its in-bounds fact is `assumed` (#182). A table is a
-  kernel's or a program's own; a table the body reads through a container,
-  which no frame names, is named `table`. A table containing NaNs or infinities
-  stores their IEEE bits, including each complex component. A statement loop or
+- A constant table keeps its declared storage dtype. An integer table can carry a
+  checked fixed index sort, for example `table([2, 0, 1], sort=Fin[3])`. Its
+  gathers are in bounds by type (#182). A table the body reads through a
+  container, which no frame names, is named `table`. A table containing NaNs or
+  infinities stores their IEEE bits, including each complex component. A statement loop or
   sum over `Fin[COUNTS[i % 3]]` reads the table or array cell at the start of
   the loop. The ledger includes that cell's bounds and the compiled kernel
   computes its count in the outer loop (#194).

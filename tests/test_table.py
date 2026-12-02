@@ -35,10 +35,80 @@ pytest.importorskip("loopy")
 
 #: The 3-point rule on the reference triangle, and the P1 basis at its points.
 W = make_table([1 / 6, 1 / 6, 1 / 6])
+PERMUTATION = make_table([2, 0, 1], dtype=np.int16, sort=Fin[3])
 PHI = make_table([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
 Z = make_table([1 + 2j, -0.5j, 3.0])
 SINGLE = make_table([0.1, 0.2, 0.3], dtype=np.float32)
 SHIFT = make_table([2, 0, 1])
+
+
+@kernel
+def sorted_gather(
+    x: Arr[Fin[3], Int], y: Arr[Fin[n], Int],  # noqa: F821
+) -> all(y[q] == x[PERMUTATION[q % 3]] for q in Fin[n]):  # noqa: F821
+    for i in y.dom:
+        y[i] = x[PERMUTATION[i % 3]]
+
+
+@kernel
+def wrong_table(y: Arr[Fin[n], Int]) -> all(  # noqa: F821
+    y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = 0
+
+
+@program
+def wrong_table_program(y) -> all(
+    y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
+):
+    wrong_table(y)
+
+
+def test_immutable_index_sort_is_checked_and_keeps_its_storage_type() -> None:
+    assert PERMUTATION.dtype == np.dtype(np.int16)
+    for values in ([-1, 0], [0, 3]):
+        with pytest.raises(ValueError, match="outside Fin"):
+            make_table(values, sort=Fin[3])
+    with pytest.raises(TypeError, match="fixed Fin of integers"):
+        make_table([0.0, 1.0], sort=Fin[3])
+    (access,) = [
+        fact for fact in sorted_gather.facts()
+        if fact.kind == "in-bounds" and fact.statement.startswith("x[PERMUTATION")
+    ]
+    assert access.status is Status.DECIDED and access.decided_by == "type"
+    result = LoopyExecutor().run(
+        sorted_gather, x=np.array([7, 11, 19]), y=np.zeros(5, np.int64)
+    )
+    assert result["y"].tolist() == [19, 7, 11, 19, 7]
+
+
+@pytest.mark.parametrize("kern", [wrong_table, wrong_table_program])
+def test_a_symbolic_table_read_only_in_a_postcondition_reaches_the_checker(kern):
+    from loopty.faithful import postcondition_fact
+
+    assert dict(kern.term.tables)["PERMUTATION"] is PERMUTATION
+    assert kern.term.post.body.right.aggregate.name == "PERMUTATION"
+    observed = [("example", {}, {"y": Arr.from_numpy(np.zeros(4, np.int64))})]
+    fact = postcondition_fact(kern, kern.term, observed, kern.__name__, "test")
+    assert fact.status is Status.REFUTED, fact.provenance
+
+
+
+def test_a_standalone_theorem_reads_the_same_symbolic_table_access() -> None:
+    from lanky import claim
+    from lanky.plugins import registry
+    from lanky.terms import evaluate
+
+    with registry.collecting():
+
+        @claim
+        def first(q: Fin[3]) -> PERMUTATION[q] == 2:  # noqa: F821
+            """The cell at q contains two."""
+
+    assert first.goal.left.aggregate.name == "PERMUTATION"
+    assert evaluate(first.goal, {"q": 0, "PERMUTATION": PERMUTATION})
+    assert not evaluate(first.goal, {"q": 1, "PERMUTATION": PERMUTATION})
 
 
 # {{{ kernels

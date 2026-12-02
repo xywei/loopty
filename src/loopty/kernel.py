@@ -215,11 +215,14 @@ class _Decorated:
         makes (:func:`loopty.math.as_traced`).
         """
         from loopty.math import as_traced
+        from loopty.table import annotation_tables
 
-        # The finite proof-by-enumeration path instantiates literal conjuncts.
-        evaluated = (
-            evaluate_annotations(self.fn) if self.uses else _annotations(self.fn)
-        )
+        with annotation_tables() as tables:
+            # The finite proof-by-enumeration path instantiates literal conjuncts.
+            evaluated = (
+                evaluate_annotations(self.fn) if self.uses else _annotations(self.fn)
+            )
+        self._annotation_tables = tables
         for name, annotation in evaluated.items():
             if name == "return" or not isinstance(annotation, prim.Subscript):
                 continue
@@ -1257,6 +1260,7 @@ class Program(_Decorated):
             {name for name, _ in term.params}
             | set(term.sizes)
             | {name for name, _ in term.reflected}
+            | {name for name, _ in term.tables}
         )
         unknown = sorted(free_in(term.post) - known)
         if unknown:

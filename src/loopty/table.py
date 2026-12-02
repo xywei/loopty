@@ -44,9 +44,16 @@ point of its axis, never counted from the end.
 
 from __future__ import annotations
 
+import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
+from numbers import Integral
 from typing import Any
 
 import numpy as np
+import pymbolic.primitives as prim
+from lanky.prelude import FinType
+from lanky.terms import Var
 
 __all__ = ["Table", "table", "table_type"]
 
@@ -54,9 +61,9 @@ __all__ = ["Table", "table", "table_type"]
 class Table:
     """A constant table a kernel reads; see :func:`table` and the module."""
 
-    __slots__ = ("_array", "_values", "_words")
+    __slots__ = ("_array", "_index_sort", "_values", "_words")
 
-    def __init__(self, values: Any, dtype: Any = None) -> None:
+    def __init__(self, values: Any, dtype: Any = None, *, sort: Any = None) -> None:
         from loopty.arr import Arr
 
         array = np.array(values, dtype=dtype, copy=True)
@@ -78,6 +85,18 @@ class Table:
                 "float64, and complex64 and complex128. Pass dtype=np.float32 "
                 "or dtype=np.float64"
             )
+        if sort is not None:
+            if (
+                not isinstance(sort, FinType) or not isinstance(sort.bound, Integral)
+                or array.dtype.kind not in "iu"
+            ):
+                raise TypeError("a table's index sort must be a fixed Fin of integers")
+            low, high = int(array.min()), int(array.max())
+            if low < 0 or high >= int(sort.bound):
+                raise ValueError(
+                    f"table values range from {low} to {high}, outside {sort}"
+                )
+        self._index_sort = sort
         self._values = _frozen(array)
         self._array = Arr(self._values)
         self._words: np.ndarray | None = None
@@ -108,6 +127,11 @@ class Table:
         return self._values.dtype
 
     @property
+    def index_sort(self) -> Any:
+        """The finite index sort verified when the table was declared."""
+        return self._index_sort
+
+    @property
     def shape(self) -> tuple[int, ...]:
         """The extent of each axis."""
         return self._values.shape
@@ -121,7 +145,8 @@ class Table:
         return len(self._values)
 
     def __repr__(self) -> str:
-        return f"table({self._values.tolist()!r}, dtype=np.{self.dtype.name})"
+        sort = f", sort={self.index_sort}" if self.index_sort is not None else ""
+        return f"table({self._values.tolist()!r}, dtype=np.{self.dtype.name}{sort})"
 
     # }}}
 
@@ -150,6 +175,27 @@ class Table:
         if proxy is not None:
             return proxy[key]
         parts = key if isinstance(key, tuple) else (key,)
+        if any(isinstance(part, prim.ExpressionNode) for part in parts):
+            from loopty.trace import _table_name
+
+            if len(parts) != self.ndim:
+                raise IndexError(
+                    f"a symbolic cell of this table needs {self.ndim} indices"
+                )
+            stem = _table_name(self, sys._getframe(1)) or "table"
+            tables = _ANNOTATION_TABLES.get()
+            if tables is not None:
+                for name, table in tables.items():
+                    if table is self:
+                        return Var(name)[key]
+                name = stem
+                count = 0
+                while name in tables:
+                    count += 1
+                    name = f"{stem}_table_{count}"
+                tables[name] = self
+                stem = name
+            return Var(stem)[key]
         if 0 < len(parts) < self.ndim and all(
             isinstance(part, int | np.integer) and not isinstance(part, bool | np.bool_)
             for part in parts
@@ -188,15 +234,32 @@ class Table:
     # }}}
 
 
-def table(values: Any, dtype: Any = None) -> Table:
+def table(values: Any, dtype: Any = None, *, sort: Any = None) -> Table:
     """A constant table of ``values``, a kernel reads; see :mod:`loopty.table`.
 
     ``values`` is anything ``numpy.array`` takes, of numbers, with at
     least one axis; ``dtype`` is the dtype to hold them in, ``float64`` for
     floats by default, as numpy chooses. The values are copied, and cannot be
-    changed afterwards.
+    changed afterwards. An optional fixed ``sort=Fin[m]`` checks the stored
+    integers against that range so a read can prove an indirect index in bounds.
     """
-    return Table(values, dtype)
+    return Table(values, dtype, sort=sort)
+
+
+_ANNOTATION_TABLES: ContextVar[dict[str, Table] | None] = ContextVar(
+    "loopty_annotation_tables", default=None
+)
+
+
+@contextmanager
+def annotation_tables():
+    """Collect the constant tables read by one symbolic annotation evaluation."""
+    tables: dict[str, Table] = {}
+    token = _ANNOTATION_TABLES.set(tables)
+    try:
+        yield tables
+    finally:
+        _ANNOTATION_TABLES.reset(token)
 
 
 #: The floating and complex dtypes a table may be held in: those C and OpenCL
@@ -233,13 +296,16 @@ def passed_message(param: str, value: Table) -> str:
     )
 
 
-def table_type(values: Table) -> Any:
+def table_type(values: Table, *, for_indices: bool = False) -> Any:
     """The :class:`loopty.term.ArrType` a table is read by: its shape, its dtype."""
     from loopty.term import ArrType
 
     return ArrType(
         axes=tuple(int(extent) for extent in values.shape),
-        dtype=values.dtype.type,
+        dtype=(
+            values.index_sort if for_indices and values.index_sort is not None
+            else values.dtype.type
+        ),
         ragged=(False,) * values.ndim,
     )
 

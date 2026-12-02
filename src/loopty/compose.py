@@ -1638,6 +1638,9 @@ class _Composer:
             param: Var(names[param]) for param, _typ in term.params if param in names
         }
         claimed.update(exprs)
+        for name, values in term.tables:
+            names[name] = self.table_name(name, values)
+            claimed[name] = Var(names[name])
         if term.post is not None:
             # A name the postcondition leaves free that is neither a
             # parameter nor a size of the callee has no value natively, and
@@ -1650,18 +1653,6 @@ class _Composer:
             param: _rename_type(typ, names, exprs) for param, typ in term.params
         }
 
-        for name, values in term.tables:
-            # A table is the callee's own, and the program's under a name of
-            # its own: the same one for the same table read by two calls, and
-            # another for another table its callee happens to name alike.
-            mine = next(
-                (known for known, held in self.tables.items() if held is values),
-                None,
-            )
-            if mine is None:
-                mine = self.fresh(name)
-                self.tables[mine] = values
-            names[name] = mine
         for name in _own_names(term):
             if name not in names and name not in exprs:
                 names[name] = self.fresh(name)
@@ -2576,6 +2567,15 @@ class _Composer:
             ),
         )
 
+    def table_name(self, name: str, values: Any) -> str:
+        """Share one term name for the same immutable table across calls and claims."""
+        for known, held in self.tables.items():
+            if held is values:
+                return known
+        mine = self.fresh(name)
+        self.tables[mine] = values
+        return mine
+
     def postcondition(self) -> Any:
         """The program's return annotation, in the sizes still standing, or ``None``.
 
@@ -2589,6 +2589,11 @@ class _Composer:
         claim = annotations.get("return")
         if claim is None:
             return None
+        renames = {}
+        for name, values in getattr(self.declared, "_annotation_tables", {}).items():
+            renames[name] = Var(self.table_name(name, values))
+        if renames:
+            claim = substitute(claim, renames)
         return self.resolve_claim(claim)
 
     # {{{ facts that travel
