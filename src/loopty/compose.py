@@ -2760,7 +2760,7 @@ class _Composer:
                 if not (h.mentions & slot.written)
             }
             for param, name in slot.arrays.items():
-                if name in slot.written and (name in downstream or self.uses):
+                if name in slot.written and (name in downstream or self.citations):
                     self.preserve_element_sort(slot, param, name)
             if slot.post is not None:
                 identifier = self.restatement_id(slot.kernel)
