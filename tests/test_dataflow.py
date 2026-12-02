@@ -158,14 +158,13 @@ def test_a_statement_without_loops_is_stated_for_lean_as_storing_once() -> None:
 # {{{ not decided, and why
 
 
-def test_a_cell_stored_twice_leaves_the_postcondition_tested() -> None:
+def test_a_cell_stored_twice_uses_the_last_source_equation() -> None:
     (post,) = facts(kernels.twice, "postcondition")
-    assert post.status is Status.TESTED
-    term = kernels.twice.term
-    assert (
-        f"{named(term, 'S0')} and {named(term, 'S1')} store into one cell of y"
-        in post.provenance["undecided"]
-    )
+    (last,) = facts(kernels.twice, "last-writer")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (last.id,)
+    assert set(last.provenance["selected"]) == {"S1"}
+    assert len(last.term.lean_obligation().parts) >= 2
     assert not facts(kernels.twice, KIND)
 
 
@@ -1076,3 +1075,67 @@ def test_the_example_reads_top_to_bottom_and_refuses_the_interchange() -> None:
         "by on_the_triangle, for every D with pde and stored: forall a in "
         "Fin(p + 1), b in Fin(p + 1) where a + b <= p. R[a, b] == D(a)(b)"
     )
+
+
+def test_a_cited_hypothesis_can_restrict_the_proved_domain():
+    with registry.collecting():
+
+        @claim
+        def interior(
+            n: Nat, f: Fn[Nat, Int], positive: all(f(j) >= 0 for j in Fin[n] if j > 0)  # noqa: F821
+        ) -> all(f(j) >= -1 for j in Fin[n] if j > 0):  # noqa: F821
+            pass
+
+        @kernel(uses=[interior])
+        def enough(a: Arr[Fin[p], Int]) -> all(a[i] > 0 for i in Fin[p]):  # noqa: F821
+            for i in a.dom:
+                a[i] = 2
+
+        @kernel(uses=[interior])
+        def missing(a: Arr[Fin[p], Int]) -> all(a[i] > 0 for i in Fin[p] if i > 1):  # noqa: F821
+            for i in a.dom:
+                a[i] = 2
+
+        assert facts(enough, APPLIED)
+        assert not facts(missing, APPLIED)
+
+def test_each_statement_supplies_only_the_cells_it_leaves() -> None:
+    from lanky.obligations import part_statement, theorem_name
+
+    (post,) = facts(kernels.partial_last, "postcondition")
+    (final,) = facts(kernels.partial_last, "last-writer")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (final.id,)
+    assert final.provenance["writers"] == ["S0", "S1"]
+    for part in final.term.lean_obligation().parts:
+        assert part_statement(part, theorem_name("partial", part)).goal
+
+
+def test_an_earlier_observation_does_not_receive_the_exit_value() -> None:
+    (post,) = facts(kernels.observed_before_overwrite, "postcondition")
+    assert post.status is Status.REFUTED
+
+
+def test_repeated_instances_select_the_last_iteration() -> None:
+    (post,) = facts(kernels.last_iteration, "postcondition")
+    (final,) = facts(kernels.last_iteration, "last-writer")
+    assert post.status is Status.DECIDED
+    assert post.rests_on == (final.id,)
+
+
+def test_a_read_of_an_earlier_version_has_its_own_writer() -> None:
+    (post,) = facts(kernels.observe_versions, "postcondition")
+    (version,) = facts(kernels.observe_versions, "read-version")
+    assert post.status is Status.DECIDED
+    assert version.provenance["writer"] == "S0"
+    assert version.id in post.rests_on
+
+
+def test_each_read_selects_its_latest_predecessor() -> None:
+    (post,) = facts(kernels.read_both_versions, "postcondition")
+    versions = facts(kernels.read_both_versions, "read-version")
+    assert post.status is Status.DECIDED
+    assert [(v.provenance["reader"], v.provenance["writer"]) for v in versions] == [
+        ("S1", "S0"), ("S3", "S2"),
+    ]
+    assert all(v.id in post.rests_on for v in versions)

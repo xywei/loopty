@@ -183,22 +183,51 @@ class StoragePlan:
             "lowering_limit": self._limit(),
         }
 
+    def _coverage(self, stage: Stage) -> str | None:
+        """The released single-window rewrite serves every source read."""
+        from loopty.flow import statement_accesses
+        from loopty.handles import _call_statements
+
+        if self._schedule.substituted:
+            return "routed stages need the consumer scopes of substituted reads"
+        term = self._schedule.term
+        readers = {
+            stmt.id
+            for stmt in (*term.stmts, *term.evaluations)
+            if any(
+                array == self._array and mode == "read"
+                for array, _, mode, _, _ in statement_accesses(stmt, term)
+            )
+        }
+        routed = set(self._routes)
+        if stage.uses is not None and routed != set(stage.uses):
+            return f"stage {stage.name} needs an explicit route for each consumer"
+        covered = set()
+        for use in routed:
+            selected = readers & _call_statements(term, use._labels)
+            if not selected:
+                return f"{use!r} reads no {self._array} for stage {stage.name}"
+            if covered & selected:
+                return (
+                    f"overlapping consumer scopes route a read of {self._array} twice"
+                )
+            covered.update(selected)
+        missing = sorted(readers - covered)
+        if missing:
+            sites = ", ".join(missing)
+            return f"stage {stage.name} leaves {self._array} unrouted at {sites}"
+        return None
+
     def _limit(self) -> str | None:
         if len(self._stages) != 1:
             return "the released backend currently lowers exactly one window stage"
         stage = self._stages[0]
-        if (
-            stage.uses is not None
-            or self._routes
-            or stage.source is not None
-            or stage.at
-            or stage.per
-            or stage.reuse_over
-        ):
-            return (
-                "explicit consumer routing, fill contexts and storage owners "
-                "need a richer backend"
-            )
+        if stage.source is not None or stage.at or stage.per or stage.reuse_over:
+            return "explicit fill contexts and storage owners need a richer backend"
+        if stage.uses is not None or self._routes:
+            missing = self._coverage(stage)
+            if missing is not None:
+                return missing
         if stage.memory not in {"auto", "private"}:
             return "explicit memory placement is not yet implemented for storage plans"
         return None

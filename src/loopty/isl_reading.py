@@ -11,7 +11,7 @@ declines a call) is one loopy treats as not affine: a subscript is then
 generated as it is written, and a guard is not used to narrow what the bounds
 check covers. loopy's main branch reads over namedisl objects
 (:mod:`loopty.named`), and catches only that error and isl's where loopy
-2025.2 also caught a ``TypeError``, so a reading declines with it. Three of
+2025.2 also caught a ``TypeError``, so a reading declines with it. Several of
 its readings were wrong for what loopty writes (note 23 in
 ``docs/loopy-notes.md``):
 
@@ -33,16 +33,18 @@ its readings were wrong for what loopty writes (note 23 in
 * a value argument is a parameter of the domain the guards are read over,
   an integer, whatever its dtype: a ``Real`` scalar ``a`` in ``if (i < a) &
   (i > a - 1):`` was an integer, for which the guard holds nowhere, and the
-  guard holds at ``i = 1`` for ``a = 1.5``.
+  guard holds at ``i = 1`` for ``a = 1.5``;
+* the inherited evaluator chooses a branch of a conditional in Python. In
+  particular, ``piece == 0`` compares two symbolic isl expressions for
+  equality, choosing the second branch at every point of a union (#208).
 
-loopty's readings decline all three: a conversion, a constant whose type is
-not an integer's, and a guard that names a value argument whose dtype is not
-an integer's. A fourth is loopy main's: an operator isl has none of, ``i ^
-1``, raises a ``TypeError`` in the reader, which loopy 2025.2's guard caught
-and declined and loopy main's lets out of its bounds check, so the reading of
-the guard declines it again. Declining is the safe direction: an expression
-loopy does not read into isl is generated as written, and a guard it does not
-read narrows nothing, so its bounds check covers more points, not fewer.
+loopty's readings decline a conversion, a nonintegral constant, and a
+conditional as affine expressions. A guard that names a value argument
+whose dtype is not integral cannot narrow its bounds check. An expression
+loopy does not read into isl is generated as written, and its bounds check
+covers the full domain of any guard it does not read.
+An operator isl cannot represent, such as ``i ^ 1``, raises a
+``TypeError`` in the reader. The guard on loopy main declines it as well.
 
 **Where they apply.** Inside :func:`declining`, and only in the thread that
 entered it. Nothing is installed when loopty, or any module of it, is
@@ -228,6 +230,13 @@ def _map_type_cast(self: Any, expr: Any, *args: Any, **kwargs: Any) -> Any:
     return self.rec_fallback(expr, *args, **kwargs)
 
 
+def _map_if(self: Any, expr: Any) -> Any:
+    """Keep both branches in generated indices until the condition is evaluated."""
+    if active():
+        raise _declined(f"the conditional '{expr}' is not read as affine")
+    return _OWN["map_if"](self, expr)
+
+
 def _get_insn_domain(insn: Any, kernel: Any) -> Any:
     """loopy's ``get_insn_domain``; inside, :func:`_insn_domain`."""
     if active():
@@ -334,6 +343,7 @@ def _readings() -> tuple[tuple[Any, str, Any], ...]:
     return (
         (CompiledCKernel, "__call__", _call_with_empty_buffers),
         (PwAffEvaluationMapper, "map_constant", _map_constant),
+        (PwAffEvaluationMapper, "map_if", _map_if),
         (PwAffEvaluationMapper, "map_type_cast", _map_type_cast),
         (instruction, "get_insn_domain", _get_insn_domain),
         (symbolic, "with_aff_conversion_guard", _with_aff_conversion_guard),

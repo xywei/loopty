@@ -20,7 +20,7 @@ from lanky.ledger import Status
 from lanky.prelude import Fin, Real, SumType
 from lanky.terms import Var, evaluate_annotations
 
-from loopty import Arr, Schedule, Sigma, Where, kernel, reduce_sum, table
+from loopty import Arr, Schedule, Sigma, Where, kernel, program, reduce_sum, table
 from loopty import typing as rules
 from loopty.domain import Polyhedron, Union, index_domain
 from loopty.faithful import KIND
@@ -133,7 +133,6 @@ def test_a_sum_of_index_types_is_a_union_of_pieces() -> None:
         (lambda: Where[3 : Fin[n]], "not a name"),
         (lambda: Sigma[Fin[n], i : Fin[n]], "only the last part"),
         (lambda: Sigma[i : Fin[n], i < n], "neither"),
-        (lambda: index_domain(Fin[n] + Where[i : Fin[n], j : Fin[n]]), "axes"),
     ],
 )
 def test_a_domain_isl_cannot_state_exactly_is_refused(build, words) -> None:
@@ -141,10 +140,33 @@ def test_a_domain_isl_cannot_state_exactly_is_refused(build, words) -> None:
         build()
 
 
-def test_a_domain_beside_other_axes_is_refused_when_the_type_is_read() -> None:
-    spec = Arr[TRIANGLE, Fin[n], Real]
-    with pytest.raises(TraceError, match="whole index set"):
-        array_type(spec, {"f": spec}, "f")
+@pytest.mark.parametrize("storage", ["box", "packed"])
+def test_batched_triangle_is_the_product_of_its_factors(storage):
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def fill(f: Arr[Fin[m], TRIANGLE, Real]):
+        for batch, row, col in f.dom:
+            f[batch, row, col] = batch * 100 + row * 10 + col
+
+    product = (Fin[m], TRIANGLE)
+    expected = [100*b + 10*r + c for b in range(2) for r in range(4) for c in range(r)]
+    for compiled in (False, True):
+        f = Arr.zeros(product, m=2, n=4, storage=storage)
+        if compiled:
+            schedule = Schedule(fill)
+            if storage == "packed":
+                schedule = schedule.pack(fill.f)
+            LoopyExecutor().run(schedule, f=f)
+        else:
+            fill(f=f)
+        assert f.cells().tolist() == expected
+
+
+def test_a_size_of_one_factor_can_be_a_binder_in_another():
+    domain = index_domain((TRIANGLE, Fin[i]))
+    assert domain.size_names() == {"n", "i"}
+    assert domain.fixed({"n": 3, "i": 2}).count == 6
 
 
 # }}}
@@ -217,6 +239,99 @@ def test_a_domain_whose_rows_skip_columns_cannot_be_packed() -> None:
         Arr.zeros(domain, n=4, storage="packed")
     boxed = Arr.zeros(domain, n=4)
     assert [list(boxed.dom[0])] == [[0, 2]]
+
+
+MIXED_RANK = Fin[n] + Where[i : Fin[m], j : Fin[m], j < i]
+
+
+@kernel
+def fill_mixed(a: Arr[MIXED_RANK, Real]):
+    for i in a.dom[0]:
+        a[0, i] = i + 7
+    for i, j in a.dom[1]:
+        a[1, i, j] = 10 * i + j + a[0, 0]
+
+
+@pytest.mark.parametrize("storage", ["box", "packed"])
+@pytest.mark.parametrize("target", ["native", "interpreter", "c", "opencl"])
+def test_union_pieces_have_their_own_coordinate_arity(storage, target):
+    from loopty.executor import LoopyExecutor
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error:
+            pytest.skip("no OpenCL device")
+    a = Arr.zeros(MIXED_RANK, n=2, m=3, storage=storage)
+    assert a.domain.points() == [(0, 0), (0, 1), (1, 1, 0), (1, 2, 0), (1, 2, 1)]
+    if target == "native":
+        fill_mixed(a=a)
+    elif target == "interpreter":
+        interpret(fill_mixed.term, {"a": a})
+    else:
+        schedule = Schedule(fill_mixed, target=target)
+        if storage == "packed":
+            schedule = schedule.pack(fill_mixed.a)
+        LoopyExecutor().run(schedule, a=a)
+    assert a.cells().tolist() == [7, 8, 17, 27, 28]
+    with pytest.raises(IndexError):
+        _ = a[0, 1, 0]
+    assert a[1, 1].cells().tolist() == [17.0]
+    with pytest.raises(IndexError):
+        _ = a.dom[0, 1]
+
+
+def test_same_isl_coordinates_with_different_piece_arities_are_distinct():
+    expected = Fin[2] + Where[i : Fin[3], j : Fin[1]]
+    given = Where[i : Fin[2], j : Fin[1]] + Fin[3]
+    assert index_domain(expected).isl_set().is_equal(index_domain(given).isl_set())
+
+    @kernel
+    def fill(a: Arr[Fin[2] + Where[i : Fin[3], j : Fin[1]], Real]):
+        for k in a.dom[0]:
+            a[0, k] = 1
+
+    a = Arr.zeros(given)
+    with pytest.raises(ValueError, match="pieces take different numbers"):
+        fill(a)
+    assert a.cells().tolist() == [0.0] * 5
+
+
+@pytest.mark.parametrize("target", ["native", "c"])
+def test_check_between_calls_visits_cells_of_each_piece_arity(target):
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def write(a: Arr[MIXED_RANK, Fin[2]]):
+        a[1, 1, 0] = 2
+
+    @kernel
+    def read(a: Arr[MIXED_RANK, Fin[2]], y: Arr[Fin[1], Real]):
+        y[0] = a[0, 0]
+
+    @program
+    def composed(a, y):
+        write(a)
+        read(a, y)
+
+    a = Arr.zeros(MIXED_RANK, n=1, m=2, dtype=np.int64)
+    y = np.array([9.0])
+    with pytest.raises(ValueError):
+        if target == "native":
+            composed(a, y)
+        else:
+            LoopyExecutor(target).run(composed, a=a, y=y)
+    assert a[1, 1, 0] == 2 and y.tolist() == [9.0]
+
+
+def test_short_union_pieces_have_one_canonical_cell_in_the_proof_space():
+    domain = index_domain(MIXED_RANK)
+    expected = isl.Set("[n,m] -> { [0,i,0]: 0 <= i < n; [1,i,j]: 0 <= j < i < m }")
+    assert domain.isl_set().is_equal(expected)
+    facts = [f for f in settled(fill_mixed.facts()) if f.kind == "in-bounds"]
+    # A zero-length first piece leaves its constant source read genuinely unsafe.
+    assert any("a[0, 0" in f.statement and f.status is Status.REFUTED for f in facts)
 
 
 def test_an_array_over_a_union_is_indexed_by_piece_then_point() -> None:

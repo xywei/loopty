@@ -99,6 +99,7 @@ import sys
 import sysconfig
 import threading
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import (
     BuiltinFunctionType,
@@ -4158,9 +4159,10 @@ class SymDom:
             for part in index:
                 fiber = fiber[part]
             return fiber
-        if self.axis + 1 >= self.array.ndim:
+        rank = self.array.point_rank(self.prefix)
+        if self.axis + 1 >= rank:
             raise TraceError(
-                f"{self.array.name} has {self.array.ndim} axes; there is no "
+                f"{self.array.name} has {rank} axes; there is no "
                 f"axis {self.axis + 1} to take a fiber of"
             )
         if self.array.type.domain is not None:
@@ -4230,7 +4232,7 @@ def _tuple_loop_message(dom: SymDom, names: Sequence[str], where: str) -> str | 
             "is not a name; a loop nest in one line binds one name per loop, "
             f"'for box, a, b in {dom.array.name}.dom:'"
         )
-    left = dom.array.ndim - dom.axis
+    left = dom.array.point_rank(dom.prefix) - dom.axis
     if len(names) > left:
         return (
             f"'for {spelled} in {domain}'{at} binds {len(names)} names, and "
@@ -4439,6 +4441,11 @@ class SymArr:
         """Number of index axes."""
         return self.type.ndim
 
+    def point_rank(self, prefix: Sequence[Any]) -> int:
+        """The axes available after choosing a union piece."""
+        domain = self.type.domain
+        return domain.axes_at(prefix) if isinstance(domain, Union) else self.ndim
+
     def axis_bound(self, axis: int, prefix: Sequence[Any] = ()) -> Any:
         """The exclusive bound of ``axis``, given the indices of the axes before it.
 
@@ -4507,10 +4514,16 @@ class SymArr:
         """Refuse a subscript of an array over a domain that names no point."""
         indices = _index_tuple(key)
         spelled = f"{self.name}[{_key_text(key)}]" + (" = ..." if write else "")
-        if len(indices) != self.ndim:
+        if not indices:
+            rank = self.ndim
+        else:
+            if isinstance(self.type.domain, Union):
+                self.check_domain_index(0, indices[0], f"{spelled} at {where}")
+            rank = self.point_rank(indices)
+        if len(indices) != rank:
             raise TraceError(
                 f"{spelled} at {where} gives {len(indices)} indices, and a point "
-                f"of {self.type.domain}, the domain of {self.name}, has {self.ndim}"
+                f"of {self.type.domain}, the domain of {self.name}, has {rank}"
             )
         for axis, index in enumerate(indices):
             self.check_domain_index(axis, index, f"{spelled} at {where}")
@@ -4540,7 +4553,7 @@ class SymArr:
             if self.type.domain is not None:
                 return None
             return _GatherView(self, parts[0], where)
-        if _whole_key(key) or not 0 < len(parts) < self.ndim:
+        if _whole_key(key) or not 0 < len(parts) < self.point_rank(parts):
             return None
         return _RowView(self, parts, where)
 
@@ -4548,6 +4561,8 @@ class SymArr:
         """The read of the cell at ``indices``, every axis given."""
         if self.type.domain is not None:
             self._check_domain_key(_key_of(indices), where, write=False)
+            if isinstance(self.type.domain, Union):
+                indices = self.type.domain.padded(indices)
         return self.tracer.read_cell(_subscript(self.name, indices), where)
 
     def __setitem__(self, key: Any, value: Any) -> None:
@@ -4569,6 +4584,8 @@ class SymArr:
         key = _key_of(indices)
         if self.type.domain is not None:
             self._check_domain_key(key, where, write=True)
+            if isinstance(self.type.domain, Union):
+                indices = self.type.domain.padded(indices)
         self._refuse_many_values(key, value, where)
         tracer = self.tracer
         if tracer.inlining and tracer.open_binders:
@@ -4745,8 +4762,9 @@ class SymArr:
         spelled = f"{self.name}[{_key_text(key)}]" + (" = ..." if write else "")
         if _whole_key(key):
             raise TraceError(_whole_array_message(self, spelled, where, write))
-        given = len(_index_tuple(key))
-        if given < self.ndim:
+        parts = _index_tuple(key)
+        given, rank = len(parts), self.point_rank(parts)
+        if given < rank:
             raise TraceError(
                 _whole_array_message(
                     self,
@@ -4754,7 +4772,7 @@ class SymArr:
                     where,
                     write,
                     why=(
-                        f"gives {given} of the {self.ndim} indices of "
+                        f"gives {given} of the {rank} indices of "
                         f"{self.name}, so it names every cell that has them"
                     ),
                 )
@@ -6578,6 +6596,12 @@ def _integer_store_message(value: Any, where: str) -> str:
     )
 
 
+#: An observer for the writes of one native ledger sample, including nested calls.
+_native_write: ContextVar[Callable[[np.ndarray], None] | None] = ContextVar(
+    "loopty_native_write", default=None
+)
+
+
 class _MaskedArr(Arr):
     """An :class:`~loopty.arr.Arr` sharing its buffers: the native run's view.
 
@@ -6592,6 +6616,8 @@ class _MaskedArr(Arr):
         """
         _refuse_integer_truth(self.numpy().dtype, value, sys._getframe(1))
         super().__setitem__(key, value)
+        if (observe := _native_write.get()) is not None:
+            observe(self.numpy())
 
     def __getitem__(self, key: Any) -> Any:
         """Read, in the dtype :func:`read_elements_as` gave the view, if any.
@@ -6648,6 +6674,8 @@ class _MaskedArray(np.ndarray):
         """Write; an integer written into a bool array is refused."""
         _refuse_integer_truth(self.dtype, value, sys._getframe(1))
         super().__setitem__(key, value)
+        if (observe := _native_write.get()) is not None:
+            observe(self)
 
 
 def mask_writes(value: Any) -> Any:
@@ -6809,25 +6837,16 @@ def array_type(
     symbolic size is an ordinary size parameter, uniform across rows.
 
     A polyhedral domain, ``Where[...]``, ``Sigma[...]`` or a sum of pieces
-    (:mod:`loopty.domain`), is the whole index set of the array and its only
-    written axis; the type keeps it in ``domain``.
+    (:mod:`loopty.domain`), may be a factor beside dense axes. The type keeps the
+    combined index set in ``domain``.
     """
-    written = [
-        axis for axis in spec.axes if isinstance(axis, Polyhedron | SumType)
-    ]
-    if written:
+    if any(isinstance(axis, Polyhedron | Union | SumType) for axis in spec.axes):
         at = f" of {name}" if name else ""
-        if len(spec.axes) != 1:
-            raise TraceError(
-                f"the type{at}, {spec!r}, has the domain {written[0]} beside other "
-                "axes, and a domain is an array's whole index set: write every "
-                "axis in it, as in Arr[Where[i: Fin[k], j: Fin[n], ...], Real]"
-            )
         try:
-            domain = index_domain(written[0])
+            domain = index_domain(spec.axes)
         except TypeError as exc:
             raise TraceError(f"the type{at}, {spec!r}: {exc}") from exc
-        return ArrType(axes=(), dtype=spec.dtype, ragged=(), domain=domain)
+        return ArrType((), spec.dtype, (), domain, spec.layout)
     axes = tuple(_axis_size(axis) for axis in spec.axes)
     for size in axes:
         if not isinstance(size, int | np.integer | prim.ExpressionNode):

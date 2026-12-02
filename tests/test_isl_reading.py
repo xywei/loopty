@@ -87,6 +87,7 @@ def test_the_reader_declines_a_conversion_and_a_constant_not_an_integer() -> Non
     # point, which rounds: np.float32(1.0) * i is 2**24 at i = 2**24 + 1.
     for declined in (
         TypeCast(np.dtype(np.int64), i),
+        prim.If(prim.Comparison(i, "==", 0), i, i + 1),
         np.float64(0.5) * i,
         i * 0.5,
         np.float64(2.0) * i,
@@ -138,6 +139,7 @@ def loopys_own() -> None:
     """loopy's own readings are in place: none of loopty's is installed."""
     assert vars(PwAffEvaluationMapper)["map_constant"].__module__ == "loopy.symbolic"
     assert "map_type_cast" not in vars(PwAffEvaluationMapper)
+    assert "map_if" not in vars(PwAffEvaluationMapper)
     assert instruction.get_insn_domain.__module__ == "loopy.kernel.instruction"
     assert symbolic.with_aff_conversion_guard.__module__ == "loopy.symbolic"
     assert not active()

@@ -37,13 +37,16 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from loopty.domain import STORAGES, Fixed, index_domain
+from loopty.domain import STORAGES, Fixed, Union, index_domain
 from loopty.idx import axis_size
 from loopty.term import ArrType
+
+if TYPE_CHECKING:
+    from loopty.layout import Layout
 
 __all__ = ["Arr", "ArrSpec", "Dom", "LayoutError"]
 
@@ -88,9 +91,12 @@ class ArrSpec:
 
     axes: tuple[Any, ...]
     dtype: Any
+    layout: Layout | None = None
 
     def __repr__(self) -> str:
         inner = ", ".join(repr(a) for a in (*self.axes, self.dtype))
+        if self.layout is not None:
+            inner += f", {self.layout.name}"
         return f"Arr[{inner}]"
 
 
@@ -139,7 +145,7 @@ class Dom:
         names = _for_names(sys._getframe(1))
         if names is None or len(names) < 2:
             return iter(self.array._fiber(self.prefix))
-        left = self.array.ndim - self.axis
+        left = self.array._point_rank(self.prefix) - self.axis
         if not all(names) or len(names) > left:
             spelled = ", ".join(name or "(...)" for name in names)
             raise TypeError(
@@ -177,9 +183,10 @@ class Dom:
         if domain is not None:
             # Over a domain a fiber at a point outside it is empty, as it is in
             # a trace (see loopty.domain); a piece of a union has to exist.
-            if self.axis + 1 >= self.array.ndim:
+            rank = self.array._point_rank(self.prefix)
+            if self.axis + 1 >= rank:
                 raise IndexError(
-                    f"{self.array!r} has {self.array.ndim} axes; "
+                    f"{self.array!r} has {rank} axes; "
                     f"there is no axis {self.axis + 1} to take a fiber of"
                 )
             if domain.union and self.axis == 0:
@@ -252,13 +259,14 @@ class Arr:
         self._layout: tuple[Any, Any] | None = None
         self._read_as: str | None = None
         self._domain: Fixed | None = None
-        self._storage: str | None = None
+        self._storage: str | Layout | None = None
 
     # -- constructors ----------------------------------------------------
 
     @classmethod
     def zeros(
-        cls, shape: Any, dtype: Any = np.float64, *, storage: str = "box", **sizes: int
+        cls, shape: Any, dtype: Any = np.float64, *,
+        storage: str | Layout = "box", **sizes: int
     ) -> Arr:
         """An array of zeros over ``shape``.
 
@@ -270,8 +278,8 @@ class Arr:
         A kernel's declared domain is ``kernel.arg_types[name].domain``.
 
         In a program's body it makes an array of the program's own, a
-        temporary of its term, stored boxed, of the shape given: a size is a
-        number, or a size of an array the program is passed,
+        temporary of its term with the given shape and storage. A size is a
+        number or a size of an array the program is passed,
         ``Arr.zeros(TRIANGLE, n=x.dom.size)``, which is ``x``'s length
         natively too (see :mod:`loopty.compose`).
         """
@@ -299,7 +307,7 @@ class Arr:
         values: Any,
         dtype: Any = None,
         *,
-        storage: str = "box",
+        storage: str | Layout = "box",
         **sizes: int,
     ) -> Arr:
         """An array over a domain holding ``values`` at its points.
@@ -325,9 +333,29 @@ class Arr:
         return cls._over(fixed, storage, fixed.scatter(flat, storage))
 
     @classmethod
-    def _over(cls, fixed: Fixed, storage: str, values: np.ndarray) -> Arr:
+    def from_buffer(
+        cls, domain: Any, buffer: np.ndarray, *, storage: Layout, **sizes: int
+    ) -> Arr:
+        """View a caller-owned physical buffer through its declared logical layout."""
+        from loopty.layout import Layout
+
+        declared = index_domain(domain)
+        if declared is None or not isinstance(storage, Layout):
+            raise TypeError("from_buffer takes a logical domain and a declared layout")
+        fixed = declared.fixed(sizes)
+        shape = fixed.storage_shape(storage)
+        values = np.asarray(buffer)
+        if values.shape != shape:
+            raise ValueError(f"{storage.name} requires a buffer of shape {shape}, "
+                             f"got {values.shape}")
+        return cls._over(fixed, storage, values)
+
+    @classmethod
+    def _over(cls, fixed: Fixed, storage: str | Layout, values: np.ndarray) -> Arr:
         """An array over ``fixed`` whose ``storage`` buffer is ``values``."""
         storage = _storage(storage)
+        if not isinstance(storage, str):
+            fixed.storage_shape(storage)  # also validates the map for these cells
         if storage == "packed":
             fixed.table()  # refuses a domain whose rows are not intervals
         array = object.__new__(cls)
@@ -423,7 +451,15 @@ class Arr:
 
     def __class_getitem__(cls, item: Any) -> ArrSpec:
         """``Arr[Fin[n], ..., Real]``: axes first, element sort last."""
+        from loopty.layout import Layout
+
         parts = item if isinstance(item, tuple) else (item,)
+        if parts and isinstance(parts[-1], Layout):
+            if len(parts) != 3 or index_domain(parts[0]) is None:
+                raise TypeError(
+                    "a declared layout is written Arr[domain, dtype, layout]"
+                )
+            return ArrSpec((parts[0],), parts[1], parts[2])
         if len(parts) < 1:
             raise TypeError("Arr[...] needs at least an element type")
         return ArrSpec(axes=tuple(parts[:-1]), dtype=parts[-1])
@@ -569,8 +605,8 @@ class Arr:
         return self._domain
 
     @property
-    def storage(self) -> str | None:
-        """``"box"`` or ``"packed"`` for an array over a domain, else ``None``."""
+    def storage(self) -> str | Layout | None:
+        """The storage of a domain array, including a layout named in its type."""
         return self._storage
 
     @property
@@ -596,7 +632,7 @@ class Arr:
             raise TypeError("only an array over a domain has cells in its order")
         return self._domain.gather(self._values, self._storage or "box")
 
-    def stored(self, storage: str, layout: Fixed | None = None) -> np.ndarray:
+    def stored(self, storage: str | Layout, layout: Fixed | None = None) -> np.ndarray:
         """This array's values in the buffer of ``storage``: its own, or a copy.
 
         ``layout`` is the domain at sizes whose box or table of rows the buffer
@@ -614,7 +650,9 @@ class Arr:
             return self._values
         return layout.scatter(self.cells(), _storage(storage))
 
-    def load(self, storage: str, buffer: Any, layout: Fixed | None = None) -> None:
+    def load(
+        self, storage: str | Layout, buffer: Any, layout: Fixed | None = None
+    ) -> None:
         """Write into this array what a buffer of ``storage`` holds at the points.
 
         ``layout`` is the domain at sizes the buffer follows, as in
@@ -777,6 +815,12 @@ class Arr:
                 )
         return key
 
+    def _point_rank(self, prefix: Sequence[Any]) -> int:
+        """The coordinate arity at a piece selected by the first index."""
+        if self._domain is not None and isinstance(self._domain.domain, Union):
+            return self._domain.domain.axes_at(prefix)
+        return self.ndim
+
     def _domain_address(self, key: Any) -> Any:
         """Where the point ``key`` is stored, once it is known to be a point.
 
@@ -788,13 +832,14 @@ class Arr:
         domain = self._domain
         assert domain is not None
         parts = key if isinstance(key, tuple) else (key,)
-        if len(parts) != domain.ndim or not all(
+        rank = self._point_rank(parts)
+        if len(parts) != rank or not all(
             isinstance(part, int | np.integer) and not isinstance(part, bool | np.bool_)
             for part in parts
         ):
             raise IndexError(
                 f"an array over {domain!r} is indexed at a point, one integer for "
-                f"each of its {domain.ndim} axes, and not at {key!r}"
+                f"each of its {rank} axes, and not at {key!r}"
             )
         point = tuple(int(part) for part in parts)
         if not domain.contains(point):
@@ -831,7 +876,7 @@ class Arr:
     def __getitem__(self, key: Any) -> Any:
         if self._domain is not None:
             parts = key if isinstance(key, tuple) else (key,)
-            if 0 < len(parts) < self._domain.ndim and all(
+            if 0 < len(parts) < self._point_rank(parts) and all(
                 isinstance(part, int | np.integer)
                 and not isinstance(part, bool | np.bool_)
                 for part in parts
@@ -892,9 +937,11 @@ class Arr:
         return f"Arr.ragged(counts={counts}, dtype={self.dtype})"
 
 
-def _storage(storage: str) -> str:
+def _storage(storage: str | Layout) -> str | Layout:
     """``storage``, once it is known to be a layout; see :mod:`loopty.domain`."""
-    if storage not in STORAGES:
+    from loopty.layout import Layout
+
+    if not isinstance(storage, Layout) and storage not in STORAGES:
         raise ValueError(
             f"an array over a domain is stored {' or '.join(map(repr, STORAGES))}, "
             f"not {storage!r}"

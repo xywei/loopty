@@ -483,6 +483,154 @@ def test_gathers_requirement_is_decided_under_numbers_postcondition() -> None:
     assert travel.permuted.term.checks == ()
 
 
+def test_partial_stores_preserve_the_sort_and_keep_the_checked_value_width() -> None:
+    @kernel
+    def replace_first(x: Arr[Fin[2], Fin[(1 << 31) + 64]]):
+        x[0] = (1 << 31) + 17
+
+    @kernel
+    def read_back(x: Arr[Fin[2], Fin[(1 << 31) + 64]], out: Arr[Fin[2], Nat]):
+        for i in out.dom:
+            out[i] = x[i]
+
+    @program
+    def composed(x, out):
+        replace_first(x)
+        read_back(x, out)
+
+    requirement, = composed.term.requirements
+    assert requirement.decided and requirement.flag is None
+    assert composed.term.checked_arrays == {"x"}
+    array = np.array([0, 23], dtype=np.int64)
+    out = np.zeros(2, dtype=np.int64)
+    LoopyExecutor().run(composed, x=array, out=out)
+    np.testing.assert_array_equal(out, [(1 << 31) + 17, 23])
+
+
+def test_a_partial_natural_store_proves_the_later_contract() -> None:
+    @kernel
+    def replace(x: Arr[Fin[2], Nat]):
+        x[0] = 17
+
+    @kernel
+    def copy(x: Arr[Fin[2], Nat], y: Arr[Fin[2], Int]):
+        for i in y.dom:
+            y[i] = x[i]
+
+    @program
+    def composed(x, y):
+        replace(x)
+        copy(x, y)
+
+    requirement, = composed.term.requirements
+    assert requirement.kind == "nat" and requirement.flag is None
+    stored, = [f for f in replace.facts() if f.kind == "element-sort"]
+    assert stored.status is Status.DECIDED and stored.provenance["sort"] == "Nat"
+    assert stored.id in requirement.used[0].rests_on
+    args = {"x": np.asarray([3, 8], dtype=np.int64), "y": np.zeros(2, dtype=np.int64)}
+    LoopyExecutor().run(composed, **args)
+    np.testing.assert_array_equal(args["y"], [17, 8])
+
+
+def test_a_theorem_on_a_written_natural_family_names_the_store_proof() -> None:
+    @claim
+    def ones_are_positive(
+        n: Nat, a: Fn[Fin[n], Nat],  # noqa: F821
+        h: all(a(i) == 1 for i in Fin[n]),  # noqa: F821
+    ) -> all(a(i) > 0 for i in Fin[n]):  # noqa: F821
+        ...
+
+    @kernel
+    def ones(a: Arr[Fin[n], Nat]) -> all(a[i] == 1 for i in Fin[n]):  # noqa: F821
+        for i in a.dom:
+            a[i] = 1
+
+    @kernel
+    def read(a: Arr[Fin[n], Nat], y: Arr[Fin[n], Int]):  # noqa: F821
+        for i in y.dom:
+            y[i] = a[i]
+
+    @program(uses=[ones_are_positive])
+    def inner(a, y):
+        read(a, y)
+
+    @program
+    def composed(a, y):
+        ones(a)
+        inner(a, y)
+        read(a, y)
+
+    cited, outside = composed.term.scopes[-2:]
+    assert not any(
+        h.source.startswith("ones_are_positive at") for h in outside.hypotheses
+    )
+    evidence, = [
+        h for h in cited.hypotheses
+        if h.source.startswith("ones_are_positive at")
+    ]
+    store, = [f for f in ones.facts() if f.kind == "element-sort"]
+    assert ones_are_positive.fact_id in evidence.rests_on
+    assert store.id in evidence.rests_on
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+@pytest.mark.filterwarnings("ignore:overflow encountered")
+def test_signed_64_bit_prefix_overflow_keeps_the_natural_check(target) -> None:
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error:
+            pytest.skip("no OpenCL device")
+
+    @kernel
+    def scan(cnt: Arr[Fin[2], Nat], off: Arr[Fin[3], Nat]):
+        off[0] = 0
+        for i in cnt.dom:
+            off[i + 1] = off[i] + cnt[i]
+
+    @kernel
+    def read(off: Arr[Fin[3], Nat], y: Arr[Fin[1], Int]):
+        y[0] = off[2]
+
+    @program
+    def composed(cnt, off, y):
+        scan(cnt, off)
+        read(off, y)
+
+    requirement, = composed.term.requirements
+    assert requirement.kind == "nat" and requirement.flag is not None
+    cnt = np.array([np.iinfo(np.int64).max, 1], np.int64)
+    off, y = np.zeros(3, np.int64), np.array([42], np.int64)
+    with pytest.raises(ValueError):
+        if target == "native":
+            composed(cnt=cnt, off=off, y=y)
+        else:
+            LoopyExecutor(target).run(composed, cnt=cnt, off=off, y=y)
+    assert off[2] == np.iinfo(np.int64).min and y[0] == 42
+
+
+def test_all_stores_must_establish_the_sort_and_numpy_arithmetic_can_wrap() -> None:
+    @kernel
+    def mixed(x: Arr[Fin[12], Fin[256]]):
+        x[0] = 1
+        for i in x.dom:
+            x[i] = np.int8(124) + i
+
+    @kernel
+    def read(x: Arr[Fin[12], Fin[256]], y: Arr[Fin[12], Nat]):
+        for i in y.dom:
+            y[i] = x[i]
+
+    @program
+    def composed(x, y):
+        mixed(x)
+        read(x, y)
+
+    requirement, = composed.term.requirements
+    assert requirement.flag is not None and not requirement.used
+
+
 def test_the_permuted_program_runs_compiled_as_it_does_natively() -> None:
     inputs = travel.example_inputs()["permuted"]
     fact = LoopyExecutor().differential(

@@ -452,9 +452,9 @@ def whole(u, y):
 
 @kernel
 def reverse_quiet(idx: Arr[Fin[n], Fin[n]]):  # noqa: F821
-    """Reverse the cells, and say nothing about it."""
+    """Reverse a zero-filled array; other inputs can put a store past its end."""
     for i in idx.dom:
-        idx[i] = idx.dom.size - 1 - i
+        idx[i] = idx.dom.size - 1 - i + idx[i]
 
 
 @kernel
@@ -1834,12 +1834,9 @@ def test_an_index_array_computed_with_a_conversion_is_substituted() -> None:
 
 
 def test_an_index_widened_by_its_store_is_read_unconverted_in_a_subscript() -> None:
-    # A Fin[m] entry is read in 32 bits (#101), and an index array a checked
-    # point reads between two calls is stored in 64 (#128), as a Nat array
-    # is: t[j] is widened by p's store, and by q's. A widening keeps the
-    # value, and is the last thing done to it, so a read in a subscript
-    # reads the value inside it (#145); the checked point, which reads it as
-    # a value, keeps the conversion.
+    # Both producers preserve the finite range of their input. The consumer
+    # reads the substituted index directly, without an intermediate cast or
+    # a second check of the copied values.
     for prog, array, read in (
         (scattered, "p", "y[t[i]] = x[i];"),
         (widened, "q", "y[i] = x[t[i]];"),
@@ -1847,7 +1844,8 @@ def test_an_index_widened_by_its_store_is_read_unconverted_in_a_subscript() -> N
         for size in (1, 4, 9):
             code = substituted_agrees(prog, array, permuted_inputs(size))
         assert read in code
-        assert "(int64_t) (t[" in code
+        assert not prog.term.checks
+        assert "(int64_t) (t[" not in code
     # An index computed in 32 bits from the loop variable and a size, and
     # stored in 64, is affine with the widening left out: loopy reads it
     # into isl, checks its bounds and writes it as it simplifies it (loopy

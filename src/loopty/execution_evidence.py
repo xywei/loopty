@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import islpy as isl
 import loopy as lp
+import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from loopy.kernel import KernelState
+from loopy.kernel.instruction import HappensAfter
 from loopy.schedule import (
     CallKernel,
     EnterLoop,
@@ -18,6 +21,7 @@ from loopy.schedule import (
 from loopy.tools import LoopyKeyBuilder
 
 from loopty.backend_evidence import InvalidStorageEvidence, _versions
+from loopty.named import as_isl
 from loopty.storage_input import UnsupportedInput
 
 
@@ -63,8 +67,76 @@ def _source_order(checkpoint: Any) -> tuple[str, tuple[str, str]]:
     return axis, (producer, reader)
 
 
+def _window_edge(checkpoint, axis, order):
+    """Compose the writer's logical cell map with each reader's inverse map."""
+    from loopy.symbolic import condition_to_set, get_access_map
+
+    from loopty.window import _walk
+
+    entry = checkpoint.request.kernel.default_entrypoint
+    writer, reader = (entry.id_to_insn[i] for i in order)
+    array = checkpoint.request.array
+
+    def cells(insn, expr):
+        domain = entry.get_inames_domain(insn.within_inames)
+        domain = domain & entry.assumptions
+        for pred in insn.predicates:
+            restriction = condition_to_set(domain.var_pw_affs, pred)
+            if restriction is None:
+                raise UnsupportedInput("the window guard has no exact affine domain")
+            domain = domain & restriction
+        return as_isl(get_access_map(domain, expr.index_tuple))
+
+    _require(
+        isinstance(writer.assignee, prim.Subscript)
+        and writer.assignee.aggregate.name == array,
+        "the logical writer differs",
+    )
+    writes = cells(writer, writer.assignee)
+    required = None
+    for expr in _walk(reader.expression):
+        if isinstance(expr, prim.Subscript) and expr.aggregate.name == array:
+            pairs = writes.apply_range(cells(reader, expr).reverse())
+            required = pairs if required is None else required.union(pairs)
+    _require(required is not None, "the reader has no logical window access")
+    required = required.set_dim_name(isl.dim_type.out, 0, axis + "'").coalesce()
+    # Each sequential iteration runs the writer first. An edge into an
+    # earlier iteration cannot be enforced by this launch.
+    earlier = isl.Map.lex_gt(required.domain().space)
+    _require(
+        required.intersect(earlier).is_empty(),
+        "a required window read precedes its producer",
+    )
+    return HappensAfter(checkpoint.result.evidence.storage_name, required)
+
+
+def _transport(unit, checkpoint):
+    axis, order = _source_order(checkpoint)
+    edge = _window_edge(checkpoint, axis, order)
+    entry = unit.default_entrypoint
+    producer, consumer = order
+    reader = entry.id_to_insn[consumer]
+    existing = reader.happens_after.get(producer)
+    _require(
+        existing == HappensAfter(None, None),
+        "transport requires the existing whole-statement dependency",
+    )
+    updated = reader.copy(happens_after={**reader.happens_after, producer: edge})
+    return unit.with_kernel(
+        entry.copy(
+            instructions=[
+                updated if insn.id == consumer else insn for insn in entry.instructions
+            ]
+        )
+    )
+
+
 def _program(
-    before: Any, candidate: Any, order: tuple[str, str], expected_callable: Any
+    before: Any,
+    candidate: Any,
+    order: tuple[str, str],
+    expected_callable: Any,
+    required_edge=None,
 ) -> Any:
     """Compare every executable assignment and declaration, then check the RAW edge."""
     expected, actual = before.default_entrypoint, candidate.default_entrypoint
@@ -91,10 +163,22 @@ def _program(
     source, sink = order
     edge = actual.id_to_insn[sink].happens_after.get(source)
     _require(edge is not None, f"{sink} omits the required source endpoint {source}")
-    _require(
-        edge.variable_name is None and edge.instances_rel is None,
-        "the source edge uses an unverified backend instance or variable binding",
-    )
+    if required_edge is not None:
+        _require(
+            edge.variable_name == required_edge.variable_name
+            and edge.instances_rel is not None
+            and tuple(edge.instances_rel.get_var_names(isl.dim_type.in_))
+            == tuple(required_edge.instances_rel.get_var_names(isl.dim_type.in_))
+            and tuple(edge.instances_rel.get_var_names(isl.dim_type.out))
+            == tuple(required_edge.instances_rel.get_var_names(isl.dim_type.out))
+            and edge.instances_rel.is_equal(required_edge.instances_rel),
+            "precise window dependency differs from the guarded source pairs",
+        )
+    else:
+        _require(
+            edge.variable_name is None and edge.instances_rel is None,
+            "the source edge uses an unverified backend instance or variable binding",
+        )
     normalized = []
     for old in expected.instructions:
         found = actual.id_to_insn[old.id]
@@ -160,9 +244,12 @@ class SequentialScheduleCheck:
     versions: tuple[str, ...]
     limit: str = ""
     failure: Exception | None = None
+    precise: bool = False
 
     @classmethod
-    def capture(cls, schedule: Any) -> SequentialScheduleCheck:
+    def capture(
+        cls, schedule: Any, *, precise: bool = False
+    ) -> SequentialScheduleCheck:
         versions = _versions()
         checkpoints = schedule._storage_checkpoints
         checkpoint = checkpoints[-1] if checkpoints else None
@@ -189,12 +276,16 @@ class SequentialScheduleCheck:
         if not limit:
             try:
                 kernel = _physical_kernel(schedule)
+                if precise:
+                    kernel = _transport(kernel, checkpoint)
                 linearized = _linearized(kernel)
             except UnsupportedInput as exc:
                 limit = str(exc)
             except Exception as exc:  # noqa: BLE001 - report through lanky's dispatcher
                 failure = exc
-        return cls(schedule, checkpoint, kernel, linearized, versions, limit, failure)
+        return cls(
+            schedule, checkpoint, kernel, linearized, versions, limit, failure, precise
+        )
 
     def __repr__(self) -> str:
         return f"SequentialScheduleCheck({self.schedule.term.name!r})"
@@ -220,6 +311,7 @@ class SequentialScheduleCheck:
             owner=self.schedule.term.name,
             rests_on=(source_id,) if source_id else (),
             provenance={
+                "precise_window_pairs": self.precise,
                 "scope": "actual linearized kernel, single sequential launch and loop",
                 "schema": 1,
                 "versions": list(self.versions),
@@ -250,7 +342,10 @@ class SequentialScheduleCheck:
                 declined="the source checkpoint belongs to another snapshot",
             )
         try:
-            if _physical_kernel(self.schedule) != self.kernel:
+            physical = _physical_kernel(self.schedule)
+            if self.precise:
+                physical = _transport(physical, checkpoint)
+            if physical != self.kernel:
                 return fact.with_status(
                     Status.ASSUMED,
                     oracle.name,
@@ -290,7 +385,10 @@ class SequentialScheduleCheck:
             axis, order = _source_order(checkpoint)
             expected = checkpoint.result.kernel
             name = expected.default_entrypoint.name
-            raw = _program(expected, self.kernel, order, expected.callables_table[name])
+            edge = _window_edge(checkpoint, axis, order) if self.precise else None
+            raw = _program(
+                expected, self.kernel, order, expected.callables_table[name], edge
+            )
             _require(
                 raw.state == expected.default_entrypoint.state
                 and raw.linearization == expected.default_entrypoint.linearization,
@@ -298,7 +396,7 @@ class SequentialScheduleCheck:
             )
             typed = _typed(expected)
             actual = _program(
-                expected, self.linearized, order, typed.callables_table[name]
+                expected, self.linearized, order, typed.callables_table[name], edge
             )
             _require(
                 actual.state == KernelState.LINEARIZED,

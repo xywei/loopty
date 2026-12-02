@@ -1,0 +1,41 @@
+# Tracing an array expression
+
+Write the function once with an array namespace as its first argument. NumPy
+runs it eagerly. Pytato traces the same calls into an expression graph, and
+`loopty.xp.program_source` turns that graph into an ordinary Loopty program.
+
+```python
+from pathlib import Path
+import numpy as np
+from loopty.xp import program_source
+
+def heat(xp, u):
+    return u[1:-1] + 0.1 * (u[2:] - 2 * u[1:-1] + u[:-2])
+
+u = np.arange(6, dtype=np.float64)**2
+expected = heat(np, u)
+Path("heat_program.py").write_text(program_source(heat, u=u))
+```
+
+Generate the file in an environment containing pytato with the public
+`pytato.transform.lower_to_index_lambda` interface. The revision used in the
+tests can be installed with:
+
+```sh
+uv pip install 'pytato @ git+https://github.com/inducer/pytato@d8aae9a2a0c30c61ba6fbc86f640cd740013d2e3'
+```
+
+The resulting file needs only Loopty and NumPy. The program accepts the named
+inputs and a separate writable `result` buffer. It has one kernel per shared
+array expression and one temporary per intermediate, with the node's dtype
+and shape. Run `lanky check heat_program.py` to inspect the resulting
+obligations, or import its program and pass it to `Schedule`.
+
+The translator specializes concrete shapes and handles float64 and Boolean
+arrays. Operations include elementwise arithmetic, basic slices, broadcasting,
+reshape, transpose, comparisons, where, elementary functions, and sum/einsum
+reductions with zero-based concrete limits. A scalar occupies one array cell.
+Sum reductions follow the generated Loopty iteration order. Pytato is needed
+only at generation time. Tests compare a heat stencil, a batched derivative
+matrix contraction, a broadcast conditional and a scalar sum against NumPy
+through both native Loopty and compiled C execution.

@@ -1445,6 +1445,76 @@ def test_every_refused_cast_is_proved_false_at_isls_pair(lean: Any) -> None:
         assert fact.provenance["lean_refuted_by"] in ("decide", "omega"), label
 
 
+def test_typed_physical_accesses_rest_on_separately_proved_layout_facts(lean):
+    from loopty import IslOracle
+    from test_typed_layouts import add_coefficients
+
+    oracle = IslOracle()
+    facts = {f.id: f for f in add_coefficients.facts()}
+    uses = [f for f in facts.values() if f.kind in ("in-bounds", "disjoint-writes")]
+    assert len(uses) == 3
+    for fact in uses:
+        (dep,) = fact.rests_on
+        assert lean.establish(oracle.establish(facts[dep])).status is Status.PROVED
+        assert lean.establish(oracle.establish(fact)).status is Status.PROVED
+
+
+def test_rectangular_layout_proves_and_refutes_actual_physical_coordinates(lean):
+    from loopty import IslOracle
+    from test_layout_buffers import carried, dof_rows
+
+    oracle = IslOracle()
+    for fact in (*dof_rows.facts(), *dof_rows.same_as("N3,N0,N1,N2").facts()):
+        established = lean.establish(oracle.establish(fact))
+        assert established.status is Status.PROVED, established.provenance
+    bounds, _, onto = carried.facts()
+    for fact in (bounds, onto, *carried.same_as(dof_rows).facts()):
+        refuted = lean.establish(oracle.establish(fact))
+        assert refuted.status is Status.REFUTED
+        assert "Lean confirmed" in refuted.provenance["lean_counterexample"]
+
+
+def test_the_last_pieces_are_checked_against_independent_source_order(lean):
+    from dataclasses import replace
+    from functools import partial
+
+    from loopty.obligations import Stated, last_write_obligation
+    from test_dataflow import kernels
+    from test_last_postconditions import copy_to_even_cells, parity, repeated_instances
+
+    for k in (kernels.twice, parity, repeated_instances, copy_to_even_cells):
+        for f in k.facts():
+            if f.kind in ("last-writer", "postcondition"):
+                proved = lean.establish(f)
+                assert proved.status is Status.PROVED, (k, proved.provenance)
+
+    k = kernels.twice
+    (last,) = (f for f in k.facts() if f.kind == "last-writer")
+    from loopty.dataflow import _final_pieces
+
+    first = k.term.stmts[0]
+    wrong = _final_pieces(k.term, first, first.domain)
+    wrong_term = replace(last.term, lean=Stated(partial(
+        last_write_obligation, k.term, k.term.stmts, wrong
+    )))
+    planted = lean.establish(replace(last, term=wrong_term))
+    assert planted.status is not Status.PROVED
+
+    # Keep the final statement but supply a different cell's instance or
+    # omit all odd cells. Validity and coverage are separate obligations.
+    writer = k.term.stmts[1]
+    (correct,) = _final_pieces(k.term, writer, writer.domain)
+    wrong_coordinate = replace(correct, instance=(correct.cell[0] + 1,))
+    from lanky.terms import Comparison
+
+    only_even = replace(correct, guard=Comparison(correct.cell[0] % 2, "==", 0))
+    for candidate in (wrong_coordinate, only_even):
+        question = replace(last.term, lean=Stated(partial(
+            last_write_obligation, k.term, k.term.stmts, (candidate,)
+        )))
+        assert lean.establish(replace(last, term=question)).status is not Status.PROVED
+
+
 def test_lean_confirms_a_layouts_refutation_at_isls_cell(lean: Any) -> None:
     # The DOFArray in C order inside the element, and a layout that folds two
     # cells onto one address: isl refutes each with a point, and Lean proves

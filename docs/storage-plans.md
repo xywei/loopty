@@ -40,11 +40,34 @@ owner and reuse coordinates must belong to the fill context and cannot overlap.
 **The multistage request above is inspectable but cannot yet be lowered.**
 Inspection reports requested controls and a `lowering_limit`, not an inferred
 footprint or a proof of legality. Current released loopy supports only the
-single-window subset of this interface: no explicit consumer selection,
-routing, fill contexts, owners, reuse axes or memory choice. Applying any of
-those requests raises `UnsupportedStoragePlan`; it does not silently call
-`contract` and discard the extra controls. `memory="private"` is not a promise
-of register allocation. `registers` retains contraction's existing meaning.
+single-window subset. A single stage can name its consumers and explicitly
+serve them when their scopes cover every source read exactly once. Inspection
+identifies missing or overlapping scopes. Fill contexts, reuse axes, partial
+consumer replacement and local memory still need a richer lowering.
+`memory="private"` requests per-work-item storage. Register placement remains
+a separate option.
+
+For example, the sole reader of the Burgers window is the divergence call:
+
+```python
+plan = fused.storage(burgers.f)
+window = plan.stage(name="flux_window", uses=burgers.divergence,
+                    placement=lambda j: j % 3, registers=False)
+plan.serve(burgers.divergence, from_=window)
+windowed = fused.materialize(plan)
+```
+
+| Example | Stage footprint and reader | Required lifetime or order |
+| --- | --- | --- |
+| Burgers flux | Three consecutive flux cells, read by divergence | Both neighbors must be read before a slot is overwritten. |
+| L2P triangle | One box's triangular scratch, indexed by `(a,b)`, read by the box's sum | The recurrence reads the earlier row two positions back. Dropping the row coordinate loses that value. |
+| Matrix product | A workgroup tile of the input feeds each work item's private fragment for the inner contraction | Tile loads finish before fragment loads. Every fragment read precedes the next overwrite of its tile slot. |
+| Two time levels | A stencil writes to slot `(t+1) % 2` while reading neighbors in slot `t % 2` | All reads of the older level finish before another time step reuses it. A workgroup fence alone cannot order reads in other groups. |
+| Hexahedra | The first tensor pass writes a workgroup-local intermediate for the next pass on the same element | The element must have one owner group. Every participating lane reaches a local-memory fence between the passes. |
+
+The Burgers and L2P rows use existing single-stage lowering. The other rows
+specify the ownership, reuse and synchronization that a multistage
+implementation must check before it can execute those requests.
 
 The remaining work includes inferred footprints, value versions, ownership and
 coverage checks, multistage lowering, synchronization, and evidence transport
@@ -164,3 +187,16 @@ combined ledger conditional. Other loop nests, register shifts and hardware
 mappings carry an explicit limit. Precise reduction-body endpoints, workgroup
 synchronization and memory fences require further rules. Generated C and
 OpenCL code are subsequent phases.
+
+For the supported sequential window, `scheduled_facts(precise=True)` makes
+a separately linearized candidate with an instance-level Loopy dependency.
+The checker intersects each logical access with its instruction predicates
+and parameter assumptions, then joins the writer cell map with each reader
+cell map before modulo placement. It checks the resulting pairs, both
+endpoint coordinates and the physical temporary name on the candidate.
+For Burgers the reader at `j` needs the producers at `j` and `j-2` for
+`2 <= j < n`. A pair in the same iteration executes in statement order.
+The existing complete linearization check still binds the launch, guards,
+ownership, and instruction order. This opt-in check covers sequential
+producer-to-reader transport; device barriers and reductions remain separate
+obligations.

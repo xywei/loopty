@@ -398,27 +398,45 @@ def test_without_a_kernel_two_loops_never_share_a_work_item() -> None:
     assert not pair((0, 3), (1, 3)).intersect(apart).is_empty()
     assert _work_items(layout, {"i": "ilp", "k": "vec"}, None, {"n"}) is None
 
-    # A schedule left with no kernel by a map the rewrite cannot write: the
-    # rows on a group axis keep their accumulation in their own work item.
-    unwritten = Schedule(fiber_sums, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r }"
-    )
-    assert unwritten.kernel is None
-    tagged = unwritten.tag(fiber_sums.loops.q, "g.0")
-    assert casts(tagged) == ["decided"] * 4
-    assert tagged.facts()[-1].statement.endswith("within one work item")
-
-
 @kernel
-def fiber_sums(
+def gathered_fiber_sums(
     cnt: Arr[Fin[n], Nat],  # noqa: F821
     val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
     y: Arr[Fin[n], Real],  # noqa: F821
+    z: Arr[Fin[n], Real],  # noqa: F821
 ):
-    """Row sums written as a loop over the fiber, not as a reduction."""
     for r in y.dom:
         for j in val.dom[r]:
             y[r] = y[r] + val[r, j]
+    for i in z.dom:
+        z[i] = y[i]
+
+
+def test_rewritten_row_and_consumer_use_their_target_origins(plain_opencl, monkeypatch):
+    import loopty.schedule as scheduling
+
+    schedule = Schedule(gathered_fiber_sums, target="opencl", sizes={"n": 4}).affine(
+        "{ [r, j] -> [q, k] : q = r + 2 and k = j + r }"
+    )
+    assert schedule.kernel is not None, schedule.buildable
+    tags = {"q": "g.0", "i": "g.0"}
+    handles = {gathered_fiber_sums.loops.q: "g.0", gathered_fiber_sums.i: "g.0"}
+    base = scheduling._grid_base
+    assert base(plain_opencl.tag_inames(schedule.kernel, tags), "q")[2] == 2
+    assert base(plain_opencl.tag_inames(schedule.kernel, tags), "i")[2] == 0
+    tagged = schedule.tag(handles)
+    assert casts(tagged) == ["decided"] * 4
+    assert tagged.buildable == (True, "")
+    assert "get_group_id" in loopy_says(plain_opencl, schedule.kernel, tags)
+
+    # Substitute the launch origin that would be obtained from an unshifted
+    # row while leaving the checked schedule and the consumer origin intact.
+    monkeypatch.setattr(
+        scheduling, "_grid_base",
+        lambda kernel, name: base(kernel, "i" if name == "q" else name),
+    )
+    with pytest.raises(IllegalCast, match="work items"):
+        schedule.tag(handles)
 
 
 # }}}

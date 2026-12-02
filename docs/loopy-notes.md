@@ -755,7 +755,10 @@ this recurrence. Writing cell 7 instead leaves a crossing from work item
 0 to work item 7. Lean's check states the source index equation and
 confirms the crossing at `k = 7`. A direct read of a local sum's result
 by a loop guarded to work item 0 also builds. Other transfer shapes keep
-the conservative body placement. A schedule with no backend kernel still
+the conservative body placement. A triangular affine map that shifts a row
+and skews its fiber can now rewrite both Loopy domains. A row shifted by
+two and an unshifted consumer on the same grid axis have distinct launch
+origins that Loopy reports independently. A schedule with no backend kernel still
 has no hardware origins to compare between distinct loops.
 
 

@@ -705,3 +705,24 @@ def test_a_later_step_puts_an_unrolled_loop_right_by_splitting_it() -> None:
 
 
 # }}}
+
+
+def test_backend_simd_tags_require_complete_active_lane_groups():
+    from loopy.kernel.data import parse_tag
+
+    from loopty.schedule import _full_simd_lanes, parallel_tag
+
+    assert all(parallel_tag(tag) for tag in ("c_vec", "omp_simd"))
+    split = Schedule(copy8, target="c").split(copy8.i, 4)
+    assert _full_simd_lanes(split.kernel.default_entrypoint, "i_inner", 4)
+    tail = Schedule(copy8, target="c").split(copy8.i, 3)
+    assert not _full_simd_lanes(tail.kernel.default_entrypoint, "i_inner", 3)
+    for tag in ("c_vec", "omp_simd"):
+        try:
+            parse_tag(tag)
+        except ValueError:
+            with pytest.raises(ValueError, match="installed loopy backend"):
+                split.tag(copy8.i.inner, tag)
+        else:
+            assert split.tag(copy8.i.inner, tag).buildable[0]
+            assert not tail.tag(copy8.i.inner, tag).buildable[0]
