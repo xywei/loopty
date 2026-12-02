@@ -37,10 +37,10 @@ declaration order never selects a consumer's supplier. A source stage must
 belong to the same plan. `at`, `per` and `reuse_over` accept scoped loop handles:
 owner and reuse coordinates must belong to the fill context and cannot overlap.
 
-**The multistage request above is inspectable but cannot yet be lowered.**
+**The generic Burgers lowering accepts one window.**
 Inspection reports requested controls and a `lowering_limit`, not an inferred
-footprint or a proof of legality. Current released loopy supports only the
-single-window subset. A single stage can name its consumers and explicitly
+footprint or a proof of legality. The generic lowering supports the single-window subset. The specialized
+hexahedron adapter below also supports two stages on released Loopy. A single stage can name its consumers and explicitly
 serve them when their scopes cover every source read exactly once. Inspection
 identifies missing or overlapping scopes. Fill contexts, reuse axes, partial
 consumer replacement and local memory still need a richer lowering.
@@ -65,7 +65,8 @@ windowed = fused.materialize(plan)
 | Two time levels | A stencil writes to slot `(t+1) % 2` while reading neighbors in slot `t % 2` | All reads of the older level finish before another time step reuses it. A workgroup fence alone cannot order reads in other groups. |
 | Hexahedra | The first tensor pass writes a workgroup-local intermediate for the next pass on the same element | The element must have one owner group. Every participating lane reaches a local-memory fence between the passes. |
 
-The Burgers and L2P rows use existing single-stage lowering. The other rows
+The Burgers and L2P rows use existing single-stage lowering. The hexahedron
+uses the specialized two-stage path below. The other rows
 specify the ownership, reuse and synchronization that a multistage
 implementation must check before it can execute those requests.
 
@@ -218,6 +219,40 @@ An unsupported capability may use the existing implementation when its own
 checks succeed. The existing rewriter can be retired for a subset once the
 minimum supported release provides its checked replacement. The namedisl
 port has its own release gate.
+
+### A local plane feeding a private fragment
+
+The hexahedron example exposes `rs_pair`, a typed program that writes a
+temporary `v` with the reference-r contraction and reads it with the
+reference-s contraction. For fixed sizes the OpenCL adapter accepts an
+explicit route for this two-stage plan:
+
+```python
+from loopty import Schedule
+from loopty.hexahedra_workgroup import materialize_rs
+
+schedule = Schedule(rs_pair, target="opencl")
+plan = schedule.storage(rs_pair.v)
+use = rs_pair.along_s
+tile = plan.stage(name="plane", memory="local", uses=use)
+value = plan.stage(name="lane_value", source=tile, memory="private", uses=use)
+plan.serve(use, from_=value)
+result = materialize_rs(schedule, plan, along_r, along_s, n=3, ne=2, nq=2)
+result.verify()
+```
+
+The plane's inferred footprint is `(n, n)` per workgroup `(q, e, k)`.
+After a convergent local fence, lane `(j, i)` reads `plane[b, i]` into
+one private binary64 scalar for reduction iteration `b`. The final
+schedule must fill that scalar before the consumer reads it in the same
+iteration. Inspection through `result.fact.provenance` gives both footprints,
+owners, sharing, the selected consumer and all four dependency endpoints.
+Explicit `at`, `per` and `reuse_over` handles must match these inferred
+contexts. A changed schedule snapshot, a different logical program, an
+additional writer or a conflicting consumer route is refused. The adapter
+checks both source pass equations and the complete composed program before
+binding evidence to the final device schedule. Other program shapes and
+hardware mappings still require their own lowering.
 
 ### Three-slot Burgers comparison
 
