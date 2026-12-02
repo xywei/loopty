@@ -282,6 +282,44 @@ def test_union_pieces_have_their_own_coordinate_arity(storage, target):
         _ = a.dom[0, 1]
 
 
+@kernel
+def gather_mixed_rows(
+    p: Arr[Fin[n], Fin[m]], a: Arr[MIXED_RANK, Real], y: Arr[Fin[n], Real],
+):
+    for r in p.dom:
+        for j in a.dom[1, p[r]]:
+            y[r] = y[r] + a[1, p[r], j]
+
+
+@pytest.mark.parametrize("storage", ["box", "packed"])
+@pytest.mark.parametrize("target", ["native", "interpreter", "c", "opencl"])
+def test_indirect_fiber_of_a_heterogeneous_union(storage, target):
+    from loopty.executor import LoopyExecutor
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error:
+            pytest.skip("no OpenCL device")
+    # Read rows 3, 0, 2 and 3. The vector stored before the triangle
+    # has a different rank, and the empty row contributes no summands.
+    a = Arr.from_cells(MIXED_RANK, np.arange(10.0), n=4, m=4, storage=storage)
+    p = Arr.from_numpy(np.array([3, 0, 2, 3], dtype=np.int64))
+    y = Arr.zeros(Fin[4])
+    arguments = {"a": a, "p": p, "y": y}
+    if target == "native":
+        gather_mixed_rows(**arguments)
+    elif target == "interpreter":
+        interpret(gather_mixed_rows.term, arguments)
+    else:
+        schedule = Schedule(gather_mixed_rows, target=target)
+        if storage == "packed":
+            schedule = schedule.pack(gather_mixed_rows.a)
+        LoopyExecutor().run(schedule, **arguments)
+    np.testing.assert_array_equal(y.numpy(), [24, 0, 11, 24])
+
+
 def test_same_isl_coordinates_with_different_piece_arities_are_distinct():
     expected = Fin[2] + Where[i : Fin[3], j : Fin[1]]
     given = Where[i : Fin[2], j : Fin[1]] + Fin[3]
