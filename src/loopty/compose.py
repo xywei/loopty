@@ -2921,8 +2921,8 @@ class _Composer:
         theorem the program cites, instantiated at them
         (:func:`loopty.hypotheses.theorem_instances`). A family of a theorem
         stands for a program array only where the array's cells are points of
-        the family's sort when the call is made: an array of one axis as long
-        as the family's domain, whose element sort the program's contract
+        the family's sort when the call is made: a dense array with the same
+        index domains as the family, whose element sort the program's contract
         checks on entry and nothing has written since, or a family of
         ``Int``.
         """
@@ -2930,22 +2930,27 @@ class _Composer:
         out = list(base)
         notes: list[str] = []
 
-        def applicable(array: str, domain: Any, codomain: Any) -> str | None:
+        def applicable(
+            array: str, domains: tuple[Any, ...], codomain: Any
+        ) -> str | None:
             typ = self.program_type(array) if array in self.types else None
             if (
                 not isinstance(typ, ArrType)
                 or typ.domain is not None
-                or len(typ.axes) != 1
-                or typ.ragged[0]
+                or len(typ.axes) != len(domains)
+                or any(typ.ragged)
             ):
-                return f"{array} is no array of one dense axis"
-            if not isinstance(domain, FinType) or not _same(
-                self.resolve(domain.bound), typ.axes[0]
-            ):
-                return (
-                    f"{array} has {_shown(typ.axes[0])} cells, and the family it "
-                    f"would stand for ranges over {domain}"
-                )
+                if len(domains) == 1:
+                    return f"{array} is no array of one dense axis"
+                return f"{array} does not have the family's {len(domains)} dense axes"
+            for axis, domain in zip(typ.axes, domains, strict=True):
+                if not isinstance(domain, FinType) or not _same(
+                    self.resolve(domain.bound), axis
+                ):
+                    return (
+                        f"{array} has {_shown(axis)} cells along an axis, and the "
+                        f"family it would stand for ranges over {domain}"
+                    )
             element = typ.dtype.base if isinstance(typ.dtype, Refined) else typ.dtype
             if not integral_sort(element):
                 return f"the elements of {array} are not integers"

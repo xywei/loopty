@@ -1711,7 +1711,7 @@ def _apply_sort(sort: Any, sigma: Mapping[str, Any], functions: Collection[str])
 def theorem_instances(
     theorem: Any,
     available: Sequence[Hypothesis],
-    applicable: Callable[[str, Any, Any], str | None],
+    applicable: Callable[[str, tuple[Any, ...], Any], str | None],
     nonnegative: Callable[[Any], bool],
     integer: Callable[[Any], bool] | None = None,
     real: Callable[[Any], bool] | None = None,
@@ -1728,8 +1728,8 @@ def theorem_instances(
     hypotheses rest on.
 
     A theorem is about families of its sorts, so a binding is checked
-    against them before it is used: ``applicable(array, domain, codomain)``
-    says why an array cannot stand for a family ``Fn[domain, codomain]``
+    against them before it is used: ``applicable(array, domains, codomain)``
+    checks the index sorts of every axis and the final element sort
     there, or ``None`` when it can, and ``nonnegative(expr)`` whether an
     expression a ``Nat`` variable matched is never negative,
     ``integer(expr)``, when given, whether one an ``Int`` variable matched is
@@ -1784,9 +1784,12 @@ def theorem_instances(
                 # Both sorts in the program's names: a codomain Fin[m] is
                 # about the m the theorem's hypotheses bound, which the
                 # program may spell otherwise, or spell m and mean another.
-                domain = _apply_sort(sort.domain, sigma, functions)
-                codomain = _apply_sort(sort.codomain, sigma, functions)
-                why = applicable(sigma[var], domain, codomain)
+                family = _apply_sort(sort, sigma, functions)
+                domains = []
+                while isinstance(family, FnType):
+                    domains.append(family.domain)
+                    family = family.codomain
+                why = applicable(sigma[var], tuple(domains), family)
             elif getattr(sort, "name", None) == "Nat":
                 if not nonnegative(sigma[var]):
                     why = (
