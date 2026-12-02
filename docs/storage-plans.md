@@ -164,3 +164,16 @@ combined ledger conditional. Other loop nests, register shifts and hardware
 mappings carry an explicit limit. Precise reduction-body endpoints, workgroup
 synchronization and memory fences require further rules. Generated C and
 OpenCL code are subsequent phases.
+
+For the supported sequential window, `scheduled_facts(precise=True)` makes
+a separately linearized candidate with an instance-level Loopy dependency.
+The checker intersects each logical access with its instruction predicates
+and parameter assumptions, then joins the writer cell map with each reader
+cell map before modulo placement. It checks the resulting pairs, both
+endpoint coordinates and the physical temporary name on the candidate.
+For Burgers the reader at `j` needs the producers at `j` and `j-2` for
+`2 <= j < n`. A pair in the same iteration executes in statement order.
+The existing complete linearization check still binds the launch, guards,
+ownership, and instruction order. This opt-in check covers sequential
+producer-to-reader transport; device barriers and reductions remain separate
+obligations.

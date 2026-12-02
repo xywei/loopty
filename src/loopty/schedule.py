@@ -6815,12 +6815,14 @@ class Schedule:
             )
         return out
 
-    def scheduled_facts(self) -> tuple[Any, ...]:
+    def scheduled_facts(self, *, precise: bool = False) -> tuple[Any, ...]:
         """Opt-in evidence for execution order in the actual linearized kernel.
 
         The first supported fragment is one fused sequential loop carrying a
         checked modulo window. Its input and caller prerequisites are available
-        from ``storage_facts(include_inputs=True)``.
+        from ``storage_facts(include_inputs=True)``. With ``precise=True``,
+        transport and verify the guarded writer-to-reader instance pairs
+        on a separately linearized backend kernel.
         """
         from lanky.check import establish
         from lanky.plugins import registry
@@ -6828,7 +6830,8 @@ class Schedule:
         from loopty.execution_evidence import SequentialScheduleCheck
 
         registry.load_entry_points()
-        return (establish(SequentialScheduleCheck.capture(self).fact()),)
+        check = SequentialScheduleCheck.capture(self, precise=precise)
+        return (establish(check.fact()),)
 
     def storage_facts(self, *, include_inputs: bool = False) -> tuple[Any, ...]:
         """Opt-in facts about retained storage phases, rechecked when requested.
