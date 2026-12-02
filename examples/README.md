@@ -812,36 +812,36 @@ void checked(int32_t const n, int64_t *__restrict__ perm, double const *__restri
 The postconditions are `decided` by `isl`, from what each kernel stores, each
 after the `single-assignment` fact it rests on, and each requirement the
 hypotheses decide is `decided` by `isl` and worth `tested`, what the
-`trace-faithful` fact of the kernel whose postcondition it used is worth. The two the compiled programs check are
-`assumed`, and say why in their provenance. The flat access of `flat` is
-`decided`, under the element requirement it used, which the `STATUS` column
-names, so it is worth an assumption checked when the program runs.
+`trace-faithful` fact of the kernel whose postcondition it used is worth. The two requirements checked by the compiled programs have
+status `assumed` and effective status `runtime-checked`. The access in `flat`
+is decided using the checked element requirement and the tested scan
+postcondition, giving it effective status `tested`.
 
 ```console
 $ uv run lanky check examples/travel.py
-STATUS                                 EFFECTIVE  BY             WHERE          OWNER          STATEMENT
--------------------------------------  ---------  -------------  -------------  -------------  -------------------------------------------------------------------------------------------------
-decided                                decided    isl            travel.py:72   number         forall i in Fin(n). perm[i] == n - 1 - i
-decided                                decided    type           travel.py:92   gather         x[perm[i]] is in bounds by type (perm[i] : Fin(n))
-decided                                decided    call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
-decided                                tested     isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
-                                                                                                 after number at travel.py:98 wrote perm
-assumed                                assumed    -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
-                                                                                                 after number_quiet at travel.py:105 wrote perm (checked when it runs)
-decided                                decided    isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                decided    call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                tested     isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
-                                                                                                 (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152,
-                                                                                                 after scan at travel.py:151 wrote off
-assumed                                assumed    -              travel.py:186  weigh          val[off[r] + j] is in bounds
-decided                                decided    call           travel.py:189  flat           after scan_flat(...) in flat: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-decided                                tested     isl            travel.py:193  flat           off holds the offsets the counts in cnt give the rows of wt
-                                                                                                 (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193,
-                                                                                                 after scan_flat at travel.py:192 wrote off
-assumed                                assumed    -              travel.py:193  flat           the elements of off are points of Fin(nnz + 1) where weigh is called at travel.py:193,
-                                                                                                 after scan_flat at travel.py:192 wrote off (checked when it runs)
-decided under flat.weigh: element off  assumed    isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
-                                                                                                 where weigh is called at travel.py:193
+STATUS   EFFECTIVE        BY             WHERE          OWNER          STATEMENT
+-------  ---------------  -------------  -------------  -------------  -------------------------------------------------------------------------------------------------
+decided  decided          isl            travel.py:72   number         forall i in Fin(n). perm[i] == n - 1 - i
+decided  decided          type           travel.py:92   gather         x[perm[i]] is in bounds by type (perm[i] : Fin(n))
+decided  decided          call           travel.py:95   permuted       after number(...) in permuted: forall i in Fin(n). perm[i] == n - 1 - i
+decided  tested           isl            travel.py:99   permuted       the elements of perm are points of Fin(n) where gather is called at travel.py:99,
+                                                                         after number at travel.py:98 wrote perm
+assumed  runtime-checked  -              travel.py:106  checked        the elements of perm are points of Fin(n) where gather is called at travel.py:106,
+                                                                         after number_quiet at travel.py:105 wrote perm (checked when it runs)
+decided  decided          isl            travel.py:115  scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided  decided          call           travel.py:148  through        after scan(...) in through: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided  tested           isl            travel.py:152  through        off holds the offsets the counts in cnt give the rows of val
+                                                                         (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where rowsums is called at travel.py:152,
+                                                                         after scan at travel.py:151 wrote off
+assumed  assumed          -              travel.py:186  weigh          val[off[r] + j] is in bounds
+decided  decided          call           travel.py:189  flat           after scan_flat(...) in flat: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
+decided  tested           isl            travel.py:193  flat           off holds the offsets the counts in cnt give the rows of wt
+                                                                         (off[0] == 0 and off[r + 1] == off[r] + cnt[r]) where weigh is called at travel.py:193,
+                                                                         after scan_flat at travel.py:192 wrote off
+assumed  runtime-checked  -              travel.py:193  flat           the elements of off are points of Fin(nnz + 1) where weigh is called at travel.py:193,
+                                                                         after scan_flat at travel.py:192 wrote off (checked when it runs)
+decided  tested           isl            travel.py:186  flat           val[off[r] + j] is in bounds for every instance of y[r] = reduce_sum(...) (travel.py:186),
+                                                                         where weigh is called at travel.py:193
 ...
 76 facts: 4 assumed, 59 decided, 13 tested
 ```
@@ -2939,8 +2939,8 @@ decided  decided    type         calls.py:141  mass_matrices  the cells X[cell[c
 decided  decided    type         calls.py:141  mass_matrices  the cells Y[cell[c]] picks, passed as Y, are in bounds by type (the entries of cell : Fin(nv))
 decided  decided    isl          calls.py:141  mass_matrices  M[c], the row passed to element_mass as Me,
                                                                 is in bounds wherever element_mass is called at calls.py:141
-decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141: forall j_0 in Fin(3), k_0 in Fin(3).
-                                                                M[c, j_0, k_0] == M[c, k_0, j_0]
+decided  tested     call         calls.py:141  mass_matrices  after each call element_mass(X[cell[c]], Y[cell[c]], M[c]) at calls.py:141:
+                                                                forall j_0 in Fin(3), k_0 in Fin(3). M[c, j_0, k_0] == M[c, k_0, j_0]
 tested   tested     interpreter  calls.py:132  mass_matrices  the traced term computes what the body computes
 
 68 facts: 61 decided, 7 tested
