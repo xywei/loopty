@@ -1528,7 +1528,8 @@ def test_a_callees_updates_race_with_a_pair_of_both_loops_until_atomic() -> None
     assert str(caught.value) == (
         "tag({assemble.c.outer: 'g.0', assemble.c.inner: 'l.0'}) illegal: "
         "y[cell[k]] += yl[k] "
-        f"({where(calls.add_local, 'y[cell[k]] +=')}) at c=0, k=2 and at c=1, k=1 both "
+        f"({where(calls.add_local, 'y[cell[k]] +=')}, assemble.add_local called at "
+        f"{where(calls.assemble, 'add_local(')}) at c=0, k=2 and at c=1, k=1 both "
         "update y[3] on the "
         "schedule's example inputs (nc=2, nv=4), "
         "where cell[0, 2] = 3 and cell[1, 1] = 3, and the loop assemble.c.inner on "
