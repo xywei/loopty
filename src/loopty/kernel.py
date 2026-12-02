@@ -829,6 +829,16 @@ class Kernel(_Decorated):
 
             found = None
             if stored is not None:
+                from loopty.roundoff import bounded_postcondition
+
+                bounded = bounded_postcondition(
+                    term, facts[at], stored,
+                    fact_id("binary64-postcondition", self.qualname, **key),
+                )
+                # Retain the separate reading of the original Python body.
+                # The extra fact is a statement about the traced operations.
+                if bounded is not None:
+                    facts = [*facts[: at + 1], bounded, *facts[at + 1 :]]
                 faithful = fact_id(FAITHFUL, self.qualname, **key)
                 # concluded by a theorem the kernel cites, under conditions on
                 # its tables (loopty.reals.cited_over_the_reals)
