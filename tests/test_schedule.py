@@ -1233,9 +1233,27 @@ def ragged_row_sums(
             y[r] = y[r] + val[r, j]
 
 
+def test_a_triangular_map_rewrites_the_row_bound_and_its_fiber() -> None:
+    from lanky.terms import evaluate_annotations
+
+    from loopty.trace import trace
+
+    term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
+    scheduled = Schedule(term, sizes={"n": 4}).affine(
+        "{ [r, j] -> [q, k] : q = r + 2 and k = j + r }"
+    )
+    result = np.zeros(4)
+    run(
+        scheduled, cnt=np.array([1, 0, 3, 1]), off_cnt=np.array([0, 1, 1, 4, 5]),
+        val=np.arange(1.0, 6.0), y=result,
+    )
+    np.testing.assert_array_equal(result, [1, 0, 9, 5])
+
+
 def test_a_map_the_kernel_rewrite_cannot_write_is_reported_not_thrown() -> None:
     # The row and the fiber are two loopy domains, one nested in the other,
-    # and a map that mixes them has no one domain to be the image of. The map
+    # and a map restricted to nonnegative rows needs a domain-specific
+    # argument to separate its two coordinates. The map
     # is legal, so the casts are decided; what is refuted is buildability, and
     # the schedule has no kernel from then on.
     from lanky.terms import evaluate_annotations
@@ -1246,7 +1264,7 @@ def test_a_map_the_kernel_rewrite_cannot_write_is_reported_not_thrown() -> None:
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     schedule = Schedule(term, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r }"
+        "{ [r, j] -> [q, k] : q = r and k = j + r and r >= 0 }"
     )
     assert [f.status.value for f in schedule.facts() if f.kind != "buildable"] == [
         "decided",
@@ -1278,7 +1296,7 @@ def test_a_tag_names_a_loop_with_or_without_a_kernel() -> None:
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     unbuildable = Schedule(term, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r }"
+        "{ [r, j] -> [q, k] : q = r and k = j + r and r >= 0 }"
     )
     assert unbuildable.kernel is None
     buildable = Schedule(term, sizes={"n": 4})
@@ -1314,7 +1332,7 @@ def test_a_tagged_loop_is_not_split_or_tiled_with_or_without_a_kernel(tag) -> No
         "split it before tagging the loops it makes"
     )
     unwritten = Schedule(term, sizes={"n": 4}).affine(
-        "{ [r, j] -> [q, k] : q = r and k = j + r }"
+        "{ [r, j] -> [q, k] : q = r and k = j + r and r >= 0 }"
     )
     assert unwritten.kernel is None
     tagged = unwritten.tag(scope(term).loops.q, tag)
