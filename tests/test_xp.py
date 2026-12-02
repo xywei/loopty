@@ -115,3 +115,111 @@ def test_materialized_source_variable_has_a_scoped_name_and_location():
     assert f"# transformed.shifted at 'test_xp.py' line {line}" in code
     assert "shifted = Arr.zeros(" in code
     assert "def shifted_kernel(" in code
+
+
+def runner(body, target):
+    if target == "native":
+        return body
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error:
+            pytest.skip("no OpenCL device")
+    schedule = Schedule(body, target=target)
+    return lambda **arguments: LoopyExecutor().run(schedule, **arguments)
+
+
+def shifted_unsigned(xp, u):
+    return (u - 2) + (-u)
+
+
+def mixed_width(xp, a, b):
+    doubled = a + a
+    return (doubled + b) * np.float32(0.5)
+
+
+def sum_values(xp, u):
+    return xp.sum(u, axis=1)
+
+
+def strong_double(xp, u):
+    return (u + np.float64(0.1)) - u
+
+
+def sum_int16(xp, u):
+    return xp.sum(u, axis=1, dtype=np.int16)
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+@pytest.mark.parametrize(
+    ("function", "inputs"),
+    [
+        (strong_double, {"u": np.array([2**24, 1], np.float32)}),
+        (sum_int16, {"u": np.array([[127, 127], [-128, -128]], np.int8)}),
+        (shifted_unsigned, {"u": np.array([0, 1, 127, 255], np.uint8)}),
+        (
+            mixed_width,
+            {
+                "a": np.array([64, -128, 1], np.int8),
+                "b": np.array([300, 125, 5], np.int16),
+            },
+        ),
+        (sum_values, {"u": np.array([[127, 127, 127], [-128, -128, -128]], np.int8)}),
+        (sum_values, {"u": np.array([[128, 255], [0, 1]], np.uint8)}),
+        (sum_values, {"u": np.array([[True, True], [False, True]], np.bool_)}),
+    ],
+)
+def test_numeric_array_dtype_matches_numpy(tmp_path, function, inputs, target):
+    from lanky.check import import_path
+
+    path = tmp_path / f"{function.__name__}_numeric.py"
+    path.write_text(program_source(function, **inputs))
+    body = getattr(import_path(str(path)), function.__name__)
+    with np.errstate(over="ignore"):
+        expected = np.asarray(function(np, **inputs))
+        assert body.term.array_types["result"].dtype is expected.dtype.type
+        output = Arr.zeros(expected.shape or (1,), dtype=expected.dtype)
+        args = {key: Arr.from_numpy(value.copy()) for key, value in inputs.items()}
+        runner(body, target)(**args, result=output)
+        np.testing.assert_equal(output.numpy(), expected)
+
+
+@pytest.mark.parametrize("target", ["native", "c", "opencl"])
+@pytest.mark.parametrize(
+    "dtype, bad",
+    [
+        (np.int8, [-5, 4]),
+        (np.uint64, [4, 2**64 - 5]),
+    ],
+)
+def test_integer_gathers_wrap_negative_values_once_and_refuse_outside(
+    tmp_path, dtype, bad, target
+):
+    from lanky.check import import_path
+
+    def gather(xp, u, indices):
+        return u[indices]
+
+    u = np.array([11, 22, 33, 44], dtype=np.int32)
+    valid = np.array(
+        [-4, -1, 2] if dtype is np.int8 else [2**64 - 1, 0, 2], dtype=dtype
+    )
+    path = tmp_path / "gather.py"
+    path.write_text(program_source(gather, u=u, indices=valid))
+    body = import_path(str(path)).gather
+    execute = runner(body, target)
+    for invalid in [None, *bad]:
+        indices = valid.copy()
+        if invalid is not None:
+            indices[-1] = invalid
+        result = Arr.zeros(3, dtype=np.int32)
+        args = dict(u=Arr.from_numpy(u), indices=Arr.from_numpy(indices), result=result)
+        if invalid is None:
+            execute(**args)
+            np.testing.assert_equal(result.numpy(), u[indices])
+        else:
+            with pytest.raises(IndexError):
+                _ = u[indices]
+            with pytest.raises(IndexError):
+                execute(**args)
