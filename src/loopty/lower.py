@@ -4298,7 +4298,7 @@ def lower_generic(
     if "log2" in _called_functions(term):
         for name in ("log2", "log2f"):
             kernel = lp.register_callable(kernel, name, _RealLog2(name))
-    assumptions = _scalar_assumptions(term, {arg.name for arg in args})
+    assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:
         # Not ``if assumptions:``: truthiness on an isl set is ``__len__``,
         # which islpy deprecates for a BasicSet.
@@ -4470,7 +4470,9 @@ def _no_assumptions(domains: Sequence[isl.Set]) -> isl.BasicSet:
     return isl.BasicSet.universe(space)
 
 
-def _scalar_assumptions(term: Term, declared: set[str]) -> isl.BasicSet | None:
+def _scalar_assumptions(
+    term: Term, declared: set[str], builder: _Builder
+) -> isl.BasicSet | None:
     """What the sorts of the scalar parameters say about them, for loopy.
 
     ``i: Fin[n]`` is a *declaration* that ``0 <= i < n``, and loopy has no other
@@ -4537,6 +4539,30 @@ def _scalar_assumptions(term: Term, declared: set[str]) -> isl.BasicSet | None:
         if name in declared:
             pieces.append(f"{name} >= 0")
             names.add(name)
+    # The executor allocates a flat temporary from its domain at the call's
+    # sizes. Tell loopy that length when its affine box volume is exact.
+    for name, length in builder.temporary_sizes.items():
+        domain = builder.arr_types[name].domain
+        regions = domain.pieces if isinstance(domain, Union) else (domain,)
+        if not all(all(region.extents_never_negative()) for region in regions):
+            continue
+        if builder.storage[name] == "packed" and any(
+            region.constraints or len(region.binders) != 1 for region in regions
+        ):
+            continue
+        size = _total(
+            _volume(tuple(_plain(extent) for extent in region.box()))
+            for region in regions
+        )
+        free = _names_in(size)
+        if not free <= declared:
+            continue
+        try:
+            expression = expr_text(size)
+        except NonAffine:
+            continue
+        names.update({length, *free})
+        pieces.append(f"{length} = {expression}")
     if not pieces:
         return None
     # A set rather than the text ``lp.assume`` also accepts: that path wraps the

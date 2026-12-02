@@ -208,8 +208,6 @@ def test_loopy_main_calls_every_reading_loopty_puts_in_its_place(monkeypatch) ->
     )
     monkeypatch.setattr(isl_reading, "_readings", lambda: spies)
     x = np.arange(5.0)
-    import pymbolic.primitives as prim
-
     i = prim.Variable("i")
     condition = prim.If(prim.Comparison(i, "==", 0), i, i + 1)
     with lp.CacheMode(False):
