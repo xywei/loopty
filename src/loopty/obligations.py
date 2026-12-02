@@ -2124,6 +2124,7 @@ class _RefusalBindings:
     """Actual fresh variables and access sites in the independently stated parts."""
 
     work: dict[str, dict[str, str]] = field(default_factory=dict)
+    body_values: dict[str, dict[str, int]] = field(default_factory=dict)
     within: dict[str, tuple] = field(default_factory=dict)
     extra: dict[str, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
 
@@ -2302,6 +2303,7 @@ def _monotone_parts(
             found.kind == "window"
             or not (found.first[0] == "write" and found.second[0] == "read")
         )
+        cells = (found.first, found.second) if found.kind == "source" else None
         if work is not None and private_conflict:
             claim.hypotheses.append(
                 _work_item_goal(
@@ -2310,6 +2312,7 @@ def _monotone_parts(
                     (a.id, found.first[3], chain_a[-1]),
                     (b.id, found.second[3], chain_b[-1]),
                     may_share=True,
+                    cells=cells,
                 )
             )
         parts.append(lanky.Part(found.name, found.label, claim.close(goal)))
@@ -2322,6 +2325,8 @@ def _monotone_parts(
                 (a.id, found.first[3], chain_a[-1]),
                 (b.id, found.second[3], chain_b[-1]),
                 bound_parameters=bindings.work[name],
+                cells=cells,
+                body_values=bindings.body_values.setdefault(name, {}),
             )
             parts.append(
                 lanky.Part(
@@ -2331,7 +2336,7 @@ def _monotone_parts(
                 )
             )
     if work is not None:
-        parts += _within_parts(origin, steps, work, bindings.within)
+        parts += _within_parts(origin, steps, work, bindings)
     if not parts:
         # no two accesses a dependence can join: there is nothing to reverse
         parts.append(
@@ -2352,6 +2357,8 @@ def _work_item_goal(
     *,
     may_share: bool = False,
     bound_parameters: dict[str, str] | None = None,
+    cells: tuple[tuple, tuple] | None = None,
+    body_values: dict[str, int] | None = None,
 ) -> Any:
     """Two instances run on one work item of every hardware axis, as a proposition.
 
@@ -2382,7 +2389,7 @@ def _work_item_goal(
                 starts[loop] = plain(known)
         return starts[loop]
 
-    def at(end: tuple[str, str, Mapping[str, Any]], axis: str) -> Any:
+    def at(end: tuple[str, str, Mapping[str, Any]], axis: str, side: int) -> Any:
         stmt_id, part, values = end
         loop = work.loops[stmt_id].get(axis)
         if loop is not None:
@@ -2391,7 +2398,28 @@ def _work_item_goal(
                 # loopy counts the work items from 0, as it mostly does
                 return values[loop]
             return values[loop] - begins
+        if part == "sum" and cells is not None:
+            read, write = cells[side], cells[1 - side]
+            if write[0] == "write" and write[3] == "" and read[1] == write[1]:
+                item = work.body_item(
+                    axis, read[1], stmt_id, read[2], (other, one)[side][0], write[2]
+                )
+                if item is not None:
+                    binding = work.endpoints.body_axes[stmt_id, read[1], axis]
+                    k = claim.fresh(f"{binding.loop}_read")
+                    # The source read and write select the same cell. Retain
+                    # that *source* index equation in the theorem over k.
+                    index = plain(read[2][binding.component])
+                    at_read = substitute(index, {binding.loop: k})
+                    at_write = plain(write[2][binding.component])
+                    claim.hypotheses.append(Comparison(at_read, "==", at_write))
+                    if body_values is not None:
+                        body_values[k.name] = int(at_write)
+                    return k - binding.base
+                return None
         if part == "" and axis in work.summed[stmt_id]:
+            if (stmt_id, axis) in work.result_items:
+                return work.result_items[stmt_id, axis]
             if axis not in results:
                 name = "".join(c if c.isalnum() else "_" for c in axis)
                 results[axis] = claim.fresh(f"result_{name}")
@@ -2402,7 +2430,7 @@ def _work_item_goal(
 
     equal = []
     for axis in work.axes:
-        first, second = at(one, axis), at(other, axis)
+        first, second = at(one, axis, 0), at(other, axis, 1)
         if first is None or second is None:
             if may_share:
                 # An access on every item intersects the other access's
@@ -2414,7 +2442,7 @@ def _work_item_goal(
 
 
 def _within_parts(
-    origin: Any, steps: Sequence[Any], work: Any, cells: dict[str, tuple]
+    origin: Any, steps: Sequence[Any], work: Any, bindings: _RefusalBindings
 ) -> list[Any]:
     """A statement's sum reading a cell its own instruction writes, apart.
 
@@ -2490,14 +2518,20 @@ def _within_parts(
         same = _same_cell(origin, stmt, stmt, cell, write[2], chain[0], chain[0])
         claim.hypotheses.append(same)
         written = _cell(term, stmt, write[1], write[2])
-        cells[f"within_{count}"] = (stmt, cell, write)
+        name = f"within_{count}"
+        bindings.within[name] = (stmt, cell, write)
+        goal = _work_item_goal(
+            claim, work, (stmt.id, "sum", chain[-1]), (stmt.id, "", chain[-1]),
+            cells=(("read", write[1], cell, "sum"), write),
+            body_values=bindings.body_values.setdefault(name, {}),
+        )
         parts.append(
             lanky.Part(
                 f"within_{count}",
                 f"the sum of {_said(term, stmt.id)} reads {written}, which its "
                 "instruction "
                 f"writes, on another work item of {', '.join(apart)}",
-                claim.close(False),
+                claim.close(goal),
             )
         )
     return parts
@@ -2893,6 +2927,7 @@ def _refusal(
                 values.update(_stages(origin, stmt, steps, source, params, "a", part))
             except (Unstatable, isl.Error, KeyError, ValueError):
                 return None
+            values.update(bindings.body_values.get(name, {}))
             return _counterexample(part, values, text)
         return None
     for found in _cast_classes(origin, steps):
@@ -2934,6 +2969,7 @@ def _refusal(
         except (Unstatable, isl.Error, KeyError, ValueError):
             return None
         if crossing:
+            values.update(bindings.body_values.get(name, {}))
             values |= {
                 binder: refusal.hidden[parameter]
                 for binder, parameter in bindings.work[name].items()
