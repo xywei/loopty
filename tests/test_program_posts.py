@@ -141,6 +141,7 @@ def test_a_claim_about_reals_is_tested_at_its_class_and_unfolded_for_lean() -> N
     (post,) = facts(programs.tripled, "postcondition")
     assert (post.status, post.decided_by) == (Status.TESTED, "native")
     assert post.provenance["classes"] == {"c[i] == 3*a[i]": "approx"}
+    assert post.statement.endswith(", to the approx tolerance")
     assert isinstance(post.term, Unfolded)
     assert str(post.term) == "forall i in Fin(n). c[i] == 3*a[i]"
     assert steps(post) == [("c[i_0]", [], False), ("b[i]", [], False)]
