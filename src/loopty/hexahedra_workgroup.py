@@ -9,7 +9,7 @@ by the pilot are the ones used to produce the OpenCL programs.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import islpy as isl
@@ -128,7 +128,7 @@ def _linearized(unit):
     )
 
 
-def _instructions(kernel, sizes):
+def _instructions(kernel, sizes, fragment=False):
     expected_tags = {name: frozenset({tag}) for name, tag in _MAPPING.items()}
     expected_tags.update(a=frozenset(), b=frozenset())
     _check(
@@ -150,7 +150,10 @@ def _instructions(kernel, sizes):
         "barrier must be reached by every work-item",
     )
     assigns = [s for s in instructions if isinstance(s, Assignment)]
-    _check(len(instructions) == 7 and len(assigns) == 6, "extra write or instruction")
+    _check(
+        len(instructions) == 7 + fragment and len(assigns) == 6 + fragment,
+        "extra write or instruction",
+    )
     _check(
         all(not s.predicates for s in assigns), "a predicated assignment leaves holes"
     )
@@ -161,8 +164,30 @@ def _instructions(kernel, sizes):
         return hits[0]
 
     out = {}
+    if fragment:
+        load = one(
+            lambda s: s.assignee == var("fragment"), "missing private fragment fill"
+        )
+        _check(
+            load.expression == var("tile")[b, i]
+            and load.within_inames == _OUTER | {"b"},
+            "the private fragment selects the wrong source cell or owner",
+        )
+        temp = kernel.temporary_variables.get("fragment")
+        _check(
+            temp is not None
+            and temp.address_space == lp.AddressSpace.PRIVATE
+            and temp.shape == ()
+            and temp.dtype.numpy_dtype == np.float64
+            and temp.initializer is None
+            and temp.base_storage is None,
+            "the fragment must be one private binary64 cell per work-item",
+        )
+        out["fragment"] = load.id
     accs = set()
     for name, lhs, axis, product in (("r", _TILE, "a", _R), ("s", _VS, "b", _LOCAL_S)):
+        if name == "s" and fragment:
+            product = var("Fs")[q, j, b] * var("fragment")
         store = one(lambda s: s.assignee == lhs, f"wrong {name}-pass cell or owner")
         acc = store.expression
         _check(
@@ -198,7 +223,9 @@ def _instructions(kernel, sizes):
         )
         out[name] = (init.id, update.id, store.id)
     _check(
-        len(accs) == 2 and set(kernel.temporary_variables) == accs | {"tile"},
+        len(accs) == 2
+        and set(kernel.temporary_variables)
+        == accs | {"tile"} | ({"fragment"} if fragment else set()),
         "unexpected or aliased storage",
     )
     tile = kernel.temporary_variables["tile"]
@@ -253,7 +280,8 @@ def _reduction_dependencies(sources, kernel, phases):
     logical_read = cells(s_source, s_stmt, (*outer, b), index(s_stmt, "v"))
     expected = logical_write.apply_range(logical_read.reverse())
     local_write = cells(kernel, r_store, outer, (*owner, *r_store.assignee.index_tuple))
-    local_read = cells(kernel, s_body, (*outer, b), (*owner, *index(s_body, "tile")))
+    reader = kernel.id_to_insn[phases["fragment"]] if "fragment" in phases else s_body
+    local_read = cells(kernel, reader, (*outer, b), (*owner, *index(reader, "tile")))
     actual = local_write.apply_range(local_read.reverse())
 
     def edge(producer, consumer, required, transported):
@@ -263,9 +291,21 @@ def _reduction_dependencies(sources, kernel, phases):
         )
         return {"producer": producer, "consumer": consumer, "pairs": str(transported)}
 
-    dependencies = {
-        "r-result-to-s-body": edge(r_store.id, s_body.id, expected, actual),
-    }
+    if "fragment" in phases:
+        dependencies = {
+            "r-result-to-fragment": edge(r_store.id, reader.id, expected, actual)
+        }
+        instances = logical_read.domain().identity()
+        coordinates = (*outer, b)
+        fill = cells(kernel, reader, coordinates, coordinates)
+        use = cells(kernel, s_body, coordinates, coordinates)
+        dependencies["fragment-to-s-body"] = edge(
+            reader.id, s_body.id, instances, fill.apply_range(use.reverse())
+        )
+    else:
+        dependencies = {
+            "r-result-to-s-body": edge(r_store.id, s_body.id, expected, actual)
+        }
     for name, axis, source, stmt in (
         ("r", a, r_source, r_stmt),
         ("s", b, s_source, s_stmt),
@@ -326,6 +366,14 @@ def _schedule(kernel, phases, barrier_id):
             "incorrect final reduction schedule",
         )
         _check(events[0][0] < events[1][0] < events[2][0], "sum used before completion")
+    if "fragment" in phases:
+        fill = positions.get(phases["fragment"])
+        _check(
+            fill
+            and fill[1] == ("b",)
+            and barriers[0] < fill[0] < positions[phases["s"][1]][0],
+            "fragment must be filled after the fence, before use in each iteration",
+        )
     _check(
         positions[phases["r"][2]][0] < barriers[0] < positions[phases["s"][1]][0],
         "local cell read before its producer and fence",
@@ -340,6 +388,8 @@ class WorkgroupPasses:
     sizes: dict
     fact: Fact
     witnesses: tuple[Fact, ...]
+    stages: tuple[str, str] | None = None
+    program_kernel: Any = None
 
     def verify(self):
         for unit, axis in zip(self.sources, ("a", "b"), strict=True):
@@ -351,17 +401,27 @@ class WorkgroupPasses:
             shape = (nq, n, n) if name in ("Fr", "Fs") else (nq, ne, n, n, n)
             _array(entry.arg_dict[name], shape)
         _check(_NO_CONTRACTION in entry.preambles, "changed floating-point contraction")
-        phases, barrier = _instructions(entry, self.sizes)
+        phases, barrier = _instructions(entry, self.sizes, self.stages is not None)
         _schedule(entry, phases, barrier)
         _check(
-            self.fact.provenance.get("dependency_checker") == "hexahedra-reduction-v1"
+            self.fact.provenance.get("stages") == self.stages
+            and self.fact.provenance.get("dependency_checker")
+            == "hexahedra-reduction-v1"
             and self.fact.provenance.get("reduction_dependencies")
             == _reduction_dependencies(self.sources, entry, phases),
             "recorded reduction dependency endpoints or instance pairs changed",
         )
         key = LoopyKeyBuilder()
         _check(
-            [key(unit) for unit in self.sources] == self.fact.provenance["source_keys"]
+            (
+                self.program_kernel is None
+                and self.stages is None
+                or self.program_kernel is not None
+                and key(self.program_kernel)
+                == self.fact.provenance.get("source_program_key")
+            )
+            and [key(unit) for unit in self.sources]
+            == self.fact.provenance["source_keys"]
             and key(self.scheduled) == self.fact.provenance["scheduled_key"]
             and [key(unit) for unit in self.baseline]
             == self.fact.provenance["baseline_keys"],
@@ -378,7 +438,60 @@ class WorkgroupPasses:
         )
 
 
+def _with_fragment(unit):
+    """Introduce the explicit private copy after Loopy exposes the reduction body."""
+    pre = lp.preprocess_kernel(unit)
+    entry = pre.default_entrypoint
+    (body,) = [s for s in entry.instructions if "tile" in s.read_dependency_names()]
+    fill = Assignment(
+        var("fragment"),
+        var("tile")[b, i],
+        id="fill_private_fragment",
+        within_inames=body.within_inames,
+        within_inames_is_final=True,
+        depends_on=body.depends_on,
+    )
+
+    class FromFragment(IdentityMapper):
+        def map_subscript(self, expr, *args, **kwargs):
+            if expr == var("tile")[b, i]:
+                return var("fragment")
+            return super().map_subscript(expr, *args, **kwargs)
+
+    entry = entry.copy(
+        instructions=[
+            *(
+                s
+                if s.id != body.id
+                else s.copy(
+                    expression=FromFragment()(s.expression),
+                    depends_on=s.depends_on | {fill.id},
+                )
+                for s in entry.instructions
+            ),
+            fill,
+        ],
+        temporary_variables={
+            **entry.temporary_variables,
+            "fragment": lp.TemporaryVariable(
+                "fragment",
+                dtype=np.float64,
+                shape=(),
+                address_space=lp.AddressSpace.PRIVATE,
+            ),
+        },
+    )
+    return pre.with_kernel(lp.get_one_linearized_kernel(entry, pre.callables_table))
+
+
 def workgroup_passes(along_r, along_s, *, n, ne, nq):
+    """Build and verify the single-stage workgroup-local two-pass operator."""
+    result = _build_passes(along_r, along_s, n=n, ne=ne, nq=nq, stages=None)
+    result.verify()
+    return result
+
+
+def _build_passes(along_r, along_s, *, n, ne, nq, stages):
     """Fuse these two hexahedron passes; refuse any changed owner, value or schedule."""
     from loopty import Schedule
 
@@ -433,9 +546,11 @@ def workgroup_passes(along_r, along_s, *, n, ne, nq):
             mem_kind="local",
             within_inames=_OUTER,
         )
-        scheduled = _linearized(fused)
+        scheduled = _linearized(fused) if stages is None else _with_fragment(fused)
         baseline = tuple(_linearized(_tag(unit)) for unit in sources)
-        phases, _ = _instructions(scheduled.default_entrypoint, sizes)
+        phases, _ = _instructions(
+            scheduled.default_entrypoint, sizes, stages is not None
+        )
         dependencies = _reduction_dependencies(
             sources, scheduled.default_entrypoint, phases
         )
@@ -447,6 +562,7 @@ def workgroup_passes(along_r, along_s, *, n, ne, nq):
             status=Status.DECIDED,
             decided_by="loopy-schedule",
             provenance={
+                "stages": stages,
                 "dependency_checker": "hexahedra-reduction-v1",
                 "reduction_dependencies": dependencies,
                 "source_keys": [key(unit) for unit in sources],
@@ -467,7 +583,128 @@ def workgroup_passes(along_r, along_s, *, n, ne, nq):
             rests_on=tuple(f.id for f in prerequisites),
         )
         result = WorkgroupPasses(
-            tuple(sources), baseline, scheduled, sizes, fact, tuple(prerequisites)
+            tuple(sources),
+            baseline,
+            scheduled,
+            sizes,
+            fact,
+            tuple(prerequisites),
+            stages,
         )
-        result.verify()
         return result
+
+
+def materialize_rs(schedule, plan, along_r, along_s, *, n, ne, nq):
+    """Lower a scoped local plane feeding a private scalar in the two-pass operator."""
+    from loopty import Arr, Schedule, program
+    from loopty.storage import StoragePlan, UnsupportedStoragePlan
+
+    if not isinstance(plan, StoragePlan) or plan._schedule is not schedule:
+        raise ValueError("storage stages belong to a different schedule snapshot")
+    if schedule.target != "opencl" or schedule.history or plan._array != "v":
+        raise UnsupportedStoragePlan(
+            "requires the unscheduled OpenCL r/s pair and its intermediate v"
+        )
+    if len(plan.stages) != 2:
+        raise UnsupportedStoragePlan(
+            "the r/s adapter needs one local and one private stage"
+        )
+    tile, fragment = plan.stages
+    sites = schedule.term.callsites
+    if len(sites) != 2 or any(len(site.labels) != 1 for site in sites):
+        raise UnsupportedStoragePlan(
+            "the source must contain exactly the r and s calls"
+        )
+    consumer = getattr(schedule._source.calls, sites[1].labels[0])
+    if (
+        tile.source is not None
+        or fragment.source is not tile
+        or tile.memory != "local"
+        or fragment.memory != "private"
+        or plan._routes != {consumer: fragment}
+        or tile.uses not in (None, (consumer,))
+        or fragment.uses not in (None, (consumer,))
+    ):
+        raise UnsupportedStoragePlan(
+            "route the s consumer through a private fragment of the local tile"
+        )
+    missing = plan._coverage(fragment)
+    if missing:
+        raise UnsupportedStoragePlan(missing)
+    if any(s.placement is not None or s.registers is not None for s in plan.stages):
+        raise UnsupportedStoragePlan(
+            "the r/s adapter infers the tile and scalar placements"
+        )
+    groups = {getattr(consumer, axis) for axis in ("q", "e", "k")}
+    lanes = {consumer.i, consumer.j}
+    for stage, owner, context, reuse in (
+        (tile, groups, groups, set()),
+        (fragment, groups | lanes, groups | lanes | {consumer.b}, {consumer.b}),
+    ):
+        if (
+            (stage.at and set(stage.at) != context)
+            or (stage.per and set(stage.per) != owner)
+            or (stage.reuse_over and set(stage.reuse_over) != reuse)
+        ):
+            raise UnsupportedStoragePlan(
+                f"{stage.name} has a different owner, fill context or reuse lifetime"
+            )
+
+    # Compare the composed source IR, including every call and store. Merely
+    # recording the call names would accept a program that overwrites v.
+    @program
+    def expected_pair(Fr, w, Fs, vs):
+        v = Arr.zeros_like(w)
+        along_r(Fr, w, v)
+        along_s(Fs, v, vs)
+
+    expected = Schedule(expected_pair, target="opencl").kernel.default_entrypoint
+    entry = schedule.kernel.default_entrypoint
+    if any(
+        getattr(entry, key) != getattr(expected, key)
+        for key in (
+            "instructions",
+            "args",
+            "temporary_variables",
+            "inames",
+            "domains",
+            "assumptions",
+        )
+    ):
+        raise InvalidWorkgroup(
+            "the storage plan's logical program differs from the two source passes"
+        )
+    plan_facts = schedule._source.facts()
+    _check(
+        all(f.status is not Status.REFUTED for f in plan_facts),
+        "refuted scoped source program",
+    )
+    witnesses = tuple(f for f in plan_facts if f.kind == "trace-faithful")
+    result = _build_passes(
+        along_r, along_s, n=n, ne=ne, nq=nq, stages=(tile.name, fragment.name)
+    )
+    key = LoopyKeyBuilder()
+    provenance = dict(
+        result.fact.provenance,
+        source_program_key=key(schedule.kernel),
+        local_stage=dict(label=tile.name, owner="(q,e,k)", footprint=(n, n)),
+        private_stage=dict(
+            label=fragment.name, owner="(q,e,k,j,i)", footprint=(), reuse_over="b"
+        ),
+        consumer=str(consumer),
+    )
+    plan_key = key((schedule.kernel, tile.name, fragment.name))
+    fact = replace(
+        result.fact,
+        id=f"{result.fact.id}:stages:{plan_key}",
+        provenance=provenance,
+        rests_on=(*result.fact.rests_on, *(f.id for f in witnesses)),
+    )
+    result = replace(
+        result,
+        fact=fact,
+        program_kernel=schedule.kernel,
+        witnesses=(*result.witnesses, *witnesses),
+    )
+    result.verify()
+    return result
