@@ -376,6 +376,41 @@ class _CCode(CASTBuilder):
         return _CText()
 
 
+class _ExecutableCCode(_CCode):
+    """Match the argument list the in-process C executor passes through ctypes."""
+
+    def get_function_declaration(self, codegen_state, codegen_result, schedule_index):
+        from cgen import FunctionDeclaration
+        from loopy.schedule.tools import get_kernel_arg_info, get_subkernel_arg_info
+        from loopy.target.c import FunctionDeclarationWrapper
+
+        preambles, declaration = super().get_function_declaration(
+            codegen_state, codegen_result, schedule_index
+        )
+        if not codegen_state.is_entrypoint:
+            return preambles, declaration
+        kernel = codegen_state.kernel
+        host = get_kernel_arg_info(kernel)
+        name = kernel.linearization[schedule_index].kernel_name
+        device = get_subkernel_arg_info(kernel, name)
+        if host.passed_names == device.passed_names:
+            return preambles, declaration
+        missing = set(device.passed_names) - set(host.passed_names)
+        if missing:
+            raise LoweringError(
+                f"the C executor cannot pass {', '.join(sorted(missing))} to {name}"
+            )
+        args = [
+            self.arg_to_cgen_declarator(
+                kernel, arg, is_written=arg in device.written_names
+            )
+            for arg in host.passed_names
+        ]
+        return preambles, FunctionDeclarationWrapper(
+            FunctionDeclaration(declaration.subdecl.subdecl, args)
+        )
+
+
 class _ReadDeclining:
     """A target of loopty's, whose kernels loopy checks only with loopty's readings.
 
@@ -520,7 +555,7 @@ class InProcessCTarget(_ReadDeclining, lp.ExecutableCTarget):
         return _HostCodeWithoutConditionals(self)
 
     def get_device_ast_builder(self) -> Any:
-        return _CCode(self)
+        return _ExecutableCCode(self)
 
 
 class SourceCTarget(_ReadDeclining, lp.CTarget):
