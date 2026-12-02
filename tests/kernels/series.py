@@ -93,3 +93,15 @@ def premised_sum(x: Arr[Fin[m], Real], y: Arr[Fin[m], Real]):
     """``power_sum``'s powers, through an identity with a premise of its own."""
     for i in y.dom:
         y[i] = reduce_sum((x[i] * 0.5) ** k for k in Fin[ORDER + 1])
+
+
+@kernel(uses=[from_one])
+def symbolic_tail(x: Arr[Fin[m], Real], y: Arr[Fin[m], Real]):
+    for i in y.dom:
+        y[i] = reduce_sum(x[i] ** k for k in Fin[x.dom.size] if k >= 1)
+
+
+@kernel(uses=[from_one])
+def symbolic_with_zero(x: Arr[Fin[m], Real], y: Arr[Fin[m], Real]):
+    for i in y.dom:
+        y[i] = reduce_sum(x[i] ** k for k in Fin[x.dom.size])
