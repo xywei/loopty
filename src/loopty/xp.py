@@ -22,13 +22,40 @@ def _identifier(name):
     return name
 
 
-def _dtype(array):
-    dtype = np.dtype(array.dtype)
-    if dtype not in (np.dtype("float64"), np.dtype("bool")):
-        raise TypeError(
-            f"array translation currently supports float64 and bool, got {dtype}"
-        )
-    return "np.bool_" if dtype == np.dtype("bool") else "np.float64"
+def _dtype_name(value):
+    dtype = np.dtype(value)
+    if (
+        not dtype.isnative
+        or dtype.kind not in "biuf"
+        or dtype.kind == "f"
+        and dtype.itemsize not in (4, 8)
+        or dtype.itemsize not in (1, 2, 4, 8)
+    ):
+        raise TypeError(f"unsupported array expression dtype {dtype}")
+    return "np.bool_" if dtype.kind == "b" else f"np.{dtype.name}"
+
+
+def scalar_cast(dtype, value):
+    """Preserve a generated array expression's NumPy conversion when tracing."""
+    from lanky.terms import Call, Var
+
+    from loopty.contract import conversion_name, convert_scalar
+
+    dtype = np.dtype(dtype)
+    if isinstance(value, prim.ExpressionNode):
+        return Call(Var(conversion_name(dtype)), (value,))
+    return convert_scalar(dtype, value)
+
+
+def gather_index(value, extent):
+    """Normalize a NumPy gather index once, leaving invalid indices outside."""
+    # Advanced integer arrays are read as signed platform indices by NumPy.
+    # Thus an array containing uint64's maximum selects -1 on 64-bit hosts.
+    index = scalar_cast(np.intp, value)
+    if isinstance(index, prim.ExpressionNode):
+        return prim.If(prim.Comparison(index, "<", 0), index + extent, index)
+    index = int(index)
+    return index + extent if index < 0 else index
 
 
 def _shape(array):
@@ -50,12 +77,12 @@ def _shape(array):
 
 def _annotation(array):
     axes = ", ".join(f"Fin[{n}]" for n in _shape(array))
-    return f"Arr[{axes}, {_dtype(array)}]"
+    return f"Arr[{axes}, {_dtype_name(array.dtype)}]"
 
 
 def _expression(expr, bindings, indices):
     from pytato.reductions import SumReductionOperation
-    from pytato.scalar_expr import Reduce
+    from pytato.scalar_expr import Reduce, TypeCast
 
     def read(value):
         return _expression(value, bindings, indices)
@@ -63,7 +90,11 @@ def _expression(expr, bindings, indices):
     if isinstance(expr, bool | int | float | np.number | np.bool_):
         if not math.isfinite(expr):
             raise TypeError("nonfinite array expression literal")
-        return repr(expr.item() if isinstance(expr, np.generic) else expr)
+        if isinstance(expr, np.generic):
+            return f"{_dtype_name(expr.dtype)}({expr.item()!r})"
+        return repr(expr)
+    if isinstance(expr, TypeCast):
+        return f"scalar_cast({_dtype_name(expr.dtype)}, {read(expr.inner_expr)})"
     if isinstance(expr, prim.Variable):
         if expr.name in indices:
             return indices[expr.name]
@@ -71,9 +102,18 @@ def _expression(expr, bindings, indices):
     if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
         coords = ", ".join(read(i) for i in expr.index_tuple) or "0"
         return f"{bindings[expr.aggregate.name]}[{coords}]"
-    if isinstance(expr, prim.Sum | prim.Product):
-        operator = " + " if isinstance(expr, prim.Sum) else " * "
-        return "(" + operator.join(map(read, expr.children)) + ")"
+    if isinstance(expr, prim.Sum):
+        value = read(expr.children[0])
+        for child in expr.children[1:]:
+            if isinstance(child, prim.Product) and child.children[0] == -1:
+                value += " - " + read(prim.flattened_product(child.children[1:]))
+            else:
+                value += " + " + read(child)
+        return "(" + value + ")"
+    if isinstance(expr, prim.Product):
+        if expr.children[0] == -1:
+            return "(-" + read(prim.flattened_product(expr.children[1:])) + ")"
+        return "(" + " * ".join(map(read, expr.children)) + ")"
     for cls, symbol in [
         (prim.Quotient, "/"),
         (prim.FloorDiv, "//"),
@@ -110,6 +150,35 @@ def _expression(expr, bindings, indices):
         summand = _expression(expr.inner_expr, bindings, inner)
         return f"reduce_sum({summand}{''.join(loops)})"
     raise TypeError(f"unsupported array expression {type(expr).__name__}")
+
+
+def _gather(node, access, bindings, indices):
+    from pytato import Array
+
+    # Pytato deliberately gives out-of-range gathers unspecified behavior and
+    # may lower them modulo the full axis. NumPy wraps a negative index once.
+    keys = []
+    for value, key, size in zip(
+        node.indices, access.index_tuple, node.array.shape, strict=True
+    ):
+        if isinstance(value, Array):
+            if value.dtype.kind not in "iu" or not isinstance(size, int | np.integer):
+                raise TypeError("a gather needs an integer array and a concrete axis")
+            if isinstance(key, prim.Remainder):
+                key = key.numerator
+            keys.append(
+                f"gather_index({_expression(key, bindings, indices)}, {int(size)})"
+            )
+        else:
+            if isinstance(value, int | np.integer) and isinstance(
+                size, int | np.integer
+            ):
+                if not -int(size) <= int(value) < int(size):
+                    raise IndexError(
+                        f"index {value} out of bounds for axis of size {size}"
+                    )
+            keys.append(_expression(key, bindings, indices))
+    return f"{bindings[access.aggregate.name]}[{', '.join(keys)}]"
 
 
 def _maximum(expr, bindings, indices, output):
@@ -181,12 +250,27 @@ def program_source(function, /, **examples):
     conversions. The source can be saved and used with the ordinary Loopty CLI.
     """
     import pytato as pt
+    from pytato.array import (
+        AdvancedIndexInContiguousAxes,
+        AdvancedIndexInNoncontiguousAxes,
+    )
     from pytato.reductions import MaxReductionOperation
     from pytato.scalar_expr import Reduce
     from pytato.transform.lower_to_index_lambda import to_index_lambda
 
     name = _identifier(function.__name__)
-    reserved = {"result", "np", "lm", "Arr", "Fin", "reduce_sum", "program", "kernel"}
+    reserved = {
+        "result",
+        "np",
+        "lm",
+        "Arr",
+        "Fin",
+        "reduce_sum",
+        "program",
+        "kernel",
+        "scalar_cast",
+        "gather_index",
+    }
     occupied = {name, *examples}
     if len(occupied) != len(examples) + 1 or any(
         _identifier(key) in reserved or key.startswith("array_node_")
@@ -217,6 +301,15 @@ def program_source(function, /, **examples):
     class Namespace:
         max = staticmethod(pt.amax)
 
+        @staticmethod
+        def sum(value, axis=None, dtype=None, **kwargs):
+            # NumPy promotes small integers and booleans to the native-width
+            # integer accumulator. Pytato's default keeps the element dtype.
+            accumulator = np.sum(np.empty(0, dtype=value.dtype), dtype=dtype).dtype
+            if accumulator != value.dtype:
+                value = value.astype(accumulator)
+            return pt.sum(value, axis=axis, **kwargs)
+
         def __getattr__(self, key):
             return getattr(pt, key)
 
@@ -232,6 +325,7 @@ def program_source(function, /, **examples):
         "import numpy as np",
         "from loopty import Arr, Fin, kernel, program, reduce_sum",
         "from loopty import math as lm",
+        "from loopty.xp import gather_index, scalar_cast",
         "",
     ]
     values = {value: key for key, value in inputs.items()}
@@ -282,9 +376,14 @@ def program_source(function, /, **examples):
             if isinstance(expr, Reduce) and isinstance(expr.op, MaxReductionOperation):
                 code.extend(_maximum(expr, arguments, indices, f"out[{keys}]"))
             else:
-                code.append(
-                    f"        out[{keys}] = {_expression(expr, arguments, indices)}"
-                )
+                if isinstance(
+                    node,
+                    (AdvancedIndexInContiguousAxes, AdvancedIndexInNoncontiguousAxes),
+                ):
+                    value = _gather(node, expr, arguments, indices)
+                else:
+                    value = _expression(expr, arguments, indices)
+                code.append(f"        out[{keys}] = {value}")
         code.append("")
         steps.append((label, target, node, [values[dep] for dep in deps]))
         values[node] = target
@@ -308,6 +407,7 @@ def program_source(function, /, **examples):
                     )
                 dims.append(extents.get(axis, str(axis)))
             shape = "(" + ", ".join(dims) + ",)"
-            code.append(f"    {target} = Arr.zeros({shape}, dtype={_dtype(node)})")
+            dtype = _dtype_name(node.dtype)
+            code.append(f"    {target} = Arr.zeros({shape}, dtype={dtype})")
         code.append(f"    {label}_kernel({', '.join([*sources, target])})")
     return "\n".join(code) + "\n"
