@@ -1856,6 +1856,19 @@ def test_lean_fails_on_exactly_the_classes_isl_finds_reversed(
     assert outcomes["legal"] >= 10 and outcomes["refused"] >= 10, outcomes
 
 
+def test_scoped_affine_coordinates_are_independently_proved(lean: Any) -> None:
+    from test_affine_handles import copy_twice
+
+    k = copy_twice
+    coordinates = {k.loops.block: k.i // 4, k.loops.lane: k.i % 4}
+    first, second = k.y.writes
+    divided = Schedule(k).affine({first: coordinates, second: coordinates})
+    shifted = Schedule(k).affine({k.loops.j: k.a0 + k.i})
+    for schedule in (divided, shifted):
+        for fact in schedule.facts():
+            assert lean.establish(fact).status is Status.PROVED, fact.statement
+
+
 def test_a_piecewise_map_is_proved_piece_by_piece(lean: Any) -> None:
     # Every piece of the map is in the statement, and isl's functional form
     # of it, in two pieces, is the witness that the step is total.

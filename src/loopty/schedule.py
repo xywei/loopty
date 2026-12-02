@@ -5247,8 +5247,20 @@ class Schedule:
     def affine(self, mapping: Any) -> Schedule:
         """Reindex loops along an injective affine map, checked like every cast.
 
-        ``mapping`` is an isl map, or its text, from loops of the kernel to the
-        loops that replace them, by name::
+        Name the output coordinates with loop handles and write their values
+        using the current loops and sizes::
+
+            schedule.affine({
+                acoustic.loops.a: acoustic.t + acoustic.i,
+                acoustic.loops.b: acoustic.t - acoustic.i,
+            })
+
+        A mapping from calls or written arrays to such coordinate maps moves
+        selected statements independently. Use ``array.writes[0]`` to name
+        one of several writes. Their ``where`` gives the source line. Current
+        loops mentioned by the values or reused as output coordinates are
+        the input dimensions. Other loops keep their position. The original
+        isl map and text forms are also accepted::
 
             schedule.affine("{ [t, i] -> [a, b] : a = t + i and b = t - i }")
 
@@ -5300,6 +5312,11 @@ class Schedule:
         one loopy domain defines, is a ``refuted`` ``buildable`` fact with the
         reason, and the schedule then has no kernel.
         """
+        if isinstance(mapping, Mapping):
+            from loopty.affine_handles import scoped_map
+
+            recorded, pieces, text, recipe = scoped_map(self, mapping)
+            return self._moved(recorded, pieces, text, ("affine", (recipe,), {}))
         try:
             recorded, pieces = _as_maps(mapping)
         except ValueError as exc:

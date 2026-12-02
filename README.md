@@ -952,10 +952,15 @@ interface can change in a minor release; the CHANGELOG says when one does.
   C with an `ilp` loop for its work items). A split sum adds
   its terms in order, outer loop first. A tag belongs to a loop, so
   `split`, `tile` and `affine` refuse a loop that carries one, and the loops
-  they make are tagged after them. `affine(map)` takes an isl map from loops to the loops that
-  replace them, refuses one that misses or merges an instance or runs a
-  dependence backwards, and rewrites the kernel over the map's image; `skew` is
-  that method with a particular map. A union map whose tuples name statements,
+  they make are tagged after them. `affine` accepts coordinate expressions
+  written with the kernel's handles. For the acoustic diamond, write
+  `affine({acoustic.loops.a: acoustic.t + acoustic.i, acoustic.loops.b: acoustic.t - acoustic.i})`.
+  To move individual statements, give a mapping from their written arrays or
+  their calls to coordinate maps. A multiply written array exposes its writes
+  in source order, each with its source line, as `array.writes[0]` and so on.
+  The cast checks for missing, merged, and reordered instances and rewrites
+  the kernel over the map's image. Its isl map and text forms are also
+  available. A union map whose tuples name statements,
   `{ S0[t, i] -> [a, b] : ...; S1[t, i] -> [a, b] : ... }`, moves each
   statement by its own map, checked on the dependences between the statements
   as well as within each, which is the time offset a diamond tiling of two
