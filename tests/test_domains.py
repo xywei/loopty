@@ -383,6 +383,55 @@ def test_an_array_over_a_union_is_indexed_by_piece_then_point() -> None:
         u.dom[2]
 
 
+def test_membership_and_interval_fibers_do_not_enumerate_the_domain(monkeypatch):
+    import loopty.domain as domains
+
+    def enumerated(*args, **kwargs):
+        pytest.fail("membership or an interval fiber enumerated logical points")
+
+    monkeypatch.setattr(domains, "_points", enumerated)
+    size = 10_000
+    fixed = TRIANGLE.fixed({"n": size})
+    assert not fixed.contains((1.5, 0))
+    assert not fixed.fiber((1.5,))
+    assert fixed.contains((size - 1, size - 2))
+    assert not fixed.contains((size - 1, size - 1))
+    assert len(fixed.fiber((size - 1,))) == size - 1
+    assert not fixed.fiber((-1,))
+    # A short packed row table can also be produced without visiting every cell.
+    packed = Arr.zeros(TRIANGLE, n=5, storage="packed")
+    assert packed.domain.count == 10
+    assert packed.table().tolist() == [0, 0, 1, 3, 6]
+
+
+@pytest.mark.parametrize("storage", ["box", "packed"])
+def test_equal_layouts_reuse_the_buffer_with_the_declared_binders(storage):
+    a, b = Var("a"), Var("b")
+    same = Where[a : Fin[4], b : Fin[4], b < a]
+    values = Arr.zeros(same, storage=storage)
+    declared = TRIANGLE.fixed({"n": 4})
+    assert values.stored(storage, declared) is values.numpy()
+    if storage == "packed":
+        # Sigma has a narrower box, and identical lexicographic packed cells.
+        different_box = Sigma[a : Fin[4], Fin[a]]
+        values = Arr.zeros(different_box, storage="packed")
+        assert values.stored("packed", declared) is values.numpy()
+        assert values.dom[2].size == 2
+
+    @kernel
+    def put_size(v: Arr[TRIANGLE, Real]):
+        for i in v.dom:
+            for j in v.dom[i]:
+                v[i, j] = v.dom[i].size
+
+    # Native loop bounds still come from the declaration, even where its
+    # source is spelled differently and the argument's buffer is shared.
+    args = put_size._over_declared_domains({"v": values}, {})
+    assert args["v"].numpy() is values.numpy()
+    put_size(values)
+    assert values.cells().tolist() == [4.0] * 6
+
+
 def test_the_sizes_of_a_domain_have_to_be_given() -> None:
     with pytest.raises(ValueError, match="names n"):
         Arr.zeros(TRIANGLE)

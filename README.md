@@ -1371,12 +1371,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   domain is indexed, and its fibers taken, at quasi-affine expressions of loop
   variables and sizes; an indirect index such as `L[p[k], j]` is refused when
   traced. A size a binder's bound runs up to is never negative, so a scalar
-  that makes one negative is refused. Natively, an array over a domain
-  enumerates its points with isl when it is built and checks each access
-  against them in Python. A run, native or compiled, is over the declared
-  domain, its loops, its sizes and its layout, so an argument over the same
-  points written otherwise, or stored the other way, is copied into it and
-  back.
+  that makes one negative is refused. Native accesses test the declared bounds and
+  constraints directly, and iteration computes the chosen fiber on demand.
+  Equivalent boxed layouts share a buffer when the piece boxes match.
+  Packed layouts share the same lexicographic cells even when the equivalent
+  domain uses different boxes. Each call still iterates its declared binders.
 - A reduction nested in another one cannot take its bound from the outer
   binder when that bound is not affine:
   `reduce_sum(reduce_sum(val[q, j] for j in val.dom[q]) for q in val.dom)` is
