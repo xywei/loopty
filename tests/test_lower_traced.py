@@ -451,14 +451,14 @@ def approx_then_exact(
 def test_a_schedule_names_a_renamed_reduction_by_its_own_handle() -> None:
     # The second sum is ``j_0`` in the kernel and ``j[1]`` to a schedule,
     # the second sum over ``j`` of the source, which a step reaches with its
-    # own exactness: parallelizing it would reassociate an exact
-    # accumulation. ``j[0]`` is the first sum's alone, and ``j`` names both.
-    from loopty.schedule import IllegalCast, Schedule
+    # own exactness. The integer sum stays exact under reassociation.
+    # ``j[0]`` is the floating sum alone, and ``j`` names both.
+    from loopty.schedule import Schedule
 
     first, second = approx_then_exact.j
     schedule = Schedule(approx_then_exact)
-    with pytest.raises(IllegalCast, match="exact"):
-        schedule.split(second, 2).tag(second.inner, "l.0")
+    integer = schedule.split(second, 2).tag(second.inner, "l.0")
+    assert integer.reassociated == frozenset()
     tagged = schedule.split(first, 2).tag(first.inner, "l.0")
     assert tagged.reassociated == frozenset({"s"})
     with pytest.raises(ValueError) as caught:
