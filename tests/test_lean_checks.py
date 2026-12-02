@@ -1480,9 +1480,9 @@ def test_the_last_pieces_are_checked_against_independent_source_order(lean):
 
     from loopty.obligations import Stated, last_write_obligation
     from test_dataflow import kernels
-    from test_last_postconditions import parity, repeated_instances
+    from test_last_postconditions import copy_to_even_cells, parity, repeated_instances
 
-    for k in (kernels.twice, parity, repeated_instances):
+    for k in (kernels.twice, parity, repeated_instances, copy_to_even_cells):
         for f in k.facts():
             if f.kind in ("last-writer", "postcondition"):
                 proved = lean.establish(f)
@@ -1499,6 +1499,20 @@ def test_the_last_pieces_are_checked_against_independent_source_order(lean):
     )))
     planted = lean.establish(replace(last, term=wrong_term))
     assert planted.status is not Status.PROVED
+
+    # A real last writer with a shifted inverse or an incomplete cell set
+    # must also fail. A valid writer ID alone cannot establish either part.
+    writer = k.term.stmts[1]
+    (correct,) = _final_pieces(k.term, writer, writer.domain)
+    from lanky.terms import Comparison
+
+    shifted = replace(correct, instance=(correct.cell[0] + 1,))
+    even_only = replace(correct, guard=Comparison(correct.cell[0] % 2, "==", 0))
+    for piece in (shifted, even_only):
+        question = replace(last.term, lean=Stated(partial(
+            last_write_obligation, k.term, k.term.stmts, (piece,)
+        )))
+        assert lean.establish(replace(last, term=question)).status is not Status.PROVED
 
 
 def test_lean_confirms_a_layouts_refutation_at_isls_cell(lean: Any) -> None:

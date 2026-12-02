@@ -197,8 +197,11 @@ A kernel's postcondition is decided from what its statements store
 fact. For each selected region Lean checks the source instance and cell, that
 every competing same-cell writer precedes it, and that the regions cover
 every source store. The cell's final equation uses the value at that
-instance. The existing `single-assignment` rule applies where no cell of an
-array is stored twice or read before
+instance. A writer bounded by a row-dependent value such as `counts[i]`
+retains its native evidence until the final-writer relation can represent
+the two rows' bounds independently. Other arrays in the kernel can still
+carry an affine final-writer proof. The existing `single-assignment` rule
+applies where no cell of an array is stored twice or read before
 its store, what a statement stores is what the cell holds when the kernel
 returns, so each statement is an equation about the arrays the kernel leaves,
 `∀ r, 0 ≤ r → r < n → off (r + 1) = off r + cnt r`. Lean proves the
