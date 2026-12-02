@@ -190,8 +190,7 @@ def test_loopy_main_calls_every_reading_loopty_puts_in_its_place(monkeypatch) ->
     # get_insn_domain as the bounds check imports it, the guard as its module
     # finds it. A name loopy stopped calling, renamed or imported elsewhere,
     # would leave loopy's own reading in force without a word. Building and
-    # running one kernel calls all four; the head leg of the loopy-main
-    # workflow asks it of loopy main as it moves.
+    # running a kernel and reading a conditional exercises every hook.
     import loopy as lp
 
     calls: dict[str, int] = {}
@@ -209,8 +208,13 @@ def test_loopy_main_calls_every_reading_loopty_puts_in_its_place(monkeypatch) ->
     )
     monkeypatch.setattr(isl_reading, "_readings", lambda: spies)
     x = np.arange(5.0)
+    import pymbolic.primitives as prim
+
+    i = prim.Variable("i")
+    condition = prim.If(prim.Comparison(i, "==", 0), i, i + 1)
     with lp.CacheMode(False):
         out = LoopyExecutor().run(squared_index, x=x, y=np.zeros(5))
+        assert isl_reading.affine_form(condition) is None
     native = {"x": x.copy(), "y": np.zeros(5)}
     squared_index(**native)
     assert np.array_equal(out["y"], native["y"])
