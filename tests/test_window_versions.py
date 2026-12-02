@@ -7,7 +7,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from lanky.ledger import Ledger, Status
-from lanky.prelude import Real
+from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, kernel, program
 from loopty.executor import LoopyExecutor
@@ -165,3 +165,147 @@ def test_last_writer_selection_is_per_reduction_cell_and_uses_source_time():
         selected=selected,
     )
     assert wrong.is_equal(isl.Map("{[2,0] -> [[1,1] -> [0,1]]}"))
+
+
+@kernel
+def add_value(u: Arr[Fin[n], Real], f: Arr[Fin[n], Real]):  # noqa: F821
+    for j in u.dom:
+        f[j] += u[j]
+
+
+@program
+def initialize_and_add(u, y):
+    f = Arr.zeros_like(u)
+    add_value(u, f)
+    consume(f, y)
+
+
+def initialized(target="c"):
+    p = initialize_and_add
+    return (
+        Schedule(p, target=target)
+        .fuse(p.add_value.j, p.consume.i)
+        .contract(
+            p.f,
+            registers=False,
+        )
+    )
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_initialized_add_observes_positive_zero_and_reuses_one_slot(target):
+    if target == "opencl":
+        pytest.importorskip("pyopencl")
+    schedule = initialized().retarget(target)
+    assert schedule.windows["f"].extents == (1,)
+    window, inputs, caller = schedule.storage_facts(include_inputs=True)
+    assert window.status is inputs.status is Status.DECIDED
+    assert caller.status is Status.ASSUMED and inputs.id in window.rests_on
+    # A second visit to the slot must see +0.0 again, even after a negative
+    # or very large value. Assignment of just the operand would leave -0.0.
+    u = np.array([9.0, -0.0, 1e240, -1e240, -0.0, 17.0, 0.0])
+    for n in (1, 2, len(u)):
+        result = LoopyExecutor(target=target).run(
+            schedule,
+            Arr.from_numpy(u[:n].copy()),
+            Arr.zeros(n),
+        )
+        np.testing.assert_array_equal(
+            result["y"].view(np.uint64),
+            (np.zeros(n) + u[:n]).view(np.uint64),
+        )
+
+
+@pytest.mark.parametrize("damage", ["zero", "update", "remove"])
+def test_a_changed_zero_or_add_cannot_keep_the_source_witness(damage):
+    from loopty.backend import lower_window
+
+    schedule = initialized()
+    (cp,) = schedule._storage_checkpoints
+    original = cp.request
+    unit = original.kernel
+    entry = unit.default_entrypoint
+    zero_id = schedule.lowering.insn_ids["f.zeros"]
+    add_id = schedule.lowering.insn_ids["add_value.S0"]
+    if damage == "remove":
+        request = replace(original, removed=(zero_id,))
+    else:
+        target = zero_id if damage == "zero" else add_id
+        insn = entry.id_to_insn[target]
+        changed = 1 if damage == "zero" else insn.expression.children[1]
+        actual = entry.copy(
+            instructions=[
+                i.copy(expression=changed) if i.id == target else i
+                for i in entry.instructions
+            ]
+        )
+        request = replace(original, kernel=unit.with_kernel(actual))
+    record = cp.input_record
+    schedule._storage_checkpoints = (
+        replace(
+            cp,
+            request=request,
+            result=lower_window(request),
+            input_record=replace(record, key=record.identity(cp.source, request)),
+        ),
+    )
+    rewrite, source_input, caller = schedule.storage_facts(include_inputs=True)
+    assert source_input.status is Status.REFUTED, source_input.provenance
+    ledger = Ledger([*schedule.facts(), rewrite, source_input, caller])
+    assert ledger.support(rewrite).effective is Status.REFUTED
+
+
+@kernel
+def add_int(u: Arr[Fin[n], Int], f: Arr[Fin[n], Int]):  # noqa: F821
+    for j in u.dom:
+        f[j] += u[j]
+
+
+@kernel
+def read_int(f: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        y[i] = f[i]
+
+
+@program
+def integer_updates(u, y):
+    f = Arr.zeros_like(u)
+    add_int(u, f)
+    read_int(f, y)
+
+
+def test_atomic_and_other_numeric_updates_need_the_full_array():
+    p = initialize_and_add
+    whole = Schedule(p).fuse(p.add_value.j, p.consume.i)
+    with pytest.raises(ValueError, match="atomic updates require a full array"):
+        whole.atomic(p.f).contract(p.f)
+    with pytest.raises(ValueError, match="atomic updates require a full array"):
+        initialized().atomic(p.f)
+    with pytest.raises(ValueError, match="dense pointwise FP64 addition"):
+        Schedule(integer_updates).contract(integer_updates.f)
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_streaming_update_preserves_the_original_addition_and_neighbors(target):
+    from test_window import added, burgers_inputs
+
+    if target == "opencl":
+        pytest.importorskip("pyopencl")
+    fused = Schedule(added, target=target).fuse(
+        added.added_flux.j,
+        added.divergence.i,
+        shift=1,
+    )
+    for registers in (False, None):
+        result = fused.contract(added.f, registers=registers)
+        for n in (1, 2, 5, 11):
+            expected = LoopyExecutor(target=target).run(fused, **burgers_inputs(n))
+            computed = LoopyExecutor(target=target).run(result, **burgers_inputs(n))
+            np.testing.assert_array_equal(computed["rhs"], expected["rhs"])
+    with pytest.raises(IllegalCast) as error:
+        fused.contract(added.f, lambda j: j % 2, registers=False)
+    (reader, _), (selected, _), (overwrote, _), _ = error.value.witness
+    assert (reader, selected) == ("divergence.S0", "added_flux.S0")
+    assert overwrote in {"f.zeros", "added_flux.S0"}
+    with pytest.raises(IllegalCast):
+        result.tag(added.added_flux.j, "g.0")

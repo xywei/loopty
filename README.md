@@ -1594,12 +1594,13 @@ on the inputs it runs.
   [#214](https://github.com/xywei/loopty/issues/214),
   [#229](https://github.com/xywei/loopty/issues/229),
   [#133](https://github.com/xywei/loopty/issues/133)). `Schedule.contract`
-  refuses an array a statement updates (`f[j] += v` adds to the zeros a
-  window drops: store each cell once, or keep the array whole), and a loop
-  tagged with no order before it; an update of another array may read a
-  window, and `atomic` does not lift the order of its slots. A cell stored
-  twice is asked about at both stores, not only at the last before the
-  read, so a window that is safe can be refused there. A window of a size, `f_window[n]`, is one
+  can keep one dense pointwise FP64 update. Each cell's original zero runs
+  before its `f[j] += value`, and the window protects both the zero and
+  the accumulated value until their readers run. Scatter, atomic and other
+  numeric updates require the full array. For repeated dense translated
+  stores, each reader must observe the last source version of its cell, even
+  when another reader observed an earlier version. The general affine
+  multi-producer check still considers every candidate store. A window of a size, `f_window[n]`, is one
   for every work item (in global memory on OpenCL), so a loop it drops
   cannot go on a hardware axis after it; a window of a number of cells is
   each work item's own. An array
