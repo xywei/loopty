@@ -1932,7 +1932,7 @@ def _replicate_row_lengths(kernel: Any, initializers: Mapping[str, str]) -> Any:
             continue
         bounded = {
             name
-            for domain in entry.domains
+            for domain in domains_of(entry)
             if param in domain.get_var_names(isl.dim_type.param)
             for name in domain.get_var_names(isl.dim_type.set)
         }
@@ -1953,7 +1953,7 @@ def _replicate_row_lengths(kernel: Any, initializers: Mapping[str, str]) -> Any:
         owned = {hardware[n] for n in writer.within_inames if n in hardware}
         add = set()
         for name in sorted((shared & hardware.keys()) - writer.within_inames):
-            domain = entry.domains[entry.get_home_domain_index(name)]
+            domain = as_isl(entry.domains[entry.get_home_domain_index(name)])
             enclosing = set(domain.get_var_names(isl.dim_type.param))
             if (
                 hardware[name] in owned

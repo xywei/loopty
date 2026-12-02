@@ -556,8 +556,11 @@ def test_dense_axis_next_to_a_fiber_reads_a_private_count(plain_opencl, axis):
     assert sched.buildable == (True, "")
     entry = sched.kernel.default_entrypoint
     count = next(iter(sched._lowering.row_length_inits))
-    dense = entry.domains[entry.get_home_domain_index("i")]
-    fiber = entry.domains[entry.get_home_domain_index("j")]
+    from loopty.named import domains_of
+
+    domains = domains_of(entry)
+    dense = domains[entry.get_home_domain_index("i")]
+    fiber = domains[entry.get_home_domain_index("j")]
     assert count not in dense.get_var_names(isl.dim_type.param)
     assert count in fiber.get_var_names(isl.dim_type.param)
     writer = entry.id_to_insn[sched._lowering.row_length_inits[count]]

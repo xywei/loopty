@@ -1053,8 +1053,10 @@ def test_the_diamond_is_accepted_and_the_stencil_still_computes() -> None:
 def test_counted_high_index_tiles_generate_without_redundant_divs(equations, factors):
     step = Schedule(ht.jacobi_term()).affine("{[t,i] -> [a,b]: " + equations + "}")
     tiled = step.tile(step.loops.a, step.loops.b, *factors)
-    (domain,) = tiled.kernel.default_entrypoint.domains
-    assert tiled.strides and domain.dim(isl.dim_type.div) == 0
+    (domain,) = domains_of(tiled.kernel.default_entrypoint)
+    assert tiled.strides and all(
+        piece.dim(isl.dim_type.div) == 0 for piece in domain.get_basic_sets()
+    )
     assert tiled.buildable == (True, "") and emit_code(tiled)
     for nt, nx in ((5, 8), (6, 9)):
         u = _jacobi_input(nt, nx)

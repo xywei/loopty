@@ -57,6 +57,8 @@ def _insn(entry, name, **changes):
 
 
 def _mutate(entry, change):
+    from loopty.named import to_named_set, with_domains
+
     producer, reader = entry.instructions
     if change == "omitted-read":
         return _insn(
@@ -84,15 +86,15 @@ def _mutate(entry, change):
     if change == "axis":
         return _insn(entry, reader.id, within_inames=frozenset())
     if change == "loop":
-        return entry.copy(
-            domains=[entry.domains[0], isl.BasicSet("[n] -> { [j] : 0 <= j <= n }")]
+        return with_domains(
+            entry, [entry.domains[0], isl.BasicSet("[n] -> { [j] : 0 <= j <= n }")]
         )
     if change == "orphan":
-        return entry.copy(
-            domains=[isl.BasicSet("[n] -> { [] : n >= 7 }"), entry.domains[1]]
+        return with_domains(
+            entry, [isl.BasicSet("[n] -> { [] : n >= 7 }"), entry.domains[1]]
         )
     if change == "assumption":
-        return entry.copy(assumptions=isl.BasicSet("[n] -> { : n >= 4 }"))
+        return entry.copy(assumptions=to_named_set(isl.Set("[n] -> { : n >= 4 }")))
     if change == "float-width":
         return entry.copy(
             temporary_variables={

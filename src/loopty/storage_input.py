@@ -20,6 +20,7 @@ from loopy.tools import LoopyKeyBuilder
 
 from loopty.backend_evidence import InvalidStorageEvidence, _versions
 from loopty.idx import translation_offset as _offset
+from loopty.named import as_isl, domains_of
 from loopty.term import ArrType
 
 
@@ -523,7 +524,7 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
     for condition in record.assumptions:
         assumed = _guard(condition, assumed, size_domain, UnsupportedInput)
     _require(
-        entry.assumptions.to_set().is_equal(assumed),
+        as_isl(entry.assumptions).is_equal(assumed),
         "input parameter assumptions differ",
     )
     legal_sizes = assumed.intersect(size_domain)
@@ -581,7 +582,7 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
         for axis in coord
     }
     _require(set(entry.inames) == axes, "input axes differ from the statement binding")
-    for domain in entry.domains:
+    for domain in domains_of(entry):
         _require(
             domain.dim(isl.dim_type.param) == 1
             and domain.get_dim_name(isl.dim_type.param, 0) == size
@@ -593,8 +594,7 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
             # root. It cannot be intersected into another instruction's domain.
             _require(
                 any(
-                    domain.to_set()
-                    .params()
+                    domain.params()
                     .intersect(assumed)
                     .is_equal(stmt.domain.params().intersect(assumed))
                     for stmt in source.stmts
@@ -654,8 +654,7 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
         lhs_actual = _one_index(insn.assignee.index, InvalidStorageEvidence)
         shift = orig_offset - _offset(lhs_actual, physical_axis, InvalidStorageEvidence)
         actual = (
-            entry.get_inames_domain(insn.within_inames)
-            .to_set()
+            as_isl(entry.get_inames_domain(insn.within_inames))
             .intersect_params(assumed)
         )
         unguarded = actual.intersect_params(legal_sizes)
