@@ -6099,8 +6099,9 @@ class Schedule:
                     ):
                         prior = checkpoint.input_schedule
                         kept = self._steps[-1][1][0]
+                        options = dict(self._steps[-1][2], registers=False)
                         return prior.substitute(handle).contract(
-                            kept, checkpoint.request.placement, registers=False
+                            kept, checkpoint.request.placement, **options
                         )
             placement = self._windows[windowed[0]].placement
             kept = self._shown_array(windowed[0])
