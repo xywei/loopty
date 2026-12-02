@@ -762,6 +762,7 @@ class _Call:
     kernel: Any
     bound: dict[str, Any]
     where: str
+    uses: tuple[Any, ...]
 
 
 @dataclass
@@ -824,6 +825,7 @@ class _Done:
     arrays: dict[str, str]
     written: set[str]
     wants: list[_Want]
+    uses: tuple[Any, ...]
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
 
@@ -837,6 +839,19 @@ class _Recorder:
         self.params = tuple(ProgramValue(self, name) for name in names)
         self.events: list[_Call | _Made] = []
         self.taken: set[str] = set(names)
+        self.uses = program.uses
+
+    def nested(self, program: Any, args: tuple, kwargs: dict) -> Any:
+        """Record calls with the citations of their enclosing programs."""
+        enclosing = self.uses
+        inherited = {theorem.fact_id for theorem in enclosing}
+        self.uses = (
+            *enclosing, *(t for t in program.uses if t.fact_id not in inherited)
+        )
+        try:
+            return program.fn(*args, **kwargs)
+        finally:
+            self.uses = enclosing
 
     def call(self, kernel: Any, args: tuple, kwargs: dict, frame: Any) -> None:
         """Record a kernel call, by parameter name, instead of running it."""
@@ -862,7 +877,7 @@ class _Recorder:
                 f"{self.name} calls {kernel.__name__} at {where} without "
                 f"{', '.join(missing)}"
             )
-        self.events.append(_Call(kernel, bound, where))
+        self.events.append(_Call(kernel, bound, where, self.uses))
 
     def declare(
         self, shape: Any, frame: Any, dtype: Any, storage: str, sizes: dict[str, Any]
@@ -1226,8 +1241,13 @@ class _Composer:
             "module": getattr(program, "module", None),
             "line": getattr(program, "line", None),
         }
-        #: The theorems the program cites, offered as hypotheses.
-        self.uses: tuple[Any, ...] = tuple(getattr(program, "uses", ()))
+        #: Resolve support by id even when the citation came from a nested call.
+        self.citations = {
+            theorem.fact_id: theorem
+            for event in recorder.events
+            if isinstance(event, _Call)
+            for theorem in event.uses
+        }
         #: The callee each restated postcondition is the postcondition of, by
         #: the restatement's id, and why each fact a decision rests on is not
         #: at least ``tested`` (``None`` when it is), by id.
@@ -1619,6 +1639,9 @@ class _Composer:
             param: Var(names[param]) for param, _typ in term.params if param in names
         }
         claimed.update(exprs)
+        for name, values in term.tables:
+            names[name] = self.table_name(name, values)
+            claimed[name] = Var(names[name])
         if term.post is not None:
             # A name the postcondition leaves free that is neither a
             # parameter nor a size of the callee has no value natively, and
@@ -1631,18 +1654,6 @@ class _Composer:
             param: _rename_type(typ, names, exprs) for param, typ in term.params
         }
 
-        for name, values in term.tables:
-            # A table is the callee's own, and the program's under a name of
-            # its own: the same one for the same table read by two calls, and
-            # another for another table its callee happens to name alike.
-            mine = next(
-                (known for known, held in self.tables.items() if held is values),
-                None,
-            )
-            if mine is None:
-                mine = self.fresh(name)
-                self.tables[mine] = values
-            names[name] = mine
         for name in _own_names(term):
             if name not in names and name not in exprs:
                 names[name] = self.fresh(name)
@@ -1731,6 +1742,7 @@ class _Composer:
             arrays=dict(arrays),
             written={stmt.assignee.array for stmt in stmts},
             wants=wants,
+            uses=call.uses,
             binders=binders,
             callsites=callsites,
         )
@@ -2515,7 +2527,10 @@ class _Composer:
                 "nothing anybody sees, and comparing it with the native one "
                 "would compare nothing; write the result into a parameter"
             )
-        stmts, requirements, scopes, flags = self.travel()
+        post = self.postcondition()
+        stmts, requirements, scopes, flags, exit_hypotheses = self.travel(
+            post is not None
+        )
         for requirement in requirements:
             if requirement.flag is not None and requirement.array in self.made:
                 self.stored_wide(requirement.array, self.made[requirement.array])
@@ -2528,7 +2543,7 @@ class _Composer:
             evaluations=tuple(
                 self.resolved_stmt(s) for s in stmts if s.kind == "evaluate"
             ),
-            post=self.postcondition(),
+            post=post,
             reflected=tuple(
                 (name, self.resolve(expr)) for name, expr in self.reflected
             ),
@@ -2541,6 +2556,7 @@ class _Composer:
             temporaries_like=tuple(self.inherits),
             requirements=tuple(requirements),
             scopes=tuple(scopes),
+            exit_hypotheses=exit_hypotheses,
             deferred_offsets=tuple(self.deferred),
             fibers=tuple(
                 dataclasses.replace(
@@ -2564,6 +2580,15 @@ class _Composer:
             ),
         )
 
+    def table_name(self, name: str, values: Any) -> str:
+        """Share one term name for the same immutable table across calls and claims."""
+        for known, held in self.tables.items():
+            if held is values:
+                return known
+        mine = self.fresh(name)
+        self.tables[mine] = values
+        return mine
+
     def postcondition(self) -> Any:
         """The program's return annotation, in the sizes still standing, or ``None``.
 
@@ -2577,13 +2602,21 @@ class _Composer:
         claim = annotations.get("return")
         if claim is None:
             return None
+        renames = {}
+        for name, values in getattr(self.declared, "_annotation_tables", {}).items():
+            renames[name] = Var(self.table_name(name, values))
+        if renames:
+            claim = substitute(claim, renames)
         return self.resolve_claim(claim)
 
     # {{{ facts that travel
 
     def travel(
-        self,
-    ) -> tuple[list[Stmt], list[Requirement], list[Scope], list[tuple[str, ArrType]]]:
+        self, keep_exit: bool,
+    ) -> tuple[
+        list[Stmt], list[Requirement], list[Scope], list[tuple[str, ArrType]],
+        tuple[Hypothesis, ...],
+    ]:
         """The statements in order, each call's requirements decided or checked.
 
         The events are walked in order, keeping the hypotheses that hold
@@ -2622,7 +2655,7 @@ class _Composer:
                         valid.append(zeros_held)
                     written.add(name)
                 continue
-            offered, notes = self.offered(valid, written)
+            offered, notes = self.offered(valid, written, slot.uses)
             types_here: list[Hypothesis] = []
             for want in slot.wants:
                 requirement, checks = self.requirement(slot, want, offered, notes)
@@ -2706,7 +2739,13 @@ class _Composer:
                         mentions=frozenset(self.arrays_in(claim)),
                     )
                 )
-        return stmts, requirements, scopes, flag_types
+        # A refuted or unchecked callee contract cannot establish an exit claim.
+        # Programs without a return claim never need this proof search.
+        exit_hypotheses = (
+            tuple(h for h in valid if not self.weakly_supported([h]))
+            if keep_exit else ()
+        )
+        return stmts, requirements, scopes, flag_types, exit_hypotheses
 
     def weakly_supported(self, used: Sequence[Hypothesis]) -> list[str]:
         """Why the facts ``used`` rest on are not all at least ``tested``.
@@ -2762,9 +2801,8 @@ class _Composer:
                     f"computes, on which its postcondition was tested, is {status}"
                 )
             return f"the postcondition of {kernel.__name__} is {status}"
-        for theorem in self.uses:
-            if theorem.fact_id == identifier:
-                return _theorem_standing(theorem)
+        if identifier in self.citations:
+            return _theorem_standing(self.citations[identifier])
         return f"{identifier} is a fact whose status the program does not know"
 
     @staticmethod
@@ -2948,12 +2986,12 @@ class _Composer:
         )
 
     def offered(
-        self, valid: Sequence[Hypothesis], written: set[str]
+        self, valid: Sequence[Hypothesis], written: set[str], uses: Sequence[Any]
     ) -> tuple[list[Hypothesis], list[str]]:
         """The hypotheses at a call, and why a cited theorem gave none.
 
         ``valid`` and the types of what nothing has written yet, then each
-        theorem the program cites, instantiated at them
+        theorem the enclosing programs cite, instantiated at them
         (:func:`loopty.hypotheses.theorem_instances`). A family of a theorem
         stands for a program array only where the array's cells are points of
         the family's sort when the call is made: a dense array with the same
@@ -3029,7 +3067,7 @@ class _Composer:
             form = linear(expr)
             return form is not None and set(form[0]) <= integers
 
-        for theorem in self.uses:
+        for theorem in uses:
             instances, reasons = theorem_instances(
                 theorem, base, applicable, nonnegative, integer=integer
             )

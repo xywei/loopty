@@ -1613,29 +1613,119 @@ def test_what_a_substitution_cannot_take_is_named(
         burgers.g  # noqa: B018
 
 
-def test_a_substitution_through_two_arrays_is_refused_where_it_drops_a_dependence():
-    # The dependences carried over are those of what the producer reads, and
-    # through two arrays that is what the first producer reads, which the
-    # second step does not see. Where the first is computed from what nothing
-    # writes, u, there is nothing to see, and the chain is substituted.
-    both = Schedule(chained).substitute(chained.f).substitute(chained.g)
-    agrees(chained, both, burgers_inputs(7))
-    ids = {insn.id for insn in both.kernel.default_entrypoint.instructions}
-    assert "divergence_S0" in ids and not ids & {"flux_S0", "doubled_S0"}
-    # The other way round, the reader of f is gone already.
-    with pytest.raises(
-        ValueError, match="chained.doubled reads chained.f and runs no more"
-    ):
-        Schedule(chained).substitute(chained.g).substitute(chained.f)
-    for array in (chained.f, chained.g):
-        agrees(chained, Schedule(chained).substitute(array), burgers_inputs(7))
-    # Where something writes what the first read, the chain is refused: the
-    # update reads g[i - 1] after it wrote u[i - 1], and g computed there
-    # would be computed from the new u.
-    with pytest.raises(
-        ValueError, match="chained_in_place.doubled reads chained_in_place.f, which is"
-    ):
-        Schedule(chained_in_place).substitute(chained_in_place.f).substitute(chained_in_place.g)
+@program
+def chained_then_bump(u, rhs):
+    f = Arr.zeros_like(u)
+    g = Arr.zeros_like(u)
+    flux(u, f)
+    doubled(f, g)
+    divergence(g, rhs)
+    bump(u)
+
+
+@program
+def bump_between_intermediates_and_consumer(u, rhs):
+    f = Arr.zeros_like(u)
+    g = Arr.zeros_like(u)
+    flux(u, f)
+    doubled(f, g)
+    bump(u)
+    divergence(g, rhs)
+
+
+@kernel
+def copy_single(f: Arr[Fin[n], np.float32], g: Arr[Fin[n], np.float32]):  # noqa: F821
+    for k in g.dom:
+        g[k] = f[k]
+
+
+@kernel
+def widen_single(g: Arr[Fin[n], np.float32], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = g[i]
+
+
+@program
+def two_single_intermediates(u, y):
+    f = Arr.zeros(u.dom.size, dtype=np.float32)
+    g = Arr.zeros(u.dom.size, dtype=np.float32)
+    tenth(u, f)
+    copy_single(f, g)
+    widen_single(g, y)
+
+
+@pytest.mark.parametrize("producer_first", [False, True])
+def test_two_substitutions_preserve_values_and_versions(producer_first):
+    def both(program):
+        names = (program.f, program.g) if producer_first else (program.g, program.f)
+        return Schedule(program).substitute(names[0]).substitute(names[1])
+
+    for prog in (chained, chained_then_bump):
+        completed = both(prog)
+        order = ("f", "g") if producer_first else ("g", "f")
+        assert completed.substituted == order
+        assert completed.retarget("opencl").substituted == order
+        ids = set(completed.kernel.default_entrypoint.id_to_insn)
+        assert "divergence_S0" in ids and not ids & {"flux_S0", "doubled_S0"}
+        assert not completed.kernel.default_entrypoint.temporary_variables
+        for n in (1, 3, 7, 16):
+            agrees(prog, completed, burgers_inputs(n))
+    later = both(chained_then_bump)
+    assert any(
+        dep.array == "u" and dep.source == "divergence.S0" and dep.sink == "bump.S0"
+        for dep in later._deps
+    )
+    with pytest.raises(IllegalCast, match=r"reads u\[.*overwritten") as caught:
+        later.fuse(chained_then_bump.divergence.i, chained_then_bump.bump.k)
+    assert caught.value.fact.term.lean_obligation().counterexample is not None
+    legal = later.fuse(
+        chained_then_bump.divergence.i, chained_then_bump.bump.k, shift=1
+    )
+    agrees(chained_then_bump, legal, burgers_inputs(9))
+
+    for prog in (chained_in_place, bump_between_intermediates_and_consumer):
+        with pytest.raises(IllegalCast, match=r"reads u\[.*overwritten") as caught:
+            both(prog)
+        assert caught.value.fact.term.lean_obligation().counterexample is not None
+
+
+@pytest.mark.parametrize("producer_first", [False, True])
+def test_two_substitutions_preserve_stored_rounding_and_reject_a_missing_cast(
+    producer_first,
+):
+    from loopy.symbolic import IdentityMapper
+
+    from loopty.backend_evidence import InvalidStorageEvidence
+    from loopty.storage_input import check_substituted_kernel
+
+    k = two_single_intermediates
+    first, second = (k.f, k.g) if producer_first else (k.g, k.f)
+    completed = Schedule(k).substitute(first).substitute(second)
+    u = np.array([0.1, 1.00000001, 55.12345678, -0.98765432])
+    expected = (u * 0.1).astype(np.float32).astype(np.float64)
+    assert np.any(expected != u * 0.1)
+    out = LoopyExecutor().run(completed, u=u.copy(), y=np.zeros_like(u))
+    np.testing.assert_array_equal(out["y"], expected)
+
+    class LoseRounding(IdentityMapper):
+        def map_type_cast(self, expr, *args, **kwargs):
+            if expr.type.numpy_dtype == np.dtype("float32"):
+                return self.rec(expr.child)
+            return super().map_type_cast(expr, *args, **kwargs)
+
+    import loopy as lp
+
+    kernel = lp.expand_subst(completed._kernel)
+    entry = kernel.default_entrypoint
+    wrong = entry.copy(
+        instructions=[
+            insn.with_transformed_expressions(LoseRounding())
+            for insn in entry.instructions
+        ]
+    )
+    completed._kernel = kernel.with_kernel(wrong)
+    with pytest.raises(InvalidStorageEvidence, match="value arithmetic"):
+        check_substituted_kernel(completed)
 
 
 def test_a_statement_taken_out_leaves_no_loop_to_name() -> None:

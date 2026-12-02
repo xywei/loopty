@@ -2414,9 +2414,7 @@ def unsigned_subtrahend(
 ):
     """A ``uint64`` scalar subtracted from a ``uint64``.
 
-    A kernel of its own: in one with ``numpy_subtrahends``'s ``z``, loopy maps
-    ``-1 * np.uint64(1)`` to the ``-1 * np.float64(1.0)`` it met first, which
-    pymbolic finds equal (#170).
+    The mixed-dtype, two-statement case is covered in test_typed_literals.
     """
     for i in u.dom:
         w[i] = u[i] - np.uint64(1)
@@ -2777,6 +2775,41 @@ def complex_mixed(
         b[i] = z[i] == x[i]
         if x[i] != z[i]:
             y[i] = 1.0
+
+
+@kernel
+def complex_order(
+    z: Arr[Fin[n], np.complex128],  # noqa: F821
+    w: Arr[Fin[n], np.complex128],  # noqa: F821
+    b: Arr[Fin[n], Fin[5], Bool],  # noqa: F821
+):
+    for i in z.dom:
+        b[i, 0] = z[i] < w[i]
+        b[i, 1] = z[i] <= w[i]
+        b[i, 2] = z[i] > w[i]
+        b[i, 3] = z[i] >= w[i]
+        b[i, 4] = z[i] < 2.0
+
+
+@pytest.mark.filterwarnings("ignore:invalid value encountered")
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_complex_order_is_lexicographic_including_nan_parts(target):
+    code = emit_code(complex_order, target=target)
+    assert ("cimag(" if target == "c" else "cdouble_imag(") in code
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error:
+            pytest.skip("no OpenCL device")
+    nan_imag = complex(0, np.nan)
+    z = np.array([1+2j, 1+3j, 1+2j, nan_imag, nan_imag, complex(np.nan, 1), -np.inf])
+    w = np.array([1+3j, 1+2j, 1+2j, 1, 2j, 1, complex(-np.inf, 3)])
+    expected = np.zeros((len(z), 5), bool)
+    actual = np.zeros_like(expected)
+    complex_order(z=z, w=w, b=expected)
+    LoopyExecutor(target=target).run(complex_order, z=z, w=w, b=actual)
+    assert np.array_equal(actual, expected)
 
 
 def _complex_inputs(kern) -> dict:
@@ -3337,6 +3370,46 @@ def test_a_negated_truth_value_is_refused_by_the_trace():
     assert list(native["y"]) == [-1, 0, -1]
     assert list(native["z"]) == [0, 1, -1]
     agrees(negations, fixes)
+
+
+@kernel
+def times_negative_one(u: Arr[Fin[n], np.uint8], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in u.dom:
+        y[i] = -1 * u[i]
+
+
+@kernel
+def times_boolean(b: Arr[Fin[n], Bool], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in b.dom:
+        y[i] = -1 * b[i]
+
+
+def test_explicit_multiplication_by_negative_one_has_its_numpy_meaning():
+    with pytest.raises(TraceError, match="Python integer -1 out of bounds for uint8"):
+        times_negative_one.trace()
+    with pytest.raises(OverflowError, match="-1 out of bounds for uint8"):
+        times_negative_one(u=np.array([3], np.uint8), y=np.zeros(1, np.int64))
+    agrees(times_boolean, lambda: {
+        "b": np.array([True, False]), "y": np.zeros(2, np.int64),
+    })
+
+
+@pytest.mark.parametrize(("operation", "fix"), [
+    (lambda k: True - k, "1 - k[i]"),
+    (lambda k: False + k, "0 + k[i]"),
+    (lambda k: k + True, "k[i] + 1"),
+    (lambda k: True * k, "1 * k[i]"),
+    (lambda k: k * np.False_, "k[i] * 0"),
+])
+def test_a_literal_bool_in_arithmetic_names_the_integer_spelling(operation, fix):
+    @kernel
+    def truth_operand(k: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
+        for i in k.dom:
+            y[i] = operation(k[i])
+
+    with pytest.raises(TraceError, match="at test_arithmetic.py:") as refused:
+        truth_operand.trace()
+    assert f"Write '{fix}'" in str(refused.value)
 
 
 # }}}

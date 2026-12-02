@@ -430,12 +430,6 @@ CASES = {
         "runs on a local axis inside the loop rowsum8.i, which is tagged vec",
         "TypeError",
     ),
-    "a-row-length-in-a-vectorized-loop": (
-        between8, "opencl", [tag(r="vec")],
-        "the length of a ragged row is read inside the loop between8.r, which is "
-        "tagged vec",
-        "TypeError",
-    ),
     # }}}
     # {{{ a concurrent loop in a domain whose extent is read out of an array
     "a-vectorized-ragged-fiber": (
@@ -445,9 +439,7 @@ CASES = {
     ),
     "a-local-loop-beside-a-ragged-fiber": (
         between8, "opencl", [tag(i="l.0")],
-        "loopy defines between8.i in one domain with the length of a ragged row, "
-        "beside the ragged fiber between8.j",
-        "data-dependent parameter",
+        None, None,
     ),
     # }}}
 }
@@ -497,6 +489,78 @@ def test_opencl_vector_sums_refuse_a_lane_dependent_update(plain_opencl) -> None
     schedule = Schedule(broadcast, target="opencl").tag(broadcast.i, "vec")
     assert schedule.buildable == (True, "")
     assert "acc_j = acc_j + a[j]" in loopy_says_code(plain_opencl, schedule)
+
+
+@pytest.mark.filterwarnings("ignore:This function is deprecated:DeprecationWarning")
+def test_a_vector_of_ragged_row_lengths_cannot_bound_one_fiber(plain_opencl):
+    schedule = Schedule(between8, target="opencl").tag(between8.r, "vec")
+    ok, reason = schedule.buildable
+    assert not ok and "the length of a ragged row" in reason and "vec" in reason
+    (fact,) = [f for f in schedule.facts() if f.kind == "buildable"]
+    assert fact.status.value == "refuted" and fact.provenance["reason"] == reason
+    code = loopy_says_code(plain_opencl, schedule)
+    (length,) = re.findall(r"\bint8 (nl_\w+);", code)
+    assert re.search(rf"\bj <= -1 \+ {length};", code), code
+
+
+@pytest.mark.filterwarnings("ignore:This function is deprecated:DeprecationWarning")
+def test_opencl_refuses_the_generated_vector_row_length(plain_opencl):
+    cl = pytest.importorskip("pyopencl")
+    context = cl.create_some_context(interactive=False)
+    schedule = Schedule(between8, target="opencl").tag(between8.r, "vec")
+    code = loopy_says_code(plain_opencl, schedule)
+    with pytest.raises(cl.RuntimeError) as caught:
+        cl.Program(context, code).build()
+    assert caught.value.code == cl.status_code.BUILD_PROGRAM_FAILURE
+
+
+@pytest.mark.parametrize("axis", ["l.0", "g.0"])
+def test_dense_axis_next_to_a_fiber_reads_a_private_count(plain_opencl, axis):
+    import islpy as isl
+    import loopy as lp
+
+    sched = Schedule(between8, target="opencl").tag(between8.i, axis)
+    assert sched.buildable == (True, "")
+    entry = sched.kernel.default_entrypoint
+    count = next(iter(sched._lowering.row_length_inits))
+    dense = entry.domains[entry.get_home_domain_index("i")]
+    fiber = entry.domains[entry.get_home_domain_index("j")]
+    assert count not in dense.get_var_names(isl.dim_type.param)
+    assert count in fiber.get_var_names(isl.dim_type.param)
+    writer = entry.id_to_insn[sched._lowering.row_length_inits[count]]
+    assert writer.within_inames == {"r", "i"}
+    assert entry.temporary_variables[count].address_space == lp.AddressSpace.PRIVATE
+    source = loopy_says_code(plain_opencl, sched)
+    assert ("get_local_id" if axis == "l.0" else "get_group_id") in source
+
+
+def test_a_modified_count_or_shared_temporary_is_never_replicated():
+    import loopy as lp
+    import pymbolic.primitives as prim
+
+    from loopty.schedule import _replicate_row_lengths
+
+    schedule = Schedule(between8, target="opencl")
+    tagged = lp.tag_inames(schedule.kernel, {"i": "l.0"})
+    entry = tagged.default_entrypoint
+    inits = schedule._lowering.row_length_inits
+    count, iid = next(iter(inits.items()))
+    writer = entry.id_to_insn[iid]
+    # A count read from an array also written by this kernel is sensitive
+    # to when it was read. Its original snapshot must remain on the row.
+    mutable = writer.copy(expression=prim.Variable("z")[prim.Variable("r"), 0])
+    changed = tagged.with_kernel(
+        entry.copy(
+            instructions=[
+                mutable if insn.id == iid else insn for insn in entry.instructions
+            ]
+        )
+    )
+    assert _replicate_row_lengths(changed, inits) is changed
+    temps = dict(entry.temporary_variables)
+    temps[count] = temps[count].copy(address_space=lp.AddressSpace.LOCAL)
+    shared = tagged.with_kernel(entry.copy(temporary_variables=temps))
+    assert _replicate_row_lengths(shared, inits) is shared
 
 
 @pytest.mark.parametrize("target", ["c", "opencl"])

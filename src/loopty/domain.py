@@ -71,7 +71,7 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 from lanky.prelude import FinType, SumType
-from lanky.terms import Comparison, init_args, render, structurally_equal
+from lanky.terms import Comparison, Var, init_args, render, structurally_equal
 from lanky.terms import Scope as AnnotationScope
 
 from loopty.description import Description, Disjunct, describe
@@ -563,6 +563,44 @@ class Polyhedron:
         mapping = dict(zip(self.names, prefix, strict=False))
         return substitute(self.binders[axis][1], mapping)
 
+    def fiber_domain(self, prefix: Sequence[Any]) -> Polyhedron:
+        """The remaining axes at a valid prefix, in their original coordinates."""
+        fixed = len(prefix)
+        if not fixed:
+            return self
+        mapping = dict(zip(self.names, prefix, strict=False))
+        occupied = _names(prefix) | self.size_names()
+        names = []
+        for name in self.names[fixed:]:
+            fresh = name
+            while fresh in occupied or (fresh != name and fresh in self.names):
+                fresh += "_fiber"
+            if fresh != name:
+                mapping[name] = Var(fresh)
+            occupied.add(fresh)
+            names.append(fresh)
+        return Polyhedron(
+            tuple(
+                (name, substitute(bound, mapping))
+                for name, (_, bound) in zip(names, self.binders[fixed:], strict=True)
+            ),
+            tuple(
+                substitute(prop, mapping)
+                for prop in self.constraints if self._axis_of(prop) >= fixed
+            ),
+            self.spelling,
+            self.shown[fixed:],
+        )
+
+    def leading(self, count: int) -> Polyhedron:
+        """The valid prefixes of this many axes, including those with empty fibers."""
+        return Polyhedron(
+            self.binders[:count],
+            tuple(prop for prop in self.constraints if self._axis_of(prop) < count),
+            self.spelling,
+            self.shown[:count],
+        )
+
     def rows_are_intervals(self) -> bool:
         """Whether every row, for every value of the sizes, is an interval.
 
@@ -703,6 +741,12 @@ class Union:
                 ),
             ),
         )
+
+    def leading(self, count: int) -> Polyhedron | Union:
+        """The pieces at depth one, or the leading axes of each piece."""
+        if count == 1:
+            return Polyhedron((("piece", len(self.pieces)),), (), "Fin")
+        return Union(tuple(piece.leading(count - 1) for piece in self.pieces))
 
     def fixed(self, sizes: Mapping[str, int]) -> Fixed:
         """This union at concrete sizes; see :class:`Fixed`."""

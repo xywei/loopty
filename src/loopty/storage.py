@@ -104,6 +104,7 @@ class StoragePlan:
         ``uses`` requests a footprint. :meth:`serve` selects the stage supplying
         those uses; an intermediate stage may instead supply another stage.
         ``auto`` retains current contraction's target-dependent memory choice.
+        A single ``private`` stage gives every work item its own storage.
         """
         if not isinstance(name, str) or not name.isidentifier():
             raise ValueError("a stage name must be a Python identifier")
@@ -198,7 +199,7 @@ class StoragePlan:
                 "explicit consumer routing, fill contexts and storage owners "
                 "need a richer backend"
             )
-        if stage.memory != "auto":
+        if stage.memory not in {"auto", "private"}:
             return "explicit memory placement is not yet implemented for storage plans"
         return None
 
@@ -212,5 +213,5 @@ class StoragePlan:
             raise UnsupportedStoragePlan(reason)
         stage = self._stages[0]
         return schedule.contract(
-            self._value, stage.placement, registers=stage.registers
+            self._value, stage.placement, registers=stage.registers, memory=stage.memory
         )

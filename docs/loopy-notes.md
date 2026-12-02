@@ -46,6 +46,11 @@ same way without also changing how the sizes it determines reach the kernel, so
 parameter that only exists to determine a size has to be read somewhere, or
 the size has to come from an array that is.
 
+An explicit scalar can likewise be used only during a contract check. The
+in-process C target declares each entry point with the argument order loopy's
+C executor passes through ctypes. This keeps subsequent scalars and pointers
+in their correct positions even when the generated instructions omit a scalar.
+
 ## 2. `pow` without `math.h` on the C target
 
 **Symptom.** `r2 ** -0.5` in a kernel body produces C that calls `pow` without
@@ -625,10 +630,11 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 | `l.auto` | "kernel with automatically-assigned local axes passed to preprocessing" | refused |
 | `vec` on a loop whose statement sums sequentially, target `"c"` | "CFamilyASTBuilder does not understand axis tag" | refused: C has no vector types |
 | the same on OpenCL | the accumulator update uses an undeclared loop variable if the summand reads the vector lane | refused in that case. A lane-independent sum broadcasts |
-| `vec` on a row loop that reads a ragged row's length, or around a sum on `l.0` | `TypeError` from inside loopy (an `AssertionError`, or OpenCL that does not compile, for some kernels) | refused |
+| `vec` on an eight-row loop around a dense loop and its ragged fiber | emits an `int8` row length as the scalar fiber loop condition. The OpenCL compiler rejects it | refused |
+| `vec` around a sum on `l.0` | `TypeError` from inside loopy | refused |
 | `ilp` or `ilp.seq` on a row loop that reads a ragged row's length | builds, and the fiber's loop compares its variable with an array: the C run crashes | refused: the code is wrong |
 | `vec` or `ilp` on a ragged fiber | "Domain number 1 has a data-dependent parameter" | refused |
-| `l.0` on a dense loop between a ragged row and its fiber | the same | refused |
+| `l.0` on a dense loop between a ragged row and its fiber | builds with a private row length per work item | builds |
 
 **Cause.** loopy's rules, each met at its own stage of code generation.
 
@@ -662,9 +668,11 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 * `check_for_data_dependent_parallel_bounds` refuses any concurrent loop
   (`ConcurrentTag`: `g.*`, `l.*`, `ilp`, `vec`) in a domain that names a
   temporary as a parameter, and a ragged row's length is one. The lowering
-  defines a dense loop between the row and its fiber in one domain with the
-  fiber (`[r, nl_cnt_r] -> { [i, j] }`), so that loop is refused too although
-  its own extent is known.
+  gives intervening dense loops their own domain before the first loop
+  bounded by that length. For `r, i, j`, this yields a dense loop over
+  `i` and a fiber over `j` with `r`, `i` and the row length as parameters.
+  A hardware axis on `i` gives each owner a private copy of the immutable
+  row length. It can then run the `j` loop for its own output cell.
 
 **Local fix.** `schedule._unbuildable_reason` asks each, read off the kernel's
 own instructions, tags and domains after every step, and refuses with the
@@ -675,9 +683,10 @@ that `retarget("opencl")` removes; the design's spmv device schedule, written
 for `"c"` so that the demo needs no device, keeps its ragged-fiber reason.
 
 **The limit of the fix.** Still a table, not a model of loopy: a schedule the
-check passes can fail for a reason nobody has met. The dense loop between a
-row and its fiber could be given a domain of its own by the lowering, which
-would make it a loop a device can run; that is not done.
+check passes can fail for a reason nobody has met. Replicating a row
+length requires an invariant read, one scalar writer and the same hardware
+axis for all uses. Mutable counts or a shared allocation require their own
+placement checks.
 
 **Work items.** One more class was about the casts rather than the target.
 The casts dropped a loop on `g.*` or `l.*` from the order they check, as they
@@ -1505,12 +1514,15 @@ narrow type keeps its conversion back into it, and is not read (#157). An
 `If`, whose branches C converts to one type, is not planned: a body cannot
 write one, and `abs` of an integer lowers without one; `abs` of a real in a
 guard is one whose branches are of the real's type (note 20). The written
-`-1 * u[i]` of an unsigned `u`, which numpy refuses at every point, is one
-node with `-u[i]`, which it computes, and is read as the second (#168).
+`-1 * u[i]` of an unsigned `u` carries an explicit multiplication in the
+trace. NumPy refuses the negative Python literal in that operation, and the
+trace names the same refusal. Unary `-u[i]` keeps its unsigned wrap (#168).
 loopy maps a subexpression of an instruction to the result of an equal one
 of an earlier instruction (`lp.make_kernel` caches by the expression), and
 pymbolic finds `np.uint64(1)` equal to `np.float64(1.0)`: `-1 * 1ul` in one
-statement was generated as the `-1.0 * 1.0` of another (#170). A term built
+statement was generated as the `-1.0 * 1.0` of another (#170). Loopty now
+identifies such collisions before `make_kernel`, preserves the dtype and exact
+bits of each differing literal, and emits each with its own target type. A term built
 outside a trace, by hand, has no differences, and its sums are read as
 written. A comparison of `abs` of an element traces, on either side
 (`abs(k[i]) > 2`, `127 == abs(c[i])`): since lanky 0.2.0,
@@ -1542,9 +1554,10 @@ the one loopy infers for the difference (`cdouble_cast(z[i])` of a
 and `0` with the imaginary part, and a complex literal by its parts. The
 mapper is the target's, so a schedule retargeted to OpenCL gets it too.
 
-**What it does not cover.** An ordering of complex values (`<`), which numpy
-orders lexicographically and C does not order at all, is not lowered on
-either target, and fails in the compiler (#163).
+Ordering compares the real parts first and breaks ties with the imaginary
+parts, in NumPy's common precision. A NaN in the part being compared makes
+the ordering false. A NaN imaginary part is consulted only on a real tie
+(#163).
 
 ## 27. loopy types an elementary function of an integer, or a complex part of a real, otherwise than numpy
 
@@ -1571,10 +1584,9 @@ neither target has, is refused by the trace, naming `sqrt(1.0 * k[i])`.
 **What it does not cover.** A function of a complex number is the target
 library's (`csqrt`, `clog`, ... on C, pyopencl's `cdouble_sqrt`, ... on
 OpenCL), and numpy computes its own: the two agree to the `approx` tolerance,
-not bit for bit. On the branch cut they can disagree outright: pyopencl's
-`cdouble_sqrt` ignores the sign of a zero imaginary part, so `sqrt` of
-`complex(-4, -0.0)` is `+2j` on OpenCL and `-2j` in numpy and C's `csqrt`,
-and the differential refutes the run (#196). `sqrt`, `real`, `imag` and
+not bit for bit. On the real axis the OpenCL complex square root preserves
+the sign of the imaginary zero, so `sqrt(complex(-4, -0.0))` gives `-2j`
+and the positive-zero input gives `+2j` (#196). `sqrt`, `real`, `imag` and
 `conj` of a real agree bit for bit. loopy's plain OpenCL target has no
 complex functions at all; loopty's OpenCL target is pyopencl's.
 

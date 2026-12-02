@@ -762,6 +762,23 @@ def test_the_offset_diamond_tiles_the_pair_and_agrees_bit_for_bit() -> None:
             assert np.array_equal(out["velocity"], want_velocity), (nt, nx)
 
 
+@pytest.mark.parametrize(("nt", "nx", "side"), ((5, 8, 4), (6, 9, 7)))
+def test_acoustic_source_order_diamond_preserves_both_fields(nt, nx, side):
+    from loopty.executor import LoopyExecutor
+
+    wave = _module("wavefront_acoustic")
+    tiled = wave.source_order_diamond_schedule(nt, nx, side)
+    rng = np.random.default_rng(100 * nt + nx)
+    pressure = rng.standard_normal((nt, nx))
+    velocity = rng.standard_normal((nt, nx))
+    expected = wave.reference(pressure, velocity)
+    out = LoopyExecutor().run(
+        tiled, pressure=pressure.copy(), velocity=velocity.copy(), courant=wave.COURANT
+    )
+    for field, values in zip(("pressure", "velocity"), expected, strict=True):
+        np.testing.assert_array_equal(out[field], values)
+
+
 # }}}
 
 
@@ -1684,7 +1701,15 @@ def test_the_travel_demo_decides_a_flat_access_where_the_scan_was_called() -> No
         and fact["kind"] == "requirement"
         and fact["provenance"]["requirement"] == "element"
     ]
-    assert scoped["under"] == [element["id"]]
+    from lanky.ledger import Status
+
+    assert scoped["provenance"]["passed_runtime_checks"] == [element["id"]]
+    assert element["id"] in scoped["rests_on"]
+    if hasattr(Status, "CHECKED"):
+        assert scoped["under"] == []
+        assert scoped["effective"] == "tested"
+    else:
+        assert scoped["under"] == [element["id"]]
 
 
 def test_the_travel_demo_prints_the_check_it_compiles() -> None:

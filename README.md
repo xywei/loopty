@@ -674,8 +674,13 @@ interface can change in a minor release; the CHANGELOG says when one does.
   that breaks the window is refused with its pair. A window of a number of
   cells is each work item's own, so the boxes of the L2P on `g.0` each keep
   their triangle, and a read on a work item its cell's store is not on is
-  refused; a window of a size, `f_window[n]`, is one for every work item
-  (in global memory on OpenCL). It lowers to `double f_window[3]` with
+  refused. A symbolic window uses shared global storage on OpenCL by default.
+  With `memory="private"`, each work item owns a separate row. For example,
+  `assume(k.n <= 8).contract(k.v, lambda e, a, b: b, memory="private")`
+  keeps the logical width `n` and allocates eight doubles per work item.
+  The executor enforces the size assumption on each call. The corresponding
+  C kernel can use a runtime-sized row. A fixed Burgers window lowers to
+  `double f_window[3]` with
   modulo addressing, or, with `registers=True` (the default on OpenCL), to
   a shift register whose every access has a constant index, `f_window[0] =
   f_window[1]` at each step. `examples/fusion.py` is the Burgers flux and divergence of
@@ -969,6 +974,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   To move individual statements, give a mapping from their written arrays or
   their calls to coordinate maps. A multiply written array exposes its writes
   in source order, each with its source line, as `array.writes[0]` and so on.
+  To tile those coordinates and visit each tile in the original loops, use
+  `tile_image(coordinates, {p: 32, q: 32}, within=(t, i))`. The size map
+  orders the tile loops. The acoustic example uses an offset for the pressure
+  statement and runs along contiguous space inside each tile.
   The cast checks for missing, merged, and reordered instances and rewrites
   the kernel over the map's image. Its isl map and text forms are also
   available. A union map whose tuples name statements,
@@ -1121,6 +1130,10 @@ interface can change in a minor release; the CHANGELOG says when one does.
   digit. A program holds one table for every call that reads it. Natively
   a table is read as an array is, and it is no argument: an array of its
   values is passed instead, `Arr.from_numpy(W.values.copy())`.
+  A declared `perm = table([2, 0, 1], dtype=np.int16, sort=Fin[3])`
+  checks the stored integers against `[0, 3)` once. An access such as
+  `x[perm[i]]` is then in bounds by type for a three-cell `x`. Postconditions
+  and theorems can read the same table as `perm[q]` with a symbolic `q`.
   `examples/quadrature.py` is firedrake's P1 mass kernel.
 - Claims settled by running them, `loopty.tested`: a function that takes
   nothing and returns whether its claim held, alone or with what it
@@ -1335,16 +1348,14 @@ interface can change in a minor release; the CHANGELOG says when one does.
   checks any unresolved integer conversion in source order on private output
   buffers (#166). This also checks a `uint64` stored into `Int` and an `Int`
   stored into `np.int8` (#159). Floating-point stores such as NaN into `Int`
-  can still differ from the native refusal. The written `-1 *
-  u[i]` of an unsigned `u`, which numpy refuses, is read as `-u[i]`, which
-  it computes (#168). A numpy scalar keeps its dtype on either side of an
-  operator: `np.float64(0.1) * x[i]` multiplies a `float32` in double
-  precision, and `x[np.uint8(200) + i]` takes the sum round in `uint8`.
-  Two statements of one kernel whose lowered
-  arithmetic differs only by the dtype of an equal literal are generated
-  with the first one's literal, since loopy maps a subexpression to the
-  result of an equal one, and pymbolic finds a numpy scalar equal to any
-  number of its value (#170). See notes 19, 20, 23 and 25 in
+  can still differ from the native refusal. For unsigned
+  `u`, NumPy and the trace both refuse the written `-1 * u[i]`. The unary
+  negation `-u[i]` wraps in the unsigned dtype. A numpy scalar keeps its
+  dtype on either side of an operator: `np.float64(0.1) * x[i]` multiplies
+  a `float32` in double precision, and `x[np.uint8(200) + i]` takes the
+  sum round in `uint8`.
+  Equal literals of different dtypes keep their own types across statements
+  when loopy caches a common subexpression (#170). See notes 19, 20, 23 and 25 in
   `docs/loopy-notes.md`.
 - A polyhedral domain is an array's whole index set, so it cannot sit beside
   a dense axis (`Arr[Fin[k], Where[...], Real]` is refused; write the axis as
@@ -1380,27 +1391,31 @@ interface can change in a minor release; the CHANGELOG says when one does.
   A write to the indices or their layout invalidates the input proof.
 - An index expression isl cannot express widens the footprint to the whole
   array. That is sound, but it can reject a legal schedule.
-- A constant table's values are read in its dtype and have no sort beyond
-  it: an index read from a table of integers, `x[perm[i]]` with `perm =
-  table([2, 0, 1])`, is not in bounds by type, as one read from an array of
-  `Fin[m]` is, and its in-bounds fact is `assumed` (#182). A table is a
-  kernel's or a program's own; a table the body reads through a container,
-  which no frame names, is named `table`. A table containing NaNs or infinities
-  stores their IEEE bits, including each complex component. A loop bounded by a
-  value read from a table is refused when
-  traced (#194).
+- A constant table keeps its declared storage dtype. An integer table can carry a
+  checked fixed index sort, for example `table([2, 0, 1], sort=Fin[3])`. Its
+  gathers are in bounds by type (#182). A table the body reads through a
+  container, which no frame names, is named `table`. A table containing NaNs or
+  infinities stores their IEEE bits, including each complex component. A statement loop or
+  sum over `Fin[COUNTS[i % 3]]` reads the table or array cell at the start of
+  the loop. The ledger includes that cell's bounds and the compiled kernel
+  computes its count in the outer loop (#194).
 - A kernel called inside another's loops (`loopty.calls`) is given whole
-  arrays, rows of dense, ragged and table arrays, the cells an index row
-  picks, scalars and functions; a row of an array over a domain is not
-  passed (a whole one is), and the cells a gather picks are a copy natively,
-  so a called kernel does not write them (#205). Two arguments over one array
+  arrays, rows, the cells an index row picks, scalars and functions.
+  A row of a domain keeps its original coordinates. For a lower triangle,
+  a kernel can pass `L[i]` and `i` to a callee taking
+  `row: Arr[Where[j: Fin[n], j < r], Real]` and `r: Fin[n]`.
+  Iterating `row.dom` visits the fiber and writing a point updates `L`
+  in either boxed or packed storage. A gather is a read-only copy (#205).
+  Two arguments over one array
   the callee writes have to be two rows of it, decided at every call; a
   whole array and a part of it are refused, and so is an argument that
   reads an array the callee writes, since natively it is read once, when
-  the call is made, a value a function given captured included. A rule's claim about its value (`-> Real & (...)`)
-  is refused: state it as a claim about the rule (#206). A call made
-  inside a sum over `Fin[...]` of a size, rather than over an array's `.dom`,
-  has points the trace does not see, and its facts are `assumed` (#207). A rule that
+  the call is made, a value a function given captured included. A rule can state a claim about its
+  returned scalar as `-> Real & (result >= 0)`. The native postcondition checks
+  the converted result. The caller receives the same claim about the expression
+  at the call site. When an input or size is named `result`, use the first free
+  name in `result_0`, `result_1`, and so on. Calls inside sums over `Fin[x.dom.size]` carry their
+  binder bounds and generator guards into the caller's argument facts. A rule that
   takes a function is compiled where it is called, not on its own. A real
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
@@ -1493,14 +1508,15 @@ interface can change in a minor release; the CHANGELOG says when one does.
   placement on every work item. Without a kernel to
   read a loop's start off (after an `affine` step the kernel rewrite could
   not write), only two instances of one loop are taken to share a work item.
-- Zeros a read sees follow a loop that stores the array, and not a split
-  of one ([#289](https://github.com/xywei/loopty/issues/289)): after
-  `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, a statement
-  stores `f[4*k.i.outer + k.i.inner]`, along no loop of its own, so zeros
-  a later read sees (padding at a boundary) stay on every work item and
-  the tag is refused, saying which read sees them. Zeros no read sees are
-  not run at all ([#290](https://github.com/xywei/loopty/issues/290)), so
-  the split is legal for every array a program stores before it reads.
+- Visible zero padding follows its dense writer coordinates on OpenCL. For
+  `split(k.i, 4).tag({k.i.outer: "g.0", k.i.inner: "l.0"})`, initialization
+  and the later store of the same cell share the group and local IDs.
+  Tiles and uniform affine maps also move the zeros when all writers agree
+  on the coordinate axes and every original dependence remains ordered.
+  Writers with indirect or incompatible coordinates retain the conservative
+  device check. A zero fill that no read observes can be removed entirely.
+  [Boundary ownership](https://github.com/xywei/loopty/issues/289) and
+  [unobserved zero fills](https://github.com/xywei/loopty/issues/290).
 - A kernel called with a zero-length *shape-bearing* argument (a matrix with no
   rows at all) cannot run on the C target: loopy cannot pass an empty array, and
   the workaround that rescues the empty flat buffer of a ragged axis cannot be
@@ -1551,15 +1567,15 @@ show in `lanky check` or `loopty run` as a `refuted` or `assumed` fact or as
 an error, but `loopty run` compares the compiled run with the native one only
 on the inputs it runs.
 
-- **A compiled run does not check indices**
-  ([#171](https://github.com/xywei/loopty/issues/171)). `loopty run` and
-  `LoopyExecutor.run` compile a kernel whatever its in-bounds facts say. Where
-  an index leaves its array, the native run raises `IndexError` and the
-  compiled run reads or writes outside the buffer, with no error. `lanky
-  check` shows where this can happen: the access's row, `x[i + 4] is in bounds
-  for every instance of y[i] = x[i + 4] (shift.py:9)`, reads `refuted` or
-  `assumed`. Put the access under a condition isl can read, which decides
-  the fact: `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]`.
+- **Checking accesses at launch** ([#171](https://github.com/xywei/loopty/issues/171)).
+  The executor uses each array's in-bounds obligations at the call's concrete
+  sizes. A data-dependent address, arithmetic in a wrapping integer dtype or
+  an obligation still open at these sizes triggers a source-order check on
+  private output buffers. An invalid access raises `IndexError` before launch
+  and exposes any preceding source writes. This check can cost a full reference
+  run. If target-dependent floating-point arithmetic can select the accesses,
+  their bounds need an independent proof. An integer guard such as
+  `if i + 4 < x.dom.size:` before `y[i] = x[i + 4]` can supply it.
 - **Loop arithmetic outside a subscript is 32 bits wide compiled**
   ([#162](https://github.com/xywei/loopty/issues/162)). A sum of loop
   variables and sizes used as a value, `y[i] = i + n`, `(i + n) // 2` or
@@ -1586,14 +1602,11 @@ on the inputs it runs.
   both hold. To widen the narrow value first, write
   `a[i] * np.int64(1) + i * i`, which both runs compute alike, and store a
   `uint64` into an `np.uint64` array.
-- **A few spellings fail without naming the fix**
-  ([#172](https://github.com/xywei/loopty/issues/172),
-  [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
+- **A reduction in a branch predicate**
+  ([#172](https://github.com/xywei/loopty/issues/172)). A sum in a guard,
   `if reduce_sum(x[j] for j in x.dom) > 1:`, raises a source-located
-  `TraceError`. Compute the sum into an array in a statement of its own and
-  read that array in the condition. A truth value first in arithmetic,
-  `True - k[i]`, fails while tracing with Python's `TypeError`: write the
-  integer, `1 - k[i]`.
+  `TraceError`. Compute the sum into an array in a preceding statement and
+  read that cell in the condition.
 - **A refused program has written its outputs**
   ([#176](https://github.com/xywei/loopty/issues/176)). When a compiled
   program raises `RefusedNatively` for a call that follows one of its checks
@@ -1601,26 +1614,34 @@ on the inputs it runs.
   after it have written their outputs, where natively the program stopped
   inside that call. After the error, do not trust the arrays, and pass copies
   if you need them as they were.
-- **A window keeps values stored, not updated**
+- **Window composition and initialization**
   ([#213](https://github.com/xywei/loopty/issues/213),
   [#214](https://github.com/xywei/loopty/issues/214),
   [#229](https://github.com/xywei/loopty/issues/229),
   [#133](https://github.com/xywei/loopty/issues/133)). `Schedule.contract`
-  refuses an array a statement updates (`f[j] += v` adds to the zeros a
-  window drops: store each cell once, or keep the array whole), and a loop
-  tagged with no order before it; an update of another array may read a
-  window, and `atomic` does not lift the order of its slots. A cell stored
-  twice is asked about at both stores, not only at the last before the
-  read, so a window that is safe can be refused there. A window of a size, `f_window[n]`, is one
-  for every work item (in global memory on OpenCL), so a loop it drops
+  can keep one dense pointwise FP64 update. Each cell's original zero runs
+  before its `f[j] += value`, and the window protects both the zero and
+  the accumulated value until their readers run. Scatter, atomic and other
+  numeric updates require the full array. For repeated dense translated
+  stores, each reader must observe the last source version of its cell, even
+  when another reader observed an earlier version. The general affine
+  multi-producer check still considers every candidate store. A window of a size,
+  `f_window[n]`, is shared by default (in global memory on OpenCL), so a loop it drops
   cannot go on a hardware axis after it; a window of a number of cells is
-  each work item's own. An array
-  kept in a window, and another computed from it where it is read, are
-  refused together, in either order: `substitute` moves the reads of the
-  window to where the other is read. A substitution through two
-  intermediates, one computed from the other, is refused, unless the first
-  is computed from arrays nothing in the program writes (grudge's `v.n`
-  from the normals, in `examples/advection.py`): substitute one of them.
+  each work item's own. A dense one-axis `Real` modulo window can feed a
+  pointwise substitution. If `g[j] = f[j] + 1` and a consumer reads
+  `g[k - 3]`, `substitute(g).contract(f)` includes the moved `f[k - 3]`
+  read and infers four slots after fusion. An immediately preceding
+  `contract(f, lambda j: j % 4, registers=False)` checks the same accesses
+  again when `g` is substituted. A smaller window identifies the moved
+  reader and the write that reused its slot. Other stored conversions,
+  register shifts, and wider source fragments still need correspondence rules.
+  Two dense one-axis floating-point intermediates with pointwise producers
+  can be substituted in either order. The final consumer keeps the original
+  input versions and each intermediate's stored precision. A later write of
+  an input waits for that consumer. A write between its required producer
+  and consumer is refused with both instances and the cell. The wider
+  read-only case used for grudge's `v.n` remains available.
 - **Some facts are isl's alone** ([docs/lean-checks.md](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md#what-stays-isls)).
   A cast through an affine projection whose original constraints loopty
   cannot recover stays `decided isl`, and `lanky check

@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from lanky.ledger import Status
-from lanky.prelude import Int, Real
+from lanky.prelude import Int, Nat, Real
 
 from loopty import (
     Arr,
@@ -35,10 +35,80 @@ pytest.importorskip("loopy")
 
 #: The 3-point rule on the reference triangle, and the P1 basis at its points.
 W = make_table([1 / 6, 1 / 6, 1 / 6])
+PERMUTATION = make_table([2, 0, 1], dtype=np.int16, sort=Fin[3])
 PHI = make_table([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
 Z = make_table([1 + 2j, -0.5j, 3.0])
 SINGLE = make_table([0.1, 0.2, 0.3], dtype=np.float32)
 SHIFT = make_table([2, 0, 1])
+
+
+@kernel
+def sorted_gather(
+    x: Arr[Fin[3], Int], y: Arr[Fin[n], Int],  # noqa: F821
+) -> all(y[q] == x[PERMUTATION[q % 3]] for q in Fin[n]):  # noqa: F821
+    for i in y.dom:
+        y[i] = x[PERMUTATION[i % 3]]
+
+
+@kernel
+def wrong_table(y: Arr[Fin[n], Int]) -> all(  # noqa: F821
+    y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = 0
+
+
+@program
+def wrong_table_program(y) -> all(
+    y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
+):
+    wrong_table(y)
+
+
+def test_immutable_index_sort_is_checked_and_keeps_its_storage_type() -> None:
+    assert PERMUTATION.dtype == np.dtype(np.int16)
+    for values in ([-1, 0], [0, 3]):
+        with pytest.raises(ValueError, match="outside Fin"):
+            make_table(values, sort=Fin[3])
+    with pytest.raises(TypeError, match="fixed Fin of integers"):
+        make_table([0.0, 1.0], sort=Fin[3])
+    (access,) = [
+        fact for fact in sorted_gather.facts()
+        if fact.kind == "in-bounds" and fact.statement.startswith("x[PERMUTATION")
+    ]
+    assert access.status is Status.DECIDED and access.decided_by == "type"
+    result = LoopyExecutor().run(
+        sorted_gather, x=np.array([7, 11, 19]), y=np.zeros(5, np.int64)
+    )
+    assert result["y"].tolist() == [19, 7, 11, 19, 7]
+
+
+@pytest.mark.parametrize("kern", [wrong_table, wrong_table_program])
+def test_a_symbolic_table_read_only_in_a_postcondition_reaches_the_checker(kern):
+    from loopty.faithful import postcondition_fact
+
+    assert dict(kern.term.tables)["PERMUTATION"] is PERMUTATION
+    assert kern.term.post.body.right.aggregate.name == "PERMUTATION"
+    observed = [("example", {}, {"y": Arr.from_numpy(np.zeros(4, np.int64))})]
+    fact = postcondition_fact(kern, kern.term, observed, kern.__name__, "test")
+    assert fact.status is Status.REFUTED, fact.provenance
+
+
+
+def test_a_standalone_theorem_reads_the_same_symbolic_table_access() -> None:
+    from lanky import claim
+    from lanky.plugins import registry
+    from lanky.terms import evaluate
+
+    with registry.collecting():
+
+        @claim
+        def first(q: Fin[3]) -> PERMUTATION[q] == 2:  # noqa: F821
+            """The cell at q contains two."""
+
+    assert first.goal.left.aggregate.name == "PERMUTATION"
+    assert evaluate(first.goal, {"q": 0, "PERMUTATION": PERMUTATION})
+    assert not evaluate(first.goal, {"q": 1, "PERMUTATION": PERMUTATION})
 
 
 # {{{ kernels
@@ -156,7 +226,7 @@ def passes_the_weights(y):
     times(W, y)
 
 
-#: How many terms each cell sums, as a table: a bound no table can give.
+#: How many terms each cell sums.
 COUNTS = make_table([2, 3, 1])
 
 
@@ -165,6 +235,28 @@ def counted(y: Arr[Fin[n], Real]):  # noqa: F821
     """A sum bounded by a value read from a table."""
     for i in y.dom:
         y[i] = reduce_sum(1.0 for j in Fin[COUNTS[i % 3]])
+
+
+@kernel
+def counted_loop(counts: Arr[Fin[3], Nat], y: Arr[Fin[n], Int]):  # noqa: F821
+    for i in y.dom:
+        for j in Fin[counts[i % 3]]:
+            y[i] += 1
+
+
+@kernel
+def guarded_count(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
+    for i in y.dom:
+        if i > 0:
+            y[i] = reduce_sum(1 for j in Fin[counts[i - 1]])
+
+
+@kernel
+def guarded_count_loop(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
+    for i in y.dom:
+        if i > 0:
+            for j in Fin[counts[i - 1]]:
+                y[i] += 1
 
 
 # }}}
@@ -252,6 +344,19 @@ def test_nonfinite_tables_keep_component_bits_and_nan_payloads(dtype, target) ->
         compiled = LoopyExecutor(target=target).run(copy_kernel, y=np.zeros_like(data))
         for result in (native, interpreted, compiled["y"]):
             np.testing.assert_array_equal(result.view(word), data.view(word))
+
+
+def test_a_multidimensional_opencl_table_has_a_constant_integer_extent() -> None:
+    values = make_table(np.arange(6, dtype=np.int32).reshape(2, 3))
+
+    @kernel
+    def copy_matrix(y: Arr[Fin[2], Fin[3], np.int32]):
+        for i, j in y.dom:
+            y[i, j] = values[i, j]
+
+    code = emit_code(Schedule(copy_matrix, target="opencl"))
+    declaration = next(line for line in code.splitlines() if "__constant " in line)
+    assert "values[6]" in declaration
 
 
 def test_a_nonfinite_table_read_only_by_a_predicate() -> None:
@@ -413,18 +518,45 @@ def test_a_table_is_no_argument() -> None:
     assert list(y.numpy()) == [1.0, 2.0, 3.0]
 
 
-def test_a_bound_read_from_a_table_is_refused_when_traced() -> None:
-    # It traced, and the compiled run failed with loopy's "value argument
-    # 'nl_COUNTS_i_3' was not given and could not be automatically determined".
-    with pytest.raises(TraceError) as caught:
-        counted.trace()
-    message = str(caught.value)
-    assert (
-        "is bounded by COUNTS[i % 3], a value of the constant table COUNTS"
-        in message
-    )
-    assert "test_table.py:" in message
-    assert "counts: Arr[Fin[k], Nat]" in message
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_table_and_argument_bounds_are_computed_inside_their_outer_loop(target) -> None:
+    from loopty.interpret import interpret
+
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+    for kern, arguments, wanted, source in (
+        (counted, {}, [2, 3, 1, 2, 3, 1], "COUNTS"),
+        (counted_loop, {"counts": np.array([2, 0, 3])}, [2, 0, 3, 2, 0, 3], "counts"),
+        (guarded_count, {"counts": np.array([0, 4])}, [0, 0, 4], "counts"),
+        (guarded_count_loop, {"counts": np.array([0, 4])}, [0, 0, 4], "counts"),
+    ):
+        dtype = np.float64 if kern is counted else np.int64
+
+        def make():
+            return {**arguments, "y": np.zeros(len(wanted), dtype)}
+
+        native = make()
+        kern(**native)
+        np.testing.assert_array_equal(native["y"], wanted)
+        np.testing.assert_array_equal(interpret(kern.term, make())["y"], wanted)
+        schedule = Schedule(kern, target=target)
+        result = LoopyExecutor(target=target).run(schedule, **make())["y"]
+        np.testing.assert_array_equal(result, wanted)
+        inits = [
+            insn for insn in schedule.kernel.default_entrypoint.instructions
+            if insn.id.endswith("_init")
+        ]
+        assert len(inits) == 1
+        assert inits[0].within_inames == {"i"}
+        bounds = [
+            fact for fact in kern.facts()
+            if fact.kind == "in-bounds" and source + "[" in fact.statement
+        ]
+        assert bounds
 
 
 def test_a_compiled_run_writes_no_read_only_array() -> None:

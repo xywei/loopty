@@ -343,15 +343,16 @@ stays `decided`.
   and the value equation of a statement whose array is stored once per cell,
   that what it stores is what the kernel leaves, which follows from the
   source order and the `single-assignment` fact Lean proves.
-- An equation of reals is decided as the kernel computes it, in floats, each
-  equation an atom, and stated for Lean over `ℝ`, where the same equation at
-  the same point is the same proposition too. The two readings part where a
-  value is not equal to itself: a `NaN` a kernel stores, or is given, so a
-  postcondition decided `R[a, b] == c[a, b]` is false natively at a `NaN` of
-  `c` (#227). A claim a kernel cites is about the reals, and is given as
-  hypotheses only the conjuncts in which nothing rounds, copies and sign
-  changes, whose two readings agree: `s[i] == a[i] + b[i]` holds of the
-  floats a kernel stores, and not of them read as reals.
+- Postcondition equality compares floating values numerically and accepts two
+  NaNs in the same component. Opposite signed zeros agree. A complex value
+  must agree on both components. A copy and a sign change preserve this
+  equality when the copied value is NaN. Source arithmetic and branch
+  comparisons execute with their usual IEEE behavior.
+- Lean interprets real-valued families in Mathlib's `ℝ`. An ordered
+  comparison or an application of a real theorem can depend on finiteness.
+  A dataflow decision using one has its own finite-real row. The native
+  postcondition keeps its execution evidence. Rounded arithmetic is compared
+  at its class when the numerical claim calls for that tolerance.
 - The gap between the model and the code: lowering, the operands of a sum
   the generated code computes once before it (`loopty.hoist`), loopy and the
   compiler, which the native and compiled differential covers, by sampling.
@@ -528,8 +529,7 @@ asked about, and claims core Lean has no words for; each says so with
 - **A claim about reals, in core Lean:** a kernel's postcondition over a
   `Real` array, and a claim applied to it, are stated with Mathlib's `ℝ`;
   without Mathlib they stay `decided`, saying why, and with it Lean proves
-  them. Issue [#227](https://github.com/xywei/loopty/issues/227) is what an
-  equation of floats means at a `NaN`.
+  them. Copies compare paired NaNs by component in the native postcondition.
 - **Updates through an input index.** When two simultaneous updates select
   the same cell through an array such as `node[i]`, the native trace records
   the input, cell, and source instances. Lean checks the affine case separately.

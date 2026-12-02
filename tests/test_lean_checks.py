@@ -1122,6 +1122,67 @@ def _isl_facts(path: Path) -> list[Any]:
 NOT_STATED: tuple[str, ...] = ()
 
 
+def test_lean_tracks_input_versions_across_two_intermediates(lean):
+    from test_fusion import bump_between_intermediates_and_consumer, chained_then_bump
+
+    safe = chained_then_bump
+    for f, g in ((safe.f, safe.g), (safe.g, safe.f)):
+        removed = Schedule(safe).substitute(f).substitute(g)
+        accepted = removed.fuse(safe.divergence.i, safe.bump.k, shift=1)
+        for fact in (*removed.facts()[-3:], *accepted.facts()[-2:]):
+            checked = lean.establish(fact)
+            assert checked.status is Status.PROVED, (fact.statement, checked.provenance)
+        with pytest.raises(IllegalCast) as caught:
+            removed.fuse(safe.divergence.i, safe.bump.k)
+        assert lean.establish(caught.value.fact).status is Status.REFUTED
+    early = bump_between_intermediates_and_consumer
+    with pytest.raises(IllegalCast) as caught:
+        Schedule(early).substitute(early.g).substitute(early.f)
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+
+
+def test_lean_checks_the_window_of_a_moved_lagged_read(lean):
+    from test_window import fused_through_g, through_g
+
+    fused = fused_through_g()
+    f, g = through_g.f, through_g.g
+    moved = fused.substitute(g)
+    kept = moved.contract(f)
+    latest = kept.split(through_g.stored_and_shifted.j, 3)
+    for fact in [*kept.facts()[-2:], *latest.facts()[-2:]]:
+        checked = lean.establish(fact)
+        assert checked.status is Status.PROVED, (fact.statement, checked.provenance)
+    with pytest.raises(IllegalCast) as caught:
+        fused.contract(f).substitute(g)
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+    on_device = fused_through_g("opencl").substitute(g).contract(f)
+    with pytest.raises(IllegalCast) as apart:
+        on_device.tag(through_g.stored_and_shifted.j, "g.0")
+    first, last, _ = apart.value.witness
+    assert first[0] == "stored_and_shifted.S0" and last[0] == "lagged.S0"
+    assert last[1]["k"] - first[1]["j"] == 3
+    assert lean.establish(apart.value.fact).status is Status.REFUTED
+
+
+def test_lean_checks_visible_initializers_after_owner_coordinates_change(lean):
+    from test_work_items import padded_plus_one, reads_neighbor
+
+    k = padded_plus_one
+    i = k.doubled_inside.i
+    split = Schedule(k, target="opencl").fuse(i, k.plus_one.i).split(i, 4)
+    tagged = split.tag({i.outer: "g.0", i.inner: "l.0"})
+    for fact in (*split.facts()[-2:], *tagged.facts()[-2:]):
+        found = lean.establish(fact)
+        assert found.status is Status.PROVED, (fact.statement, found.provenance)
+    k = reads_neighbor
+    i = k.doubled_inside.i
+    split = Schedule(k, target="opencl").fuse(i, k.padded_neighbor.i).split(i, 4)
+    with pytest.raises(IllegalCast) as caught:
+        split.tag({i.outer: "g.0", i.inner: "l.0"})
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+
+
+
 def test_lean_proves_the_windows_and_the_substitution_of_the_test_kernels(
     lean: Any,
 ) -> None:
@@ -1869,6 +1930,14 @@ def test_scoped_affine_coordinates_are_independently_proved(lean: Any) -> None:
             assert lean.establish(fact).status is Status.PROVED, fact.statement
 
 
+def test_source_order_diamond_tile_equations_are_independently_proved(lean):
+    from test_work_items import example
+
+    tiled = example("wavefront_acoustic").source_order_diamond_schedule(7, 16, 4)
+    for fact in tiled.facts():
+        assert lean.establish(fact).status is Status.PROVED, fact.statement
+
+
 def test_a_piecewise_map_is_proved_piece_by_piece(lean: Any) -> None:
     # Every piece of the map is in the statement, and isl's functional form
     # of it, in two pieces, is the witness that the step is total.
@@ -2072,6 +2141,22 @@ def test_the_printed_predicates_hold_where_isl_says_in_lean(lean: Any) -> None:
 # }}}
 
 
+def test_lean_checks_symbolic_rows_owned_by_work_items(lean):
+    from test_window import private_symbolic_row
+
+    k, windowed = private_symbolic_row()
+    no_clobber = next(f for f in windowed.facts() if f.kind == "no-clobber")
+    assert lean.establish(no_clobber).status is Status.PROVED
+    tagged = windowed.tag(k.along_r.e, "g.0")
+    for fact in tagged.facts()[-2:]:
+        checked = lean.establish(fact)
+        assert checked.status is Status.PROVED, (fact.statement, checked.provenance)
+    with pytest.raises(IllegalCast) as caught:
+        windowed.tag(k.along_r.b, "g.0")
+    assert lean.establish(caught.value.fact).status is Status.REFUTED
+
+
+
 def test_private_window_slot_classes_only_require_order_when_owners_overlap():
     windows = load(KERNELS / "windows.py")
     device = windows.one_triangle.retarget("opencl").tag(
@@ -2101,3 +2186,40 @@ def test_lean_proves_the_private_triangle_device_cast(lean: Any, example: bool):
     fact = [f for f in device.facts() if f.kind == "monotone"][-1]
     result = lean.establish(fact)
     assert result.status is Status.PROVED, result.provenance
+
+
+
+def test_selected_source_versions_and_physical_overwrite_are_checked_in_lean(lean):
+    from test_window_versions import intermediate_versions, repeated
+
+    schedule = intermediate_versions()
+    facts = [f for f in schedule.facts() if f.kind in ("definedness", "no-clobber")]
+    assert {f.kind for f in facts} == {"definedness", "no-clobber"}
+    for fact in facts:
+        result = lean.establish(fact)
+        assert result.status is Status.PROVED, result.provenance
+    with pytest.raises(IllegalCast) as caught:
+        Schedule(repeated, sizes={"n": 5}).contract(repeated.f, lambda k: 0)
+    result = lean.establish(caught.value.fact)
+    assert result.provenance["lean_counterexample"].startswith("Lean confirmed")
+
+
+def test_lean_checks_initialized_update_alignment_and_selected_value_lifetimes(lean):
+    from test_window import added
+    from test_window_versions import initialized
+
+    schedule = initialized()
+    facts = [f for f in schedule.facts() if f.kind in {
+        "bijective", "monotone", "definedness", "no-clobber",
+    }]
+    assert {f.kind for f in facts} >= {"definedness", "no-clobber", "monotone"}
+    for fact in facts:
+        result = lean.establish(fact)
+        assert result.status is Status.PROVED, result.provenance
+    fused = Schedule(added, sizes={"n": 7}).fuse(
+        added.added_flux.j, added.divergence.i, shift=1,
+    )
+    with pytest.raises(IllegalCast) as caught:
+        fused.contract(added.f, lambda j: j % 2, registers=False)
+    refused = lean.establish(caught.value.fact)
+    assert refused.provenance["lean_counterexample"].startswith("Lean confirmed")

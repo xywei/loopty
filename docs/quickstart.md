@@ -542,6 +542,25 @@ The same file applies firedrake's quadrature rule to an integrand,
   witness. `examples/wavefront_acoustic.py` does both for a pair of
   statements, where the tiling is refused until each statement gets a map of
   its own, named on its tuple: `S0[t, i] -> ...; S1[t, i] -> ...`.
+- Compare two traversals of the same acoustic diamond tiles. In
+  `source_order_diamond_schedule`, `tile_image` takes the coordinates for
+  each write, the tile sizes, and `within=(t, i)`. Adjacent inner iterations
+  then access neighboring array elements. Run
+  `python examples/wavefront_acoustic.py --bench --nt 256 --nx 65536 --tile-side 32 --repeats 5`.
+  The benchmark checks both fields against the untiled output before timing
+  each compiled variant on fresh inputs.
+
+  | Time levels × points | Two fields | Untiled | Wavefront | Diamond along (a, b) | Diamond along (t, i) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 128 × 8192 | 16 MiB | 1.03 ms | 1.20 ms | 8.58 ms | 2.03 ms |
+  | 256 × 65536 | 256 MiB | 39.56 ms | 41.79 ms | 168.57 ms | 63.65 ms |
+
+  These are best-of-five warm compiled calls on one CPU thread per experiment,
+  using the same CPU class, C compiler (GCC 16.2), Loopy 2025.2, and 32 × 32
+  diamond tiles for both rows. The wavefront used 8 × 128 tiles. The second
+  problem occupied eight times the last-level cache available to a core.
+  Keeping source order sped up the diamond traversal by 2.65× there. The
+  wavefront and untiled kernels both finished sooner.
 - In `examples/pairs.py`, change the column's condition from `k > p` to
   `k >= p` and re-check. `f[k, p]` now reaches the diagonal, which is a cell of
   the box and not of the triangle, and the fact is `refuted` with the witness
