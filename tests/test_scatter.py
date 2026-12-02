@@ -79,6 +79,26 @@ def count(
 
 
 @kernel
+def exact_scatter(
+    cell: Arr[Fin[nc], Fin[3], Fin[nv]],  # noqa: F821
+    m: Arr[Fin[nv], Real.exact],  # noqa: F821
+):
+    for c in cell.dom:
+        for k in cell.dom[c]:
+            m[cell[c, k]] += 1
+
+
+@kernel
+def integer_sum(values: Arr[Fin[8], Int], y: Arr[Fin[1], Int]):
+    y[0] = reduce_sum(values[j] for j in values.dom)
+
+
+@kernel
+def mixed_sums(x: Arr[Fin[8], Int], z: Arr[Fin[8], Real], y: Arr[Fin[1], Real]):
+    y[0] = reduce_sum(x[j] for j in x.dom) + reduce_sum(z[k] for k in z.dom)
+
+
+@kernel
 def rowsum(v: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):  # noqa: F821
     """Each row's entries added into its cell of ``y``, one at a time."""
     for r in v.dom:
@@ -579,9 +599,10 @@ def test_updates_reordered_in_one_thread_are_a_reassociation() -> None:
 
 def test_atomic_refuses_an_exact_accumulation_and_what_is_not_updated() -> None:
     with pytest.raises(IllegalCast) as caught:
-        Schedule(count).atomic(count.m)
+        Schedule(exact_scatter).atomic(exact_scatter.m)
     assert str(caught.value) == (
-        "atomic(count.m) illegal: the accumulation into count.m is exact, and "
+        "atomic(exact_scatter.m) illegal: the accumulation into exact_scatter.m "
+        "is exact, and "
         "updates that run at the same time are applied in an order the source "
         "did not write, which reassociates it"
     )
@@ -599,17 +620,56 @@ def test_atomic_refuses_an_exact_accumulation_and_what_is_not_updated() -> None:
         Schedule(scatter).atomic(scatter.yl)
 
 
-def test_an_exact_update_keeps_its_order_and_names_cells_of_the_mesh() -> None:
+def test_an_integer_update_needs_an_atomic_for_shared_cells_of_the_mesh() -> None:
     with pytest.raises(IllegalCast) as caught:
         Schedule(count).tag(count.c, "g.0")
     message = str(caught.value)
-    assert f"m[cell[c, k]] += 1 ({where(count, '+=')}) at c=0, k=2 writes m[3]" in (
-        message
-    )
-    assert "also written by the same statement at c=1, k=1" in message
+    assert f"m[cell[c, k]] += 1 ({where(count, '+=')}) at c=0, k=2" in message
+    assert "and at c=1, k=1 both update m[3]" in message
     assert (
         "on example_inputs() (nc=2, nv=4), where cell[0, 2] = 3 and cell[1, 1] = 3"
     ) in message
+    assert "atomic(count.m)" in message
+    assert caught.value.fact.kind == "disjoint-writes"
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_tree_tags_and_atomic_scatters_keep_integer_sums_bitwise(target) -> None:
+    if target == "opencl":
+        pytest.importorskip("pyopencl")
+    tag = "l.0" if target == "opencl" else "ilp"
+    tree = (
+        Schedule(integer_sum, target=target)
+        .realize(integer_sum.y, tree=True)
+        .tag(integer_sum.j, "l.0" if target == "opencl" else "unr")
+    )
+    executor = LoopyExecutor(target=target)
+    limit = np.iinfo(np.int64).max
+    values = np.array([limit, 1, -1, -limit, 17, 34, -6, -5], dtype=np.int64)
+    arguments = {"values": values, "y": np.zeros(1, dtype=np.int64)}
+    histogram = (
+        Schedule(count, target=target)
+        .atomic(count.m)
+        .split(count.c, 4)
+        .tag(count.c.inner, tag)
+    )
+    cells = np.array([[0, 1, 0], [0, 0, 1], [1, 0, 0], [1, 0, 1]])
+    mesh = {"cell": cells, "m": np.array([limit, 0], dtype=np.int64)}
+    for kern, schedule, inputs_, output in (
+        (integer_sum, tree, arguments, "y"), (count, histogram, mesh, "m")
+    ):
+        assert output not in schedule.reassociated
+        with np.errstate(over="ignore"):
+            fact = executor.differential(kern, schedule, inputs_)
+        assert fact.status is Status.TESTED, fact.provenance
+        assert fact.provenance["outputs"][output]["exactness"] == "exact"
+
+
+def test_an_integer_sum_in_a_floating_expression_keeps_its_own_class() -> None:
+    schedule = Schedule(mixed_sums)
+    assert not schedule.tag(mixed_sums.j, "ilp").reassociated
+    assert schedule.tag(mixed_sums.k, "ilp").reassociated == {"y"}
+    assert schedule.realize(mixed_sums.y, tree=True).reassociated == {"y"}
 
 
 def test_a_write_through_a_map_on_two_work_items_names_cells_of_the_mesh() -> None:

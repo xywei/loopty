@@ -2506,7 +2506,7 @@ def reduction_facts(
                         "exactness": stmt.exactness,
                         "op": "update",
                         "inames": list(loops),
-                        "commutes": commutes(stmt),
+                        "commutes": commutes(stmt, term),
                     },
                     where=stmt.where,
                     owner=owner,
