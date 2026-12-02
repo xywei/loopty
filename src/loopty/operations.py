@@ -341,7 +341,9 @@ class NumpyArithmetic:
         and the compiled run compares the integers so too (#122).
         """
         if self.compare_complex_equality_by_parts or expr.operator not in ("==", "!="):
-            common = self.infer_type(expr.left - expr.right)
+            # Adding has the same promotion as subtracting. Constructing the
+            # difference first would negate a literal -2**63 into +2**63.
+            common = self.infer_type(expr.left + expr.right)
             if common.is_complex():
                 return self._complex_comparison(expr, common)
         context = self._literal_context(
