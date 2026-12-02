@@ -1357,8 +1357,9 @@ interface can change in a minor release; the CHANGELOG says when one does.
   table([2, 0, 1])`, is not in bounds by type, as one read from an array of
   `Fin[m]` is, and its in-bounds fact is `assumed` (#182). A table is a
   kernel's or a program's own; a table the body reads through a container,
-  which no frame names, is named `table`. A table holds finite numbers
-  (#193), and a loop bounded by a value read from one is refused when
+  which no frame names, is named `table`. A table containing NaNs or infinities
+  stores their IEEE bits, including each complex component. A loop bounded by a
+  value read from a table is refused when
   traced (#194).
 - A kernel called inside another's loops (`loopty.calls`) is given whole
   arrays, rows of dense, ragged and table arrays, the cells an index row

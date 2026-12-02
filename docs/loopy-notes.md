@@ -1567,9 +1567,11 @@ and `inf * I` multiplies the zero real part of `I` by an infinity. A `nan`
 compares unequal to itself, so a kernel holding one is not equal to itself
 as a cache key.
 
-**Local fix.** A table's values are finite, and `table(...)` refuses a `nan`
-or an infinity when it is declared, naming the position; an array holding
-such values is passed instead (#193).
+**Local fix.** A table containing a NaN or infinity stores unsigned words
+in its compiled initializer. Each read restores the original dtype and bits.
+C copies the words into the scalar representation, and OpenCL reinterprets
+the words of each component. The words also preserve NaN payloads in Loopy's
+cache keys.
 
 ## 30. loopy writes a window's remainder as a division, and keeps a private array on the stack
 
