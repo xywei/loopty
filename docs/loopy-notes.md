@@ -612,7 +612,8 @@ only running it shows: the `ilp` row below builds, and its run crashed.
 | `l.auto` | "kernel with automatically-assigned local axes passed to preprocessing" | refused |
 | `vec` on a loop whose statement sums sequentially, target `"c"` | "CFamilyASTBuilder does not understand axis tag" | refused: C has no vector types |
 | the same on OpenCL | the accumulator update uses an undeclared loop variable if the summand reads the vector lane | refused in that case. A lane-independent sum broadcasts |
-| `vec` on a row loop that reads a ragged row's length, or around a sum on `l.0` | `TypeError` from inside loopy (an `AssertionError`, or OpenCL that does not compile, for some kernels) | refused |
+| `vec` on an eight-row loop around a dense loop and its ragged fiber | emits an `int8` row length as the scalar fiber loop condition. The OpenCL compiler rejects it | refused |
+| `vec` around a sum on `l.0` | `TypeError` from inside loopy | refused |
 | `ilp` or `ilp.seq` on a row loop that reads a ragged row's length | builds, and the fiber's loop compares its variable with an array: the C run crashes | refused: the code is wrong |
 | `vec` or `ilp` on a ragged fiber | "Domain number 1 has a data-dependent parameter" | refused |
 | `l.0` on a dense loop between a ragged row and its fiber | builds with a private row length per work item | builds |
