@@ -312,3 +312,40 @@ traceback from `pytools.persistent_dict`. That is loopy's transformation cache
 missing on a cold run, not a failure; it reaches the log because stderr and
 stdout are captured together. The real refusals are the `RESULT:` and `FAILED:`
 lines.
+
+
+## A workgroup-local hexahedron plane
+
+The opt-in `workgroup` benchmark runs the first two tensor-product matrix
+passes from `examples/hexahedra.py`. One workgroup owns a fixed field,
+element and k-plane. The r pass writes one binary64 value per (j, i) lane
+into an n-by-n local array. All lanes reach the local fence before the s pass
+reads the completed column. The checker examines released Loopy's linearized
+kernel, including both accumulator initializations and updates, the owner of
+each cell, and the barrier's position and fence. The compiler decision rests
+on the two kernels' tested trace-to-native witnesses. This scope covers
+contiguous binary64 arrays at positive fixed sizes with at least two nodes
+per axis.
+
+For the measurement below, both variants used the same workgroup mapping and
+disabled floating-point contraction. Each output matched a native run of
+the two original Python kernels. The device was an NVIDIA H200 NVL, with
+Loopy 2025.2 and islpy 2025.2.5. The inputs had 32 elements, 3 fields, and
+4 nodes per axis. Times cover generation and OpenCL program build, and the
+median device span over seven batches of ten calls after three warmups.
+Loopy code-generation and PyOpenCL program caching were disabled for the
+comparison. Driver caches can still influence build time.
+
+| r and s passes | Launches | Build (ms) | Device (µs) | Global intermediate | Local bytes per group |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Separate | 2 | 83.4 | 10.78 | 49,152 bytes | 0 |
+| Workgroup-local | 1 | 42.4 | 5.71 | 0 | 128 |
+
+The local variant removes the intermediate global store and its later reads.
+The byte counts describe allocations. The benchmark did not collect hardware
+traffic counters. To repeat it, select an fp64 OpenCL device with
+`PYOPENCL_CTX` and run:
+
+```sh
+PYOPENCL_NO_CACHE=1 python benchmarks/hexahedra.py workgroup --order 3 --elements 32 --warmup 3 --reps 7 --batch 10
+```
