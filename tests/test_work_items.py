@@ -409,6 +409,18 @@ def test_without_a_kernel_two_loops_never_share_a_work_item() -> None:
 
 
 @kernel
+def fiber_sums(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    """Row sums written as a loop over the fiber, not as a reduction."""
+    for r in y.dom:
+        for j in val.dom[r]:
+            y[r] = y[r] + val[r, j]
+
+
+@kernel
 def gathered_fiber_sums(
     cnt: Arr[Fin[n], Nat],  # noqa: F821
     val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
@@ -447,18 +459,6 @@ def test_rewritten_row_and_consumer_use_their_target_origins(plain_opencl, monke
     )
     with pytest.raises(IllegalCast, match="work items"):
         schedule.tag(handles)
-
-
-@kernel
-def fiber_sums(
-    cnt: Arr[Fin[n], Nat],  # noqa: F821
-    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
-    y: Arr[Fin[n], Real],  # noqa: F821
-):
-    """Row sums written as a loop over the fiber, not as a reduction."""
-    for r in y.dom:
-        for j in val.dom[r]:
-            y[r] = y[r] + val[r, j]
 
 
 @kernel

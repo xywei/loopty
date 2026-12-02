@@ -1256,9 +1256,12 @@ def test_a_triangular_map_moves_a_ragged_fiber_and_its_length_lookup() -> None:
     from loopty.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
-    schedule = Schedule(term).affine(
-        "{ [r, j] -> [q, k] : j >= 0 and q = r + 3 and k = j + r }"
+    # Both guards hold on the actual backend domains; the new fiber keeps
+    # its source name, as it does in a skew written with loop handles.
+    mapping = isl.Map(
+        "{ [r, j] -> [q, k] : r >= 0 and j >= 0 and q = r + 3 and k = j + r }"
     )
+    schedule = Schedule(term).affine(mapping.set_dim_name(isl.dim_type.out, 1, "j"))
     assert schedule.buildable == (True, "")
     result = run(
         schedule,
