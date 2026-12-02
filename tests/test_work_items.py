@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import functools
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -398,6 +399,27 @@ def test_without_a_kernel_two_loops_never_share_a_work_item() -> None:
     assert not pair((0, 3), (1, 3)).intersect(apart).is_empty()
     assert _work_items(layout, {"i": "ilp", "k": "vec"}, None, {"n"}) is None
 
+    # A schedule left with no kernel by a map the rewrite cannot write: the
+    # rows on a group axis keep their accumulation in their own work item.
+    unwritten = Schedule(fiber_sums, sizes={"n": 4}).affine(ht.RAGGED_FIBER_WITH_GAP)
+    assert unwritten.kernel is None
+    tagged = unwritten.tag(fiber_sums.loops.q, "g.0")
+    assert casts(tagged) == ["decided"] * 4
+    assert tagged.facts()[-1].statement.endswith("within one work item")
+
+
+@kernel
+def fiber_sums(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    """Row sums written as a loop over the fiber, not as a reduction."""
+    for r in y.dom:
+        for j in val.dom[r]:
+            y[r] = y[r] + val[r, j]
+
+
 @kernel
 def gathered_fiber_sums(
     cnt: Arr[Fin[n], Nat],  # noqa: F821
@@ -437,6 +459,70 @@ def test_rewritten_row_and_consumer_use_their_target_origins(plain_opencl, monke
     )
     with pytest.raises(IllegalCast, match="work items"):
         schedule.tag(handles)
+
+
+@kernel
+def staged_fiber_sums(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    x: Arr[Fin[n], Real],  # noqa: F821
+    tmp: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in tmp.dom:
+        tmp[i] = 2 * x[i]
+    for r in y.dom:
+        for j in val.dom[r]:
+            y[r] = y[r] + tmp[r] * val[r, j]
+
+
+def mapped_fiber_sums(
+    first=0, mapping="{ [r, j] -> [q, k] : q = r + 3 and k = r + j }"
+):
+    from loopty.flow import domain_set
+
+    term = Schedule(staged_fiber_sums).term
+    if first:
+        producer, consumer = term.stmts
+        domain = domain_set(
+            producer.inames, (prim.Variable("n"),), constraints=(f"i >= {first}",)
+        )
+        term = replace(term, stmts=(replace(producer, domain=domain), consumer))
+    names = scope(term)
+    return (
+        Schedule(term, target="opencl", sizes={"n": 4}).affine(mapping),
+        {names.i: "g.0", names.loops.q: "g.0"},
+    )
+
+
+def test_distinct_work_item_origins_after_a_ragged_affine_map(plain_opencl):
+    moved, tags = mapped_fiber_sums()
+    backend_tags = {"i": "g.0", "q": "g.0"}
+    code = loopy_says(plain_opencl, moved.kernel, backend_tags)
+    assert "get_group_id" in code, code
+    tagged = moved.tag(tags)
+    assert tagged.buildable == (True, "")
+    assert tagged._records[-1].work.starts == {"i": 0, "q": 3}
+
+    # The same read and write, and the same affine map, with only the
+    # producer's first iteration removed. Now i=1 and q=4 touch tmp[1]
+    # on different groups. Check both the backend and the cast independently.
+    later, later_tags = mapped_fiber_sums(first=1)
+    said = loopy_says(plain_opencl, later.kernel, backend_tags)
+    assert said.startswith("MissingBarrierError") and GLOBAL_BARRIER in said, said
+    with pytest.raises(IllegalCast) as caught:
+        later.tag(later_tags)
+    (_, source), (_, sink), _ = caught.value.witness
+    assert source["i"] == sink["r"]
+    assert f"work items {source['i'] - 1} and {sink['r']}" in str(caught.value)
+
+    # A gap in the fiber can leave the rewrite with no target. The source
+    # array indices still agree, but the hardware origins are unknown.
+    unwritten, unwritten_tags = mapped_fiber_sums(mapping=ht.RAGGED_FIBER_WITH_GAP)
+    assert unwritten.kernel is None
+    with pytest.raises(IllegalCast) as unknown:
+        unwritten.tag(unwritten_tags)
+    assert "another work item" in str(unknown.value)
 
 
 # }}}

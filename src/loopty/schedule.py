@@ -295,7 +295,7 @@ from pymbolic.mapper.substitutor import substitute
 from loopty import idx
 from loopty import oracle as isl_oracle
 from loopty.description import MapText, Unstatable, describe, map_text, map_text_of
-from loopty.flow import bounds_dimension
+from loopty.flow import bounds_dimension, independent_fibers
 from loopty.handles import (
     Array,
     Call,
@@ -557,7 +557,7 @@ def _instances(term: Term, layout: _Layout, domains: dict[str, isl.Set]) -> isl.
     """The set of all statement instances of a term, in one space."""
     out: isl.Set | None = None
     for stmt_id, domain in domains.items():
-        lifted = _embed(domain, layout.index(stmt_id), layout)
+        lifted = _embed(independent_fibers(term, domain), layout.index(stmt_id), layout)
         out = lifted if out is None else out.union(lifted)
     if out is None:  # pragma: no cover - a term always has a statement
         raise ValueError("a term with no statements has no instances")
@@ -10591,6 +10591,51 @@ class _Inexpressible(ValueError):
     """A reindexing the kernel rewrite cannot write for loopy, and why."""
 
 
+def _nested_domain_maps(
+    entry: Any, mapping: isl.Map
+) -> tuple[isl.Map, isl.Map] | None:
+    """Factor a total two-coordinate map along an actual loopy domain nest.
+
+    The new row must depend on the old row alone. At a fixed old row, the
+    new fiber coordinate can depend on both; the old row is a parameter of
+    that map. Separate bijectivity makes each inverse available to loopy.
+    Coverage of the backend row domain keeps its length lookup even when
+    the fiber is empty.
+    """
+    source = _dim_names(mapping, isl.dim_type.in_)
+    target = _dim_names(mapping, isl.dim_type.out)
+    if len(source) != 2 or len(target) != 2 or not set(source) <= entry.all_inames():
+        return None
+    # An intermediate rewrite must not capture the other source coordinate.
+    if target[1] == source[0] or target[0] == source[1]:
+        return None
+    row_home, fiber_home = (entry.get_home_domain_index(name) for name in source)
+    if row_home == fiber_home:
+        return None
+    if row_home not in entry.all_parents_per_domain()[fiber_home]:
+        return None
+    row = mapping.project_out(isl.dim_type.in_, 1, 1).project_out(
+        isl.dim_type.out, 1, 1
+    )
+    fiber = mapping.project_out(isl.dim_type.out, 0, 1).move_dims(
+        isl.dim_type.param, mapping.dim(isl.dim_type.param), isl.dim_type.in_, 0, 1
+    )
+    if not row.is_bijective() or not fiber.is_bijective():
+        return None
+
+    def covers(names: Sequence[str], domain: isl.Set) -> bool:
+        if domain.plain_is_universe():
+            return True
+        actual = _as_set(as_isl(entry.get_inames_domain(frozenset(names))))
+        dims = actual.get_var_names(isl.dim_type.set)
+        axes = _picking(len(dims), [dims.index(name) for name in names])
+        return actual.apply(axes).is_subset(domain)
+
+    if not covers(source, mapping.domain()) or not covers(source[:1], row.domain()):
+        return None
+    return fiber, row
+
+
 def _affine_kernel(
     kernel: Any,
     mapping: isl.Map,
@@ -10630,6 +10675,11 @@ def _affine_kernel(
     have one, and so does the instruction that computes a ragged row's length
     for the fiber of those instructions (see :func:`_with_bound_maps`).
 
+    A total two-coordinate map over a row and a nested fiber may factor
+    into one bijection on the row and one on each fiber, parameterized by
+    its row. Both steps then rewrite actual loopy domains, including the
+    instruction that reads the fiber length (see :func:`_nested_domain_maps`).
+
     Maps per statement that take different loops to the same new ones fuse
     those loops (see :meth:`Schedule.fuse`), and each statement's loops are
     then a domain of their own: two loops in sequence. The new loops get one
@@ -10656,41 +10706,24 @@ def _affine_kernel(
     from pymbolic.mapper.substitutor import make_subst_func
 
     entry = kernel.default_entrypoint
+    uniform = pieces is None or all(
+        piece.is_equal(mapping) for piece in pieces.values()
+    )
+    nested = _nested_domain_maps(entry, mapping) if uniform else None
+    if nested is not None:
+        # Move the fiber while its row still has the source name. Then move
+        # the row, including the fiber domain's parameter and length lookup.
+        moved = kernel
+        for part in nested:
+            moved, reason = _affine_kernel(moved, part, sizes=sizes)
+            if reason is not None:
+                return kernel, reason
+        return moved, None
     taken = (
         set()
         if pieces is None
         else {_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()}
     )
-    # A two-dimensional triangular map can move a row and its fiber one
-    # domain at a time. Project the relation itself so that the row-bound
-    # instruction (which also runs for empty rows) sees the exact outer map.
-    inputs = _dim_names(mapping, isl.dim_type.in_)
-    outputs = _dim_names(mapping, isl.dim_type.out)
-    uniform = pieces is None or all(
-        piece.is_equal(mapping) for piece in pieces.values()
-    )
-    if uniform and (
-        len(inputs) == len(outputs) == 2 and set(inputs).isdisjoint(outputs)
-    ):
-        outer, inner = inputs
-        nested = any(
-            inner in domain.get_var_names(isl.dim_type.set)
-            and outer in domain.get_var_names(isl.dim_type.param)
-            for domain in domains_of(entry)
-        )
-        if nested and mapping.domain().plain_is_universe():
-            first = mapping.project_out(isl.dim_type.in_, 1, 1).project_out(
-                isl.dim_type.out, 1, 1
-            )
-            if first.is_single_valued() and first.is_injective():
-                second = mapping.project_out(isl.dim_type.in_, 0, 1).move_dims(
-                    isl.dim_type.param, mapping.dim(isl.dim_type.param),
-                    isl.dim_type.out, 0, 1,
-                )
-                moved, reason = _affine_kernel(kernel, first, sizes=sizes)
-                if reason is None:
-                    moved, reason = _affine_kernel(moved, second, sizes=sizes)
-                return (kernel if reason else moved), reason
     try:
         if len(taken) > 1:
             assert pieces is not None
@@ -10773,8 +10806,8 @@ def _shared_plan(
     ):
         raise _Inexpressible(
             f"the loops {loops} are not all defined by one loopy domain, and "
-            "the kernel is rewritten along a map only in the domain that "
-            "defines every loop the map replaces"
+            "the map does not factor into separate bijections covering a row "
+            "and its nested fiber"
         )
     home = homes[0]
     before = current[home]

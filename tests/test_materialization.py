@@ -54,3 +54,26 @@ def test_selected_residences_check_actual_slots_and_producer_versions():
     ):
         with pytest.raises(InvalidStorageEvidence):
             check_residence(expected, changed)
+
+
+def test_last_write_for_a_producer_with_an_extra_modular_axis():
+    def relation(text):
+        return isl.Map("[n] -> { " + text + " }")
+
+    domain = "0 <= cell < n and 0 <= lane < 3 and lane <= cell and (lane-cell) mod 3=0"
+    write = "[cell,lane] -> "
+    read = "[cell] -> "
+    observation = Residence(
+        relation(write + "[cell] : " + domain),
+        relation(write + "[lane] : " + domain),
+        relation(write + "[cell,0] : " + domain),
+        relation(read + "[cell,1] : 2 <= cell < n"),
+        (
+            relation(
+                read
+                + "[lane] : 2 <= cell < n and 0 <= lane < 3 and (lane-cell-1) mod 3=0"
+            ),
+        ),
+        3,
+    )
+    check_residence((relation(read + "[cell-2] : 2 <= cell < n"),), observation)

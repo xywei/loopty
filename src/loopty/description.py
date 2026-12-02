@@ -101,6 +101,9 @@ class Description:
     names: tuple[str, ...] = ()
     reflected: tuple[tuple[str, Any], ...] = ()
     renamings: tuple[tuple[tuple[str, Any], ...], ...] = field(default=())
+    # A selected row can guard the existence of a whole axis without changing
+    # either of its bounds. Remember which loop reads its selector.
+    fibers: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.names:
@@ -123,7 +126,28 @@ class Description:
         mapping: dict[str, Any] = {old: Var(new) for old, new in names.items()}
         mapping.update(exprs)
         keyed = tuple(sorted(mapping.items(), key=lambda item: item[0]))
-        return replace(self, renamings=(*self.renamings, keyed))
+        return replace(
+            self, renamings=(*self.renamings, keyed),
+            fibers=tuple((names.get(name, name), axis) for name, axis in self.fibers),
+        )
+
+    def without_selector(self, name: str) -> Description:
+        """The domain that reads a selector, before its value restricts the row."""
+        original = name
+        for keyed in reversed(self.renamings):
+            original = next(
+                (old for old, value in keyed
+                 if isinstance(value, prim.Variable) and value.name == original),
+                original,
+            )
+        return replace(self, disjuncts=tuple(
+            Disjunct(
+                tuple(test for test in part.constraints
+                      if original not in _names(test)),
+                tuple(item for item in part.nonneg if item != original),
+            )
+            for part in self.disjuncts
+        ))
 
     def outside(self, keep: int) -> Description:
         """The set over its first ``keep`` dimensions, whatever the loops inside do.
@@ -152,6 +176,7 @@ class Description:
             dims=self.dims[:keep],
             names=self.names[:keep],
             disjuncts=disjuncts,
+            fibers=tuple((name, axis) for name, axis in self.fibers if axis < keep),
         )
 
     # }}}

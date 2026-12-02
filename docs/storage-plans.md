@@ -200,3 +200,21 @@ The existing complete linearization check still binds the launch, guards,
 ownership, and instruction order. This opt-in check covers sequential
 producer-to-reader transport; device barriers and reductions remain separate
 obligations.
+
+## Backend adoption by capability
+
+| Operation | Available today | Evidence and release condition |
+| --- | --- | --- |
+| Contract a sequential modulo window | Released Loopy through the current storage implementation | Structural replay checks the actual rewritten kernel. The precise Burgers check also binds both logical reads to their producers and tests their order in the linearized kernel. |
+| Compare a different window placement | Opt-in development comparison | The independent observer selects the last earlier physical write and compares its logical coordinate with the source read. It accepts a rotated three-slot layout. A smaller allocation, changed access, or wrong producer fails. |
+| Use upstream compute for Burgers | Development pilot with a bounded three-slot allocation | Both observed reads agreed symbolically for all legal sizes. OpenCL matched the native reference at sizes 1, 2, 3, 8 and 17. Coverage of allocation bounds, value conversions and other input forms, and comparative build and runtime costs are still required for adoption. |
+| Lower a workgroup-local hexahedron intermediate | Specialized two-pass OpenCL pilot | Acceptance depends on the actual producer, consumer, owner, barrier participation and local fence. Numerical agreement and timing apply to the measured device and case. |
+| Use a general local tile feeding a private fragment | Experimental stage descriptions | Consumer routing, per-stage ownership, lifetimes, final synchronization and rechecking after schedule changes are requirements for lowering. |
+
+A default change requires a public Loopy release that supplies the replacement,
+a supported dependency range, and passing current-release and replacement
+checks for the same capability. A failed correctness check blocks that path.
+An unsupported capability may use the existing implementation when its own
+checks succeed. The existing rewriter can be retired for a subset once the
+minimum supported release provides its checked replacement. The namedisl
+port has its own release gate.

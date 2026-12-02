@@ -318,12 +318,13 @@ class Reflections:
     inames, and anything else already in the space.
     """
 
-    __slots__ = ("_by_key", "_exprs", "_reserved")
+    __slots__ = ("_by_key", "_exprs", "_reserved", "fibers")
 
     def __init__(self, reserved: Iterable[str] = ()) -> None:
         self._reserved: set[str] = set(reserved)
         self._by_key: dict[str, str] = {}
         self._exprs: dict[str, Any] = {}
+        self.fibers: set[tuple[str, str]] = set()
 
     def reserve(self, names: Iterable[str]) -> None:
         """Forbid these names to future allocations."""

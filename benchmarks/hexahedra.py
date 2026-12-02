@@ -904,6 +904,130 @@ def mode_copy(options: argparse.Namespace) -> None:
     handle.close()
 
 
+def mode_workgroup(options: argparse.Namespace) -> None:
+    """Compare the hexahedron's checked r/s tile with the same two global passes."""
+    import loopy as lp
+    import pyopencl as cl
+    from lanky.ledger import Ledger
+
+    from loopty import Arr
+    from loopty.isl_reading import declining
+
+    context, queue = queue_and_context()
+    demo = load_demo()
+    n, ne, nq = options.order + 1, options.elements, 3
+    shape = (nq, ne, n, n, n)
+    plan = demo["local_rs"](n=n, ne=ne, nq=nq)
+    rng = np.random.default_rng(0)
+    host = {
+        k: rng.normal(size=s)
+        for k, s in (("Fr", (nq, n, n)), ("Fs", (nq, n, n)), ("w", shape))
+    }
+    v, vs = Arr.zeros(shape), Arr.zeros(shape)
+    demo["along_r"](Arr.from_numpy(host["Fr"]), Arr.from_numpy(host["w"]), v)
+    demo["along_s"](Arr.from_numpy(host["Fs"]), v, vs)
+    reference = vs.numpy()
+    mf = cl.mem_flags
+    inputs = {
+        k: cl.Buffer(context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=value)
+        for k, value in host.items()
+    }
+    output = cl.Buffer(context, mf.WRITE_ONLY, reference.nbytes)
+    fits = plan.fits(queue.device)
+    global_size = (ne * n, nq * n, n) if fits else (1,)
+    local_size = (n, n, 1) if fits else (1,)
+    strength = Ledger((*plan.witnesses, plan.fact)).support(plan.fact)
+    print(
+        f"{plan.fact.kind}: {plan.fact.status.value} by {plan.fact.decided_by}; "
+        f"effective {strength.text}"
+    )
+    print(
+        f"{plan.fact.provenance['scope']}; sources: "
+        f"{plan.fact.provenance['producer']}, {plan.fact.provenance['consumer']}"
+    )
+    for fact in plan.witnesses:
+        print(f"source {fact.where}: {fact.status.value} {fact.kind}")
+
+    def compile_units(units, arguments):
+        kernels = []
+        with lp.CacheMode(False), declining():
+            for unit in units:
+                source = lp.generate_code_v2(unit).device_code()
+                program = cl.Program(context, source).build(devices=[queue.device])
+                entry = unit.default_entrypoint
+                kernel = cl.Kernel(program, entry.name)
+                kernel.set_args(*(arguments[arg.name] for arg in entry.args))
+                kernels.append(kernel)
+        return kernels
+
+    paths = [("separate", plan.baseline if fits else plan.sources)]
+    if fits:
+        paths.append(("workgroup", (plan.scheduled,)))
+    else:
+        print("workgroup disabled: device limits require separate launches")
+    for mode, units in paths:
+        if mode == "workgroup" and not fits:
+            break
+        arguments = {**inputs, "vs": output}
+        if mode == "separate":
+            arguments["v"] = cl.Buffer(context, mf.READ_WRITE, reference.nbytes)
+        started = time.perf_counter()
+        kernels = compile_units(units, arguments)
+        compile_s = time.perf_counter() - started
+        if fits and any(
+            kernel.get_work_group_info(
+                cl.kernel_work_group_info.WORK_GROUP_SIZE, queue.device
+            )
+            < n * n
+            or kernel.get_work_group_info(
+                cl.kernel_work_group_info.LOCAL_MEM_SIZE, queue.device
+            )
+            > queue.device.local_mem_size
+            for kernel in kernels
+        ):
+            if mode == "workgroup":
+                print("workgroup disabled: compiled kernel exceeds device limits")
+                continue
+            # Compile the source passes with their ordinary serial launch.
+            # A capability limit may choose this path; a refutation never does.
+            kernels = compile_units(plan.sources, arguments)
+            compile_s = time.perf_counter() - started
+            global_size = local_size = (1,)
+            fits = False
+            print("workgroup disabled: using separate serial launches")
+
+        def run():
+            return [
+                cl.enqueue_nd_range_kernel(queue, kernel, global_size, local_size)
+                for kernel in kernels
+            ]
+
+        run()
+        actual = np.empty_like(reference)
+        cl.enqueue_copy(queue, actual, output).wait()
+        np.testing.assert_array_equal(actual, reference)
+        for _ in range(options.warmup):
+            run()
+        queue.finish()
+        elapsed = []
+        for _ in range(options.reps):
+            events = [event for _ in range(options.batch) for event in run()]
+            events[-1].wait()
+            elapsed.append(
+                (events[-1].profile.end - events[0].profile.start)
+                * 1e-9
+                / options.batch
+            )
+        global_bytes = reference.nbytes if mode == "separate" else 0
+        print(
+            f"{mode}: {len(kernels)} launch(es), compile {compile_s:.6f} s, "
+            f"median {statistics.median(elapsed):.9f} s, "
+            f"global intermediate {global_bytes} bytes, "
+            f"workgroup tile {8 * n * n if mode == 'workgroup' else 0} bytes; "
+            "all outputs equal native"
+        )
+
+
 def mode_loopty(options: argparse.Namespace) -> None:
     """Every variant, loopty's and plain loopy's, checked and timed."""
     context, queue = queue_and_context()
@@ -1194,8 +1318,7 @@ def _time_order_c(
     for name, (call, arrays) in ready.items():
         timing = Timing.of(spans[name])
         gap = float(
-            np.abs(arrays["grad"][:, checked] - expected).max()
-            / np.abs(expected).max()
+            np.abs(arrays["grad"][:, checked] - expected).max() / np.abs(expected).max()
         )
         row = {
             "side": "loopty",
@@ -1620,7 +1743,17 @@ def mode_report(options: argparse.Namespace) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
-        "mode", choices=["copy", "loopty", "c", "grudge", "fields", "agree", "report"]
+        "mode",
+        choices=[
+            "copy",
+            "loopty",
+            "workgroup",
+            "c",
+            "grudge",
+            "fields",
+            "agree",
+            "report",
+        ],
     )
     parser.add_argument("files", nargs="*", help="the CSV files to report")
     parser.add_argument(
