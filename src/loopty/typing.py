@@ -131,7 +131,7 @@ from typing import Any
 import islpy as isl
 import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
-from lanky.prelude import FinType
+from lanky.prelude import FinType, Nat
 from lanky.terms import init_args, render, structurally_equal
 
 from loopty import flow
@@ -1041,14 +1041,17 @@ def _element_sort_id(
 
 
 def _element_sort_ids(
-    term: Term, owner: str, *, module: str | None, line: int | None
+    term: Term, owner: str, *, module: str | None, line: int | None,
+    naturals: bool = False,
 ) -> dict[str, tuple[str, ...]]:
     """The element-sort fact ids of the writes into each array, by array."""
     types = term.array_types
     out: dict[str, list[str]] = {}
     for stmt in term.stmts:
         array = stmt.assignee.array
-        if _fin_sort(types.get(array)) is None:
+        typ = types.get(array)
+        natural = naturals and getattr(typ, "dtype", None) is Nat
+        if _fin_sort(typ) is None and not natural:
             continue
         out.setdefault(array, []).append(
             _element_sort_id(stmt, owner, module=module, line=line)
@@ -1057,9 +1060,10 @@ def _element_sort_ids(
 
 
 def element_sort_facts(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term, owner: str, *, module: str | None = None, line: int | None = None,
+    naturals: bool = False,
 ) -> list[Fact]:
-    """One fact per write into an array of a ``Fin`` element sort.
+    """One fact per finite-index store, also natural-number stores when requested.
 
     The value written is a point of the sort, which is what keeps the by-type
     rule for an index read from the array sound once the kernel has written
@@ -1076,15 +1080,18 @@ def element_sort_facts(
     types.update(term.temporaries)
     sizes = flow.size_names(term)
     reflections = term.reflections
-    sorts = _element_sort_ids(term, owner, module=module, line=line)
+    sorts = _element_sort_ids(term, owner, module=module, line=line, naturals=naturals)
     layouts = layout_fact_ids(term, owner, module=module, line=line)
     stmt_name = _names(term)
     facts: list[Fact] = []
     for stmt in term.stmts:
         written = stmt.assignee
-        sort = _fin_sort(types.get(written.array))
+        typ = types.get(written.array)
+        sort = _fin_sort(typ)
         if sort is None:
-            continue
+            if not naturals or getattr(typ, "dtype", None) is not Nat:
+                continue
+            sort = Nat
         cell = _access_text(written.array, written.indices)
         value = stmt.expr
         shown = render(value)
@@ -1110,8 +1117,17 @@ def element_sort_facts(
             "value": shown,
             "sort": str(sort),
         }
-        virtual = ArrType(axes=(sort.bound,), dtype=sort, ragged=(False,))
+        # Nat cells use signed 64-bit native storage. A proof in unbounded
+        # integers must also keep a computed result representable there.
+        bound = 1 << 63 if sort is Nat else sort.bound
+        virtual = ArrType(axes=(bound,), dtype=sort, ragged=(False,))
         reason = _justified_by_type((value,), virtual, types)
+        if sort is Nat:
+            value_sort = _index_type(value, types)
+            if isinstance(value, prim.Variable):
+                value_sort = types.get(value.name)
+            if value_sort is Nat or isinstance(value_sort, FinType):
+                reason = f"{shown} : {value_sort}"
         if reason is not None:
             facts.append(
                 Fact(
@@ -1179,6 +1195,76 @@ def element_sort_facts(
             )
         )
     return facts
+
+
+def _settled_stores(source: Term, facts: Sequence[Fact]) -> dict[str, Fact]:
+    """Writes proved for their actual arithmetic and all their dependencies."""
+    from loopty.oracle import IslOracle
+    from loopty.promotion import Promotion, _weak_integers
+
+    promotion = Promotion(source)
+    oracle = IslOracle()
+    justified: dict[str, Fact] = {}
+    remaining = []
+    for fact in facts:
+        value = source.stmt(fact.provenance["statement"]).expr
+        # isl's integer question describes exact arithmetic. Arithmetic on a
+        # NumPy scalar can wrap even when its operands fit. A direct cell or
+        # scalar copy introduces no such arithmetic.
+        if not isinstance(value, (prim.Variable, prim.Subscript)) and (
+            not _weak_integers(promotion.types(value)[0])
+        ):
+            continue
+        if oracle.can_establish(fact):
+            fact = oracle.establish(fact) or fact
+        if fact.status in (Status.DECIDED, Status.PROVED):
+            remaining.append(fact)
+    # An index copy can depend on other writes. An assumed dependency, an
+    # unverified layout, or a cycle is insufficient to drop a checked point.
+    while remaining:
+        ready = [fact for fact in remaining if justified.keys() >= set(fact.rests_on)]
+        if not ready:
+            break
+        justified.update((fact.id, fact) for fact in ready)
+        remaining = [fact for fact in remaining if fact.id not in justified]
+    return justified
+
+
+def established_element_writes(kernel: Any, array: str) -> tuple[Fact, ...]:
+    """All stores on which this array's preservation relies, including copies."""
+    source = kernel.term
+    facts = element_sort_facts(
+        source, kernel.qualname, module=kernel.module, line=kernel.line,
+        naturals=True,
+    )
+    writes = [fact for fact in facts if fact.provenance["array"] == array]
+    if not writes:
+        return ()
+    settled = _settled_stores(source, facts)
+    if any(fact.id not in settled for fact in writes):
+        return ()
+    needed = {fact.id for fact in writes}
+    # _settled_stores inserted dependencies before the facts using them.
+    for fact in reversed(settled.values()):
+        if fact.id in needed:
+            needed.update(fact.rests_on)
+    return tuple(fact for fact in settled.values() if fact.id in needed)
+
+
+def _published_stores(term: Term, owner: str, **key: Any) -> list[Fact]:
+    """Finite sort obligations and proved preservation of native Nat arrays."""
+    facts = element_sort_facts(term, owner, naturals=True, **key)
+    natural = [fact for fact in facts if fact.provenance["sort"] == str(Nat)]
+    if not natural:
+        return facts
+    settled = _settled_stores(term, facts)
+    # A natural-number invariant covers the whole array. A source with an
+    # unestablished store (including a wrapping scan) cannot supply it.
+    incomplete = {f.provenance["array"] for f in natural if f.id not in settled}
+    return [
+        settled.get(fact.id, fact) if fact.provenance["sort"] == str(Nat) else fact
+        for fact in facts if fact.provenance["array"] not in incomplete
+    ]
 
 
 # }}}
@@ -3863,7 +3949,7 @@ def facts_for(
           if fact.kind in ("layout-in-bounds", "layout-one-for-one")),
         *in_bounds_facts(term, owner, **key),
         *evaluation_bounds(term, owner, **key),
-        *element_sort_facts(term, owner, **key),
+        *_published_stores(term, owner, **key),
         *layout_facts(term, owner, **key),
         *write_disjointness_facts(term, owner, **key),
         *kernel_definedness_facts(term, owner, **key),

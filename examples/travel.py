@@ -13,7 +13,7 @@ Run this file three ways.
 ``python examples/travel.py``
     Runs each program natively, says how each requirement was met, compares
     each compiled program with its native run, and prints the code of the
-    program whose requirement is checked.
+    permutation program whose bounds follow from its stores.
 
 ``lanky check examples/travel.py``
     The kernels' facts, their postconditions tested against their native
@@ -41,11 +41,11 @@ not rest on ``scan_monotone``, which the program cites with ``uses=``. The
 offsets ``through`` is passed are overwritten before anything reads a row
 through them, so its contract does not compare them with ``val`` on entry.
 
-*Where nothing decides it, the program checks it.* ``number_quiet`` writes
-the same permutation and says nothing about it. The requirement of the
-``gather`` after it is a checked point: the compiled program checks every
-cell of ``perm`` between the calls, runs ``gather`` only if they all passed,
-and stops with an error where the native ``gather`` would be refused.
+*A store can establish an element's sort.* In ``checked``, ``number_quiet``
+writes the same permutation without a postcondition. The fact for its store
+puts ``n - 1 - i`` in ``Fin[n]`` at each iteration. The subsequent gather
+uses that fact and the check that the traced producer computes its source.
+The ledger records both dependencies.
 
 *A callee's fact can be decided where it is called.* ``weigh`` reads a flat
 buffer, ``val[off[r] + j]``, which is in bounds only for offsets that lay the
@@ -101,7 +101,7 @@ def permuted(perm, x, y):
 
 @program
 def checked(perm, x, y):
-    """Nothing says what number_quiet writes, so the program checks it."""
+    """The gather uses the proved range of number_quiet's stores."""
     number_quiet(perm)
     gather(perm, x, y)
 
