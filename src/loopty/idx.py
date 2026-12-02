@@ -109,8 +109,10 @@ class _TracedFin(FinType):
             tracer.leave_loop(owner, frame)
 
 
-class _FiniteDomains:
-    def __getitem__(self, bound):
+class Fin:
+    """Build lanky's finite sort, adding statement loops inside a kernel trace."""
+
+    def __class_getitem__(cls, bound: Any) -> FinType:
         if isinstance(bound, Integral):
             return LankyFin[int(bound)]
         from loopty.trace import current_tracer
@@ -118,12 +120,6 @@ class _FiniteDomains:
         if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
             return _TracedFin(bound)
         return LankyFin[bound]
-
-    def __repr__(self) -> str:
-        return "Fin"
-
-
-Fin = _FiniteDomains()
 
 
 def axis_size(axis: Axis) -> Any:
