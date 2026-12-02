@@ -1277,9 +1277,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   refuses one passed in fewer bits, which the native run would narrow. Offsets a scan computes and a later call
   declares `Nat` without reading rows through them are checked: that they
   are naturals follows from the scan's recurrence only by induction. The
-  counts of a ragged family an earlier call wrote are still refused: its rows
-  are laid out in a buffer the program is given, which no hypothesis about
-  the program's arrays can speak of. The kernels an array is passed to have to declare the same
+  counts of a ragged family that an earlier call writes are checked against
+  lengths captured from the supplied ragged array's own offsets. A mismatch
+  stops the program before that call, preserving the preceding writes, even
+  when a separate offsets array was recomputed from the new counts.
+  The kernels an array is passed to have to declare the same
   element sort for it, and every call has to read a ragged family's rows
   through the same offsets; a loop in the body whose trip count is an
   argument (a host loop) is refused, and so are an array made like a ragged

@@ -1327,8 +1327,15 @@ def layout_facts(
                 line=line,
             )
             for requirement in term.requirements
-            if requirement.kind == "layout" and requirement.array == offsets
+            if (requirement.kind, requirement.array) in {
+                ("layout", offsets), ("counts", counts)
+            }
         )
+        if counts in term.deferred_counts:
+            provenance["deferred_counts"] = (
+                f"{counts} is checked against the stored lengths at its first ragged "
+                "call, after the program writes it"
+            )
         if offsets in term.deferred_offsets:
             provenance["deferred"] = (
                 f"{offsets} is written before any call reads rows through it, so "

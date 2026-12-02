@@ -73,6 +73,7 @@ from loopty.contract import (
     native_storage,
     read_storage,
     resolve_sizes,
+    stored_row_counts,
 )
 from loopty.flow import bounds_dimension
 from loopty.math import integer_power
@@ -326,6 +327,9 @@ class _Run:
                         self.read_as[name] = want
             else:
                 self.scalars[name] = native_scalar(typ, value)
+        for name, owner in term.stored_counts:
+            physical = stored_row_counts(owner, arguments, written)
+            self.arrays[name] = Arr.from_numpy(physical)
         for name, (counts, offsets) in declared_layout(
             term.params, term.offsets
         ).items():

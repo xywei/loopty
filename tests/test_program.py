@@ -1000,18 +1000,108 @@ def test_a_number_is_checked_against_the_programs_sizes() -> None:
         pokes_past.trace()
 
 
-def test_a_count_an_earlier_call_writes_is_refused() -> None:
-    # lengthen makes the rows longer than val stores them. Whether a count
-    # still says how long its row is stored is a question about the buffer
-    # the program is given, which no hypothesis about its arrays answers.
+@kernel
+def update_counts(source: Arr[Fin[n], Nat], cnt: Arr[Fin[n], Nat]):  # noqa: F821
+    for r in cnt.dom:
+        cnt[r] = source[r]
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_a_count_written_before_a_ragged_call_is_checked_at_that_call(target) -> None:
+    if target == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            cl.create_some_context(interactive=False)
+        except cl.Error as exc:
+            pytest.skip(str(exc))
+
     @program
-    def lengthened(cnt, col, val, x, y):
-        lengthen(cnt)
+    def changed(source, cnt, col, val, x, y):
+        update_counts(source, cnt)
         spmv(cnt, col, val, x, y)
 
-    with pytest.raises(TraceError, match="cnt is the row lengths of col") as refused:
-        lengthened.trace()
-    assert "nothing in the program's term can check" in str(refused.value)
+    term = changed.term
+    assert term.deferred_counts == ("cnt",)
+    assert [(r.kind, r.array) for r in term.requirements] == [("counts", "cnt")]
+
+    def arguments(source):
+        args = csr_inputs()
+        args["source"] = Arr.from_numpy(np.array(source, dtype=np.int64))
+        args["cnt"] = Arr.zeros(3, dtype=np.int64)
+        return {name: args[name] for name in term.param_names}
+
+    native = arguments([2, 0, 3])
+    changed(**native)
+    from loopty.interpret import CheckFailed, interpret
+
+    replayed = interpret(term, arguments([2, 0, 3]))
+    np.testing.assert_array_equal(replayed["y"], native["y"].numpy())
+    with pytest.raises(CheckFailed, match="stored row lengths of col"):
+        interpret(term, arguments([1, 0, 2]))
+    compiled = arguments([2, 0, 3])
+    LoopyExecutor(target=target).run(changed, **compiled)
+    np.testing.assert_array_equal(compiled["y"].numpy(), native["y"].numpy())
+
+    native, compiled = arguments([1, 0, 2]), arguments([1, 0, 2])
+    with pytest.raises(ValueError, match="row counts"):
+        changed(**native)
+    with pytest.raises(ValueError, match="stored row lengths of col"):
+        LoopyExecutor(target=target).run(changed, **compiled)
+    np.testing.assert_array_equal(compiled["cnt"].numpy(), native["cnt"].numpy())
+    np.testing.assert_array_equal(compiled["y"].numpy(), native["y"].numpy())
+
+
+def test_initial_counts_are_checked_if_a_ragged_call_precedes_the_writer() -> None:
+    @program
+    def two_reads(source, cnt, col, val, x, y):
+        spmv(cnt, col, val, x, y)
+        update_counts(source, cnt)
+        spmv(cnt, col, val, x, y)
+
+    assert two_reads.term.deferred_counts == ()
+    inputs = csr_inputs()
+    inputs.pop("off")
+    inputs["source"] = inputs["cnt"].copy()
+    LoopyExecutor().run(two_reads, **inputs)
+    expected = inputs["y"].numpy().copy()
+    inputs["cnt"][0] = 1
+    with pytest.raises(ValueError, match="row counts"):
+        LoopyExecutor().run(two_reads, **inputs)
+    assert inputs["cnt"][0] == 1
+    np.testing.assert_array_equal(inputs["y"].numpy(), expected)
+
+
+def test_matching_rewritten_offsets_do_not_replace_stored_row_lengths() -> None:
+    @program
+    def scanned(source, cnt, off, val, x, y):
+        update_counts(source, cnt)
+        scan(cnt, off)
+        spmv_declared(cnt, off, val, x, y)
+
+    def arguments(source):
+        return {
+            "source": Arr.from_numpy(np.array(source, dtype=np.int64)),
+            "cnt": Arr.zeros(3, dtype=np.int64),
+            "off": Arr.zeros(4, dtype=np.int64),
+            "val": Arr.ragged([2, 0, 3], values=np.arange(5.0)),
+            "x": Arr.from_numpy(np.arange(3.0)), "y": Arr.zeros(3),
+        }
+
+    for source in ([2, 0, 3], [1, 0, 2]):
+        inputs = arguments(source)
+        if source[0] == 2:
+            LoopyExecutor().run(scanned, **inputs)
+            np.testing.assert_array_equal(inputs["y"].numpy(), [1, 1, 11])
+        else:
+            with pytest.raises(ValueError, match="stored row lengths of val"):
+                LoopyExecutor().run(scanned, **inputs)
+            np.testing.assert_array_equal(inputs["off"].numpy(), [0, 1, 1, 3])
+            np.testing.assert_array_equal(inputs["y"].numpy(), [0, 0, 0])
+
+    aliased = arguments([2, 0, 3])
+    aliased["off"] = Arr.from_numpy(aliased["val"].offsets)
+    with pytest.raises(ValueError, match="shares storage with the physical"):
+        LoopyExecutor().run(scanned, **aliased)
 
 
 def test_an_element_an_earlier_call_writes_is_checked_between_the_calls() -> None:

@@ -22,6 +22,7 @@ from functools import cached_property
 from typing import Any
 
 import islpy as isl
+import numpy as np
 import pymbolic.primitives as prim
 from lanky.terms import Add
 
@@ -838,6 +839,10 @@ class Term:
     #: Conditions Python evaluated whose branches left no use in a statement.
     #: They read at their source position and write no cell.
     evaluations: tuple[Stmt, ...] = ()
+    #: Each immutable buffer of physical row lengths and its ragged argument.
+    stored_counts: tuple[tuple[str, str], ...] = ()
+    #: Counts whose first ragged consumer occurs after a write.
+    deferred_counts: tuple[str, ...] = ()
 
     @property
     def omittable_inputs(self) -> frozenset[str]:
@@ -900,6 +905,8 @@ class Term:
 
         out = {name: typ for name, typ in self.params if isinstance(typ, ArrType)}
         out.update(self.temporaries)
+        for name, owner in self.stored_counts:
+            out[name] = ArrType((out[owner].axes[0],), np.int64, (False,))
         out.update((name, table_type(values)) for name, values in self.tables)
         return out
 
