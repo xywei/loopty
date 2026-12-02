@@ -9,6 +9,8 @@ from __future__ import annotations
 import inspect
 import keyword
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 import pymbolic.primitives as prim
@@ -135,6 +137,41 @@ def _maximum(expr, bindings, indices, output):
     return lines
 
 
+def _trace_function(function, namespace, inputs, array_type):
+    """Observe returned array operations and the names bound by this invocation."""
+    locations = {}
+    names = {}
+    previous = sys.getprofile()
+    if previous is not None and not callable(previous):
+        return function(namespace, **inputs), locations, names
+    frame = None
+
+    def record(current, event, arg):
+        nonlocal frame
+        if previous is not None:
+            previous(current, event, arg)
+        if event == "call" and frame is None and current.f_code is function.__code__:
+            frame = current
+        if event != "return" or frame is None:
+            return
+        if current.f_back is frame and isinstance(arg, array_type):
+            locations.setdefault(arg, frame.f_lineno)
+        if current is frame:
+            for name, value in current.f_locals.items():
+                if isinstance(value, array_type) and name not in inputs:
+                    names.setdefault(value, name)
+            if isinstance(arg, array_type):
+                locations.setdefault(arg, current.f_lineno)
+            frame = None
+
+    try:
+        sys.setprofile(record)
+        result = function(namespace, **inputs)
+    finally:
+        sys.setprofile(previous)
+    return result, locations, names
+
+
 def program_source(function, /, **examples):
     """Generate Python defining a checked program with one output named result.
 
@@ -185,7 +222,9 @@ def program_source(function, /, **examples):
 
     namespace = Namespace()
     inspect.signature(function).bind(namespace, **inputs)
-    root = function(namespace, **inputs)
+    root, locations, local_names = _trace_function(
+        function, namespace, inputs, pt.Array
+    )
     if not isinstance(root, pt.Array):
         raise TypeError("the array function must return one array")
     code = [
@@ -213,7 +252,20 @@ def program_source(function, /, **examples):
             }
             deps = list(dict.fromkeys(index_lambda.bindings.values()))
         label = f"array_node_{len(steps)}"
+        variable = local_names.get(node)
+        if (
+            variable
+            and variable.isascii()
+            and variable not in occupied | reserved | symbols
+            and f"{variable}_kernel" not in occupied | reserved | symbols
+            and not variable.startswith("array_node_")
+        ):
+            label = variable
+            occupied.update((variable, f"{variable}_kernel"))
         target = "result" if node is root else label
+        if node in locations:
+            filename = Path(function.__code__.co_filename).name
+            code.append(f"# {name}.{label} at {filename!r} line {locations[node]}")
         args = [f"arg_{i}: {_annotation(dep)}" for i, dep in enumerate(deps)]
         args.append(f"out: {_annotation(node)}")
         code.extend(["@kernel", f"def {label}_kernel({', '.join(args)}):"])
