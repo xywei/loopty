@@ -64,7 +64,10 @@ class Residence:
             candidates = slots.apply_range(writes.reverse()).apply_range(
                 self.write_time
             )
-            latest = candidates.intersect(before_read).lexmax()
+            eligible = candidates.intersect(before_read)
+            # Remove every timestamp strictly earlier than another eligible write.
+            # This also handles lifted producer domains with modular local axes.
+            latest = eligible.subtract(eligible.apply_range(earlier))
             value = latest.apply_range(self.write_time.reverse()).apply_range(
                 self.logical_write
             )
