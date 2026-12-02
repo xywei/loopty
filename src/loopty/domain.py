@@ -64,6 +64,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from types import FunctionType
 from typing import Any
 
@@ -942,9 +943,9 @@ class Fixed:
     """A domain at concrete sizes: its points, its fibers, and both layouts.
 
     What a runtime :class:`~loopty.arr.Arr` over a domain holds. The points of
-    every piece are enumerated once, by isl, in lexicographic order, together
-    with the fiber of every axis at every prefix (the binder-by-binder reading
-    of the module docstring), and the two layouts are computed from them:
+    a piece are checked against its bounds and constraints. An iteration
+    computes just its chosen fiber; a full list of points is produced when a
+    caller asks to visit them in lexicographic order. The two layouts are:
 
     * ``box``: per piece, the binders' box at these sizes
       (:meth:`Polyhedron.box`), and where the piece starts in a flat buffer of
@@ -990,28 +991,14 @@ class Fixed:
         self.pieces: tuple[Polyhedron, ...] = (
             domain.pieces if isinstance(domain, Union) else (domain,)
         )
-        self._points: list[list[tuple[int, ...]]] = []
-        self._members: list[set[tuple[int, ...]]] = []
-        self._fibers: list[list[dict[tuple[int, ...], list[int]]]] = []
-        self.boxes: list[tuple[int, ...]] = []
-        for piece in self.pieces:
-            points = _points(piece.isl_set(), self.sizes)
-            self._points.append(points)
-            self._members.append(set(points))
-            self._fibers.append(
-                [
-                    _grouped(_points(piece.isl_set(upto=k), self.sizes))
-                    for k in range(piece.ndim)
-                ]
-            )
-            self.boxes.append(
-                tuple(max(_integer(extent, self.sizes), 0) for extent in piece.box())
-            )
+        self.boxes = [
+            tuple(max(_integer(extent, self.sizes), 0) for extent in piece.box())
+            for piece in self.pieces
+        ]
+        self._prefix_sets: dict[tuple[int, int], isl.Set] = {}
         # Where each piece starts in the flat buffer of either layout.
         volumes = [int(np.prod(box, dtype=np.int64)) for box in self.boxes]
         self.box_bases = _starts(volumes)
-        self.counts = [len(points) for points in self._points]
-        self.packed_bases = _starts(self.counts)
         self.row_boxes = [box[:-1] for box in self.boxes]
         self.table_bases = _starts(
             [int(np.prod(box, dtype=np.int64)) for box in self.row_boxes]
@@ -1024,6 +1011,23 @@ class Fixed:
     def ndim(self) -> int:
         """The number of axes, the piece's included for a union."""
         return self.domain.ndim
+
+    @cached_property
+    def counts(self) -> list[int]:
+        """The cardinality of each piece without materializing its points."""
+        return [
+            fixed_set(piece, self.sizes).count_val().to_python()
+            for piece in self.pieces
+        ]
+
+    @cached_property
+    def packed_bases(self) -> list[int]:
+        return _starts(self.counts)
+
+    @cached_property
+    def _points(self) -> list[list[tuple[int, ...]]]:
+        """Lexicographic points, only when the caller asks to visit every cell."""
+        return [_points(piece.isl_set(), self.sizes) for piece in self.pieces]
 
     @property
     def count(self) -> int:
@@ -1045,7 +1049,11 @@ class Fixed:
         if not self.union:
             return 0, tuple(key)
         position = key[0]
-        if not 0 <= position < len(self.pieces):
+        if (
+            not isinstance(position, int | np.integer)
+            or isinstance(position, bool | np.bool_)
+            or not 0 <= position < len(self.pieces)
+        ):
             raise IndexError(
                 f"piece {position} out of range for the {len(self.pieces)} pieces "
                 f"of {self.domain}"
@@ -1058,7 +1066,21 @@ class Fixed:
             position, point = self.split(key)
         except IndexError:
             return False
-        return point in self._members[position]
+        piece = self.pieces[position]
+        if len(point) != piece.ndim:
+            return False
+        from lanky.terms import evaluate
+
+        env = dict(self.sizes)
+        for (name, bound), value in zip(piece.binders, point, strict=True):
+            if (
+                not isinstance(value, int | np.integer)
+                or isinstance(value, bool | np.bool_)
+                or not 0 <= value < _integer(bound, env)
+            ):
+                return False
+            env[name] = int(value)
+        return all(evaluate(test, env) for test in piece.constraints)
 
     def fiber(self, prefix: Sequence[int]) -> Sequence[int]:
         """The values axis ``len(prefix)`` runs over at ``prefix``.
@@ -1073,13 +1095,37 @@ class Fixed:
             position, rest = self.split(prefix)
         else:
             position, rest = 0, tuple(prefix)
-        fibers = self._fibers[position]
-        if len(rest) >= len(fibers):
+        depth = len(rest)
+        piece = self.pieces[position]
+        if depth >= piece.ndim:
             raise IndexError(
                 f"{self.domain} has {self.ndim} axes; there is no axis "
                 f"{len(prefix)} to take a fiber of"
             )
-        return fibers[len(rest)].get(tuple(rest), [])
+        cache_key = (position, depth)
+        if cache_key not in self._prefix_sets:
+            prefix_set = piece.isl_set(upto=depth)
+            self._prefix_sets[cache_key] = _at_sizes(prefix_set, self.sizes)
+        cells = self._prefix_sets[cache_key]
+        for axis, index in enumerate(rest):
+            if (
+                not isinstance(index, int | np.integer)
+                or isinstance(index, bool | np.bool_)
+                or not 0 <= index < self.boxes[position][axis]
+            ):
+                return range(0)
+            cells = cells.fix_val(isl.dim_type.set, axis, int(index))
+        cells = cells.project_out(isl.dim_type.set, 0, depth)
+        if cells.is_empty():
+            return range(0)
+        first = cells.dim_min_val(0).to_python()
+        last = cells.dim_max_val(0).to_python()
+        span = isl.Set.universe(cells.get_space())
+        span = span.lower_bound_val(isl.dim_type.set, 0, first)
+        span = span.upper_bound_val(isl.dim_type.set, 0, last)
+        if cells.is_equal(span):
+            return range(first, last + 1)
+        return [point[0] for point in _points(cells, {})]
 
     def bound(self, prefix: Sequence[int]) -> int:
         """The bound of axis ``len(prefix)`` at ``prefix``: what ``.size`` is."""
@@ -1134,16 +1180,12 @@ class Fixed:
             int(np.prod(self.row_boxes[-1], dtype=np.int64)) if self.pieces else 0
         )
         table = np.zeros(max(total, 0), dtype=np.int64)
-        for position, points in enumerate(self._points):
-            base = self.packed_bases[position]
-            rows: dict[tuple[int, ...], list[int]] = {}
-            for point in points:
-                rows.setdefault(point[:-1], []).append(point[-1])
-            cursor = base
-            box = self.row_boxes[position]
+        for position, box in enumerate(self.row_boxes):
+            cursor = self.packed_bases[position]
             for row in (np.ndindex(*box) if box else [()]):
                 row = tuple(int(k) for k in row)
-                columns = rows.get(row, [])
+                prefix = (position, *row) if self.union else row
+                columns = self.fiber(prefix)
                 entry = self.table_index(position, row)
                 if not columns:
                     table[entry] = cursor
@@ -1152,8 +1194,8 @@ class Fixed:
                 if last - first + 1 != len(columns):
                     raise ValueError(
                         f"row {row} of {self.pieces[position]} at "
-                        f"{_sizes_text(self.sizes)} is {columns}, which is not an "
-                        "interval, and the packed layout stores a row as the run "
+                        f"{_sizes_text(self.sizes)} is {list(columns)}, which is not "
+                        "an interval, and the packed layout stores a row as the run "
                         "from its first column to its last; store it boxed"
                     )
                 table[entry] = cursor - first
@@ -1204,15 +1246,20 @@ class Fixed:
         """The points as an isl set with no parameters: the sizes are fixed."""
         return fixed_set(self.domain, self.sizes)
 
-    def same_layout(self, other: Fixed) -> bool:
-        """Whether ``other`` keeps every cell where this one does, in both layouts.
+    def same_layout(self, other: Fixed, storage: str | None = None) -> bool:
+        """Whether both physical layouts, or the requested layout, match.
 
-        The same domain at the same sizes: the boxes are the binders', and the
-        table follows the points and the box of the rows, so equal binders,
-        constraints and sizes are equal layouts. Two domains with the same
-        points and other binders are not, since their boxes differ.
+        Equal tagged point sets have the same lexicographic packed order.
+        Matching boxes also give every piece the same base and strides.
         """
-        return self.domain == other.domain and self.sizes == other.sizes
+        if self.domain == other.domain and self.sizes == other.sizes:
+            return True
+        return (
+            self.union == other.union
+            and (storage == "packed" or self.boxes == other.boxes)
+            and compatible_ranks(self.domain, other.domain)
+            and self.isl_points().is_equal(other.isl_points())
+        )
 
     def __repr__(self) -> str:
         return f"{self.domain} at {_sizes_text(self.sizes)}"
@@ -1224,7 +1271,11 @@ def fixed_set(domain: Polyhedron | Union, sizes: Mapping[str, int]) -> isl.Set:
     Two domains written with different names for their sizes or their binders
     are compared this way, point for point.
     """
-    points = domain.isl_set()
+    return _at_sizes(domain.isl_set(), sizes)
+
+
+def _at_sizes(points: isl.Set, sizes: Mapping[str, int]) -> isl.Set:
+    """Fix the size parameters of a set and remove them from its space."""
     count = points.dim(isl.dim_type.param)
     for position, name in enumerate(points.get_var_names(isl.dim_type.param)):
         points = points.fix_val(isl.dim_type.param, position, int(sizes[name]))
@@ -1288,13 +1339,6 @@ def _points(domain: isl.Set, sizes: Mapping[str, int]) -> list[tuple[int, ...]]:
     domain.foreach_point(visit)
     return sorted(found)
 
-
-def _grouped(points: Sequence[tuple[int, ...]]) -> dict[tuple[int, ...], list[int]]:
-    """The last coordinates of points grouped by the others, each list sorted."""
-    out: dict[tuple[int, ...], list[int]] = {}
-    for point in points:
-        out.setdefault(point[:-1], []).append(point[-1])
-    return out
 
 
 # }}}
