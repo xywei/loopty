@@ -1,5 +1,9 @@
 # Installation and optional tools
 
+Loopy 2025.2 requires the islpy 2025 series. Its published wheels cover
+Python 3.12 and 3.13 for this project. Use one of those interpreters when
+creating your environment.
+
 ## Run examples from a release
 
 In an activated Python 3.12 or 3.13 environment, install the package and

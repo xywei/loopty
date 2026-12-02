@@ -11,7 +11,7 @@ description = "loopy, with types. A typed polyhedral layer over loopy."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 authors = [{ name = "Xiaoyu Wei" }]
 keywords = [
     "loopy",
