@@ -1455,7 +1455,7 @@ def test_an_unused_domain_row_is_still_selected_at_the_call() -> None:
         out: Arr[Fin[1], Real],
     ):
         if a.dom.size > 1:
-            out[0] = one(a[r]) + a[a.dom.size - 1, 0] + r
+            out[0] = one(a[r]) + a[a.dom.size - 1, 0]
 
     val = Arr.zeros(pick.arg_types["a"].domain, n=4)
     for compiled in (False, True):
@@ -1465,7 +1465,7 @@ def test_an_unused_domain_row_is_still_selected_at_the_call() -> None:
                 return LoopyExecutor().run(pick, a=val, r=r, out=out)
             return pick(val, r, out)
         run(2)
-        assert out[0] == 3
+        assert out[0] == 1
         with pytest.raises(IndexError, match="row of"):
             run(0)
     (row,) = [f for f in _facts(pick, "in-bounds") if "row passed" in f.statement]
