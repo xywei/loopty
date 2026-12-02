@@ -3758,6 +3758,19 @@ def _in_cells(indices: Sequence[Any], arrtype: ArrType) -> Any:
 # }}}
 
 
+def evaluation_bounds(
+    term: Term, owner: str = "", *, module: str | None = None, line: int | None = None
+) -> list[Fact]:
+    """The reads Python made in discarded conditions, over their pre-branch paths."""
+    if not term.evaluations:
+        return []
+    observed = dataclasses.replace(
+        term, stmts=term.evaluations, evaluations=(),
+        params=(*term.params, *term.temporaries), temporaries=(),
+    )
+    return in_bounds_facts(observed, owner or term.name, module=module, line=line)
+
+
 def facts_for(
     term: Term,
     owner: str = "",
@@ -3780,6 +3793,7 @@ def facts_for(
     key = {"module": module, "line": line}
     return [
         *in_bounds_facts(term, owner, **key),
+        *evaluation_bounds(term, owner, **key),
         *element_sort_facts(term, owner, **key),
         *layout_facts(term, owner, **key),
         *write_disjointness_facts(term, owner, **key),

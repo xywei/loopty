@@ -28,6 +28,67 @@ P = 4
 Q = P + 1
 
 
+def test_discarded_condition_reads_in_source_order_and_refutes_the_bad_cell():
+    from lanky.ledger import Status
+
+    from loopty.executor import LoopyExecutor
+    from loopty.interpret import interpret
+    from loopty.lower import LoweringError
+    from loopty.oracle import IslOracle
+    from loopty.typing import evaluation_bounds
+
+    @kernel
+    def seen(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            if x[i + 1] > 0.0:
+                pass
+            y[i] = 1.0
+
+    (event,) = seen.term.evaluations
+    assert event.text == "if x[i + 1] > 0.0"
+    (fact,) = evaluation_bounds(seen.term)
+    assert fact.where == event.where
+    assert IslOracle().establish(fact).status is Status.REFUTED
+    assert fact.term.lean_obligation().counterexample is not None
+    for run in (
+        lambda args: seen(**args),
+        lambda args: interpret(seen.term, args),
+    ):
+        inputs = {"x": Arr.from_numpy(np.ones(3)), "y": Arr.zeros(3)}
+        with pytest.raises(IndexError):
+            run(inputs)
+        np.testing.assert_array_equal(inputs["y"].numpy(), [1.0, 1.0, 0.0])
+    with pytest.raises(LoweringError, match="unused condition .* still evaluates"):
+        LoopyExecutor().run(seen, x=Arr.from_numpy(np.ones(3)), y=Arr.zeros(3))
+
+
+def test_short_circuit_keeps_a_discarded_read_in_bounds_through_a_program():
+    from lanky.ledger import Status
+
+    from loopty import program
+    from loopty.oracle import IslOracle
+    from loopty.typing import evaluation_bounds
+
+    @kernel
+    def seen(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            if i > 0 and x[i - 1] > 0.0:
+                pass
+            y[i] = 1.0
+
+    @program
+    def use(values, output):
+        seen(values, output)
+
+    for caller, inputs, output in (
+        (seen, {"x": np.arange(4.0), "y": np.zeros(4)}, "y"),
+        (use, {"values": np.arange(4.0), "output": np.zeros(4)}, "output"),
+    ):
+        (fact,) = evaluation_bounds(caller.term)
+        assert IslOracle().establish(fact).status is Status.DECIDED
+        agrees(caller, inputs, output, np.ones(4))
+
+
 def term_of(fn):
     """Trace a plain function the way ``@kernel`` would."""
     return trace(fn, evaluate_annotations(fn))
