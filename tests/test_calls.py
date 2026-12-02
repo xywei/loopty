@@ -414,7 +414,7 @@ def test_a_callee_that_only_reads_may_be_given_one_array_twice() -> None:
         calls.add_into(shared, shared)
 
 
-def test_a_call_inside_a_sum_over_a_fin_says_its_points_are_unknown() -> None:
+def test_a_call_inside_a_sum_over_a_symbolic_fin_keeps_its_points() -> None:
     @kernel
     def summed(
         A: Arr[Fin[m], Fin[n], Real],  # noqa: F821
@@ -425,8 +425,31 @@ def test_a_call_inside_a_sum_over_a_fin_says_its_points_are_unknown() -> None:
             y[i] = reduce_sum(calls.dot(A[j], x) for j in Fin[y.dom.size])
 
     (row,) = [f for f in _facts(summed) if "row passed" in f.statement]
-    assert row.status is Status.ASSUMED
-    assert "a binder the trace does not bind itself" in row.provenance["reason"]
+    assert _decided(row).status is Status.DECIDED, row.provenance
+    call = summed.term.calls[0]
+    assert call.inames == ("i", "j")
+    assert call.domain.is_equal(
+        isl.Set("[m] -> { [i, j] : 0 <= i < m and 0 <= j < m }")
+    )
+    matrix = np.arange(6.0).reshape(3, 2)
+    x = np.array([2.0, -1.0])
+    y = np.zeros(3)
+    summed(Arr(matrix), Arr(x), Arr(y))
+    np.testing.assert_array_equal(y, (matrix @ x).sum())
+    out = LoopyExecutor().run(summed, A=matrix, x=x, y=np.zeros(3))
+    np.testing.assert_array_equal(out["y"], y)
+
+    @kernel
+    def guarded(
+        A: Arr[Fin[m], Fin[n], Real], x: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[1], Real],
+    ):
+        y[0] = reduce_sum(
+            calls.dot(A[j], x) for j in Fin[A.dom.size + 1] if j < A.dom.size
+        )
+
+    (row,) = [f for f in _facts(guarded) if "row passed" in f.statement]
+    assert _decided(row).status is Status.DECIDED, row.provenance
 
 
 def test_the_argument_facts_are_stated_for_lean_from_the_call() -> None:

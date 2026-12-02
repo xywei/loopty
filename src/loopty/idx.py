@@ -80,15 +80,22 @@ class _TracedFin(FinType):
 
         from lanky.terms import current_trace
 
-        from loopty.trace import _loop_targets, current_tracer
+        from loopty.trace import _location, _loop_targets, current_tracer
 
         tracer = current_tracer()
-        if current_trace() is not None or tracer is None:
+        if tracer is None:
             yield from LankyFin[self.bound]
             return
         frame = sys._getframe(1)
-        names = _loop_targets(frame)
         owner = object()
+        binder_trace = current_trace()
+        if binder_trace is not None:
+            try:
+                yield tracer.bind(owner, binder_trace, self, _location(frame))
+            finally:
+                tracer.release(owner)
+            return
+        names = _loop_targets(frame)
         bound = self.bound
         guard = tracer.guard()
         if guard is not None:

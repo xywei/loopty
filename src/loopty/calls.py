@@ -432,10 +432,9 @@ class _Inlining:
     def unseen_binders(self) -> str:
         """Why the points of the call cannot be stated, or ``""`` when they can.
 
-        A sum binds its binders through loopty's domains, which the tracer
-        sees (:meth:`loopty.trace.Tracer.bind`); one over a ``Fin`` of a
-        symbolic size is bound by lanky alone, and a call inside it is made
-        at points of a binder the call's domain would not have.
+        Loopty's finite domains and array domains register with the tracer.
+        A custom domain may bind a variable directly with Lanky, in which
+        case the caller cannot establish facts over its points.
         """
         innermost = current_trace()
         if innermost is None:
