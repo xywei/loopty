@@ -5560,6 +5560,8 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
         return None
 
     def converted(node: Any, position: int) -> bool:
+        if promotion.subtracts_minimum_int64(node, position):
+            return True
         steps = promotion.steps(node)
         if not steps:
             return False
