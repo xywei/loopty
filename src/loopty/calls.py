@@ -758,7 +758,7 @@ class _Inlining:
         if (
             mine is None
             or theirs is None
-            or isinstance(value, _RowView | _GatherView)
+            or isinstance(value, _GatherView)
             or type(mine) is not type(theirs)
             or mine.ndim != theirs.ndim
             or (isinstance(mine, Union) and len(mine.pieces) != len(theirs.pieces))

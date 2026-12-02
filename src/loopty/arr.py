@@ -794,8 +794,38 @@ class Arr:
             )
         return domain.address(point, self._storage or "box")
 
+    def _domain_row(self, prefix: tuple[int, ...]) -> Arr:
+        """A view of a domain's fiber, including its holes and nonzero columns."""
+        domain = self._domain
+        assert domain is not None
+        for axis, index in enumerate(prefix):
+            if index not in domain.fiber(prefix[:axis]):
+                raise IndexError(f"{list(prefix)} is not a row of {domain!r}")
+        position, rest = domain.split(prefix)
+        fixed = domain.pieces[position].fiber_domain(rest).fixed(domain.sizes)
+        if self._storage == "packed":
+            points = fixed.points()
+            start = domain.address((*prefix, *points[0]), "packed") if points else 0
+            values = self._values[start:start + fixed.count]
+        else:
+            box = self._values
+            if domain.union:
+                shape = domain.boxes[position]
+                start = domain.box_bases[position]
+                volume = int(np.prod(shape, dtype=np.int64))
+                box = box[start:start + volume].reshape(shape)
+            values = box[(*rest, *(slice(0, size) for size in fixed.boxes[0]))]
+        return Arr._over(fixed, self._storage or "box", values)
+
     def __getitem__(self, key: Any) -> Any:
         if self._domain is not None:
+            parts = key if isinstance(key, tuple) else (key,)
+            if 0 < len(parts) < self._domain.ndim and all(
+                isinstance(part, int | np.integer)
+                and not isinstance(part, bool | np.bool_)
+                for part in parts
+            ):
+                return self._domain_row(tuple(int(part) for part in parts))
             return self._values[self._domain_address(key)]
         if self._offsets is None:
             return self._values[self._dense_key(key)]

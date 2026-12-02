@@ -3232,7 +3232,7 @@ def _call_facts(
     def row_fact(argument: Any, what: str) -> Fact | None:
         array = argument.array
         arrtype = types.get(array)
-        if not isinstance(arrtype, ArrType) or arrtype.domain is not None:
+        if not isinstance(arrtype, ArrType):
             return None
         prefix = tuple(argument.prefix)
         text = _access_text(array, prefix)
@@ -3246,6 +3246,10 @@ def _call_facts(
             axes=tuple(arrtype.axes[: len(prefix)]),
             dtype=arrtype.dtype,
             ragged=tuple(arrtype.ragged[: len(prefix)]),
+            domain=(
+                arrtype.domain.leading(len(prefix))
+                if arrtype.domain is not None else None
+            ),
         )
         reason = _justified_by_type(prefix, virtual, types)
         if reason is not None:
