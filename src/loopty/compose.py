@@ -761,6 +761,7 @@ class _Call:
     kernel: Any
     bound: dict[str, Any]
     where: str
+    uses: tuple[Any, ...]
 
 
 @dataclass
@@ -823,6 +824,7 @@ class _Done:
     arrays: dict[str, str]
     written: set[str]
     wants: list[_Want]
+    uses: tuple[Any, ...]
     binders: tuple[Binder, ...] = ()
     callsites: tuple[Callsite, ...] = ()
 
@@ -836,6 +838,19 @@ class _Recorder:
         self.params = tuple(ProgramValue(self, name) for name in names)
         self.events: list[_Call | _Made] = []
         self.taken: set[str] = set(names)
+        self.uses = program.uses
+
+    def nested(self, program: Any, args: tuple, kwargs: dict) -> Any:
+        """Record calls with the citations of their enclosing programs."""
+        enclosing = self.uses
+        inherited = {theorem.fact_id for theorem in enclosing}
+        self.uses = (
+            *enclosing, *(t for t in program.uses if t.fact_id not in inherited)
+        )
+        try:
+            return program.fn(*args, **kwargs)
+        finally:
+            self.uses = enclosing
 
     def call(self, kernel: Any, args: tuple, kwargs: dict, frame: Any) -> None:
         """Record a kernel call, by parameter name, instead of running it."""
@@ -861,7 +876,7 @@ class _Recorder:
                 f"{self.name} calls {kernel.__name__} at {where} without "
                 f"{', '.join(missing)}"
             )
-        self.events.append(_Call(kernel, bound, where))
+        self.events.append(_Call(kernel, bound, where, self.uses))
 
     def declare(
         self, shape: Any, frame: Any, dtype: Any, storage: str, sizes: dict[str, Any]
@@ -1225,8 +1240,13 @@ class _Composer:
             "module": getattr(program, "module", None),
             "line": getattr(program, "line", None),
         }
-        #: The theorems the program cites, offered as hypotheses.
-        self.uses: tuple[Any, ...] = tuple(getattr(program, "uses", ()))
+        #: Resolve support by id even when the citation came from a nested call.
+        self.citations = {
+            theorem.fact_id: theorem
+            for event in recorder.events
+            if isinstance(event, _Call)
+            for theorem in event.uses
+        }
         #: The callee each restated postcondition is the postcondition of, by
         #: the restatement's id, and why each fact a decision rests on is not
         #: at least ``tested`` (``None`` when it is), by id.
@@ -1730,6 +1750,7 @@ class _Composer:
             arrays=dict(arrays),
             written={stmt.assignee.array for stmt in stmts},
             wants=wants,
+            uses=call.uses,
             binders=binders,
             callsites=callsites,
         )
@@ -2612,7 +2633,7 @@ class _Composer:
                         valid.append(zeros_held)
                     written.add(name)
                 continue
-            offered, notes = self.offered(valid, written)
+            offered, notes = self.offered(valid, written, slot.uses)
             types_here: list[Hypothesis] = []
             for want in slot.wants:
                 requirement, checks = self.requirement(slot, want, offered, notes)
@@ -2752,9 +2773,8 @@ class _Composer:
                     f"computes, on which its postcondition was tested, is {status}"
                 )
             return f"the postcondition of {kernel.__name__} is {status}"
-        for theorem in self.uses:
-            if theorem.fact_id == identifier:
-                return _theorem_standing(theorem)
+        if identifier in self.citations:
+            return _theorem_standing(self.citations[identifier])
         return f"{identifier} is a fact whose status the program does not know"
 
     @staticmethod
@@ -2913,12 +2933,12 @@ class _Composer:
         )
 
     def offered(
-        self, valid: Sequence[Hypothesis], written: set[str]
+        self, valid: Sequence[Hypothesis], written: set[str], uses: Sequence[Any]
     ) -> tuple[list[Hypothesis], list[str]]:
         """The hypotheses at a call, and why a cited theorem gave none.
 
         ``valid`` and the types of what nothing has written yet, then each
-        theorem the program cites, instantiated at them
+        theorem the enclosing programs cite, instantiated at them
         (:func:`loopty.hypotheses.theorem_instances`). A family of a theorem
         stands for a program array only where the array's cells are points of
         the family's sort when the call is made: an array of one axis as long
@@ -2989,7 +3009,7 @@ class _Composer:
             form = linear(expr)
             return form is not None and set(form[0]) <= integers
 
-        for theorem in self.uses:
+        for theorem in uses:
             instances, reasons = theorem_instances(
                 theorem, base, applicable, nonnegative, integer=integer
             )

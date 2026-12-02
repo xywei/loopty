@@ -1326,3 +1326,27 @@ def test_requirement_prerequisites_have_readable_labels_without_changing_identit
     assert f"decided under {label}" in found.render()
     assert found.support(result).effective is Status.ASSUMED
     assert found.to_dicts()[-1]["under"] == [requirement.id, *requirement.rests_on]
+
+
+def test_nested_program_citations_apply_only_inside_the_enclosing_call():
+    @program
+    def wrapped(cnt, off, x, y):
+        travel.picked(cnt, off, x, y)
+
+    @program
+    def beside(cnt, off, x, y, off2, y2):
+        wrapped(cnt, off, x, y)
+        travel.picked_alone(cnt, off2, x, y2)
+
+    nested, sibling = beside.term.requirements
+    assert nested.decided and nested.flag is None
+    assert travel.scan_monotone_int.fact_id in {
+        identifier for h in nested.used for identifier in h.rests_on
+    }
+    assert not sibling.decided and sibling.flag is not None
+    assert all(
+        travel.scan_monotone_int.fact_id not in h.rests_on for h in sibling.offered
+    )
+    inputs = travel.example_inputs()["picked"]
+    fact = LoopyExecutor().differential(wrapped, Schedule(wrapped), inputs)
+    assert fact.status is Status.TESTED, fact.provenance
