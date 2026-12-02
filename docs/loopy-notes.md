@@ -83,15 +83,12 @@ one cell before the call and restores the original afterwards, so the pad is
 never mistaken for a result. It is sound exactly because the array is empty: no
 index into it is in bounds, so no generated loop can touch the added cell.
 
-**The limit of the fix.** Only arguments loopy declares *without* a shape are
-padded, which for a lowered term means the flat buffer of a ragged axis and
-nothing else. An argument that has a declared shape is how loopy infers the size
-parameters, and lengthening one would make it infer the wrong size (padding an
-empty `cnt` makes loopy believe `n == 1` and then complain that `off_cnt` should
-have two entries). So a CSR matrix whose rows are all empty runs, and a kernel
-called with *no rows at all* does not: every argument is empty then, including
-the shape-bearing ones, and the call reaches loopy's `TypeError`.
-`tests/test_adversarial.py` covers both, the second as a pinned failure.
+**Declared shapes.** Loopy uses their lengths to infer and check size
+parameters. Once it has checked the original shape, Loopty supplies ctypes'
+typed null pointer, `arg_t()`, at the C call. This also works when a symbolic
+`min(n, m)` reaches zero or a CSR kernel has zero rows. The loop domain has
+no cells to visit. The zero-row regression checks the result still has shape
+`(0,)`.
 
 ## 4. Why `islpy<2026`, and why CI stays on 3.12 and 3.13
 

@@ -62,7 +62,7 @@ from typing import Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
-from lanky.terms import Abs, evaluate, init_args, render
+from lanky.terms import Abs, Extremum, evaluate, init_args, render
 
 from loopty.arr import Arr
 from loopty.contract import (
@@ -1136,6 +1136,9 @@ class _Run:
         if isinstance(node, prim.If):
             branch = node.then if self.truth(node.condition, env) else node.else_
             return self.value(branch, env)
+        if isinstance(node, Extremum):
+            pick = builtins.min if node.function == "min" else builtins.max
+            return pick(self.value(child, env) for child in node.arguments)
         if isinstance(node, prim.Min | prim.Max):
             pick = builtins.min if isinstance(node, prim.Min) else builtins.max
             return pick(self.value(child, env) for child in node.children)
