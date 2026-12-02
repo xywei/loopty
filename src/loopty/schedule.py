@@ -1032,6 +1032,7 @@ def _same_cell(
     b_indices: Sequence[Any],
     layout: _Layout,
     params: set[str],
+    distinct: frozenset[str] = frozenset(),
 ) -> isl.Map:
     """The pairs of an instance of ``a`` and one of ``b`` that touch one cell.
 
@@ -1060,6 +1061,13 @@ def _same_cell(
     }
     allowed_b = {f"y{k}'" for k in range(len(layout.coords[b.id]))} | params
     constraints = [f"s' = {layout.index(a.id)}", f"s_' = {layout.index(b.id)}"]
+    if distinct:
+        from loopty.flow import index_coordinates
+
+        left_keys, left_at = index_coordinates(a_indices, distinct, a.inames)
+        right_keys, right_at = index_coordinates(b_indices, distinct, b.inames)
+        if left_keys and left_keys == right_keys:
+            a_indices, b_indices = left_at, right_at
     for a_index, b_index in zip(a_indices, b_indices, strict=True):
         left = _index_text(a_index, renaming_a, allowed_a)
         right = _index_text(b_index, renaming_b, allowed_b)
@@ -1104,7 +1112,10 @@ def _dependences(
                     if len(a_indices) != len(b_indices):
                         continue
                     relation = (
-                        _same_cell(a, b, a_indices, b_indices, layout, params)
+                        _same_cell(
+                            a, b, a_indices, b_indices, layout, params,
+                            term.distinct_inputs,
+                        )
                         .intersect_domain(instances)
                         .intersect_range(instances)
                         .intersect(before)
@@ -1172,7 +1183,8 @@ def _updates(
                 continue
             relation = (
                 _same_cell(
-                    a, b, a.assignee.indices, b.assignee.indices, layout, params
+                    a, b, a.assignee.indices, b.assignee.indices, layout, params,
+                    term.distinct_inputs,
                 )
                 .intersect_domain(instances)
                 .intersect_range(instances)

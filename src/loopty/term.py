@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import islpy as isl
@@ -897,6 +898,25 @@ class Term:
         if counts in stated:
             return stated[counts]
         return declared_offsets(self.params, counts)
+
+    @cached_property
+    def distinct_inputs(self) -> frozenset[str]:
+        """Index arrays whose verified injectivity remains true throughout the term."""
+        from loopty.contract import counts_family
+        from loopty.idx import Distinct
+
+        writes = {stmt.assignee.array for stmt in self.stmts}
+        inputs = set()
+        for name, typ in self.params:
+            if not isinstance(typ, ArrType) or not isinstance(typ.dtype, Distinct):
+                continue
+            family = counts_family(typ)
+            if name in writes or (
+                family and (family in writes or self.offsets_of(family) in writes)
+            ):
+                continue
+            inputs.add(name)
+        return frozenset(inputs)
 
     @property
     def reflections(self) -> Any:

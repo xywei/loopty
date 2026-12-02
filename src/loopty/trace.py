@@ -716,6 +716,7 @@ class Tracer:
         #: :func:`trace` as the proxies are built. A reduction needs them to
         #: read off the exactness class of what it accumulates.
         self.array_types: dict[str, ArrType] = {}
+        self.called_with_distinct: set[str] = set()
         #: The isl parameters this trace reflects its non-affine bounds into,
         #: allocated once for the whole term so that ``cnt[r]`` is one parameter
         #: in every domain and cannot collide with a size the kernel declares.
@@ -7328,7 +7329,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         sizes |= _free_size_names([_fin_bound_of(returns)])
     if result is not None:
         params.append((result.name, result.type))
-    return Term(
+    term = Term(
         name=name,
         params=tuple(params),
         sizes=tuple(sorted(sizes - set(types))),
@@ -7353,6 +7354,15 @@ def trace(kernel: Any, arg_types: Any) -> Term:
             for call in tracer.calls
         ),
     )
+    if not tracer.called_with_distinct <= term.distinct_inputs:
+        changed = ", ".join(sorted(tracer.called_with_distinct - term.distinct_inputs))
+        raise TraceError(
+            f"{name} calls a kernel requiring distinct indices from {changed}, "
+            "whose values or row layout it writes. Pass a read-only index array "
+            "or make the calls separately so the contract checks each input"
+        )
+    return term
+
 
 
 def _run_every_path(

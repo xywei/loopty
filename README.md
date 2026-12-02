@@ -1351,6 +1351,13 @@ interface can change in a minor release; the CHANGELOG says when one does.
   accumulates into the output, or keeping each row's sum in a cell indexed by
   the row, lowers and runs. An affine inner bound (`Fin[i + 1]`) lowers as it
   is.
+- A permutation input can declare `p: Arr[Fin[n], Distinct[Fin[n]]]`.
+  Calls check that all entries are in range and that no two cells hold the
+  same index. For a read-only `p`, the writes `y[p[i]] = x[i]` are distinct
+  by type, and `y[p[i]] += x[i]` can put `i` on a hardware axis without
+  atomics. The same rule applies to an index tuple such as `p[row, column]`.
+  Ragged indices use `Arr.ragged` so the contract also checks the row layout.
+  A write to the indices or their layout invalidates the input proof.
 - An index expression isl cannot express widens the footprint to the whole
   array. That is sound, but it can reject a legal schedule.
 - A constant table's values are read in its dtype and have no sort beyond

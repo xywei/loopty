@@ -51,6 +51,7 @@ _EXPORTS = {
     "Access": "loopty.term",
     "Arr": "loopty.arr",
     "ArrType": "loopty.term",
+    "Distinct": "loopty.idx",
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
     "IllegalRewrite": "loopty.rewriting",
@@ -92,6 +93,7 @@ __all__ = [
     "Access",
     "ArrType",
     "Arr",
+    "Distinct",
     "Fin",
     "IllegalCast",
     "IllegalRewrite",
@@ -165,7 +167,7 @@ if TYPE_CHECKING:
     from loopty.arr import Arr
     from loopty.domain import Sigma, Where
     from loopty.handles import scope
-    from loopty.idx import Fin
+    from loopty.idx import Distinct, Fin
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.layout import layout
     from loopty.oracle import IslOracle
