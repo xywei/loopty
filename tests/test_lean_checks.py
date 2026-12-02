@@ -68,6 +68,31 @@ def _files(*directories: Path) -> list[Path]:
     return [path for where in directories for path in sorted(where.glob("*.py"))]
 
 
+@pytest.fixture
+def path(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """Read frontend examples through the kernels they generate."""
+    source = request.param
+    if source != EXAMPLES / "array_weak_gradient.py":
+        return source
+    pytest.importorskip("pytato.transform.lower_to_index_lambda")
+    from loopty.xp import program_source
+
+    example = load(source).weak_gradient
+    factor = np.ones((3, 1, 1))
+    generated = tmp_path / source.name
+    generated.write_text(
+        program_source(
+            example,
+            G=np.ones((3, 3, 1, 1, 1, 1)),
+            u=np.ones((1, 1, 1, 1)),
+            Fr=factor,
+            Fs=factor,
+            Ft=factor,
+        )
+    )
+    return generated
+
+
 def load(path: Path) -> Any:
     """Import an example or a test kernel's file as a module of its own.
 
@@ -222,6 +247,7 @@ def _domains(path: Path) -> Iterator[tuple[str, Any, Any]]:
 @pytest.mark.parametrize(
     "path",
     _files(EXAMPLES, KERNELS),
+    indirect=True,
     ids=lambda path: f"{path.parent.name}/{path.name}",
 )
 def test_the_description_reads_back_as_isl_reads_it(path: Path) -> None:
@@ -938,6 +964,7 @@ def _cell_sets(path: Path) -> Iterator[tuple[str, Any]]:
 @pytest.mark.parametrize(
     "path",
     _files(EXAMPLES, KERNELS),
+    indirect=True,
     ids=lambda path: f"{path.parent.name}/{path.name}",
 )
 def test_the_cells_an_access_is_checked_against_read_back_as_isl_reads_them(
@@ -1203,7 +1230,7 @@ def test_lean_proves_the_windows_and_the_substitution_of_the_test_kernels(
     assert not unproved
 
 
-@pytest.mark.parametrize("path", _files(EXAMPLES), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", _files(EXAMPLES), indirect=True, ids=lambda p: p.name)
 def test_lean_proves_what_isl_decides_in_every_example(lean: Any, path: Path) -> None:
     unproved = []
     for fact in _isl_facts(path):
