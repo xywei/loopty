@@ -1563,9 +1563,9 @@ on the inputs it runs.
 - **A few spellings fail without naming the fix**
   ([#172](https://github.com/xywei/loopty/issues/172),
   [#173](https://github.com/xywei/loopty/issues/173)). A sum in a guard,
-  `if reduce_sum(x[j] for j in x.dom) > 1:`, fails inside loopy with `name
-  already used as iname`: compute the sum into an array in a statement of its
-  own and read that array in the condition. A truth value first in arithmetic,
+  `if reduce_sum(x[j] for j in x.dom) > 1:`, raises a source-located
+  `TraceError`. Compute the sum into an array in a statement of its own and
+  read that array in the condition. A truth value first in arithmetic,
   `True - k[i]`, fails while tracing with Python's `TypeError`: write the
   integer, `1 - k[i]`.
 - **A refused program has written its outputs**

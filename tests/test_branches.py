@@ -19,7 +19,7 @@ import pytest
 from lanky.prelude import Real
 from lanky.terms import evaluate_annotations, render
 
-from loopty import Arr, Fin, Where, kernel
+from loopty import Arr, Fin, Where, kernel, reduce_sum
 from loopty.trace import MAX_RUNS, Select, TraceError, trace
 
 pytest.importorskip("loopy")
@@ -317,6 +317,40 @@ def test_more_paths_than_the_cap_are_refused() -> None:
     message = str(caught.value)
     assert f"has more than {MAX_RUNS} paths through its branches" in message
     assert "x[i] > 0.0, x[i] > 1.0" in message
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_reduction_in_a_branch_names_its_source_and_rewrite(nested):
+    def guarded(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            total = reduce_sum(x[j] for j in x.dom)
+            if (abs(total + x[i]) if nested else total) > 1:
+                y[i] = 1.0
+
+    with pytest.raises(TraceError) as caught:
+        term_of(guarded)
+    assert "test_branches.py:" in str(caught.value)
+    assert "contains a reduction" in str(caught.value)
+    assert "Store the sum in an array in a preceding statement" in str(caught.value)
+
+
+def test_a_guard_can_read_a_sum_stored_in_a_preceding_statement():
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def stored(
+        x: Arr[Fin[n], Real], t: Arr[Fin[1], Real], y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        t[0] = reduce_sum(x[j] for j in x.dom)
+        for i in y.dom:
+            if t[0] > 1:
+                y[i] = 1.0
+
+    for x, expected in (([0.5, 0.5], [0, 0]), ([0.5, 0.75], [1, 1])):
+        result = LoopyExecutor().run(
+            stored, x=np.array(x), t=np.zeros(1), y=np.zeros(2)
+        )
+        np.testing.assert_array_equal(result["y"], expected)
 
 
 def test_a_while_on_a_traced_condition_is_refused() -> None:
