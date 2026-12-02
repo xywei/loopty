@@ -995,7 +995,10 @@ class Program(_Decorated):
         kernel's loops have no place for.
         """
         tracer = current_tracer()
-        if tracer is not None and current_recorder() is None:
+        recorder = current_recorder()
+        if recorder is not None:
+            return recorder.nested(self, args, kwargs)
+        if tracer is not None:
             raise TraceError(
                 f"the kernel {tracer.name} calls the program {self.__name__} at "
                 f"{_where_of(sys._getframe(1))}. A kernel calls kernels, each "
