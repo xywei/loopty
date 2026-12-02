@@ -744,7 +744,11 @@ class Kernel(_Decorated):
                     f"reading the terms {term.name} adds raised "
                     f"{type(exc).__name__}: {exc}"
                 )
-        at = next(
+        real = next(
+            (k for k, fact in enumerate(facts) if fact.kind == "real-postcondition"),
+            None,
+        )
+        at = real if real is not None else next(
             (k for k, fact in enumerate(facts) if fact.kind == "postcondition"), None
         )
         post = None if at is None else facts[at]
@@ -795,7 +799,11 @@ class Kernel(_Decorated):
         """
         from lanky.ledger import Status
 
-        from loopty.dataflow import decide_postcondition, stores
+        from loopty.dataflow import (
+            decide_postcondition,
+            scoped_real_postcondition,
+            stores,
+        )
 
         at = next(
             (k for k, fact in enumerate(facts) if fact.kind == "postcondition"), None
@@ -894,7 +902,8 @@ class Kernel(_Decorated):
             owner=post.owner,
             rests_on=decision.rests_on,
         )
-        return [*facts[:at], *needed, decided, *facts[at + 1 :]]
+        verdicts = scoped_real_postcondition(term, post, decided, self.uses)
+        return [*facts[:at], *needed, *verdicts, *facts[at + 1 :]]
 
     def __repr__(self) -> str:
         return f"<kernel {self.__name__} at {self.where}>"
@@ -1194,7 +1203,11 @@ class Program(_Decorated):
 
         from lanky.terms import render
 
-        from loopty.dataflow import decide_postcondition, program_stores
+        from loopty.dataflow import (
+            decide_postcondition,
+            program_stores,
+            scoped_real_postcondition,
+        )
         from loopty.faithful import postcondition_fact
         from loopty.hypotheses import free_in
         from loopty.unfolding import unfolded
@@ -1269,7 +1282,8 @@ class Program(_Decorated):
                 owner=tested.owner,
                 rests_on=decision.rests_on,
             )
-            return [*needed, decided]
+            verdicts = scoped_real_postcondition(term, tested, decided, self.uses)
+            return [*needed, *verdicts]
         try:
             found = unfolded(term, stored.equations, self.uses)
         except Exception as exc:  # noqa: BLE001 - the runs' verdict stands, with why
