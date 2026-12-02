@@ -220,6 +220,11 @@ def rename_expr(expr: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -
     nothing is returned as it is. Nodes are rebuilt from their constructor
     arguments, so lanky's subclasses stay lanky's.
     """
+    from loopy.symbolic import TypeCast
+
+    if isinstance(expr, TypeCast):
+        child = rename_expr(expr.child, names, exprs)
+        return expr if child is expr.child else TypeCast(expr.type, child)
     if isinstance(expr, Access):
         return Access(
             names.get(expr.array, expr.array),
