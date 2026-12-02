@@ -1369,8 +1369,11 @@ interface can change in a minor release; the CHANGELOG says when one does.
   the callee writes have to be two rows of it, decided at every call; a
   whole array and a part of it are refused, and so is an argument that
   reads an array the callee writes, since natively it is read once, when
-  the call is made, a value a function given captured included. A rule's claim about its value (`-> Real & (...)`)
-  is refused: state it as a claim about the rule (#206). A call made
+  the call is made, a value a function given captured included. A rule can state a claim about its
+  returned scalar as `-> Real & (result >= 0)`. The native postcondition checks
+  the converted result. The caller receives the same claim about the expression
+  at the call site. When an input or size is named `result`, use the first free
+  name in `result_0`, `result_1`, and so on. A call made
   inside a sum over `Fin[...]` of a size, rather than over an array's `.dom`,
   has points the trace does not see, and its facts are `assumed` (#207). A rule that
   takes a function is compiled where it is called, not on its own. A real

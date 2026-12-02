@@ -254,7 +254,7 @@ class _Inlining:
                 f"{self.callee} returned {_shown(value)}, and declares no sort for "
                 "it; a kernel that returns its value declares the sort after ->"
             )
-        post = self.postcondition(term, proxies, values)
+        post = self.postcondition(term, proxies, values, value)
         tracer.note_call(
             Call(
                 callee=self.callee,
@@ -1094,7 +1094,8 @@ class _Inlining:
     # {{{ the postcondition, after the call
 
     def postcondition(
-        self, term: Any, proxies: Mapping[str, Any], values: Mapping[str, Any]
+        self, term: Any, proxies: Mapping[str, Any], values: Mapping[str, Any],
+        returned: Any,
     ) -> Any:
         """The callee's postcondition in the caller's names, or ``None``.
 
@@ -1137,9 +1138,16 @@ class _Inlining:
             avoid |= set(_names_in(value))
         for proxy in arrays.values():
             avoid |= _view_names(proxy)
+        reads = {name: proxy._read for name, proxy in arrays.items()}
+        if term.result is not None:
+            # The callee's sole result cell is the converted scalar expression
+            # the caller actually receives. Keep its free variables free under
+            # any quantifiers of the callee's claim.
+            avoid |= set(_names_in(returned))
+            reads[term.result] = lambda _indices, _where: returned
         try:
             restated = _restated(
-                term.post, arrays, mapping, functions, avoid, self.where
+                term.post, reads, mapping, functions, avoid, self.where
             )
         except _Refused:
             return None
@@ -1345,7 +1353,7 @@ def _a(name: str) -> str:
 
 def _restated(
     expr: Any,
-    arrays: Mapping[str, SymArr],
+    arrays: Mapping[str, Callable[[tuple[Any, ...], str], Any]],
     values: Mapping[str, Any],
     functions: set[str],
     avoid: set[str],
@@ -1363,7 +1371,7 @@ def _restated(
             _restated(part, arrays, values, functions, avoid, where) for part in index
         )
         if name in arrays:
-            return arrays[name]._read(indices, where)
+            return arrays[name](indices, where)
         if name in functions or name in values:
             raise _Refused(name)
         return type(expr)(expr.aggregate, indices[0] if len(indices) == 1 else indices)
@@ -1409,7 +1417,7 @@ def _restated(
 
 def _restated_domain(
     domain: Any,
-    arrays: Mapping[str, SymArr],
+    arrays: Mapping[str, Callable[[tuple[Any, ...], str], Any]],
     values: Mapping[str, Any],
     functions: set[str],
     avoid: set[str],

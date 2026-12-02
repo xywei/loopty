@@ -7147,7 +7147,7 @@ def returned_sort(annotation: Any) -> Any:
     from lanky.prelude import Sort
 
     if isinstance(annotation, Refined) and _is_sort(annotation.base):
-        return annotation
+        return annotation.base
     if isinstance(annotation, Sort | FinType):
         return annotation
     if isinstance(annotation, type) and issubclass(annotation, np.generic):
@@ -7164,11 +7164,17 @@ def _is_sort(value: Any) -> bool:
     )
 
 
-def result_name(names: Collection[str]) -> str:
+def result_name(parameters: Mapping[str, Any]) -> str:
     """The name of the one-cell array a rule's value is written into: ``result``.
 
-    ``result_0``, ``result_1``, ... when a parameter of the rule has the name.
+    ``result_0``, ``result_1``, ... when an input or one of its sizes has the name.
     """
+    names = set(parameters)
+    for typ in parameters.values():
+        if isinstance(typ, ArrType):
+            names.update(_free_size_names((*typ.shape_terms, _fin_bound_of(typ.dtype))))
+        else:
+            names.update(_free_size_names([_fin_bound_of(typ)]))
     name = "result"
     suffix = 0
     while name in names:
@@ -7247,14 +7253,6 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     types = dict(arg_types)
     post_annotation = types.pop("return", None)
     returns = returned_sort(post_annotation)
-    if isinstance(returns, Refined):
-        raise TraceError(
-            f"{name} returns {returns}, a refined sort: a claim about the value "
-            "a rule returns has no name to say it by. State it as a claim about "
-            "the rule, or have the kernel write the value into a parameter and "
-            "claim it after the ->"
-        )
-
     tracer = Tracer(name, types)
     tracer.own = _own_of(function)
     outside = _outside(function, tracer._owned(), tracer.own)
@@ -7277,8 +7275,14 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     if keywords:
         raise TraceError(_isl_keyword_message(name, keywords))
     result: SymArr | None = None
+    post = _proposition_of(post_annotation)
     if returns is not None:
-        written = result_name(types)
+        written = result_name(dict(params))
+        if post is not None:
+            from loopty.hypotheses import substitute
+            from loopty.math import as_traced
+
+            post = substitute(as_traced(post), {written: Var(written)[0]})
         rtype = ArrType(axes=(1,), dtype=returns, ragged=(False,))
         result = SymArr(written, rtype, tracer)
         tracer.array_types[written] = rtype
@@ -7333,7 +7337,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         params=tuple(params),
         sizes=tuple(sorted(sizes - set(types))),
         stmts=tuple(tracer.stmts),
-        post=None if returns is not None else _proposition_of(post_annotation),
+        post=post,
         reflected=tracer.reflections.items(),
         tables=tuple(tracer.tables.items()),
         calls=tuple(tracer.calls),
