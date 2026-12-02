@@ -1396,9 +1396,8 @@ interface can change in a minor release; the CHANGELOG says when one does.
   whole array and a part of it are refused, and so is an argument that
   reads an array the callee writes, since natively it is read once, when
   the call is made, a value a function given captured included. A rule's claim about its value (`-> Real & (...)`)
-  is refused: state it as a claim about the rule (#206). A call made
-  inside a sum over `Fin[...]` of a size, rather than over an array's `.dom`,
-  has points the trace does not see, and its facts are `assumed` (#207). A rule that
+  is refused: state it as a claim about the rule (#206). Calls inside sums over `Fin[x.dom.size]` carry their
+  binder bounds and generator guards into the caller's argument facts. A rule that
   takes a function is compiled where it is called, not on its own. A real
   given for a numpy integer sort (`np.int8`) is truncated in both runs, and
   one outside the type converts as C leaves undefined and numpy warns; a
