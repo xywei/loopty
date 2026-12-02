@@ -2976,9 +2976,18 @@ class _Composer:
                 for name, coefficient in names.items()
             )
 
+        integers = set(self.sizes) | {
+            name for name, kind in self.kinds.items()
+            if kind == "scalar" and integral_sort(self.program_type(name))
+        }
+
+        def integer(expr: Any) -> bool:
+            form = linear(expr)
+            return form is not None and set(form[0]) <= integers
+
         for theorem in self.uses:
             instances, reasons = theorem_instances(
-                theorem, base, applicable, nonnegative
+                theorem, base, applicable, nonnegative, integer=integer
             )
             out.extend(instances)
             if not instances:
