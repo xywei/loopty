@@ -83,15 +83,12 @@ one cell before the call and restores the original afterwards, so the pad is
 never mistaken for a result. It is sound exactly because the array is empty: no
 index into it is in bounds, so no generated loop can touch the added cell.
 
-**The limit of the fix.** Only arguments loopy declares *without* a shape are
-padded, which for a lowered term means the flat buffer of a ragged axis and
-nothing else. An argument that has a declared shape is how loopy infers the size
-parameters, and lengthening one would make it infer the wrong size (padding an
-empty `cnt` makes loopy believe `n == 1` and then complain that `off_cnt` should
-have two entries). So a CSR matrix whose rows are all empty runs, and a kernel
-called with *no rows at all* does not: every argument is empty then, including
-the shape-bearing ones, and the call reaches loopy's `TypeError`.
-`tests/test_adversarial.py` covers both, the second as a pinned failure.
+**Declared shapes.** Loopy uses their lengths to infer and check size
+parameters. Once it has checked the original shape, Loopty supplies ctypes'
+typed null pointer, `arg_t()`, at the C call. This also works when a symbolic
+`min(n, m)` reaches zero or a CSR kernel has zero rows. The loop domain has
+no cells to visit. The zero-row regression checks the result still has shape
+`(0,)`.
 
 ## 4. Why `islpy<2026`, and why CI stays on 3.12 and 3.13
 
@@ -539,6 +536,15 @@ involves a loop that does not run around all its instructions keep loopy's
 test. A guard that narrows a loop to a congruence (`if i % 2 == 0`) is
 stepped over the same way.
 
+After counting a loop, a tiled domain can still contain redundant existential
+integer variables. The scheduler removes them only when isl proves the two
+sets equal over all integer points and size parameters. The index-4 and
+index-10 Jacobi maps in issue #72 each left three such variables. With Loopy
+2025.2, uncached C generation for their tiles took 0.37 s and 0.20 s
+respectively after the equality check. On the same inputs the earlier code
+reached a 45 s process limit in both cases. Independent congruences that
+exclude points in another dimension are preserved.
+
 **A map per statement.** A time offset between two statements, which diamond
 tiling of the acoustic pair needs, is a map per statement:
 `{ S0[t, i] -> [a, b] : a = t + i and b = t - i; S1[t, i] -> [a, b] : a = t +
@@ -546,7 +552,8 @@ i and b = t - i + 1 }`. isl decides its casts like any other, since an
 instance carries its statement. loopy gives the statements of a loop one
 domain, and the two have to share their loops to interleave, so the rewrite
 keeps one domain for the new loops, the union of the two images when isl
-coalesces it into one basic set and its polyhedral hull otherwise, and
+coalesces it into one basic set and the hull restricted to common strides
+otherwise, and
 predicates each instruction on its own image, as the lowering predicates a
 statement an `if` narrows. In each instruction the old loops are replaced by
 its own statement's inverse. For the acoustic pair the images are the points
@@ -556,10 +563,18 @@ statement's; the code tests which, `if (-1 * a + -1 * b + 2 * ((a + b) / 2) ==
 bit. The length of a ragged row, which an instruction of its own computes in
 the row's loop, moves with the statement whose fiber it bounds.
 
-**The limits of the fix.** Maps whose images leave holes between them, such
-as `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`, run over
-the hull of the union, which the stride above does not see: half its points
-belong to neither statement. The statements of a loop have to move from the
+For `S0` at `(2t + i, 2t - i)` and `S1` at `(2t + 1 + i, 2t + 1 - i)`,
+the images use residues zero and two of `a + b` modulo four. Both satisfy
+`a + b` even. The shared domain retains that constraint, and the generated
+loop uses `b = 2*b_step - a`. In this example the bounded lattice equals
+the union, so every iteration runs one of the two statements. Loopty checks
+each candidate stride against all source images after projecting away inner
+coordinates. A discarded point gives a displacement that the common stride
+must divide.
+
+**The limits of the fix.** Unions can have holes even inside their common
+lattice. Their instruction guards retain the source domains. The statements
+of a loop have to move from the
 same loops to the same new ones, and two statements of one ragged fiber cannot
 move by different maps, since the fiber is one domain; nor can two fibers of
 one row, since one instruction computes the row's length for both. isl decides
@@ -678,7 +693,7 @@ was a `decided` cast and a buildable schedule (#63):
 | the same in one row loop, the second sum's body reading the first's row, `y[i]` | `MissingBarrierError`, for `y` | refused: "S1 reads it in a sum, on every work item of l.0" |
 | `s[0]` a sum on `l.0`, then `s[1]` a sum on `l.0` whose body reads `s[0]` | `MissingBarrierError`, for `s` | refused |
 | `a[t + 1, 7]` the sum over `k` on `l.0` of `a[t, k]` | `MissingBarrierError`: "Dependency 'S0 depends on S0_k_transfer' (for variable 'a')" | refused |
-| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: "S0 reads it in a sum, on every work item of l.0; S0 writes it on one work item of l.0" |
+| `a[7]` the sum over `k` on `l.0` of `a[k]`, one instance | the same | refused: the shared cell is read on item 7 and written on item 0 |
 | `s[1] = s[0] +` a sum on `l.0`, after `s[0]` a sum on `l.0`, with or without a loop on `l.0` between them | builds | legal |
 | spmv's rows on `g.0` | builds | legal |
 
@@ -703,13 +718,23 @@ instance does both and the dependences, which are between two instances, do
 not list it (`schedule._within_instances`). `tests/test_work_items.py` keeps
 each row.
 
-The check is coarser than it could be in three places, all on the side of
-refusing: the body of a sum is taken to read on every work item, though each
-of its reads is on the work item of the sum's loop; the work item a sum's
-statement runs on is taken to be one unknown work item, the same for every
-such statement, though loopy always takes the first; and a schedule without a
-kernel (an `affine` step the kernel rewrite could not write) has no start to
-read off a loop, so only two instances of one loop share a work item there.
+For a local sum on OpenCL, Loopty inspects the actual assignments that
+`loopy.realize_reduction` produces. The final store must retain its assignee
+and run on a local iname whose full domain is a singleton. A direct array
+load in a local sum can also be placed at its reduction index. Every
+generated ancestor that reads its array must have the same subscript,
+predicates, local loop and hardware origin. The supported loop spans a
+constant integer interval at every outer instance.
+
+For `a[t + 1, 0] = reduce_sum(a[t, k] for k in ...)`, the shared cell is
+read at `k = 0` and its writer runs on work item 0. Loopy 2025.2 builds
+this recurrence. Writing cell 7 instead leaves a crossing from work item
+0 to work item 7. Lean's check states the source index equation and
+confirms the crossing at `k = 7`. A direct read of a local sum's result
+by a loop guarded to work item 0 also builds. Other transfer shapes keep
+the conservative body placement. A schedule with no backend kernel still
+has no hardware origins to compare between distinct loops.
+
 
 ## 15. A flat buffer gives loopy no size to read
 
@@ -1572,9 +1597,11 @@ and `inf * I` multiplies the zero real part of `I` by an infinity. A `nan`
 compares unequal to itself, so a kernel holding one is not equal to itself
 as a cache key.
 
-**Local fix.** A table's values are finite, and `table(...)` refuses a `nan`
-or an infinity when it is declared, naming the position; an array holding
-such values is passed instead (#193).
+**Local fix.** A table containing a NaN or infinity stores unsigned words
+in its compiled initializer. Each read restores the original dtype and bits.
+C copies the words into the scalar representation, and OpenCL reinterprets
+the words of each component. The words also preserve NaN payloads in Loopy's
+cache keys.
 
 ## 30. loopy writes a window's remainder as a division, and keeps a private array on the stack
 

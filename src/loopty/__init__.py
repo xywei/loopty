@@ -66,6 +66,7 @@ _EXPORTS = {
     "TraceError": "loopty.trace",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
+    "declare_domain": "loopty.domain",
     "facts_for": "loopty.typing",
     "kernel": "loopty.kernel",
     "layout": "loopty.layout",
@@ -108,6 +109,7 @@ __all__ = [
     "UnbuildableSchedule",
     "Where",
     "__version__",
+    "declare_domain",
     "facts_for",
     "kernel",
     "layout",
@@ -163,7 +165,7 @@ sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
     from loopty.arr import Arr
-    from loopty.domain import Sigma, Where
+    from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
     from loopty.idx import Fin
     from loopty.kernel import Kernel, Program, kernel, program

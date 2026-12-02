@@ -323,6 +323,7 @@ from loopty.lower import (
     reductions_of,
 )
 from loopty.obligations import IslOnly
+from loopty.reduction_endpoints import ReductionEndpoints, local_reduction_endpoints
 from loopty.source import Named, as_spelled, instances_text
 from loopty.term import Stmt, Term, commutes
 from loopty.typing import layout_fact_ids
@@ -359,6 +360,12 @@ _REPLAYED_AT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
+def _author_namespace() -> dict[str, Any] | None:
+    """The namespace that constructed this schedule or took its last step."""
+    frame = _source_frame()
+    return frame.f_globals if frame is not None else None
+
+
 def _called_at() -> str:
     """``file:line`` of the code that called into loopty, or ``""``.
 
@@ -374,9 +381,15 @@ def _called_at() -> str:
     replayed = _REPLAYED_AT.get()
     if replayed is not None:
         return replayed
+    frame = _source_frame()
+    if frame is None:
+        return ""
+    return f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+
+
+def _source_frame() -> Any:
+    """The user frame responsible for a step, beyond wrappers and replay code."""
     frame: Any = sys._getframe(1)
-    while frame is not None and frame.f_globals.get("__name__") == __name__:
-        frame = frame.f_back
     while frame is not None:
         module = str(frame.f_globals.get("__name__", ""))
         if module == __name__:
@@ -384,12 +397,12 @@ def _called_at() -> str:
             frame = frame.f_back
             continue
         if module.split(".", 1)[0] in ("loopty", "lanky"):
-            return ""
+            return None
         filename = frame.f_code.co_filename
         if not _library_file(filename):
-            return f"{os.path.basename(filename)}:{frame.f_lineno}"
+            return frame
         frame = frame.f_back
-    return ""
+    return None
 
 
 @functools.lru_cache(maxsize=256)
@@ -797,7 +810,9 @@ def _part(mapping: isl.Map, inside: Sequence[str]) -> isl.Map | None:
         part = part.set_dim_name(isl.dim_type.in_, k, name)
     for k, name in enumerate(mine):
         part = part.set_dim_name(isl.dim_type.out, k, name)
-    return part
+    source = map_text_of(mapping)
+    written = None if source is None else source.part(inside, mine)
+    return part if written is None else describe(part, written)
 
 
 def _reindexing(
@@ -1404,6 +1419,8 @@ class _WorkItems:
     starts: Mapping[str, Any] = field(default_factory=dict)
     start_parameters: Mapping[str, str] = field(default_factory=dict)
     result_parameters: Mapping[str, str] = field(default_factory=dict)
+    endpoints: ReductionEndpoints = field(default_factory=ReductionEndpoints)
+    result_items: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def placed(self, part: str, axis: str) -> isl.Map:
         """The work items along ``axis`` of an access made in ``part``.
@@ -1416,12 +1433,48 @@ class _WorkItems:
         return (self.coordinates if part == "" else self.spread)[axis]
 
 
+    def body_item(
+        self, axis: str, array: str, reader: str, read: tuple, writer: str, write: tuple
+    ) -> int | None:
+        return self.endpoints.body_item(
+            axis, array, reader, tuple(_plain(i) for i in read),
+            writer, tuple(_plain(i) for i in write),
+        )
+
+    def body_items(self, dep: _Dep, axis: str) -> tuple[int | None, int | None]:
+        if dep.window is not None or dep.through:
+            return None, None
+        if dep.kind == "war" and dep.source_part == "sum" and dep.sink_part == "":
+            return self.body_item(
+                axis, dep.array, dep.source, dep.within_read or dep.source_indices,
+                dep.sink, dep.sink_indices,
+            ), None
+        if dep.kind == "raw" and dep.sink_part == "sum" and dep.source_part == "":
+            return None, self.body_item(
+                axis, dep.array, dep.sink, dep.sink_indices,
+                dep.source, dep.source_indices,
+            )
+        return None, None
+
+    def placements(self, dep: _Dep, axis: str) -> tuple[isl.Map, isl.Map]:
+        """The source and sink owners where this dependence touches one cell."""
+        first = self.placed(dep.source_part, axis)
+        second = self.placed(dep.sink_part, axis)
+        a, b = self.body_items(dep, axis)
+        if a is not None:
+            first = first.fix_val(isl.dim_type.out, 0, a)
+        if b is not None:
+            second = second.fix_val(isl.dim_type.out, 0, b)
+        return first, second
+
+
 def _work_items(
     layout: _Layout,
     tags: Mapping[str, str],
     kernel: Any,
     taken: set[str],
     sums: Mapping[str, Sequence[str]] | None = None,
+    insn_ids: Mapping[str, str] | None = None,
 ) -> _WorkItems | None:
     """Each instance's work item along every hardware axis, or ``None``.
 
@@ -1503,10 +1556,23 @@ def _work_items(
             known.add(name)
             starts[name] = found[:2]
             expressions[name] = found[2]
+    endpoints = local_reduction_endpoints(kernel, insn_ids or {}, summed)
+    # A backend without evidence for one result retains the shared unknown
+    # for that axis. Mixed confirmed and unconfirmed results cannot establish
+    # that the different statements use the same singleton writer.
+    result_items = {
+        (stmt, axis): item
+        for (stmt, axis), item in endpoints.writers.items()
+        if all(
+            (other, axis) in endpoints.writers
+            for other, axes_here in summed.items() if axis in axes_here
+        )
+    }
     results = {
         axis: fresh("result_" + "".join(c if c.isalnum() else "_" for c in axis))
         for axis in axes
-        if any(axis in mine for mine in summed.values())
+        if any(axis in mine and (stmt, axis) not in result_items
+               for stmt, mine in summed.items())
     }
 
     # Primed names, which no size or loop of a kernel can have, since a
@@ -1524,8 +1590,11 @@ def _work_items(
                 position = layout.coords[stmt_id].index(loops[0])
                 constraints.append(f"h' = x{position}' - ({base})")
             elif after_sums and not loops and axis in summed[stmt_id]:
-                params = (results[axis],)
-                constraints.append(f"h' = {results[axis]}")
+                if (stmt_id, axis) in result_items:
+                    constraints.append(f"h' = {result_items[stmt_id, axis]}")
+                else:
+                    params = (results[axis],)
+                    constraints.append(f"h' = {results[axis]}")
             prefix = f"[{', '.join(params)}] -> " if params else ""
             piece = isl.Map(
                 f"{prefix}{{ [{source}] -> [h'] : {' and '.join(constraints)} }}"
@@ -1552,6 +1621,8 @@ def _work_items(
         start_parameters={name: start[0] for name, start in starts.items()
                           if name not in known},
         result_parameters=results,
+        endpoints=endpoints,
+        result_items=result_items,
     )
 
 
@@ -3187,9 +3258,9 @@ class Step:
     ``old`` and ``new`` are each statement's coordinates before and after the
     step (the layouts, by statement id), ``maps`` the map of each statement
     the step moves as it was written (:class:`loopty.description.MapText`),
-    or ``None`` where isl computed it (the part of a tile over one of its
-    loops), and ``isl_maps`` the maps themselves, whose functional form isl
-    gives as the witness that a step is total. ``order`` and ``tags`` are the
+    or ``None`` where its projection has no independent text. ``isl_maps`` are
+    the maps themselves, whose functional form isl gives as the witness that a step
+    is total. ``order`` and ``tags`` are the
     loop nest after the step. ``parent`` is the schedule the step was taken
     from, and ``substitution`` whether the step computed an array where it is
     read, which changes what the instances read and so the dependences the
@@ -3467,10 +3538,12 @@ class Schedule:
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
+            self._author_namespace = _author_namespace()
             return
         if target is None:
             target = "c"
         self._source = kernel
+        self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
         #: The term the kernel's body traces, which postconditions, cited
@@ -3667,6 +3740,7 @@ class Schedule:
         """A shallow copy; every public method builds one rather than mutating."""
         other = object.__new__(Schedule)
         other.__dict__.update(self.__dict__)
+        other._author_namespace = _author_namespace()
         other._storage_binding = object()
         return other
 
@@ -4615,6 +4689,8 @@ class Schedule:
         mapping: isl.Map,
         text: str,
         pieces: Mapping[str, isl.Map] | None = None,
+        *,
+        fusion: bool = False,
     ) -> None:
         """Record ``mapping`` as the draft's reindexing, and rename its loops.
 
@@ -4636,8 +4712,9 @@ class Schedule:
         in the kernel before the step and after it, so maps that take a loop
         in common take the same loops to the same new ones, and every
         statement that runs in those loops has to run in all of them and be
-        given a map; anything else is refused, naming the statement. Maps of
-        statements in different loops may take those loops to the same new
+        given a map. A fusion supplies one translation per call, which also
+        moves a statement that shares only some of those loops by its own
+        part. Maps of statements in different loops may take those loops to the same new
         ones, which fuses them (see :meth:`fuse`); each statement then gets
         the new loops in place of its own.
 
@@ -4650,7 +4727,7 @@ class Schedule:
         outputs = _dim_names(mapping, isl.dim_type.out)
         if pieces is not None:
             inputs = _taken_loops(pieces.values(), draft.order)
-            self._check_pieces(draft, pieces, inputs, outputs, text)
+            self._check_pieces(draft, pieces, inputs, outputs, text, fusion=fusion)
         if not inputs:
             raise ValueError(f"{text}: the map names no loop to replace")
         every = [mapping] if pieces is None else list(pieces.values())
@@ -4701,10 +4778,13 @@ class Schedule:
                 # keeps the loops it had, which are no loops of the kernel.
                 continue
             own = mapping if pieces is None else pieces[stmt_id]
-            if pieces is None and len(inside) != len(inputs):
-                part = _part(mapping, inside)
+            own_inputs = _dim_names(own, isl.dim_type.in_)
+            if (pieces is None or fusion) and len(inside) != len(own_inputs):
+                # A preceding fusion may have put a third call in just the
+                # outer loops. Move its instances along those coordinates.
+                part = _part(own, inside)
                 if part is None:
-                    outside = [name for name in inputs if name not in coords]
+                    outside = [name for name in own_inputs if name not in coords]
                     raise ValueError(
                         f"{text}: {self._stmt_shown(stmt_id)} runs in "
                         f"{', '.join(inside)} but not in {', '.join(outside)}, "
@@ -4741,6 +4821,8 @@ class Schedule:
         inputs: Sequence[str],
         outputs: Sequence[str],
         text: str,
+        *,
+        fusion: bool,
     ) -> None:
         """Refuse maps per statement that the statements' loops cannot take.
 
@@ -4811,7 +4893,7 @@ class Schedule:
                     "needs one"
                 )
             outside = [name for name in ins if name not in coords]
-            if outside:
+            if outside and not fusion:
                 mine = [name for name in ins if name in coords]
                 raise ValueError(
                     f"{text}: {self._mapped_shown(stmt_id)} runs in "
@@ -5190,8 +5272,20 @@ class Schedule:
     def affine(self, mapping: Any) -> Schedule:
         """Reindex loops along an injective affine map, checked like every cast.
 
-        ``mapping`` is an isl map, or its text, from loops of the kernel to the
-        loops that replace them, by name::
+        Name the output coordinates with loop handles and write their values
+        using the current loops and sizes::
+
+            schedule.affine({
+                acoustic.loops.a: acoustic.t + acoustic.i,
+                acoustic.loops.b: acoustic.t - acoustic.i,
+            })
+
+        A mapping from calls or written arrays to such coordinate maps moves
+        selected statements independently. Use ``array.writes[0]`` to name
+        one of several writes. Their ``where`` gives the source line. Current
+        loops mentioned by the values or reused as output coordinates are
+        the input dimensions. Other loops keep their position. The original
+        isl map and text forms are also accepted::
 
             schedule.affine("{ [t, i] -> [a, b] : a = t + i and b = t - i }")
 
@@ -5243,6 +5337,11 @@ class Schedule:
         one loopy domain defines, is a ``refuted`` ``buildable`` fact with the
         reason, and the schedule then has no kernel.
         """
+        if isinstance(mapping, Mapping):
+            from loopty.affine_handles import scoped_map
+
+            recorded, pieces, text, recipe = scoped_map(self, mapping)
+            return self._moved(recorded, pieces, text, ("affine", (recipe,), {}))
         try:
             recorded, pieces = _as_maps(mapping)
         except ValueError as exc:
@@ -5277,7 +5376,7 @@ class Schedule:
         """
         mapping = recorded if pieces is None else next(iter(pieces.values()))
         draft = self._draft()
-        self._reindex_into(draft, mapping, text, pieces)
+        self._reindex_into(draft, mapping, text, pieces, fusion=recipe[0] == "fuse")
         inputs = (
             _dim_names(mapping, isl.dim_type.in_)
             if pieces is None
@@ -7990,6 +8089,7 @@ class Schedule:
             draft.kernel,
             set(self._params) | set(self._term.sizes),
             sums,
+            self._lowering.insn_ids,
         )
         unordered = frozenset().union(*draft.outside.values())
         record = Step(
@@ -8269,8 +8369,9 @@ class Schedule:
         a start loopy cannot say (:attr:`_WorkItems.hidden`), which the caller
         quantifies.
         """
-        first = reindex.apply_range(work.placed(dep.source_part, axis))
-        second = reindex.apply_range(work.placed(dep.sink_part, axis))
+        a, b = work.placements(dep, axis)
+        first = reindex.apply_range(a)
+        second = reindex.apply_range(b)
         return first.apply_range(second.reverse())
 
     @staticmethod
@@ -8342,8 +8443,9 @@ class Schedule:
         item of ``axis`` the read runs on and the store does not, for some
         start loopy cannot say, are those the read would not see.
         """
-        stores = reindex.apply_range(work.placed(dep.source_part, axis))
-        reads = reindex.apply_range(work.placed(dep.sink_part, axis))
+        a, b = work.placements(dep, axis)
+        stores = reindex.apply_range(a)
+        reads = reindex.apply_range(b)
         elsewhere = isl.Map.universe(stores.get_space()).subtract(stores)
         missed = elsewhere.apply_range(reads.reverse())
         return self._some_start(dep.relation.intersect(missed), work).coalesce()
@@ -8949,8 +9051,7 @@ class Schedule:
                     )
                 apart = _apart(
                     reindex,
-                    work.placed(dep.source_part, axis),
-                    work.placed(dep.sink_part, axis),
+                    *work.placements(dep, axis),
                 )
                 if dep.relation.intersect(apart).is_empty():
                     continue
@@ -9071,15 +9172,13 @@ class Schedule:
             axis,
             reindex,
             work,
-            work.placed(dep.source_part, axis),
-            work.placed(dep.sink_part, axis),
+            *work.placements(dep, axis),
         )
         refusal = _WorkItemRefusal(dep, witness, axis, (first, second), hidden)
         apart = dep.relation.intersect(
             _apart(
                 reindex,
-                work.placed(dep.source_part, axis),
-                work.placed(dep.sink_part, axis),
+                *work.placements(dep, axis),
             )
         )
         real = self._real_pair(dep, apart)
@@ -9103,9 +9202,10 @@ class Schedule:
             # the statements of those, for the zeros among them
             everywhere_ids: list[str] = []
             parts: list[str] = []
-            for stmt_id, loop, part, role in (
-                (source_id, source_loop, dep.source_part, roles[0]),
-                (sink_id, sink_loop, dep.sink_part, roles[1]),
+            body_a, body_b = work.body_items(dep, axis)
+            for stmt_id, loop, part, role, body in (
+                (source_id, source_loop, dep.source_part, roles[0], body_a),
+                (sink_id, sink_loop, dep.sink_part, roles[1], body_b),
             ):
                 if loop is not None:
                     continue
@@ -9115,9 +9215,15 @@ class Schedule:
                     everywhere.append(role)
                     everywhere_ids.append(stmt_id)
                 elif part == "":
+                    item = work.result_items.get((stmt_id, axis))
+                    where = "one work item" if item is None else f"work item {item}"
                     parts.append(
-                        f"{role} is on one work item of {axis}, once its sum on "
-                        f"{axis} is done"
+                        f"{role} is on {where} of {axis}, once its sum "
+                        f"on {axis} is done"
+                    )
+                elif body is not None:
+                    parts.append(
+                        f"{role} of the shared cell runs on work item {body} of {axis}"
                     )
                 elif part == "sum":
                     parts.append(f"{role} is in a sum, on every work item of {axis}")
@@ -10328,6 +10434,40 @@ def _substitution(mapping: isl.Map, domain: Any) -> dict[str, Any]:
     return out
 
 
+def _common_strides(images: isl.Set, hull: isl.BasicSet) -> isl.BasicSet:
+    """Keep each lattice shared by all images at a fixed outer-loop prefix."""
+    from math import gcd
+
+    kind = isl.dim_type.set
+    rank = images.dim(kind)
+    for axis in range(rank):
+        # Inner coordinates cannot establish a stride of an outer loop.
+        inner = rank - axis - 1
+        prefix = images.project_out(kind, axis + 1, inner) if inner else images
+        pieces = [
+            part.to_set().get_stride_info(axis) for part in prefix.get_basic_sets()
+        ]
+        stride = gcd(*(piece.get_stride().to_python() for piece in pieces))
+        if stride <= 1:
+            continue
+        space = isl.LocalSpace.from_space(prefix.get_space())
+        offset = pieces[0].get_offset()
+        difference = isl.Aff.var_on_domain(space, kind, axis) - offset
+        while stride > 1:
+            # Different pieces may be cosets of one larger stride. A point
+            # excluded by that candidate gives an actual displacement that
+            # every common stride must divide. Each retry strictly reduces it.
+            lattice = difference.mod_val(stride).zero_basic_set()
+            missed = prefix.subtract(lattice.to_set())
+            if missed.is_empty():
+                shared = lattice.add_dims(kind, inner) if inner else lattice
+                hull = hull.intersect(shared)
+                break
+            delta = difference.eval(missed.sample_point())
+            stride = gcd(stride, delta.to_python()) if delta.is_int() else 1
+    return hull
+
+
 def _shared_image(
     images: Mapping[str, isl.Set], before: Any, sizes: Sequence[str] = ()
 ) -> tuple[isl.BasicSet, dict[str, Any]]:
@@ -10338,9 +10478,10 @@ def _shared_image(
     loops have to run over every point either statement has. The domain is
     the union of the images when isl coalesces it into one basic set, which
     keeps a lattice both images lie on (the diamond's parity, say) for
-    :func:`_stepped` to step over, and the polyhedral hull of the union
-    otherwise, which only over-approximates. Each instruction whose image is
-    less than that domain gets it back as a predicate, the gist of its image
+    :func:`_stepped` to step over. Otherwise the polyhedral hull is
+    intersected with each stride shared by every image at a fixed prefix.
+    Each instruction whose image is less than that domain gets it back as
+    a predicate, the gist of its image
     in the domain as loopy writes a condition, as the lowering cuts back a
     statement an ``if`` narrows; a gist loopy cannot write is refused rather
     than dropped, since the instruction would then run at points it does not
@@ -10378,14 +10519,14 @@ def _shared_image(
                 f"[{', '.join(known)}] -> "
                 f"{{ : {' and '.join(f'{name} >= 0' for name in known)} }}"
             )
-            shared = union.intersect_params(
-                context.align_params(union.get_space())
-            ).polyhedral_hull()
+            union = union.intersect_params(context.align_params(union.get_space()))
+            shared = union.polyhedral_hull()
         if not shared.is_bounded():
             raise _Inexpressible(
                 f"the new loops run over every point of the images, {union}, "
                 "and no one loopy domain bounds them: their hull is unbounded"
             )
+        shared = _common_strides(union, shared)
     wide = _as_set(shared)
     predicates: dict[str, Any] = {}
     for key, image in images.items():
@@ -10751,6 +10892,14 @@ def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
     if after.n_basic_set() != 1:  # pragma: no cover - a preimage of a basic set
         return None
     (out,) = after.get_basic_sets()
+    if out.dim(isl.dim_type.div):
+        # Reindexing a tiled lattice can leave redundant existential integer
+        # variables. Loopy's scheduler explores them even though they exclude
+        # no integer points. Compare full sets at every parameter value before
+        # giving it the simpler domain.
+        simpler = out.remove_divs()
+        if out.is_equal(simpler):
+            return simpler
     return out
 
 

@@ -448,6 +448,16 @@ TRIANGLE = pairs.arg_types["f"].domain
 f = Arr.zeros(TRIANGLE, n=6, storage="packed")
 ```
 
+A standalone declaration can use the same binders before a kernel exists.
+`declare_domain` evaluates its function in Lanky's symbolic name scope.
+
+```python
+from loopty import Fin, Where, declare_domain
+
+TRIANGLE = declare_domain(lambda: Where[i: Fin[n], j: Fin[n], j < i])
+f = Arr.zeros(TRIANGLE, n=6, storage="packed")
+```
+
 ```console
 $ uv run python examples/pairs.py
 6 particles, 15 pairs

@@ -68,9 +68,12 @@ import islpy as isl
 import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
+from constantdict import constantdict
+from loopy.kernel.function_interface import CallableKernel, ScalarCallable
+from loopy.kernel.tools import CallablesIDCollector
 from loopy.symbolic import Reduction as LoopyReduction
 from loopy.symbolic import TypeCast, set_to_cond_expr
-from loopy.target.c import CASTBuilder, CFamilyASTBuilder
+from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
 from loopy.target.c.c_execution import CCompiler
 from loopy.target.c.codegen.expression import (
     CExpressionToCodeMapper,
@@ -81,19 +84,22 @@ from loopy.target.pyopencl import (
     PyOpenCLCASTBuilder,
     PyOpenCLPythonASTBuilder,
 )
+from loopy.types import NumpyType
 from pymbolic.mapper import Mapper
 from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
 
 from loopty.contract import CONVERSIONS, array_storage, compiled_storage
 from loopty.domain import STORAGES, Union
 from loopty.flow import (
+    NonAffine,
     access_relation,
     bounds_dimension,
     counts_families,
+    expr_text,
     ragged_bound_params,
     statement_accesses,
 )
-from loopty.idx import is_affine, linearize
+from loopty.idx import linearize
 from loopty.isl_reading import affine_form, declining, require_active
 from loopty.names import check_names, rename
 from loopty.operations import (
@@ -341,6 +347,17 @@ class _CText(CExpressionToCodeMapper):
         return self.parenthesize_if_needed(
             " * ".join(parts), enclosing_prec, PREC_PRODUCT
         )
+
+
+class _RealLog2(CMathCallable):
+    """The platform's log2, which has the argument and result types of log."""
+
+    def with_types(self, arg_id_to_dtype: Any, context: Any) -> Any:
+        typed, context = CMathCallable("log").with_types(arg_id_to_dtype, context)
+        return self.copy(
+            arg_id_to_dtype=typed.arg_id_to_dtype,
+            name_in_target=self.name if typed.name_in_target is not None else None,
+        ), context
 
 
 class _CCode(CASTBuilder):
@@ -1380,8 +1397,10 @@ class ExpressionLowerer(Mapper):
         if (
             isinstance(function, prim.Variable)
             and function.name in MATH_FUNCTIONS
-            and len(expr.parameters) == 1
+            and len(expr.parameters) in (1, 2)
         ):
+            if len(expr.parameters) == 2:
+                return self._binary_math(expr, function.name, *expr.parameters)
             return self._math(expr, function.name, expr.parameters[0])
         if (
             isinstance(function, prim.Variable)
@@ -1452,15 +1471,81 @@ class ExpressionLowerer(Mapper):
             return prim.Call(prim.Variable(name), (lowered,))
         compiled = promotion.types(operand)[1]
         target = promotion.types(expr)[1]
-        if compiled is None or compiled.kind == "c" or target is None:
+        if compiled is None or target is None:
+            return prim.Call(prim.Variable(name), (lowered,))
+        if compiled.kind == "c":
+            if name in ("asin", "acos", "atan") and self.lowering.target == "opencl":
+                from loopty.math import _PUBLIC_NAME
+
+                public = _PUBLIC_NAME[name]
+                raise LoweringError(
+                    f"OpenCL has no complex {public}; use the C target for a "
+                    f"complex result or {public}(real(x)) for a real one"
+                )
+            if name in ("log2", "log10"):
+                real_type = np.float32 if target == np.complex64 else np.float64
+                base = 2 if name == "log2" else 10
+                return prim.Quotient(
+                    prim.Call(prim.Variable("log"), (lowered,)),
+                    np.log(real_type(base)),
+                )
             return prim.Call(prim.Variable(name), (lowered,))
         if name == "imag":
             return target.type(0)
         if target != compiled:
             lowered = self._convert(lowered, target)
-        if name in ("real", "conj"):
+        if name in ("real", "conj") or (
+            name in ("floor", "ceil") and target.kind in "biu"
+        ):
             return lowered
+        if name == "log2" and self.lowering.target == "c" and target == np.float32:
+            name = "log2f"
         return prim.Call(prim.Variable(name), (lowered,))
+
+    def _binary_math(self, expr: Any, name: str, left: Any, right: Any) -> Any:
+        """Convert both operands into the dtype of numpy's ufunc loop."""
+        promotion = self.lowering.promotion
+        target = None if promotion is None else promotion.types(expr)[1]
+        if target is None:
+            return prim.Call(prim.Variable(name), (self.rec(left), self.rec(right)))
+        values = []
+        for operand in (left, right):
+            value = self.rec(operand)
+            if promotion.types(operand)[1] != target:
+                value = self._convert(value, target)
+            values.append(value)
+        x, y = values
+        if name == "pow":
+            return prim.Power(x, y)
+        if name not in ("fmin", "fmax"):
+            return prim.Call(prim.Variable(name), (x, y))
+
+        # Numpy's scalar loops preserve the first operand on a tie or two
+        # NaNs, and ignore a single NaN (either component of a complex value).
+        inclusive = "<=" if name == "fmin" else ">="
+        if target.kind == "c":
+            xr, yr = (prim.Call(prim.Variable("real"), (v,)) for v in (x, y))
+            xi, yi = (prim.Call(prim.Variable("imag"), (v,)) for v in (x, y))
+            ordered = prim.LogicalOr((
+                prim.Comparison(xr, inclusive[0], yr),
+                prim.LogicalAnd((
+                    prim.Comparison(xr, "==", yr), prim.Comparison(xi, inclusive, yi),
+                )),
+            ))
+            xnan = prim.LogicalOr((
+                prim.Comparison(xr, "!=", xr), prim.Comparison(xi, "!=", xi),
+            ))
+            ynan = prim.LogicalOr((
+                prim.Comparison(yr, "!=", yr), prim.Comparison(yi, "!=", yi),
+            ))
+            take_x = prim.LogicalOr((
+                ynan, prim.LogicalAnd((prim.LogicalNot(xnan), ordered)),
+            ))
+        else:
+            take_x = prim.Comparison(x, inclusive, y)
+            if target.kind == "f":
+                take_x = prim.LogicalOr((take_x, prim.Comparison(y, "!=", y)))
+        return prim.If(take_x, x, y)
 
     def _integer_power(self, expr: Any, base: Any, exponent: Any) -> prim.Expression:
         """``ipow(x, n)`` of :mod:`loopty.math`: loopy's own integer power.
@@ -1610,6 +1695,32 @@ class ExpressionLowerer(Mapper):
 
     # lanky's Abs may dispatch under either name depending on its mapper method.
     map_abs = map_lanky_abs
+
+    def map_extremum(self, expr: Any) -> prim.Expression:
+        """The smaller or larger value, keeping Python's first value on a tie."""
+        promotion = self.lowering.promotion
+        if promotion is None:
+            # The size mapper feeds loopy's PwAff reader. Its dedicated nodes
+            # retain the piecewise-affine shape through the bounds check.
+            node = prim.Min if expr.function == "min" else prim.Max
+            return node(tuple(self.rec(arg) for arg in expr.arguments))
+        types = {promotion.types(arg)[1] for arg in expr.arguments}
+        if len(types) == 1:
+            dtype = next(iter(types))
+            if dtype is not None and dtype.kind in "iu":
+                selected = self.rec(expr.arguments[0])
+                function = prim.Variable(expr.function)
+                for argument in expr.arguments[1:]:
+                    selected = function(selected, self.rec(argument))
+                return selected
+        # A floating-point min/max intrinsic drops a leading NaN and can
+        # choose the other signed zero. Python updates only on a strict order.
+        chosen = expr.arguments[0]
+        operator = "<" if expr.function == "min" else ">"
+        for argument in expr.arguments[1:]:
+            condition = prim.Comparison(argument, operator, chosen)
+            chosen = prim.If(condition, argument, chosen)
+        return self.rec(chosen)
 
     def map_reduction(self, expr: Any) -> prim.Expression:
         """A loopy reduction that is already lowered passes through."""
@@ -2099,6 +2210,7 @@ def _known_functions() -> frozenset[str]:
         names |= set(target.get_device_ast_builder().known_callables)
     names |= set(get_pyopencl_callables())
     names |= set(OPERATIONS)
+    names.update(f"loopty_table_{dtype}" for dtype in _TABLE_FLOATS)
     return frozenset(names)
 
 
@@ -2480,6 +2592,10 @@ class _Builder:
     ) -> None:
         self.term = term
         self.target = target
+        self.bit_tables = {
+            name: values.dtype
+            for name, values in term.tables if values.words is not None
+        }
         #: Parameters and a program's temporaries alike: an access is lowered
         #: the same way whoever allocates the array.
         self.arr_types: dict[str, ArrType] = term.array_types
@@ -2628,6 +2744,13 @@ class _Builder:
     def access(self, name: str, indices: tuple[Any, ...]) -> prim.Expression:
         """The flat-storage reference for an index tuple in index-type axes."""
         variable = prim.Variable(name)
+        if name in self.bit_tables:
+            dtype = self.bit_tables[name]
+            words = (
+                tuple(prim.Subscript(variable, (*indices, part)) for part in (0, 1))
+                if dtype.kind == "c" else (prim.Subscript(variable, indices),)
+            )
+            return prim.Variable(f"loopty_table_{dtype.name}")(*words)
         typ = self.arr_types.get(name)
         if typ is not None and typ.domain is not None:
             return self.domain_access(name, typ, indices)
@@ -3701,6 +3824,21 @@ def lower_generic(
     _refuse_reserved_names(term)
     _refuse_free_name_sorts(term)
     _refuse_colliding_ids(term)
+    if term.evaluations:
+        from lanky.ledger import Status
+
+        from loopty.oracle import IslOracle
+        from loopty.typing import evaluation_bounds
+
+        oracle = IslOracle()
+        for fact in evaluation_bounds(term):
+            answer = oracle.establish(fact) or fact
+            if answer.status not in (Status.DECIDED, Status.PROVED):
+                raise LoweringError(
+                    f"the unused condition at {fact.where} still evaluates its "
+                    f"array reads. {fact.statement} is {answer.status.value}. "
+                    "Guard the index before reading it"
+                )
     builder = _Builder(term, target, layouts)
     _refuse_packed_without_interval_rows(term, builder)
     _refuse_bounds_over_reduction_binders(term, builder)
@@ -3946,9 +4084,21 @@ def lower_generic(
         preambles=(*preambles, *_power_preambles(term, target)),
         assumptions=_no_assumptions(merged),
     )
+    for dtype in sorted(set(builder.bit_tables.values()), key=lambda d: d.name):
+        name = f"loopty_table_{dtype.name}"
+        decoder, _ = _TableValue(name).with_types({}, None)
+        kernel = lp.register_callable(kernel, name, decoder)
+    if builder.bit_tables:
+        entry = kernel.default_entrypoint
+        kernel = kernel.copy(callables_table=kernel.callables_table.set(
+            entry.name, _TableKernel(entry)
+        ))
     if target in ("c", None):
         flags = [WRAP_FLAG] if contraction else [WRAP_FLAG, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
+    if "log2" in _called_functions(term):
+        for name in ("log2", "log2f"):
+            kernel = lp.register_callable(kernel, name, _RealLog2(name))
     assumptions = _scalar_assumptions(term, {arg.name for arg in args})
     if assumptions is not None:
         # Not ``if assumptions:``: truthiness on an isl set is ``__len__``,
@@ -4069,7 +4219,7 @@ def _integer_power_call(node: Any) -> bool:
     return (
         isinstance(node, prim.Call)
         and isinstance(node.function, prim.Variable)
-        and node.function.name == "ipow"
+        and node.function.name in ("ipow", "pow")
         and not (
             len(node.parameters) == 2
             and isinstance(node.parameters[1], int | np.integer)
@@ -4431,7 +4581,7 @@ def _arguments(
     # docs/loopy-notes.md, note 1.
     # An array a math step left unread is set aside: the schedule takes it, as
     # the kernel does, and the compiled run neither declares nor passes it.
-    aside = set(term.set_aside)
+    aside = term.omittable_inputs
     untouched = [
         name
         for name, typ in term.params
@@ -4504,18 +4654,20 @@ def _arguments(
             shape = tuple(_plain(extent) for extent in typ.domain.box())
         else:
             shape = tuple(_plain(size) for size in typ.axes)
-        # loopy checks declared extents in isl, whose constraints cannot
-        # contain a product of named sizes. Reuse the loop's reflected
-        # integer if it actually appears in the device signature.
+        # Retain every extent the source bounds reader can express, including
+        # min/max and arithmetic on their affine regions. A product of named
+        # sizes still needs a reflected integer in the device signature.
         dimensions = []
         for size in shape:
-            if is_affine(size):
-                dimensions.append(size)
-            else:
+            try:
+                expr_text(size)
+            except NonAffine:
                 bound = term.reflections.symbol(size)
                 if bound not in declared or bound not in dict(term.reflected):
                     return None
                 dimensions.append(prim.Variable(bound))
+            else:
+                dimensions.append(size)
         shape = tuple(dimensions)
         free: set[str] = set()
         for size in shape:
@@ -4608,6 +4760,78 @@ def _arguments(
     return args, tuple(array_args), tuple(value_args), tuple(outputs)
 
 
+_TABLE_FLOATS = ("float32", "float64", "complex64", "complex128")
+
+
+class _TableKernel(CallableKernel):
+    """Keep table decoders reached only from Loopy instruction predicates."""
+
+    def _predicate_decoders(self, callables: Mapping) -> set:
+        collect = CallablesIDCollector()
+        return {
+            name for insn in self.subkernel.instructions for pred in insn.predicates
+            for name in collect(pred) if isinstance(callables.get(name), _TableValue)
+        }
+
+    def get_called_callables(self, callables_table: Mapping, recursive=True):
+        return super().get_called_callables(callables_table, recursive) | (
+            self._predicate_decoders(callables_table)
+        )
+
+    def with_types(self, arg_id_to_dtype: Mapping, clbl_inf_ctx: Any):
+        kernel, ctx = super().with_types(arg_id_to_dtype, clbl_inf_ctx)
+        for name in kernel._predicate_decoders(ctx.callables):
+            ctx, _ = ctx.with_callable(name, ctx.callables[name])
+        return kernel, ctx
+
+
+class _TableValue(ScalarCallable):
+    """Reinterpret immutable integer words as the table's NumPy scalar."""
+
+    def with_types(self, arg_id_to_dtype: Mapping, clbl_inf_ctx: Any) -> tuple:
+        dtype = np.dtype(self.name.removeprefix("loopty_table_"))
+        parts = 2 if dtype.kind == "c" else 1
+        word = NumpyType(np.dtype(f"u{dtype.itemsize // parts}"))
+        args = {0: word, -1: NumpyType(dtype)}
+        if parts == 2:
+            args[1] = word
+        return self.copy(
+            arg_id_to_dtype=constantdict(args), name_in_target=self.name
+        ), clbl_inf_ctx
+
+    def generate_preambles(self, target: Any) -> Iterator[tuple[str, str]]:
+        dtype = self.arg_id_to_dtype[-1].dtype
+        word = self.arg_id_to_dtype[0].dtype
+        floating = "float" if word.itemsize == 4 else "double"
+        if isinstance(target, lp.OpenCLTarget):
+            unsigned = "uint" if word.itemsize == 4 else "ulong"
+            result = floating
+            returned = f"as_{floating}(r)"
+            args = f"{unsigned} r"
+            if dtype.kind == "c":
+                result = f"c{floating}_t"
+                args += f", {unsigned} i"
+                returned = f"c{floating}_new(as_{floating}(r), as_{floating}(i))"
+            code = f"inline {result} {self.name}({args}) {{ return {returned}; }}"
+        else:
+            result = floating + (" complex" if dtype.kind == "c" else "")
+            unsigned = f"uint{8 * word.itemsize}_t"
+            args = f"{unsigned} r"
+            words = "r"
+            if dtype.kind == "c":
+                args += f", {unsigned} i"
+                words = "r, i"
+            code = (
+                "#include <stdint.h>\n#include <string.h>\n"
+                + ("#include <complex.h>\n" if dtype.kind == "c" else "")
+                + f"static inline {result} {self.name}({args}) {{\n"
+                f"  const {unsigned} words[] = {{{words}}};\n"
+                f"  {result} value;\n  memcpy(&value, words, sizeof(value));\n"
+                "  return value;\n}"
+            )
+        yield f"40_{self.name}", code
+
+
 def _table(name: str, values: Any, target: str | None) -> Any:
     """The loopy temporary for a constant table (:class:`loopty.table.Table`).
 
@@ -4625,12 +4849,13 @@ def _table(name: str, values: Any, target: str | None) -> Any:
     build ("initializer element is not a compile-time constant"). An array of
     the kernel's function may be initialized by calls.
     """
-    private = target == "opencl" and values.dtype.kind == "c"
+    initializer = values.values if values.words is None else values.words
+    private = target == "opencl" and initializer.dtype.kind == "c"
     return lp.TemporaryVariable(
         name,
-        values.dtype,
-        shape=values.shape,
-        initializer=values.values,
+        initializer.dtype,
+        shape=initializer.shape,
+        initializer=initializer,
         read_only=True,
         address_space=(
             lp.AddressSpace.PRIVATE if private else lp.AddressSpace.GLOBAL

@@ -19,13 +19,74 @@ import pytest
 from lanky.prelude import Real
 from lanky.terms import evaluate_annotations, render
 
-from loopty import Arr, Fin, Where, kernel
+from loopty import Arr, Fin, Where, kernel, reduce_sum
 from loopty.trace import MAX_RUNS, Select, TraceError, trace
 
 pytest.importorskip("loopy")
 
 P = 4
 Q = P + 1
+
+
+def test_discarded_condition_reads_in_source_order_and_refutes_the_bad_cell():
+    from lanky.ledger import Status
+
+    from loopty.executor import LoopyExecutor
+    from loopty.interpret import interpret
+    from loopty.lower import LoweringError
+    from loopty.oracle import IslOracle
+    from loopty.typing import evaluation_bounds
+
+    @kernel
+    def seen(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            if x[i + 1] > 0.0:
+                pass
+            y[i] = 1.0
+
+    (event,) = seen.term.evaluations
+    assert event.text == "if x[i + 1] > 0.0"
+    (fact,) = evaluation_bounds(seen.term)
+    assert fact.where == event.where
+    assert IslOracle().establish(fact).status is Status.REFUTED
+    assert fact.term.lean_obligation().counterexample is not None
+    for run in (
+        lambda args: seen(**args),
+        lambda args: interpret(seen.term, args),
+    ):
+        inputs = {"x": Arr.from_numpy(np.ones(3)), "y": Arr.zeros(3)}
+        with pytest.raises(IndexError):
+            run(inputs)
+        np.testing.assert_array_equal(inputs["y"].numpy(), [1.0, 1.0, 0.0])
+    with pytest.raises(LoweringError, match="unused condition .* still evaluates"):
+        LoopyExecutor().run(seen, x=Arr.from_numpy(np.ones(3)), y=Arr.zeros(3))
+
+
+def test_short_circuit_keeps_a_discarded_read_in_bounds_through_a_program():
+    from lanky.ledger import Status
+
+    from loopty import program
+    from loopty.oracle import IslOracle
+    from loopty.typing import evaluation_bounds
+
+    @kernel
+    def seen(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in x.dom:
+            if i > 0 and x[i - 1] > 0.0:
+                pass
+            y[i] = 1.0
+
+    @program
+    def use(values, output):
+        seen(values, output)
+
+    for caller, inputs, output in (
+        (seen, {"x": np.arange(4.0), "y": np.zeros(4)}, "y"),
+        (use, {"values": np.arange(4.0), "output": np.zeros(4)}, "output"),
+    ):
+        (fact,) = evaluation_bounds(caller.term)
+        assert IslOracle().establish(fact).status is Status.DECIDED
+        agrees(caller, inputs, output, np.ones(4))
 
 
 def term_of(fn):
@@ -317,6 +378,40 @@ def test_more_paths_than_the_cap_are_refused() -> None:
     message = str(caught.value)
     assert f"has more than {MAX_RUNS} paths through its branches" in message
     assert "x[i] > 0.0, x[i] > 1.0" in message
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_reduction_in_a_branch_names_its_source_and_rewrite(nested):
+    def guarded(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            total = reduce_sum(x[j] for j in x.dom)
+            if (abs(total + x[i]) if nested else total) > 1:
+                y[i] = 1.0
+
+    with pytest.raises(TraceError) as caught:
+        term_of(guarded)
+    assert "test_branches.py:" in str(caught.value)
+    assert "contains a reduction" in str(caught.value)
+    assert "Store the sum in an array in a preceding statement" in str(caught.value)
+
+
+def test_a_guard_can_read_a_sum_stored_in_a_preceding_statement():
+    from loopty.executor import LoopyExecutor
+
+    @kernel
+    def stored(
+        x: Arr[Fin[n], Real], t: Arr[Fin[1], Real], y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        t[0] = reduce_sum(x[j] for j in x.dom)
+        for i in y.dom:
+            if t[0] > 1:
+                y[i] = 1.0
+
+    for x, expected in (([0.5, 0.5], [0, 0]), ([0.5, 0.75], [1, 1])):
+        result = LoopyExecutor().run(
+            stored, x=np.array(x), t=np.zeros(1), y=np.zeros(2)
+        )
+        np.testing.assert_array_equal(result["y"], expected)
 
 
 def test_a_while_on_a_traced_condition_is_refused() -> None:

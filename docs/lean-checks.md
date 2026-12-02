@@ -378,8 +378,12 @@ before.
 
 `scripts/lean_coverage.py` offers every fact isl decides about every example
 and test kernel to Lean, the casts each file's `rejected*` functions refuse
-included, from an empty proof cache. Its report, with Lean v4.29.1 (a
-file's time is Lean's on all its facts, a part's on one declaration):
+included, from an empty proof cache. The tool also offers Lean program
+postconditions stated from what the calls store. Their table gives the
+program's incoming evidence, the result with the available Lean project
+and the time. The following recorded run on Lean v4.29.1 measured the isl
+facts. Each file's time covers all its facts and each part's time covers
+one declaration.
 
 Of 1710 facts isl decides in 34 files (12 of them a claim a kernel cites, applied to what isl decided), Lean proved 1644; 28 stay decided; 37 refuted facts have their negation proved at isl's counterexample; 1 refuted facts are stated for isl only. 573 more facts are not isl's to decide (by type, tested, assumed).
 
@@ -540,7 +544,9 @@ asked about, and claims core Lean has no words for; each says so with
   so has `tests/kernels/windows.py` a split after a window whose reader is a
   scatter-add, `y[node[i]] += ...`: the window's classes, and none of two
   updates.
-- **A part of a tile isl computed:** a statement in one of two tiled loops is
-  split by the part of the tile's map over its loop, which isl computes; a
-  cast with such a step is left `decided`; none of the examples has one;
-  issue [#189](https://github.com/xywei/loopty/issues/189).
+- **Affine projections requiring an existential witness.** When a statement
+  runs in a subset of a map's loops, Loopty can retain the original
+  conjuncts on those coordinates if zero on the discarded coordinates
+  satisfies all remaining conjuncts at every size. A tile has this property,
+  so Lean checks its projected split and subsequent casts. Other projected
+  maps can stay `decided isl` when the discarded constraints need a witness.

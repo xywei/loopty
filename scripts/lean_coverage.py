@@ -146,6 +146,7 @@ def check(paths: list[Path]) -> list[dict[str, Any]]:
     from lanky.plugins import registry
 
     from loopty.oracle import IslOracle
+    from loopty.unfolding import Unfolded
 
     lean = LeanOracle()
     available, reason = lean.availability()
@@ -158,17 +159,18 @@ def check(paths: list[Path]) -> list[dict[str, Any]]:
     for path in paths:
         where = str(path.relative_to(ROOT))
         for fact in _facts(path):
-            if not _isls(fact):
+            direct = isinstance(fact.term, Unfolded)
+            if not direct and not _isls(fact):
                 records.append(
                     {"file": where, "kind": fact.kind, "statement": fact.statement,
                      "outcome": "not isl's", "by": fact.decided_by or fact.status.value}
                 )
                 continue
             start = time.monotonic()
-            if fact.status is Status.ASSUMED:
+            if fact.status is Status.ASSUMED and not direct:
                 result = establish(fact)
             else:
-                result = lean.establish(fact)
+                result = lean.establish(fact) or fact
             seconds = time.monotonic() - start
             provenance = result.provenance
             parts = provenance.get("lean_parts") or []
@@ -188,7 +190,7 @@ def check(paths: list[Path]) -> list[dict[str, Any]]:
                 )
                 why = said
             else:
-                outcome = "decided, not proved"
+                outcome = "not proved" if direct else "decided, not proved"
                 why = (
                     provenance.get("lean_reason")
                     or provenance.get("lean_declined")
@@ -197,7 +199,9 @@ def check(paths: list[Path]) -> list[dict[str, Any]]:
             records.append(
                 {
                     "file": where,
-                    "by": fact.decided_by or "isl",
+                    "by": fact.decided_by or (fact.status.value if direct else "isl"),
+                    "basis": "stored equations" if direct else "isl",
+                    "input_status": fact.status.value,
                     "owner": fact.owner,
                     "kind": fact.kind,
                     "statement": fact.statement,
@@ -221,10 +225,15 @@ def check(paths: list[Path]) -> list[dict[str, Any]]:
 def report(records: list[dict[str, Any]]) -> str:
     """The records as the Markdown of ``docs/lean-checks.md``."""
     lines: list[str] = []
-    isl = [r for r in records if r["outcome"] != "not isl's"]
+    direct = [r for r in records if r.get("basis") == "stored equations"]
+    isl = [
+        r for r in records
+        if r["outcome"] != "not isl's" and r.get("basis") != "stored equations"
+    ]
     counts = Counter(r["outcome"] for r in isl)
     proved = counts["proved"]
     applied = sum(1 for r in isl if r.get("by") == "claim")
+    other = len(records) - len(isl) - len(direct)
     lines.append(
         f"Of {len(isl)} facts isl decides in {len({r['file'] for r in records})} "
         "files"
@@ -248,9 +257,27 @@ def report(records: list[dict[str, Any]]) -> str:
             if counts["refuted, not stated"]
             else ""
         )
-        + f". {len(records) - len(isl)} more facts are not isl's to decide "
+        + f". {other} more facts are not isl's to decide "
         "(by type, tested, assumed)."
     )
+    if direct:
+        measured = sum(r["outcome"] == "proved" for r in direct)
+        lines.extend([
+            "",
+            f"Lean proved {measured} of {len(direct)} program postconditions "
+            "stated directly from what their calls store.",
+            "",
+            "| file | program | before Lean | Lean result | time |",
+            "|---|---|---|---|---:|",
+        ])
+        for row in direct:
+            result = row["outcome"]
+            if row.get("why"):
+                result += ". " + " ".join(str(row["why"]).split()).replace("|", "\\|")
+            lines.append(
+                f"| `{row['file']}` | `{row['owner']}` | {row['input_status']} | "
+                f"{result} | {row['seconds']:.2f} s |"
+            )
     lines.append("")
     lines.append(
         "| file | isl facts | proved | decided, not proved "
