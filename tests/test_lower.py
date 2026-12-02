@@ -126,7 +126,7 @@ def too_many_clipped_cells(
 def test_the_piecewise_shape_check_rejects_an_actual_out_of_bounds_read() -> None:
     from loopy.diagnostic import LoopyIndexError
 
-    with pytest.raises(LoopyIndexError, match="outside"):
+    with pytest.raises(LoopyIndexError, match="out-of-bounds"):
         code_for(too_many_clipped_cells.term)
 
 
@@ -143,7 +143,7 @@ def test_an_affine_expression_of_a_clipped_extent_remains_a_checked_shape():
 
     entry = lower(scaled.term).default_entrypoint
     assert entry.arg_dict["x"].shape is not None
-    with pytest.raises(LoopyIndexError, match="outside"):
+    with pytest.raises(LoopyIndexError, match="out-of-bounds"):
         code_for(scaled.term)
 
 

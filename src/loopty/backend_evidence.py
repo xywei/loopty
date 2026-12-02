@@ -18,6 +18,8 @@ import pymbolic.primitives as p
 from loopy.symbolic import IdentityMapper
 from loopy.tools import LoopyKeyBuilder
 
+from loopty.named import as_isl
+
 
 class InvalidStorageEvidence(ValueError):
     """The supplied output does not implement the requested storage rewrite."""
@@ -152,7 +154,7 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
         and any(not isinstance(x, int) for x in shape)
     ):
         fresh = output.default_entrypoint.temporary_variables.get(name)
-        bounds = before.assumptions.to_set()
+        bounds = as_isl(before.assumptions)
         if (
             fresh is None
             or not isinstance(fresh.shape, tuple)

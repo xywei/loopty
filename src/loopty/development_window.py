@@ -49,13 +49,13 @@ def describe_window(unit, storage, *, domain_of=None):
         from loopy.symbolic import condition_to_set
 
         def domain_of(kernel, instruction):
-            dom = kernel.get_inames_domain(instruction.within_inames).to_set()
-            dom = dom.intersect_params(kernel.assumptions.to_set())
+            dom = kernel.get_inames_domain(instruction.within_inames)
+            dom = dom & kernel.assumptions
             for guard in instruction.predicates:
-                condition = condition_to_set(dom.space, guard)
+                condition = condition_to_set(dom.var_pw_affs, guard)
                 if condition is None:
                     raise UnsupportedWindow("a guard is not affine")
-                dom = dom.intersect(condition)
+                dom = dom & condition
             return dom
 
     insns = entry.instructions

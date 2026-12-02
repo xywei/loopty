@@ -17,6 +17,7 @@ import loopy as lp
 import pymbolic.primitives as p
 
 from loopty import window as win
+from loopty.named import as_isl
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class StorageResult:
 
 def _private_shape(request: WindowRequest) -> tuple[int, ...] | None:
     """An OpenCL private array needs a constant capacity on every work item."""
-    assumed = request.kernel.default_entrypoint.assumptions.to_set()
+    assumed = as_isl(request.kernel.default_entrypoint.assumptions)
     shape = []
     for extent in request.extents:
         if isinstance(extent, int):
