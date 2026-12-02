@@ -68,8 +68,8 @@ import islpy as isl
 import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
+from loopy.symbolic import IdentityMapper, TypeCast, set_to_cond_expr
 from loopy.symbolic import Reduction as LoopyReduction
-from loopy.symbolic import TypeCast, set_to_cond_expr
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder
 from loopy.target.c.c_execution import CCompiler
 from loopy.target.c.codegen.expression import (
@@ -100,6 +100,7 @@ from loopty.operations import (
     CODE_DIGEST,
     OPERATIONS,
     NumpyArithmetic,
+    ScalarLiteral,
     numpy_arithmetic_preambles,
 )
 from loopty.promotion import MATH_FUNCTIONS, Promotion
@@ -608,6 +609,8 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         (:func:`_natural_power`); any other is loopy's.
         """
         exponent = expr.exponent
+        if isinstance(exponent, ScalarLiteral):
+            exponent = exponent.value
         if (
             isinstance(exponent, int | np.integer)
             and not isinstance(exponent, bool)
@@ -832,6 +835,55 @@ def walk(expr: Any) -> Iterator[Any]:
     yield expr
     for child in _children(expr):
         yield from walk(child)
+
+
+def _distinguish_scalars(insns: list[Any]) -> list[Any]:
+    """Protect equal subexpressions whose immediate literals have different types.
+
+    Loopy caches rebuilt expressions by ordinary pymbolic equality, which
+    equates numpy constants across dtypes. Keep the usual literal IR wherever
+    that cache would agree with the intended dtype (#170).
+    """
+    def scalars(items: tuple[Any, ...]) -> Iterator[Any]:
+        for item in items:
+            if _is_literal(item):
+                yield item
+            elif isinstance(item, tuple):
+                yield from scalars(item)
+
+    seen: dict[Any, tuple[Any, ...]] = {}
+    protect: set[int] = set()
+    for insn in insns:
+        exprs = (insn.assignee, insn.expression, tuple(insn.predicates))
+        for node in walk(exprs):
+            if not isinstance(node, prim.ExpressionNode):
+                continue
+            values = tuple(scalars(_children(node)))
+            if not values:
+                continue
+            before = seen.setdefault(node, values)
+            if before is values:
+                continue
+            for left, right in zip(before, values, strict=True):
+                if type(left) is not type(right) or (
+                    isinstance(left, np.generic) and left.tobytes() != right.tobytes()
+                ):
+                    protect.update(
+                        id(v) for v in (left, right) if isinstance(v, np.generic)
+                    )
+    if not protect:
+        return insns
+
+    class ProtectScalars(IdentityMapper):
+        def get_cache_key(self, expr: Any) -> int:
+            # The old expression's equality is precisely what this pass repairs.
+            return id(expr)
+
+        def map_constant(self, expr: Any) -> Any:
+            return ScalarLiteral.of(expr) if id(expr) in protect else expr
+
+    mapper = ProtectScalars()
+    return [insn.with_transformed_expressions(mapper) for insn in insns]
 
 
 # ``arrays_of`` used to live here, walking one expression for the array names in
@@ -3874,7 +3926,7 @@ def lower_generic(
     preambles = () if contraction else _no_contraction_preambles(target)
     kernel = lp.make_kernel(
         merged,
-        insns,
+        _distinguish_scalars(insns),
         args,
         target=target_for(target),
         lang_version=_LANG_VERSION,

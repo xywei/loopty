@@ -41,8 +41,10 @@ from typing import Any
 import numpy as np
 from loopy.codegen import SeenFunction
 from loopy.expression import dtype_to_type_context
+from loopy.symbolic import TypeCast
 from loopy.types import NumpyType
 from pymbolic import var
+from pymbolic.primitives import Power, expr_dataclass
 
 __all__ = [
     "CODE_DIGEST",
@@ -278,6 +280,29 @@ def numpy_arithmetic_preambles(preamble_info: Any) -> Iterator[tuple[str, str]]:
         )
 
 
+@expr_dataclass(init=False)
+class ScalarLiteral(TypeCast):
+    """A Loopy constant distinguished by numpy dtype and exact bit pattern.
+
+    The type-cast interface gives ordinary loopy mappers its result type
+    and a child with no dependencies. Loopty's target and affine readers
+    recover the scalar from its bits.
+    """
+
+    mapper_method = "map_type_cast"
+
+    @classmethod
+    def of(cls, value: np.generic) -> ScalarLiteral:
+        bits = np.asarray(value, dtype=value.dtype.newbyteorder("<")).tobytes()
+        return cls(value.dtype, int.from_bytes(bits, "little"))
+
+    @property
+    def value(self) -> Any:
+        dtype = self.type.numpy_dtype
+        bits = int(self.child).to_bytes(dtype.itemsize, "little")
+        return np.frombuffer(bits, dtype=dtype.newbyteorder("<"))[0]
+
+
 class NumpyArithmetic:
     """loopy's C expression code generator, with ``//``, ``%``, ``<<``, ``>>`` numpy's.
 
@@ -440,12 +465,19 @@ class NumpyArithmetic:
         left out. A conversion into an integer narrower than ``int`` is
         always written.
         """
+        if isinstance(expr, ScalarLiteral):
+            return self.map_constant(expr.value, type_context)
         dtype = expr.type.numpy_dtype
         if dtype.kind in "iu" and dtype.itemsize < 4:
             registry = self.codegen_state.ast_builder.target.get_dtype_registry()
             cast = var(f"({registry.dtype_to_ctype(expr.type)}) ")
             return cast(self.rec(expr.child, type_context))
         return super().map_type_cast(expr, type_context)
+
+    def map_power(self, expr: Any, type_context: Any) -> Any:
+        if isinstance(expr.exponent, ScalarLiteral):
+            expr = Power(expr.base, expr.exponent.value)
+        return super().map_power(expr, type_context)
 
     def map_floor_div(self, expr: Any, type_context: Any) -> Any:
         return self._numpy_operation(

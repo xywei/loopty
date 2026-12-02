@@ -2308,9 +2308,7 @@ def unsigned_subtrahend(
 ):
     """A ``uint64`` scalar subtracted from a ``uint64``.
 
-    A kernel of its own: in one with ``numpy_subtrahends``'s ``z``, loopy maps
-    ``-1 * np.uint64(1)`` to the ``-1 * np.float64(1.0)`` it met first, which
-    pymbolic finds equal (#170).
+    The mixed-dtype, two-statement case is covered in test_typed_literals.
     """
     for i in u.dom:
         w[i] = u[i] - np.uint64(1)
