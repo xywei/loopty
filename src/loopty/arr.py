@@ -329,8 +329,11 @@ class Arr:
     def _over(cls, fixed: Fixed, storage: str, values: np.ndarray) -> Arr:
         """An array over ``fixed`` whose ``storage`` buffer is ``values``."""
         storage = _storage(storage)
-        if storage == "packed":
-            fixed.table()  # refuses a domain whose rows are not intervals
+        if storage == "packed" and not all(
+            piece.rows_are_intervals() for piece in fixed.pieces
+        ):
+            # A sparse symbolic row can still be an interval at these sizes.
+            fixed.table()
         array = object.__new__(cls)
         array._values = values
         array._offsets = None
@@ -611,7 +614,7 @@ class Arr:
         if self._domain is None:
             raise TypeError("only an array over a domain has a layout to choose")
         layout = self._domain if layout is None else layout
-        if storage == self._storage and layout.same_layout(self._domain):
+        if storage == self._storage and layout.same_layout(self._domain, storage):
             return self._values
         return layout.scatter(self.cells(), _storage(storage))
 
@@ -626,8 +629,9 @@ class Arr:
             raise TypeError("only an array over a domain has a layout to load")
         layout = self._domain if layout is None else layout
         buffer = np.asarray(buffer)
-        if storage == self._storage and layout.same_layout(self._domain):
-            self._values[...] = buffer.reshape(self._values.shape)
+        if storage == self._storage and layout.same_layout(self._domain, storage):
+            if buffer is not self._values:
+                self._values[...] = buffer.reshape(self._values.shape)
             return
         values = layout.gather(buffer.reshape(layout.storage_shape(storage)), storage)
         self._domain.scatter(values, self._storage or "box", into=self._values)
