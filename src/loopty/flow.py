@@ -129,7 +129,7 @@ from lanky.terms import Extremum, init_args
 from loopty.description import Description, Disjunct, describe, description_of
 from loopty.idx import Reflections
 from loopty.names import check_names
-from loopty.term import ArrType, Stmt, Term, commutes, count_param_names
+from loopty.term import Access, ArrType, Stmt, Term, commutes, count_param_names
 
 __all__ = [
     "Footprint",
@@ -567,6 +567,38 @@ def instance_domain(stmt: Stmt, index: int, depth: int) -> isl.Set:
 # {{{ footprints
 
 
+def index_coordinates(
+    indices: Sequence[Any], distinct: Collection[str], inames: Sequence[str]
+) -> tuple[tuple[str | None, ...], tuple[Any, ...]]:
+    """Coordinates proving equality for reads of the same injective array.
+
+    Keep the name for each indirect axis. A comparison can substitute these
+    coordinates only when both arrays at that axis are the very same array.
+    Accept direct loop coordinates and literals, whose value is exact.
+    """
+    sources: list[str | None] = []
+    coordinates = []
+    for index in indices:
+        if isinstance(index, Access):
+            name, at = index.array, index.indices
+        elif isinstance(index, prim.Subscript) and isinstance(
+            index.aggregate, prim.Variable
+        ):
+            name, at = index.aggregate.name, index.index_tuple
+        else:
+            name, at = None, ()
+        if name in distinct and all(
+            isinstance(k, int) or (isinstance(k, prim.Variable) and k.name in inames)
+            for k in at
+        ):
+            sources.append(name)
+            coordinates.extend(at)
+        else:
+            sources.append(None)
+            coordinates.append(index)
+    return tuple(sources) if any(sources) else (), tuple(coordinates)
+
+
 @dataclass(frozen=True)
 class Footprint:
     """What one statement does to one array, as a map instance -> cell.
@@ -581,6 +613,20 @@ class Footprint:
     array: str
     kind: str
     relation: isl.Map
+    index_arrays: tuple[str | None, ...] = ()
+    input_cells: isl.Map | None = None
+
+    @property
+    def equality_coordinates(self) -> isl.Map:
+        """The coordinates whose equality decides a collision with this same access."""
+        return self.relation if self.input_cells is None else self.input_cells
+
+    def sharing(self, other: Footprint) -> isl.Map:
+        """Instance pairs that can reach the same output cell."""
+        if self.input_cells is not None and self.index_arrays == other.index_arrays:
+            assert other.input_cells is not None
+            return self.input_cells.apply_range(other.input_cells.reverse())
+        return self.relation.apply_range(other.relation.reverse())
 
     @property
     def touches_memory(self) -> bool:
@@ -1243,20 +1289,27 @@ def footprints(term: Term) -> tuple[Footprint, ...]:
         pad = _align(pad_map(len(stmt.inames), index, depth), stmt.domain.get_space())
         into_instances = pad.reverse()
         for array, indices, kind, inames, domain in statement_accesses(stmt, term):
-            relation = access_relation(inames, domain, indices)
-            extra = len(inames) - len(stmt.inames)
-            if extra > 0:
-                relation = relation.project_out(
-                    isl.dim_type.in_, len(stmt.inames), extra
+            def padded(at: Sequence[Any]) -> isl.Map:
+                relation = access_relation(inames, domain, at)
+                extra = len(inames) - len(stmt.inames)
+                if extra > 0:
+                    relation = relation.project_out(
+                        isl.dim_type.in_, len(stmt.inames), extra
+                    )
+                elif extra < 0:
+                    lift = _lift(len(stmt.inames), len(inames))
+                    lift = _align(lift, relation.get_space())
+                    relation = lift.apply_range(_align(relation, lift.get_space()))
+                relation = _align(relation, into_instances.get_space())
+                return into_instances.apply_range(relation)
+
+            sources, at = index_coordinates(indices, term.distinct_inputs, inames)
+            input_cells = padded(at) if sources else None
+            out.append(
+                Footprint(
+                    stmt.id, index, array, kind, padded(indices), sources, input_cells
                 )
-            elif extra < 0:
-                lift = _lift(len(stmt.inames), len(inames))
-                lift = _align(lift, relation.get_space())
-                relation = lift.apply_range(_align(relation, lift.get_space()))
-            padded = into_instances.apply_range(
-                _align(relation, into_instances.get_space())
             )
-            out.append(Footprint(stmt.id, index, array, kind, padded))
     return tuple(out)
 
 
@@ -1811,7 +1864,7 @@ def dependences(term: Term) -> isl.Map:
                 and second.stmt in updates
             ):
                 continue
-            shared = first.relation.apply_range(second.relation.reverse())
+            shared = first.sharing(second)
             pairs = shared.intersect(_align(before, shared.get_space()))
             if pairs.is_empty():
                 continue

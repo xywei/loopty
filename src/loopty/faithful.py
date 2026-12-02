@@ -1341,6 +1341,8 @@ def _draw(
     sort: Any, shape: tuple[int, ...], sizes: Mapping[str, int], rng: Any
 ) -> np.ndarray:
     """Values of one sort, of one shape; see :func:`sample_arguments`."""
+    from loopty.idx import Distinct
+
     base = sort.base if isinstance(sort, Refined) else sort
     if isinstance(base, FinType):
         bound = _extent(base.bound, sizes)
@@ -1348,6 +1350,11 @@ def _draw(
             if int(np.prod(shape)) == 0:
                 return np.zeros(shape, dtype=np.int64)
             raise _NoSample(f"{base} has no points at {dict(sizes)}")
+        if isinstance(base, Distinct):
+            count = int(np.prod(shape))
+            if count > bound:
+                raise _NoSample(f"{count} distinct cells cannot fit in {base}")
+            return rng.choice(bound, size=shape, replace=False).astype(np.int64)
         return rng.integers(0, bound, size=shape, dtype=np.int64)
     name = getattr(base, "name", None)
     if name == "Nat":

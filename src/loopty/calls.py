@@ -697,6 +697,17 @@ class _Inlining:
                 f"an array of {self.caller}, a row of one (A[i]), or the cells an "
                 "array of indices picks (u[cell[c]])"
             )
+        from loopty.idx import Distinct
+
+        if isinstance(typ.dtype, Distinct):
+            if not isinstance(value.type.dtype, Distinct) or isinstance(
+                value, _GatherView
+            ):
+                self.refuse(
+                    f"{param} requires distinct indices and {value.name} has no "
+                    "such evidence. Pass a Distinct[Fin[n]] array or one of its rows"
+                )
+            self.tracer.called_with_distinct.add(_root(value))
         given = value.type
         if typ.domain is not None or given.domain is not None:
             return self.over_a_domain(param, typ, value, pending)
