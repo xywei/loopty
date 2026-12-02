@@ -1,0 +1,386 @@
+"""The hexahedron's r and s passes on one (field, element, k) workgroup.
+
+A deliberately narrow consumer of released Loopy fusion, local temporaries,
+barriers and linearization. Only the two equations and dense fixed-size
+layout checked below are accepted. The source and scheduled units retained
+by the pilot are the ones used to produce the OpenCL programs.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import islpy as isl
+import loopy as lp
+import numpy as np
+from lanky.ledger import Fact, Status
+from loopy.kernel.data import GroupInameTag, LocalInameTag
+from loopy.kernel.instruction import Assignment, BarrierInstruction
+from loopy.schedule import (
+    Barrier,
+    CallKernel,
+    EnterLoop,
+    LeaveLoop,
+    ReturnFromKernel,
+    RunInstruction,
+)
+from loopy.symbolic import IdentityMapper, Reduction
+from loopy.tools import LoopyKeyBuilder
+from pymbolic import var
+
+from loopty.isl_reading import declining
+
+_GROUP = {"e": GroupInameTag(0), "q": GroupInameTag(1), "k": GroupInameTag(2)}
+_LANES = {"i": LocalInameTag(0), "j": LocalInameTag(1)}
+_MAPPING = {**_GROUP, **_LANES}
+_OUTER = frozenset(_MAPPING)
+_NO_CONTRACTION = ("04_no_fp_contract", "#pragma OPENCL FP_CONTRACT OFF")
+q, e, k, j, i, a, b = map(var, ("q", "e", "k", "j", "i", "a", "b"))
+_V = var("v")[q, e, k, j, i]
+_VS = var("vs")[q, e, k, j, i]
+_TILE = var("tile")[j, i]
+_R = var("Fr")[q, i, a] * var("w")[q, e, k, j, a]
+_S = var("Fs")[q, j, b] * var("v")[q, e, k, b, i]
+_LOCAL_S = var("Fs")[q, j, b] * var("tile")[b, i]
+
+
+class InvalidWorkgroup(ValueError):
+    """The retained source or final scheduled kernel contradicts its evidence."""
+
+
+def _check(holds, reason):
+    if not holds:
+        raise InvalidWorkgroup(reason)
+
+
+def _box(kernel, axes, extents):
+    domain = kernel.get_inames_domain(axes).to_set()
+    domain = domain.project_out_except(axes, [isl.dim_type.set])
+    names = domain.get_var_names(isl.dim_type.set)
+    _check(set(names) == set(axes), "missing iteration coordinate")
+    bounds = " and ".join(f"0 <= {v} < {extents[v]}" for v in names)
+    expected = isl.Set("{ [" + ", ".join(names) + "] : " + bounds + " }")
+    _check(domain.is_equal(expected), "iteration domain does not cover the full box")
+
+
+def _array(array, shape):
+    strides = tuple(math.prod(shape[index + 1 :]) for index in range(len(shape)))
+    _check(
+        tuple(array.shape) == shape and array.dtype.numpy_dtype == np.float64,
+        f"{array.name} has the wrong extents or dtype",
+    )
+    _check(
+        array.offset == 0 and tuple(tag.stride for tag in array.dim_tags) == strides,
+        f"{array.name} is not contiguous at zero offset",
+    )
+
+
+def _source(unit, axis, sizes):
+    entry = unit.default_entrypoint
+    n, ne, nq = sizes["i"], sizes["e"], sizes["q"]
+    shape = (nq, ne, n, n, n)
+    names = ("Fr", "w", "v") if axis == "a" else ("Fs", "v", "vs")
+    _check(set(entry.arg_dict) == set(names), "unexpected source array")
+    for name, dims in zip(names, ((nq, n, n), shape, shape), strict=True):
+        _array(entry.arg_dict[name], dims)
+    _check(
+        not entry.temporary_variables and len(entry.instructions) == 1,
+        "expected one source assignment with no intermediate writes",
+    )
+    (insn,) = entry.instructions
+    lhs, product = (_V, _R) if axis == "a" else (_VS, _S)
+    _check(
+        isinstance(insn, Assignment)
+        and insn.assignee == lhs
+        and insn.expression == Reduction("sum", (axis,), product)
+        and insn.within_inames == _OUTER
+        and not insn.predicates,
+        f"source {entry.name} does not compute its stated {axis}-pass equation",
+    )
+    _box(entry, _OUTER | {axis}, sizes)
+
+
+class _LocalCells(IdentityMapper):
+    def map_subscript(self, expr, *args, **kwargs):
+        if expr.aggregate == var("v"):
+            _check(
+                expr.index_tuple[:3] == (q, e, k), "v is read from a different owner"
+            )
+            return var("tile")[expr.index_tuple[3:]]
+        return super().map_subscript(expr, *args, **kwargs)
+
+
+def _tag(unit):
+    entry = unit.default_entrypoint
+    # Loop priorities among hardware axes no longer constrain a sequential loop.
+    unit = unit.with_kernel(entry.copy(loop_priority=frozenset()))
+    return lp.tag_inames(unit, _MAPPING)
+
+
+def _linearized(unit):
+    pre = lp.preprocess_kernel(unit)
+    return pre.with_kernel(
+        lp.get_one_linearized_kernel(pre.default_entrypoint, pre.callables_table)
+    )
+
+
+def _instructions(kernel, sizes):
+    expected_tags = {name: frozenset({tag}) for name, tag in _MAPPING.items()}
+    expected_tags.update(a=frozenset(), b=frozenset())
+    _check(
+        {n: v.tags for n, v in kernel.inames.items()} == expected_tags,
+        "workgroup ownership or local lane mapping changed",
+    )
+    _box(kernel, _OUTER | {"a"}, sizes)
+    _box(kernel, _OUTER | {"b"}, sizes)
+    instructions = kernel.instructions
+    barriers = [s for s in instructions if isinstance(s, BarrierInstruction)]
+    _check(len(barriers) == 1, "expected one explicit barrier")
+    (barrier,) = barriers
+    _check(
+        barrier.mem_kind == barrier.synchronization_kind == "local",
+        "barrier needs workgroup synchronization and a local-memory fence",
+    )
+    _check(
+        barrier.within_inames == _OUTER and not barrier.predicates,
+        "barrier must be reached by every work-item",
+    )
+    assigns = [s for s in instructions if isinstance(s, Assignment)]
+    _check(len(instructions) == 7 and len(assigns) == 6, "extra write or instruction")
+    _check(
+        all(not s.predicates for s in assigns), "a predicated assignment leaves holes"
+    )
+
+    def one(predicate, why):
+        hits = [s for s in assigns if predicate(s)]
+        _check(len(hits) == 1, why)
+        return hits[0]
+
+    out = {}
+    accs = set()
+    for name, lhs, axis, product in (("r", _TILE, "a", _R), ("s", _VS, "b", _LOCAL_S)):
+        store = one(lambda s: s.assignee == lhs, f"wrong {name}-pass cell or owner")
+        acc = store.expression
+        _check(
+            store.within_inames == _OUTER and isinstance(acc, type(var("acc"))),
+            f"wrong {name}-pass value or writer domain",
+        )
+        accs.add(acc.name)
+        temp = kernel.temporary_variables.get(acc.name)
+        _check(
+            temp is not None
+            and temp.address_space == lp.AddressSpace.PRIVATE
+            and not temp.shape
+            and temp.dtype.numpy_dtype == np.float64
+            and temp.base_storage is None
+            and temp.initializer is None,
+            "each sum needs a private scalar accumulator",
+        )
+        init = one(
+            lambda s: s.assignee == acc and s.within_inames == _OUTER,
+            "accumulator not initialized once per output",
+        )
+        _check(
+            type(init.expression) in (float, np.float64)
+            and float(init.expression).hex() == (0.0).hex(),
+            "sum must start at positive zero",
+        )
+        update = one(
+            lambda s: s.assignee == acc and s.within_inames == (_OUTER | {axis}),
+            "wrong reduction coverage",
+        )
+        _check(
+            update.expression == acc + product, f"wrong {name}-pass producer or value"
+        )
+        out[name] = (init.id, update.id, store.id)
+    _check(
+        len(accs) == 2 and set(kernel.temporary_variables) == accs | {"tile"},
+        "unexpected or aliased storage",
+    )
+    tile = kernel.temporary_variables["tile"]
+    _check(
+        tile.address_space == lp.AddressSpace.LOCAL
+        and tile.base_storage is None
+        and tile.initializer is None
+        and tile.base_indices == (0, 0),
+        "wrong tile allocation",
+    )
+    _array(tile, (sizes["j"], sizes["i"]))
+    return out, barrier.id
+
+
+def _schedule(kernel, phases, barrier_id):
+    stack, positions, loops, barriers = [], {}, [], []
+    stream = kernel.linearization
+    _check(
+        stream
+        and isinstance(stream[0], CallKernel)
+        and isinstance(stream[-1], ReturnFromKernel)
+        and stream[0].kernel_name == stream[-1].kernel_name == kernel.name,
+        "expected one launch",
+    )
+    for pos, event in enumerate(stream[1:-1], 1):
+        if isinstance(event, EnterLoop):
+            stack.append(event.iname)
+            loops.append(event.iname)
+        elif isinstance(event, LeaveLoop):
+            _check(stack and stack.pop() == event.iname, "unbalanced reduction loop")
+        elif isinstance(event, RunInstruction):
+            _check(event.insn_id not in positions, "instruction executed twice")
+            positions[event.insn_id] = (pos, tuple(stack))
+        elif isinstance(event, Barrier):
+            _check(
+                not stack
+                and event.originating_insn_id == barrier_id
+                and event.mem_kind == event.synchronization_kind == "local",
+                "barrier is divergent, misplaced, or missing its local fence",
+            )
+            barriers.append(pos)
+        else:
+            raise InvalidWorkgroup("unsupported event in the final launch")
+    _check(
+        not stack and loops == ["a", "b"] and len(barriers) == 1,
+        "missing phase or barrier",
+    )
+    for name, axis in (("r", "a"), ("s", "b")):
+        events = [positions.get(id_) for id_ in phases[name]]
+        _check(
+            all(events) and [v[1] for v in events] == [(), (axis,), ()],
+            "incorrect final reduction schedule",
+        )
+        _check(events[0][0] < events[1][0] < events[2][0], "sum used before completion")
+    _check(
+        positions[phases["r"][2]][0] < barriers[0] < positions[phases["s"][1]][0],
+        "local cell read before its producer and fence",
+    )
+
+
+@dataclass(frozen=True)
+class WorkgroupPasses:
+    sources: tuple
+    baseline: tuple
+    scheduled: Any
+    sizes: dict
+    fact: Fact
+    witnesses: tuple[Fact, ...]
+
+    def verify(self):
+        for unit, axis in zip(self.sources, ("a", "b"), strict=True):
+            _source(unit, axis, self.sizes)
+        entry = self.scheduled.default_entrypoint
+        n, ne, nq = self.sizes["i"], self.sizes["e"], self.sizes["q"]
+        _check(set(entry.arg_dict) == {"Fr", "Fs", "w", "vs"}, "unexpected buffer")
+        for name in ("Fr", "Fs", "w", "vs"):
+            shape = (nq, n, n) if name in ("Fr", "Fs") else (nq, ne, n, n, n)
+            _array(entry.arg_dict[name], shape)
+        _check(_NO_CONTRACTION in entry.preambles, "changed floating-point contraction")
+        phases, barrier = _instructions(entry, self.sizes)
+        _schedule(entry, phases, barrier)
+        key = LoopyKeyBuilder()
+        _check(
+            [key(unit) for unit in self.sources] == self.fact.provenance["source_keys"]
+            and key(self.scheduled) == self.fact.provenance["scheduled_key"]
+            and [key(unit) for unit in self.baseline]
+            == self.fact.provenance["baseline_keys"],
+            "the retained sources, baseline or scheduled kernel changed",
+        )
+
+    def fits(self, device):
+        self.verify()
+        n = self.sizes["i"]
+        return (
+            n * n <= device.max_work_group_size
+            and all(n <= dim for dim in device.max_work_item_sizes[:2])
+            and n * n * 8 <= device.local_mem_size
+        )
+
+
+def workgroup_passes(along_r, along_s, *, n, ne, nq):
+    """Fuse these two hexahedron passes; refuse any changed owner, value or schedule."""
+    from loopty import Schedule
+
+    if not all(type(v) is int and v > 0 for v in (n, ne, nq)) or n < 2:
+        raise ValueError("the local pilot needs positive fixed sizes and n >= 2")
+    if max(ne * nq * n**3, nq * n**2) > 2**31 - 1:
+        raise ValueError("the pilot's flat array indices must fit signed 32 bits")
+    sizes = dict(e=ne, q=nq, k=n, j=n, i=n, a=n, b=n)
+    sources, fusion_inputs, prerequisites = [], [], []
+    with lp.CacheMode(False), declining():
+        for source, axis in ((along_r, "a"), (along_s, "b")):
+            schedule = Schedule(source).retarget("opencl")
+            built, reason = schedule.buildable
+            _check(built, reason)
+            facts = (*source.facts(), *schedule.facts())
+            _check(
+                all(f.status is not Status.REFUTED for f in facts),
+                f"refuted source fact for {source.__name__}",
+            )
+            prerequisites.extend(f for f in facts if f.kind == "trace-faithful")
+            unit = lp.fix_parameters(schedule.kernel, n=n, nq=nq, ne=ne)
+            _source(unit, axis, sizes)
+            entry = unit.default_entrypoint
+            entry = entry.copy(preambles=(*entry.preambles, _NO_CONTRACTION))
+            unit = unit.with_kernel(entry)
+            sources.append(unit)
+            # Loopy's fuser requires equal argument flags on the connecting array.
+            args = [
+                arg.copy(is_input=True, is_output=True) if arg.name == "v" else arg
+                for arg in entry.args
+            ]
+            fusion_inputs.append(unit.with_kernel(entry.copy(args=args)))
+        fused = lp.fuse_kernels(fusion_inputs, data_flow=[("v", 0, 1)])
+        entry = fused.default_entrypoint
+        tile = lp.TemporaryVariable(
+            "tile", dtype=np.float64, shape=(n, n), address_space=lp.AddressSpace.LOCAL
+        )
+        entry = entry.copy(
+            args=[arg for arg in entry.args if arg.name != "v"],
+            temporary_variables={"tile": tile},
+            instructions=[
+                s.with_transformed_expressions(_LocalCells())
+                for s in entry.instructions
+            ],
+        )
+        fused = lp.add_barrier(
+            _tag(fused.with_kernel(entry)),
+            "writes:tile",
+            "reads:tile",
+            id_based_on="tile_ready",
+            synchronization_kind="local",
+            mem_kind="local",
+            within_inames=_OUTER,
+        )
+        scheduled = _linearized(fused)
+        baseline = tuple(_linearized(_tag(unit)) for unit in sources)
+        key = LoopyKeyBuilder()
+        fact = Fact(
+            id=f"hexahedra-rs:{n}:{ne}:{nq}",
+            kind="workgroup-local-storage",
+            statement="each s-read follows its r-store in the same workgroup",
+            status=Status.DECIDED,
+            decided_by="loopy-schedule",
+            provenance={
+                "source_keys": [key(unit) for unit in sources],
+                "baseline_keys": [key(unit) for unit in baseline],
+                "scheduled_key": key(scheduled),
+                "scope": "fixed dense binary64 r/s passes, final Loopy schedule",
+                "producer": along_r.where,
+                "consumer": along_s.where,
+                "owner": "(e, q, k)",
+                "local_cell": "(b, i) written by lane (i, b)",
+                "barrier": "all lanes, workgroup sync and local memory fence",
+                "local_bytes_per_group": n * n * 8,
+                "global_intermediate_bytes": nq * ne * n**3 * 8,
+            },
+            term=None,
+            where=along_r.where,
+            owner="hexahedra r/s passes",
+            rests_on=tuple(f.id for f in prerequisites),
+        )
+        result = WorkgroupPasses(
+            tuple(sources), baseline, scheduled, sizes, fact, tuple(prerequisites)
+        )
+        result.verify()
+        return result
