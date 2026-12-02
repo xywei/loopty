@@ -194,6 +194,7 @@ from loopty.term import (
     Scope,
     Stmt,
     Term,
+    declared_layout,
 )
 from loopty.trace import TraceError
 
@@ -1865,6 +1866,8 @@ class _Composer:
                 offsets = term.offsets_of(size.name)
                 if offsets is not None and offsets in arrays:
                     offsets_of.setdefault(offsets, (owner, size.name))
+        from loopty.idx import Distinct
+
         wants: list[_Want] = []
         for param, typ in term.params:
             if not isinstance(typ, ArrType):
@@ -1875,6 +1878,16 @@ class _Composer:
                 if name not in self.seen_counts and writer is not None:
                     self.deferred_counts.append(name)
                 self.seen_counts.add(name)
+            if isinstance(typ.dtype, Distinct):
+                layout = declared_layout(term.params, term.offsets).get(param, ())
+                origins = [name, *(arrays[item] for item in layout if item in arrays)]
+                changed = any(item in self.last_writer for item in origins)
+                if changed or name in self.made:
+                    self.refuse(
+                        call, f"{param} requires distinct indices from {name}, whose "
+                        "values or layout come from an earlier write. Make the calls "
+                        "separately so the contract checks uniqueness at entry"
+                    )
             if writer is None:
                 if param in offsets_of:
                     self.read_through.add(name)

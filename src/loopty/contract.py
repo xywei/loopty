@@ -1401,6 +1401,8 @@ def element_types(
     copy as a negative number, and ``2**32 + 5`` of a ``Fin[m]`` would run
     natively as it is and be ``5`` compiled.
     """
+    from loopty.idx import Distinct
+
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
     extents = axis_extents(types, supplied) if extents is None else extents
     for name, typ in types.items():
@@ -1490,6 +1492,19 @@ def element_types(
                     "loopty discharges an indirection through this array as in "
                     "bounds *by type*, with no check in the generated code, so the "
                     "element type has to hold of the data that is passed in"
+                )
+        if isinstance(_base_sort(typ.dtype), Distinct):
+            if any(typ.ragged) and not (isinstance(value, Arr) and value.is_ragged):
+                raise ValueError(
+                    f"{name} declares distinct ragged indices: pass an Arr.ragged "
+                    "so its row layout is checked along with its values"
+                )
+            values, counts = np.unique(flat, return_counts=True)
+            repeated = values[counts > 1]
+            if repeated.size:
+                raise ValueError(
+                    f"{name} declares {typ.dtype}, but index {repeated[0]} occurs "
+                    "in more than one cell"
                 )
         if integral_sort(typ.dtype):
             low, high = integral_range(typ.dtype)
