@@ -77,6 +77,7 @@ from loopty.contract import (
     stored_row_counts,
 )
 from loopty.flow import bounds_dimension, ragged_bound_params
+from loopty.library import native_function
 from loopty.math import integer_power
 from loopty.names import check_names, rename
 from loopty.term import (
@@ -1260,6 +1261,9 @@ class _Run:
         if callable(given) and not isinstance(given, np.generic):
             return given(*(self.value(arg, env) for arg in node.parameters))
         numpy_function = _FUNCTIONS.get(name) if name is not None else None
+        if numpy_function is None:
+            # A function of a target's library: its Python reference.
+            numpy_function = native_function(name)
         if numpy_function is None:
             raise InterpretError(
                 f"no numpy counterpart for the call {_text(node)}; the "

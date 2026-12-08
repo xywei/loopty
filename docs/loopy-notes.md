@@ -1,6 +1,6 @@
 # Notes on loopy and islpy
 
-Thirty-four interactions with loopty's dependencies that cost real debugging
+Thirty-five interactions with loopty's dependencies that cost real debugging
 time, each with the local workaround and the reason it is local. No upstream
 issues were filed: these are notes so that the next person meets the answer
 instead of the symptom.
@@ -64,9 +64,10 @@ the term has a power loopy writes as a call (note 19), so `x ** -0.5` compiles
 now. An elementary function is `loopty.math`'s (`sqrt`, `exp`, `log`, `sin`,
 `cos`, `real`, `imag`, `conj`): numpy's on numbers and a call on a term, which
 loopy resolves against the target and which does pull in the header.
-`examples/p2p.py` calls `sqrt` so. Any other function still needs its call
-built by hand, `pymbolic.primitives.Call(Variable("tanh"), (x,))` on a term and
-numpy's on numbers, and is typed only where the interpreter knows it (note 19).
+`examples/p2p.py` calls `sqrt` so. Any other function is declared with
+`@library` (`loopty.library`): the symbol each target calls, beside a Python
+function that computes it natively, which the interpreter and the promotion
+of types read too (note 35).
 
 **Related.** The callee of a `prim.Call` must not be collected as a *used name*,
 or `sqrt` is declared as a value argument and loopy refuses the kernel with
@@ -1864,3 +1865,31 @@ loopy itself is not patched: an `lp.ExecutableCTarget` made outside loopty,
 as the benchmarks' plain-loopy baselines are, still leaves its directory. A
 process that ends without running its exit handlers (a signal, `os._exit`, a
 crash in compiled code) leaves its one directory too.
+
+## 35. `-std=c99` keeps POSIX's Bessel functions out of `math.h`
+
+**Symptom.** A kernel that calls `bessel_jn` on loopy's
+`ExecutableCWithGNULibcTarget` does not compile with GCC 14 or later:
+"implicit declaration of function 'jn'". With an older GCC it compiles with
+a warning, and `jn` is taken to return an `int`, so the kernel computes
+garbage.
+
+**Cause.** loopy's C compiler builds with `-std=c99`, which defines
+`__STRICT_ANSI__`, and glibc's `math.h` then declares only what ISO C99
+has. `jn`, `yn`, `jnf` and `ynf` are POSIX's (X/Open's), declared under
+`_DEFAULT_SOURCE` or `_XOPEN_SOURCE`, so the `#include <math.h>` loopy's
+`GNULibcCallable` adds declares none of them. C99 has no implicit
+declarations, and GCC 14 made that an error.
+
+**Local fix.** A library function (`loopty.library`) that the C target
+calls through `math.h` is declared after the include, from its sorts, as C's
+`int` and `double` (`float` for its single-precision symbol): `double
+jn(int, double);`. The declaration agrees with glibc's, so it is harmless
+where `math.h` declares the function too, `expm1` say. A function declared
+by a header of the user's own (`c_include=`) is left to that header. A
+feature macro would not do: it has to come before the first system header,
+and loopy's preambles include `stdint.h` before it.
+
+loopy itself is not patched: its own `bessel_jn` and `bessel_yn` on the
+GNU libc target still need the declaration given as a preamble, as
+`tests/test_library.py` does for the kernel it compares loopty's with.

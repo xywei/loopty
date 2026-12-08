@@ -107,5 +107,8 @@ the generated program running natively, in C, and on OpenCL.
 The scalar math functions of `loopty.math` that have NumPy counterparts
 are available through the array namespace, including inverse trigonometric
 functions, logarithms, rounding, and binary `arctan2`, `fmin`, and `fmax`.
+A function of a target's library (`bessel_j`, or one declared with
+`@library`) is not yet: an array function that calls one is refused, and a
+kernel's body calls it, cell by cell.
 Operands use NumPy broadcasting. The generated code contains the original
 source line beside each named intermediate when Python has the source file.

@@ -510,6 +510,64 @@ as a, is in bounds wherever dot is called at calls.py:100`, decided by isl.
 The same file applies firedrake's quadrature rule to an integrand,
 `integrate(lambda q: PHI[q, j] * PHI[q, k])`, per element of a mesh.
 
+## Calling a library function
+
+`loopty.math` has numpy's elementary functions, each numpy's natively and the
+target's compiled. A kernel for a Helmholtz-type problem needs Bessel and
+Hankel functions, which numpy has not and the targets' libraries have:
+glibc's `jn` and `yn` on C, pyopencl's `bessel_jn` and `bessel_yn` on
+OpenCL. `loopty.math` has `bessel_j` and `bessel_y` of an integer order,
+and `expm1` and `log1p`, and `loopty.library` has `hankel1`, written in
+Python as `bessel_j + 1j * bessel_y`:
+
+```python
+from loopty.library import hankel1
+from loopty.math import bessel_j
+
+@kernel
+def outgoing(r: Arr[Fin[n], Real], j0: Arr[Fin[n], Real], h1: Arr[Fin[n], Complex]):
+    for i in r.dom:
+        j0[i] = bessel_j(0, r[i])
+        h1[i] = hankel1(1, r[i])
+```
+
+Natively `bessel_j` is scipy's `jv`; scipy is optional, and only the native
+run needs it. Compiled it is the library's, which rounds otherwise than
+scipy does, so a statement that calls one, and an array that reads what one
+wrote, is compared with the native run at the `approx` class, whatever its
+sort asks for.
+
+`@library` declares one of your own: the symbol each target calls, and a
+Python body that computes the same function, which is the native run and the
+reference the compiled run is compared with. The annotations are sorts, as a
+kernel's are:
+
+```python
+import scipy.special
+from lanky.prelude import Real
+from loopty import library
+
+@library(c="tgamma", c_float32="tgammaf", opencl="tgamma", within=1e-13)
+def gamma(x: Real) -> Real:
+    """The gamma function."""
+    return scipy.special.gamma(x)
+```
+
+- `c=` and `opencl=` name the symbol each target calls, and `c_float32=` and
+  `opencl_float32=` the single-precision one. On C the symbol is declared
+  from the sorts after `math.h`; `c_include=` names another header. On
+  OpenCL, `opencl_include=` names a file the compiler finds, such as
+  pyopencl's `pyopencl-bessel-j.cl`, and `opencl_source=` a file of your own,
+  whose text goes into the kernel.
+- `within=` is the agreement the symbol owes the body, `|a - b| <= within *
+  (|b| + 1)` per value, at most the `approx` class's `1e-6`.
+- Each refusal says what to write: `bessel_j takes an integer n; got a
+  Real`, `gamma has no OpenCL implementation; give @library(opencl=...)`
+  when one is missing, or a single-precision symbol for a `float32`
+  argument. A claim cannot name a library function yet (`a claim cannot
+  state bessel_j yet; state it of the kernel's outputs`), and an array
+  function cannot call one.
+
 ## What to try next
 
 - Break something. Change the stencil's guard from `i > 0` to `i >= 0` and
@@ -585,6 +643,7 @@ The same file applies firedrake's quadrature rule to an integrand,
 | the Term IR | `src/loopty/term.py` |
 | tracing a body | `src/loopty/trace.py` |
 | elementary functions, numpy's in both runs | `src/loopty/math.py` |
+| functions of a target's library, with a Python reference | `src/loopty/library.py` |
 | constant tables a kernel reads | `src/loopty/table.py` |
 | a program's term, composed from its calls | `src/loopty/compose.py` |
 | a kernel called in a kernel's loop, inlined | `src/loopty/calls.py` |

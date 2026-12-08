@@ -6,6 +6,15 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Call a target's library function from a kernel, written in Python:
+  `@library(c="jn", opencl="bessel_jn", within=1e-14)` above a function whose
+  body is the reference and whose annotations are sorts. `loopty.math` gains
+  `bessel_j` and `bessel_y` of an integer order (glibc's `jn` and `yn` on C,
+  pyopencl's sources on OpenCL, scipy's `jv` and `yv` natively), `expm1` and
+  `log1p`; `loopty.library.hankel1` is `bessel_j + 1j * bessel_y`. A
+  statement that calls one is compared at the `approx` class. scipy is
+  optional (`loopty[special]`), and only the native run needs it.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 

@@ -104,6 +104,7 @@ from loopty.contract import (
     compiled_storage,
     native_storage,
 )
+from loopty.library import library_types
 from loopty.math import FUNCTIONS as _MATH
 from loopty.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtracted
 
@@ -1195,6 +1196,9 @@ class Promotion:
             dtype = CONVERSIONS[name]
             return (_sample(dtype, False),), dtype
         operands = [self.types(parameter) for parameter in expr.parameters]
+        library = library_types(name, operands)  # a function of a target's library
+        if library is not None:
+            return library
         native = (
             None
             if numpy_function is None

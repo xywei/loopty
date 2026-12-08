@@ -142,6 +142,7 @@ from loopty.flow import (
     is_isl_keyword,
 )
 from loopty.idx import Reflections
+from loopty.library import refuse_library_operands
 from loopty.source import frame_statement_text, statement_text
 from loopty.term import (
     Access,
@@ -210,6 +211,8 @@ _NUMPY_NAMES = {
     "arctan": "arctan",
     "log2": "log2",
     "log10": "log10",
+    "expm1": "expm1",
+    "log1p": "log1p",
     "real": "real",
     "imag": "imag",
     "conjugate": "conj",
@@ -226,7 +229,8 @@ _UFUNC_OF_AN_OBJECT = re.compile(
 #: What loopty.math has, for a message about a function it has not.
 _MATH_HAS = (
     "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
-    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag and conj"
+    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag, conj, expm1, "
+    "log1p, bessel_j and bessel_y"
 )
 
 
@@ -293,9 +297,10 @@ def _math_fix(numpy_name: str) -> str:
     return (
         f"loopty.math has {_MATH_HAS}, each numpy's when the body runs natively "
         f"and the target's when it is compiled, and no {numpy_name} yet. Until "
-        "it has, a body builds the call itself where it is traced, "
-        f"pymbolic.primitives.Call(Variable({numpy_name!r}), (x,)), and calls "
-        "numpy's on numbers (note 2 in docs/loopy-notes.md)"
+        "it has, declare it with @library (from loopty import library), "
+        f"@library(c={numpy_name!r}, within=...) above a Python function that "
+        "computes it natively: the symbol the target's library has, and the "
+        "agreement it keeps with the function"
     )
 
 
@@ -5389,6 +5394,7 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
         elif isinstance(node, prim.Call):
             _refuse_math_domain(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
+            refuse_library_operands(node, promotion, where)
         _refuse_unheld_literal(node, promotion, where)
     _refuse_untyped_literals(expr, promotion, where)
 

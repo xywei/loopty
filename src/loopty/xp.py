@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.library import refuse_in_array_function
 from loopty.math import _PUBLIC_NAME, FUNCTIONS
 
 # Integer repeated multiplication (ipow) has no NumPy namespace equivalent.
@@ -378,6 +379,7 @@ def program_source(function, /, **examples):
         def __getattr__(self, key):
             if key in _MATH or key == "power":
                 return partial(_math_call, key)
+            refuse_in_array_function(key)  # a function of a target's library
             return getattr(pt, key)
 
     namespace = Namespace()
