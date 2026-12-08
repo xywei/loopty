@@ -1313,32 +1313,33 @@ def test_a_fiber_over_a_slice_is_refused() -> None:
 # {{{ a reduction's condition
 
 
-def test_a_reduction_condition_that_reads_data_is_refused() -> None:
+def test_a_reduction_condition_that_reads_data_masks_the_term() -> None:
     # The condition used to be dropped from the domain without a word, and the
-    # term summed every x[j] where the body sums the positive ones.
+    # term summed every x[j] where the body sums the positive ones; then it
+    # was refused. It masks the term now (tests/test_sum_conditions.py).
+    from loopty.trace import Masked
+
     def positive(x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):  # noqa: F821
         y[0] = reduce_sum(x[j] for j in x.dom if x[j] > 0)
 
-    with pytest.raises(TraceError) as caught:
-        term_of(positive)
-    message = str(caught.value)
-    assert "the condition 'x[j] > 0' of the reduction over j at test_trace.py:" in (
-        message
-    )
-    assert "reads an array or is not affine" in message
-    assert "'t[k] = term if condition else 0.0'" in message
+    (reduction,) = reductions_in(term_of(positive).stmts[0].expr)
+    assert isinstance(reduction.body, Masked)
+    assert reduction.unnarrowed == (("x[j] > 0", "reads an array or is not affine"),)
+    assert reduction.domain.is_equal(isl.Set("[n] -> { [j] : 0 <= j < n }"))
 
 
-def test_a_reduction_condition_with_not_equal_is_refused() -> None:
+def test_a_reduction_condition_with_not_equal_masks_the_term() -> None:
     def off_diagonal(a: Arr[Fin[n], Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         for i in y.dom:
             y[i] = reduce_sum(a[i, j] for j in a.dom[i] if j != i)
 
-    with pytest.raises(TraceError) as caught:
-        term_of(off_diagonal)
-    message = str(caught.value)
-    assert "compares with '!='" in message
-    assert "split the sum in two, one over '<' and one over '>'" in message
+    (reduction,) = reductions_in(term_of(off_diagonal).stmts[0].expr)
+    ((conjunct, why),) = reduction.unnarrowed
+    assert conjunct == "j != i"
+    assert "compares with '!='" in why
+    assert reduction.domain.is_equal(
+        isl.Set("[n] -> { [i, j] : 0 <= i < n and 0 <= j < n }")
+    )
 
 
 def test_an_affine_reduction_condition_is_a_constraint_of_the_domain() -> None:
@@ -1759,18 +1760,20 @@ def test_a_condition_the_trace_can_evaluate_is_pythons_own() -> None:
     assert term_of(never).stmts == ()
 
 
-def test_a_reduction_condition_against_a_real_scalar_is_refused() -> None:
-    # A reduction keeps its condition only in its domain, so a condition the
-    # domain cannot state is refused rather than dropped.
+def test_a_reduction_condition_against_a_real_scalar_masks_the_term() -> None:
+    # isl would read a as an integer, so the condition is no constraint of
+    # the domain; it stays in the term rather than being dropped.
+    from loopty.trace import Masked
+
     def partial(a: Real, x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):  # noqa: F821
         y[0] = reduce_sum(x[j] for j in x.dom if j < a)
 
-    with pytest.raises(TraceError) as caught:
-        term_of(partial)
-    message = str(caught.value)
-    assert "the condition 'j < a' of the reduction over j" in message
-    assert "compares with the scalar a of sort Real" in message
-    assert "loop variables, sizes and integral scalars" in message
+    (reduction,) = reductions_in(term_of(partial).stmts[0].expr)
+    assert isinstance(reduction.body, Masked)
+    ((conjunct, why),) = reduction.unnarrowed
+    assert conjunct == "j < a"
+    assert "the scalar a of sort Real" in why
+    assert "a" not in reduction.domain.get_var_names(isl.dim_type.param)
 
 
 def test_a_reduction_condition_against_an_integral_scalar_is_its_domain() -> None:
