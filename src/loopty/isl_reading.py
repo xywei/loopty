@@ -6,11 +6,16 @@ bounds check (``loopy.symbolic.get_access_map``) and for code generation
 and scalars for its bounds check (``condition_to_set``, over the domain
 ``loopy.kernel.instruction.get_insn_domain`` builds). Its reader,
 ``loopy.symbolic.PwAffEvaluationMapper``, builds an affine expression, and an
-expression it declines (with a ``TypeError``, which
-``with_aff_conversion_guard`` catches) is one loopy treats as not affine: a
-subscript is then generated as it is written, and a guard is not used to
-narrow what the bounds check covers. Several of its readings were wrong for
-what loopty writes (note 23 in ``docs/loopy-notes.md``):
+expression it declines is one loopy treats as not affine: a subscript is then
+generated as it is written, and a guard is not used to narrow what the bounds
+check covers. loopy 2025.2 declines an expression its reader raises a
+``TypeError`` on (``with_aff_conversion_guard`` catches it); loopy's main
+branch, which reads over namedisl objects (:mod:`loopty.named`), catches only
+isl's errors and ``ExpressionToAffineConversionError``, the one it declines a
+call with. So a reading declines with a ``TypeError`` on loopy 2025.2 and with
+``ExpressionToAffineConversionError`` on loopy main (:func:`_declined`).
+Several of its readings were wrong for what loopty writes (note 23 in
+``docs/loopy-notes.md``):
 
 * a conversion (loopy's ``TypeCast``) is no case of the reader's, so it
   raises ``UnsupportedExpressionError``, which nothing catches. A subscript
@@ -40,17 +45,24 @@ conditional as affine expressions. A guard that names a value argument
 whose dtype is not integral cannot narrow its bounds check. An expression
 loopy does not read into isl is generated as written, and its bounds check
 covers the full domain of any guard it does not read.
+An operator isl cannot represent, such as ``i ^ 1``, raises a
+``TypeError`` in the reader, which loopy 2025.2's guard declines; on loopy
+main a reading of the guard declines it as well. On loopy 2025.2 a shape that
+is piecewise affine, ``min(n, m)``, is checked piece by piece, which loopy
+main's bounds check does itself.
 
 **Where they apply.** Inside :func:`declining`, and only in the thread that
 entered it. Nothing is installed when loopty, or any module of it, is
 imported, and nothing stays installed once the last :func:`declining` in the
 process exits: loopy's own ``PwAffEvaluationMapper.map_constant``, its
-``map_type_cast`` (it has none) and ``loopy.kernel.instruction.get_insn_domain``
-are put back. Another user of loopy in the process (sumpy, pytential, a
-Volumential kernel) reads its kernels with loopy's own readings before, after,
-and in another thread while loopty is inside one, so loopy checks and
-generates them as it does without loopty. loopty enters it at these
-chokepoints, which every path of its into loopy goes through:
+``map_type_cast`` (it has none), ``loopy.kernel.instruction.get_insn_domain``,
+and on loopy 2025.2 its bounds check's ``map_subscript`` or on loopy main
+``loopy.symbolic.with_aff_conversion_guard``, are put back. Another user
+of loopy in the process (sumpy, pytential, a Volumential kernel) reads its
+kernels with loopy's own readings before, after, and in another thread while
+loopty is inside one, so loopy checks and generates them as it does without
+loopty. loopty enters it at these chokepoints, which every path of its into
+loopy goes through:
 
 * :func:`loopty.lower.lower_generic`, which builds every kernel loopty makes
   (``lp.make_kernel``, ``lp.assume``, ``lp.prioritize_loops``) and asks
@@ -97,6 +109,8 @@ from typing import Any
 
 import islpy as isl
 import numpy as np
+
+from loopty.named import NAMEDISL
 
 __all__ = [
     "ReadingsInactive",
@@ -186,10 +200,23 @@ def require_active(what: str) -> None:
 # {{{ the readings
 
 
+def _declined(message: str) -> Exception:
+    """What a reading raises to decline an expression, which loopy's guard catches.
+
+    A ``TypeError`` on loopy 2025.2; on loopy main, whose guard lets one out,
+    loopy's own for a call, ``ExpressionToAffineConversionError``.
+    """
+    if not NAMEDISL:
+        return TypeError(message)
+    from loopy.diagnostic import ExpressionToAffineConversionError
+
+    return ExpressionToAffineConversionError(message)
+
+
 def _map_constant(self: Any, expr: Any) -> Any:
     """loopy's reading of a constant, which declines one not an integer inside."""
     if active() and not _integral(expr):
-        raise TypeError(
+        raise _declined(
             f"the constant {expr!r} is not an integer, and an affine "
             "expression is made of integers"
         )
@@ -207,7 +234,7 @@ def _map_type_cast(self: Any, expr: Any, *args: Any, **kwargs: Any) -> Any:
 
         if isinstance(expr, ScalarLiteral):
             return self.map_constant(expr.value)
-        raise TypeError(
+        raise _declined(
             f"the conversion in '{expr}' is not read as affine: an expression "
             "computed in another type is generated as it is written"
         )
@@ -220,18 +247,18 @@ def _map_type_cast(self: Any, expr: Any, *args: Any, **kwargs: Any) -> Any:
 def _map_if(self: Any, expr: Any) -> Any:
     """Keep both branches in generated indices until the condition is evaluated."""
     if active():
-        raise TypeError(f"the conditional '{expr}' is not read as affine")
+        raise _declined(f"the conditional '{expr}' is not read as affine")
     return _OWN["map_if"](self, expr)
 
 
-def _get_insn_domain(insn: Any, kernel: Any) -> isl.Set:
+def _get_insn_domain(insn: Any, kernel: Any) -> Any:
     """loopy's ``get_insn_domain``; inside, :func:`_insn_domain`."""
     if active():
         return _insn_domain(insn, kernel)
     return _OWN["get_insn_domain"](insn, kernel)
 
 
-def _insn_domain(insn: Any, kernel: Any) -> isl.Set:
+def _insn_domain(insn: Any, kernel: Any) -> Any:
     """loopy's ``get_insn_domain``, with only an integer value argument a parameter.
 
     The domain of the loops around ``insn``, with every value argument it
@@ -241,15 +268,20 @@ def _insn_domain(insn: Any, kernel: Any) -> isl.Set:
     integer to isl whatever its dtype; here one whose dtype is not an
     integer's is left out, so a guard that names it names a variable the
     space does not have, which ``condition_to_set`` declines as it declines
-    a guard that reads an array, and which narrows nothing.
+    a guard that reads an array, and which narrows nothing. A set of loopy's
+    own kind (:mod:`loopty.named`); the arguments are added in the kernel's
+    order, where loopy main's own adds them in the order of a set of their
+    names.
     """
     from loopy.kernel.data import ValueArg
-    from loopy.symbolic import condition_to_set
+
+    from loopty.named import condition_to_set, param_names, universe_like, with_params
 
     domain = kernel.get_inames_domain(insn.within_inames)
-    present = set(domain.get_var_names(isl.dim_type.param))
+    present = param_names(domain)
     written = kernel.get_written_variables()
     reads = insn.read_dependency_names()
+    added: list[str] = []
     for arg in kernel.args:
         if (
             not isinstance(arg, ValueArg)
@@ -259,20 +291,24 @@ def _insn_domain(insn: Any, kernel: Any) -> isl.Set:
             or not _integral_dtype(arg.dtype)
         ):
             continue
-        position = domain.dim(isl.dim_type.param)
-        domain = domain.add_dims(isl.dim_type.param, 1)
-        domain = domain.set_dim_name(isl.dim_type.param, position, arg.name)
+        added.append(arg.name)
         present.add(arg.name)
-    guards = isl.Set.universe(domain.space)
+    domain = with_params(domain, added)
+    guards = universe_like(domain)
     for predicate in insn.predicates:
-        read = condition_to_set(domain.space, predicate)
+        read = condition_to_set(domain, predicate)
         if read is not None:
             guards = guards & read
     return domain & guards
 
 
 def _check_piecewise_shape(self: Any, expr: Any, domain: isl.Set, insn_id: str) -> None:
-    """Check the same access range against every affine region of a shape."""
+    """Check the same access range against every affine region of a shape.
+
+    loopy 2025.2's bounds check reads a shape's axis as one affine
+    expression, and gives up on ``min(n, m)``; loopy main reads it piecewise
+    itself, so this reading is installed on loopy 2025.2 only.
+    """
     from loopy.diagnostic import ExpressionNotAffineError, LoopyIndexError
     from loopy.symbolic import guarded_pwaff_from_expr
 
@@ -313,6 +349,32 @@ def _check_piecewise_shape(self: Any, expr: Any, domain: isl.Set, insn_id: str) 
             ) from None
 
 
+def _with_aff_conversion_guard(
+    f: Callable[..., Any], variables: Any, expr: Any, *args: Any, **kwargs: Any
+) -> Any:
+    """loopy main's guard around its reader; inside, it declines what isl cannot do.
+
+    The reader evaluates an expression with isl's operators, and one isl has
+    no operator for raises a ``TypeError``: ``i ^ 1``, a bitwise operator,
+    which pymbolic's evaluation applies to two of isl's affine expressions.
+    loopy 2025.2's guard catches it and declines the expression, as it
+    declines a call. loopy main's catches only isl's errors and its own, so
+    the ``TypeError`` escaped from its bounds check, and a kernel with
+    ``if i < i ^ 1:`` failed to build there. Inside, it is declined again;
+    outside, loopy's own guard. Installed on loopy main only.
+    """
+    own = _OWN["with_aff_conversion_guard"]
+    if not active():
+        return own(f, variables, expr, *args, **kwargs)
+    try:
+        return own(f, variables, expr, *args, **kwargs)
+    except TypeError as exc:
+        raise _declined(
+            f"could not convert expression '{expr}' to affine representation: "
+            f"TypeError: {exc}"
+        ) from exc
+
+
 def _call_with_empty_buffers(self: Any, *args: Any) -> Any:
     """Pass an empty shaped buffer to C after loopy has checked its actual shape."""
     if active() and any(isinstance(arg, np.ndarray) and arg.size == 0 for arg in args):
@@ -332,21 +394,30 @@ def _readings() -> tuple[tuple[Any, str, Any], ...]:
     """Each place a reading goes, as ``(owner, name, reading)``.
 
     loopy's bounds check imports ``get_insn_domain`` where it runs, so the
-    module's attribute is the one it calls.
+    module's attribute is the one it calls; and on loopy main, loopy's
+    guarded readers find ``with_aff_conversion_guard`` among their module's
+    names when they run. The piecewise shape check goes in on loopy 2025.2,
+    and the guard on loopy main (:mod:`loopty.named`).
     """
     import loopy.kernel.instruction as instruction
+    import loopy.symbolic as symbolic
     from loopy.check import _AccessCheckMapper
     from loopy.symbolic import PwAffEvaluationMapper
     from loopy.target.c.c_execution import CompiledCKernel
 
-    return (
-        (_AccessCheckMapper, "map_subscript", _check_piecewise_shape),
+    both = (
         (CompiledCKernel, "__call__", _call_with_empty_buffers),
         (PwAffEvaluationMapper, "map_constant", _map_constant),
         (PwAffEvaluationMapper, "map_if", _map_if),
         (PwAffEvaluationMapper, "map_type_cast", _map_type_cast),
         (instruction, "get_insn_domain", _get_insn_domain),
     )
+    if NAMEDISL:
+        return (
+            *both,
+            (symbolic, "with_aff_conversion_guard", _with_aff_conversion_guard),
+        )
+    return ((_AccessCheckMapper, "map_subscript", _check_piecewise_shape), *both)
 
 
 def _install() -> None:
@@ -431,19 +502,22 @@ def affine_form(expr: Any) -> isl.Aff | None:
     """The affine expression loopy reads ``expr`` as, or ``None`` if it reads none.
 
     Over a space of the names ``expr`` uses, as ``simplify_via_aff`` reads
-    one, with loopty's readings (:func:`declining`). A subscript loopy reads
-    so is simplified to the affine expression isl gives back, in loopy's
-    32-bit index type, whatever it was written as; one it does not is
-    generated as it is written.
+    one, with loopty's readings (:func:`declining`), and given back as islpy
+    (:func:`loopty.named.as_isl`). A subscript loopy reads so is simplified to
+    the affine expression isl gives back, in loopy's 32-bit index type,
+    whatever it was written as; one it does not is generated as it is
+    written.
     """
     from loopy.diagnostic import ExpressionToAffineConversionError
-    from loopy.symbolic import get_dependencies, guarded_aff_from_expr
+    from loopy.symbolic import get_dependencies
+
+    from loopty.named import aff_from_expr
 
     with declining():
         try:
             names = sorted(get_dependencies(expr))
             space = isl.Space.create_from_names(isl.DEFAULT_CONTEXT, set=names)
-            return guarded_aff_from_expr(space, expr)
+            return aff_from_expr(space, expr, guarded=True)
         except ExpressionToAffineConversionError:
             return None
         except Exception:  # noqa: BLE001 - what loopy cannot read is not affine

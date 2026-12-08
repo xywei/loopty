@@ -13,6 +13,8 @@ from loopy.kernel.data import LocalInameTag
 from loopy.kernel.tools import get_hw_axis_base_for_codegen
 from loopy.symbolic import ArrayAccessFinder, Reduction
 
+from loopty.named import as_isl
+
 
 @dataclass(frozen=True)
 class BodyAxis:
@@ -68,7 +70,7 @@ def _axis_loop(entry: Any, insn: Any, axis: str) -> str | None:
 
 
 def _constant_base(entry: Any, loop: str) -> int | None:
-    base = get_hw_axis_base_for_codegen(entry, loop)
+    base = as_isl(get_hw_axis_base_for_codegen(entry, loop))
     if isinstance(base, isl.Aff) and base.is_cst():
         value = base.get_constant_val()
         if value.is_int():
@@ -84,7 +86,7 @@ def _subscript(expr: Any) -> tuple[str, tuple] | None:
 
 def _fixed_interval(entry: Any, loop: str) -> tuple[int, int] | None:
     """Every value in one constant interval occurs at every outer instance."""
-    domain = entry.get_inames_domain(frozenset({loop}))
+    domain = as_isl(entry.get_inames_domain(frozenset({loop})))
     if not isinstance(domain, isl.BasicSet | isl.Set):
         return None
     if isinstance(domain, isl.BasicSet):

@@ -15,6 +15,10 @@ environment. Running compiled C kernels also requires a C compiler.
 python -m pip install loopty
 ```
 
+This installs Loopy 2025.2. Loopty also runs on Loopy's main branch, so it
+installs next to a project that pins it; `loopty --version` names the Loopy
+in use. See [running on Loopy main](https://github.com/xywei/loopty/blob/main/docs/loopy-main.md).
+
 ## Run it
 
 Try the sparse matrix–vector product from a development checkout. Clone
@@ -83,9 +87,10 @@ optional tools](https://github.com/xywei/loopty/blob/main/docs/setup.md) and the
 
 ## Project status
 
-The supported backend is Loopy 2025.2. The namedisl port awaits an upstream
-release. Experimental storage and scheduling capabilities have explicit
-coverage and adoption conditions. [Release-gated port](https://github.com/xywei/loopty/pull/180) · [Backend roadmap](https://github.com/xywei/loopty/issues/354) · [Changelog](https://github.com/xywei/loopty/blob/main/CHANGELOG.md)
+One release runs on Loopy 2025.2 and on Loopy's main branch, whose domains
+are namedisl sets. The 2025.2 side goes when a Loopy release on namedisl is
+on PyPI. Experimental storage and scheduling capabilities have explicit
+coverage and adoption conditions. [Running on Loopy main](https://github.com/xywei/loopty/blob/main/docs/loopy-main.md) · [Backend roadmap](https://github.com/xywei/loopty/issues/354) · [Changelog](https://github.com/xywei/loopty/blob/main/CHANGELOG.md)
 
 For the earlier long-form walkthrough, architecture notes, and implementation history, see the [archived project overview](https://github.com/xywei/loopty/blob/2ef8cd661e144bc789cbd376ce09cf9598e70eaa/README.md).
 

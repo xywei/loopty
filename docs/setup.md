@@ -1,8 +1,12 @@
 # Installation and optional tools
 
-Loopy 2025.2 requires the islpy 2025 series. Its published wheels cover
-Python 3.12 and 3.13 for this project. Use one of those interpreters when
-creating your environment.
+Loopty runs on Loopy 2025.2 with islpy 2025.2.5 up to 2026.1. It supports
+Python 3.12 and 3.13; 3.14 is not tested yet. Use one of those interpreters
+when creating your environment.
+
+Loopty also runs on Loopy's main branch, whose domains are namedisl sets, so
+it installs next to a project that pins Loopy main. `loopty --version` names
+the Loopy in use. See [Running on loopy main](loopy-main.md).
 
 ## Run examples from a release
 

@@ -76,22 +76,22 @@ wheels = [
 
 [[package]]
 name = "islpy"
-version = "2025.2.5"
+version = "2026.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/bb/78/61366bc6b2a9d8ca81c5db67f9c4fd5ea24ac97987fe08cac51fbb420bab/islpy-2025.2.5.tar.gz", hash = "sha256:cfcff7fa20efe50e4b8b518e8e4ce46a4513f7e12ba0b6228fd4f833fe8c6526", size = 1370317, upload-time = "2025-06-15T21:11:45.536Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cc/08/494f94c1f563c0b3615c497ced1c9cbebffdede9f96b88c5bfa465957150/islpy-2026.1.tar.gz", hash = "sha256:e1e608e056caa682c611bbb55674cf11f172ddd3bb851d9daf13c198cbbf4010", size = 1370943, upload-time = "2026-01-27T22:14:52.415Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/63/da8305d6421e9d2afe4bdf0bb7b4e9d1caf9806022fe02b1f56de9b010a1/islpy-2025.2.5-cp312-cp312-macosx_10_14_x86_64.whl", hash = "sha256:0531ae5566d58dfc01d118615e51fec9969cd8ab35cf897a75a102638c6d9246", size = 2875265, upload-time = "2025-06-15T21:11:23.196Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/cc/92fd0916e563aa8a7f9aabd2df677ec92d4b6a245a0ca87c11efcc38cb24/islpy-2025.2.5-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:a91c19d92f35b5867a0b90640002faf156e5fcd46e1b72f79cc0342be9cabe17", size = 2267875, upload-time = "2025-06-15T21:11:24.696Z" },
-    { url = "https://files.pythonhosted.org/packages/14/9d/2ce89afc37df0b0681024cf40b72294aeaf5c77bd18e60f07b1a4c486a40/islpy-2025.2.5-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:fc7ec748045041f198da427c2c62c9665fe1efd3fa3284016db40a784286f878", size = 2412425, upload-time = "2025-06-15T21:11:26.721Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/b0/5e7617a3b42dbc9de5650a23c62e360e63c4a8086771d29ce109f1ac83b0/islpy-2025.2.5-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d4d84e02dafbbd6605adc7aff28f8c6aafc52ee0832408353548d845ef79db94", size = 2808910, upload-time = "2025-06-15T21:11:28.245Z" },
-    { url = "https://files.pythonhosted.org/packages/45/4e/52bc160af82612ea862886dd0be23bef2d524ed37dcf0fb367a38326b57a/islpy-2025.2.5-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:2c1d239d927d2416f3623434cd8d3877960b47cecad13da624f5b4e2deec0539", size = 2657841, upload-time = "2025-06-15T21:11:29.947Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/33/d8da21d97879cc4611068f1fa8275e5bb7e0a8043fe6dc483495d5a1a241/islpy-2025.2.5-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:b22ddd9ca0a90d4fd3272664d38e77ab480e0758292a8056698e7cc22224291c", size = 3024667, upload-time = "2025-06-15T21:11:31.976Z" },
-    { url = "https://files.pythonhosted.org/packages/9b/a7/f229ac457347bd9574ebc63bc8e6bdbd81cb7142b9eebc7d02d689c60340/islpy-2025.2.5-cp313-cp313-macosx_10_14_x86_64.whl", hash = "sha256:56c3b8cddfe489b3822fcbf066e2b2297945679569edf6ca23470e13cc289a7d", size = 2875217, upload-time = "2025-06-15T21:11:34.006Z" },
-    { url = "https://files.pythonhosted.org/packages/28/d4/7490076d99ba95e57067a69187872d2e7e3c484e5a618cf645c63983fdd4/islpy-2025.2.5-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:dba6018edab60d5ac3df62e0608f43595408921d5f549ea6a829162d9e5a51c1", size = 2267810, upload-time = "2025-06-15T21:11:35.629Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/0b/0a78b594108641d76a65c39548227cde191161c7b7494b4f3fda3e6f0d8a/islpy-2025.2.5-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:48882fced72c69bc1500c082c8370ecc6c4f9e8953e9796431ac517e1b09a397", size = 2412501, upload-time = "2025-06-15T21:11:37.648Z" },
-    { url = "https://files.pythonhosted.org/packages/d5/0b/1399af722edca7c9c6ddc304493d2796a4e90c983fdf47fe36f5b079739c/islpy-2025.2.5-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b7acdbd4839a0a513549405563b1dde3e49d90726257e43231026bc1c48550ff", size = 2808886, upload-time = "2025-06-15T21:11:39.649Z" },
-    { url = "https://files.pythonhosted.org/packages/67/6c/b674bb2e301173ef5b0b56698cfb88d4f7e7be3e1f451cd115f6964d368b/islpy-2025.2.5-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:cfe327d0f98630748cac382e42966704904a2ecb99ce25d4203ff656d8073c9c", size = 2657726, upload-time = "2025-06-15T21:11:41.819Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/a3/90495fab1e8eca7767d9ab5ffb3fca76efc154482d33bb3e9f7c2fcfd06a/islpy-2025.2.5-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:b9d6a11b95cd0fcaf511e68e7d93efc631b5b29514da8cb1b1ad8816176df8d7", size = 3024451, upload-time = "2025-06-15T21:11:43.524Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/18/221d49bf743819d0e4f79380faff988950a2ea1f4ade6825824d4883d7f3/islpy-2026.1-cp312-cp312-macosx_10_14_x86_64.whl", hash = "sha256:caa4c3c6c30827047d0dec0e9e2bfb07eb2bc8e0c9f2fb2a7dfe57f22feefa25", size = 2582114, upload-time = "2026-01-27T22:14:24.78Z" },
+    { url = "https://files.pythonhosted.org/packages/49/ca/e2a8c89319ad003f97ecd1e0df74c73544d04fb25ddc2bd5ed2298979c18/islpy-2026.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:3a630e9ca2c83e0e18414ea1811fcc1427f7063f1678289f055058c0c8121c6d", size = 2268162, upload-time = "2026-01-27T22:14:26.223Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/a7/16694411ee53bb8425f4e1e8ef03049babe8ce1b1bc284a679a80c1a3b98/islpy-2026.1-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7c968fa6dc0598abf11580a1e9233f41e84a9902e966e13f599265a518d54272", size = 2198296, upload-time = "2026-01-27T22:14:27.641Z" },
+    { url = "https://files.pythonhosted.org/packages/54/b9/74d089096982bb91744ae3e2b56896d24a28b5d331921cf09db84c92026c/islpy-2026.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4992d09fff3c4c326563940c33f4436b2059e6bdabbfb5fa63ec97e9a17eae3b", size = 2548930, upload-time = "2026-01-27T22:14:29.074Z" },
+    { url = "https://files.pythonhosted.org/packages/49/e0/2ae7c019f9e26fea165c8b1e0cb7dd1ba7ee0b78672e841500c07d15dd2f/islpy-2026.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:b95a6d79261e2b407df30361ebed59d4e422b241e426318b00c626eddbfae421", size = 2659921, upload-time = "2026-01-27T22:14:31.354Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/bb/c51322ce95fa034afcd8b5f94b2a63255db77dcb58bdeef4fae57f495906/islpy-2026.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:6723b38bd330c27125c35cc074c400a668eefe4fa2f22bb33fe1e2992f11511d", size = 3026584, upload-time = "2026-01-27T22:14:32.788Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/80/e85ca0a1003f57a35f0dd19c5aa6f4bb960fd4add45436cb95b5eae1a4e6/islpy-2026.1-cp313-cp313-macosx_10_14_x86_64.whl", hash = "sha256:4a6084aeecf1442d0d59c97f1c0cf4f9056abebac4cefec629813d4ae4184151", size = 2582031, upload-time = "2026-01-27T22:14:34.154Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/13/9f1f6a1d0f589c69c3ac2445ffc207404e71d830e1483022c90984539131/islpy-2026.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:dca75c072b2898dd8179c92f783e7b37367bcd1fe8228839b9d5397612014663", size = 2268083, upload-time = "2026-01-27T22:14:35.559Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/81/f82c51adedffe1f269cc6f8609b7128e6a12436a04dd174557a6f7981472/islpy-2026.1-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9154dece3cc8d38d5c4742e50d71153b7a30973b3f709d056b42a337dd91fe43", size = 2198109, upload-time = "2026-01-27T22:14:37.11Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/8d/45efef1b14e467522b93e9930e1b42e344b1b580cedd2a3acde88817e002/islpy-2026.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:0cfecc2b041a0b60d5b8934048802a4782a24d8d3afcd8fa332c7b759b7c2a8b", size = 2548879, upload-time = "2026-01-27T22:14:38.461Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/ce/2ac1a36b0a03a661e338ef2754a3f8396ea97b2a1bbb9e321130fd395aa9/islpy-2026.1-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:747277b29162a83c1e292c84802ecf9610c7ab1b3e732505090e41930b27ccad", size = 2659865, upload-time = "2026-01-27T22:14:39.771Z" },
+    { url = "https://files.pythonhosted.org/packages/34/cf/12a4797a3092ae98a5d0ff7ef957e4d16ae5c0baed17715092b411becb9a/islpy-2026.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:f1c3ba1b145e57470ddea59f931e148ef7bdd6f23c03e244c25602b54da4ea96", size = 3026583, upload-time = "2026-01-27T22:14:41.226Z" },
 ]
 
 [[package]]
@@ -151,9 +151,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "islpy", specifier = ">=2025.2.5,<2026" },
+    { name = "islpy", specifier = ">=2025.2.5,<2026.2" },
     { name = "lanky", editable = "../lanky" },
-    { name = "loopy", specifier = ">=2025.2,<2025.3" },
+    { name = "loopy", specifier = ">=2025.2,<2026.2" },
     { name = "numpy", specifier = ">=2" },
     { name = "pymbolic", specifier = ">=2025.1" },
     { name = "pyopencl", marker = "extra == 'opencl'", specifier = ">=2022.3" },

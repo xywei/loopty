@@ -23,6 +23,27 @@ All notable changes to loopty are recorded here. The format follows
 - Add experimental scoped storage plans. Current loopy lowers the single-window
   subset; unsupported stage graphs, routing and memory requests fail explicitly.
 
+- One release runs on loopy 2025.2 and on loopy's main branch, whose domains
+  are namedisl sets, so loopty installs next to a project that pins loopy
+  main. The requirements are now `loopy>=2025.2,<2026.2` and
+  `islpy>=2025.2.5,<2026.2`: islpy 2026.1 still has the method loopy 2025.2
+  calls, and serves both loopies. loopty does not ask for namedisl; loopy main
+  brings it. `loopty.named` decides once which loopy this is and is where the
+  two differ; on loopy 2025.2 it changes nothing. docs/loopy-main.md lists
+  how the two loopies differ. The loopy 2025.2 side goes when a loopy release
+  on namedisl is on PyPI.
+- loopy 2025.2 beside islpy 2026.2 or later, which fails from inside loopy, is
+  refused when loopty first imports loopy, with the fix in words.
+- `loopty --version` also names the loopy in use and whether its domains are
+  namedisl sets: `loopty 0.6.0 on loopy 2025.2 (islpy domains)`.
+- loopy is told that every size is non-negative on both loopies, and the
+  length of a flat temporary whose box volume is affine and exact.
+- A stride's offset in `Schedule.strides` names the loops outermost first, the
+  same on both loopies: `2*b_inner_step - a_outer - b_outer - a_inner` for
+  the tiled diamond.
+- CI runs the suite on loopy 2025.2 with islpy 2025.2.5 and with islpy 2026.1,
+  on loopy main at a pinned commit, and on loopy main's head (informational).
+
 ## [0.6.0] - 2026-10-18
 
 The demos read as engineers write checks, in lanky 0.6's claims. A claim is

@@ -124,6 +124,7 @@ __all__ = [
     "example_inputs",
     "main",
     "select_inputs",
+    "version_line",
 ]
 
 REPO_URL = "https://github.com/xywei/loopty"
@@ -809,7 +810,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=REPO_URL,
     )
     parser.add_argument(
-        "--version", action="store_true", help="print the version and exit"
+        "--version",
+        action="store_true",
+        help="print the version, and the loopy it runs on, and exit",
     )
     verbs = parser.add_subparsers(dest="verb")
 
@@ -872,12 +875,26 @@ def check(args: Any) -> int:
     return verb.run(namespace)
 
 
+def version_line() -> str:
+    """What ``loopty --version`` prints: loopty's version and the loopy it runs on.
+
+    ``loopty 0.6.0 on loopy 2025.2 (islpy domains)``, or ``(namedisl
+    domains)`` on loopy's main branch. A pair loopty cannot run on is said in
+    words on the next line, as importing loopy would refuse it.
+    """
+    try:
+        from loopty.named import describe
+    except ImportError as exc:
+        return f"loopty {__version__}\n{exc}"
+    return f"loopty {__version__} on {describe()}"
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``loopty`` console script."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.version:
-        print(f"loopty {__version__}")
+        print(version_line())
         return 0
     if args.verb is None:
         parser.print_help()
