@@ -6,6 +6,35 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Add compiled calls. `schedule.compiled(queue)` builds a device schedule
+  once for the caller's pyopencl queue. The call takes device arrays by name,
+  enqueues on that queue, writes outputs in place and copies nothing to the
+  host. `schedule.compiled()` does the same for a C schedule on numpy arrays.
+  An argument in another dtype, strided or in another context is refused by
+  name instead of being converted. `wait_for=` and `last_event` work as in
+  pyopencl. A downstream library that keeps its arrays on the device can now
+  call loopty kernels without a round trip per call.
+- Add `loopty.Rows(values, offsets=...)`, a ragged argument of a compiled
+  call whose buffers stay where they are. `Rows.numpy()` copies to the host
+  as an `Arr`. `run()` and native calls refuse a `Rows` or a device array and
+  name the call that takes it.
+- Check the argument contract of a device call on the device, with the
+  host's messages: index ranges, `Bool` values and `Nat` signs by one
+  reduction each, `Distinct` by an atomic count of hits, ragged offsets and
+  their counts in one reduction, aliasing from buffer extents. Only counts
+  come back. `checking_once(...)` checks named arguments on first use of each
+  buffer; its contract rows read `assumed`.
+- `LoopyExecutor(queue=queue)` runs on the caller's queue. Without one, every
+  OpenCL run of a process shares one lazily made context instead of making a
+  context per run. A child made by `fork` makes its own on first use and never
+  runs on its parent's. The PoCL 7.0/7.1 CPU decision is made once per device.
+- `benchmarks/l2p.py loopty` times the public compiled call; `--checks`
+  includes the contract's checks in each timed call.
+- A compiled call refuses where `run()` would replay the body on the host
+  to check an access its values decide; on the host it replays as `run()`
+  does. Ragged offsets are read in the dtype the lowering gives them (32 bits
+  for the offsets it adds, `Nat`'s 64 for declared ones); others are refused.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
