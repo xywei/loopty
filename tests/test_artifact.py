@@ -173,7 +173,13 @@ def test_a_fast_math_build_of_the_same_source_is_refuted(compiler: str) -> None:
         Schedule(matvec), matvec_inputs(), build_flags=["-O3", "-ffast-math"]
     )
     assert fact.status is Status.REFUTED, fact.provenance
-    assert fact.provenance["witness"]
+    # the flag alone would refute it: the dump's scan has to find the
+    # reduction the vectorizer reassociated, GCC's .REDUC_PLUS or LLVM's
+    # reassoc, on its own
+    witnesses = fact.provenance["witnesses"]
+    assert any(witness.startswith("reassociates:") for witness in witnesses), (
+        witnesses
+    )
 
 
 def test_a_contracted_build_of_kept_apart_operations_is_refuted(compiler: str) -> None:
@@ -182,10 +188,42 @@ def test_a_contracted_build_of_kept_apart_operations_is_refuted(compiler: str) -
         flags.append("-mfma")
     fact, _assumption = artifact_facts(Schedule(axpy), axpy_inputs(), build_flags=flags)
     assert fact.status is Status.REFUTED, fact.provenance
-    assert any(
-        "fuses" in witness or "ffp-contract" in witness
+    # the fused operation itself, in the dump or the machine code, not the flag
+    witnesses = fact.provenance["witnesses"]
+    assert any(witness.startswith("fuses:") for witness in witnesses), witnesses
+
+
+def test_the_dump_scan_alone_refutes_a_build_with_clean_flags(
+    compiler: str, monkeypatch
+) -> None:
+    import loopty.artifact as artifact
+
+    real_gimple, real_llvm = artifact.gimple_function, artifact.llvm_function
+
+    def gimple_with_a_reduction(dump: str, symbol: str) -> str | None:
+        block = real_gimple(dump, symbol)
+        if block is None:
+            return None
+        return block + "\n  _99 = .REDUC_PLUS (vect_acc_99.9);\n"
+
+    def llvm_with_a_reduction(ir: str, symbol: str) -> str | None:
+        block = real_llvm(ir, symbol)
+        if block is None:
+            return None
+        return block + "\n  %99 = fadd reassoc double %a99, %b99\n"
+
+    monkeypatch.setattr(artifact, "gimple_function", gimple_with_a_reduction)
+    monkeypatch.setattr(artifact, "llvm_function", llvm_with_a_reduction)
+    fact, _assumption = artifact_facts(Schedule(matvec), matvec_inputs())
+    assert fact.status is Status.REFUTED, fact.provenance
+    # nothing but the scan saw it: the flags, the machine code and the
+    # imports of the default build are clean
+    assert fact.provenance["witnesses"] == [
+        witness
         for witness in fact.provenance["witnesses"]
-    )
+        if witness.startswith("reassociates:")
+    ]
+    assert "99" in fact.provenance["witness"]
 
 
 def test_a_rebuild_that_does_not_match_declines(compiler: str, monkeypatch) -> None:
