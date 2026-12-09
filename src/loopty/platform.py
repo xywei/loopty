@@ -433,8 +433,13 @@ def measure(
 
     Each operator over ``2**14`` elements (``2**12`` with ``quick``), its
     argument drawn in its range; the stream at footprints from ``2**12`` to
-    ``2**28`` bytes, doubling (to ``2**20`` with ``quick``); the gather from
-    tables of ``2**12`` to ``2**26`` bytes (to ``2**18``). Each kernel is
+    ``2**28`` bytes, doubling (to ``2**22`` with ``quick``); the gather from
+    tables of ``2**12`` to ``2**26`` bytes (to ``2**18``). A call of loopy's
+    executor costs tens of microseconds in Python before the compiled code
+    runs, which at a few kilobytes is all a stream call would measure: the
+    call of the smallest stream, sixteen elements, is timed as that overhead
+    and taken off every stream and gather time, and a footprint whose time is
+    less than twice the overhead is not resolved (no rate, a note). Each kernel is
     compiled once, its compile time kept apart, called three times untimed,
     then timed in three rounds of fifteen calls with the kernels shuffled in
     each round (one round of five with ``quick``); per kernel the median of
@@ -510,25 +515,44 @@ def measure(
     for entry in operators_out.values():
         entry["madds"] = entry["ns"] / unit if unit else None
 
+    def stream_call(n: int) -> Any:
+        return prepare(
+            scheduled("micro_stream"),
+            {
+                "a": rng.uniform(1.0, 2.0, size=n),
+                "b": rng.uniform(1.0, 2.0, size=n),
+                "s": 0.5,
+                "y": np.zeros(n),
+            },
+        )
+
+    say("timing the call's overhead")
+    smallest = stream_call(16)
+    overhead_ns = _timed_one({"call": smallest}, rounds, repeat, seed)[
+        "call"
+    ].median_of_rounds
+    del smallest
+
+    def rate(moved: int, timing: Any) -> dict[str, Any]:
+        """``moved`` bytes over the time of a call less the overhead."""
+        net_ns = timing.median_of_rounds - overhead_ns
+        if not net_ns >= overhead_ns:
+            return {"gbps": None, "note": "within the call's overhead"}
+        return {"gbps": moved / net_ns}
+
     say("timing the stream")
     stream = []
-    top = 20 if quick else 28
+    top = 22 if quick else 28
     for power in range(12, top + 1):
         footprint = 2**power
         n = max(footprint // 24, 16)
-        arguments = {
-            "a": rng.uniform(1.0, 2.0, size=n),
-            "b": rng.uniform(1.0, 2.0, size=n),
-            "s": 0.5,
-            "y": np.zeros(n),
-        }
-        prepared = prepare(scheduled("micro_stream"), arguments)
+        prepared = stream_call(n)
         timing = _timed_one({"stream": prepared}, rounds, repeat, seed)["stream"]
-        seconds = timing.median_of_rounds * 1e-9
         stream.append(
             {
                 "bytes": 24 * n,
-                "gbps": (24 * n) / seconds / 1e9 if seconds > 0 else None,
+                **rate(24 * n, timing),
+                "call_ns": timing.median_of_rounds,
                 "noisy": timing.variation > 0.05,
             }
         )
@@ -546,12 +570,13 @@ def measure(
         }
         prepared = prepare(scheduled("micro_gather"), arguments)
         timing = _timed_one({"gather": prepared}, rounds, repeat, seed)["gather"]
-        seconds = timing.median_of_rounds * 1e-9
+        net_ns = timing.median_of_rounds - overhead_ns
         gather.append(
             {
                 "table_bytes": 8 * cells,
-                "gbps": (8 * lookups) / seconds / 1e9 if seconds > 0 else None,
-                "lookup_ns": timing.median_of_rounds / lookups,
+                **rate(8 * lookups, timing),
+                "lookup_ns": net_ns / lookups if net_ns > 0 else None,
+                "call_ns": timing.median_of_rounds,
                 "noisy": timing.variation > 0.05,
             }
         )
@@ -562,7 +587,12 @@ def measure(
         "repetitions": {"rounds": rounds, "calls": repeat, "warmup": 3},
         "elements": count,
         "operators": operators_out,
-        "memory": {"caches": caches(), "stream": stream, "gather": gather},
+        "memory": {
+            "caches": caches(),
+            "call_overhead_ns": overhead_ns,
+            "stream": stream,
+            "gather": gather,
+        },
         "state": {"before": before, "after": after},
     }
     derived = _derived(operators_out, measured["memory"])

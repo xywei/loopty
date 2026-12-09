@@ -91,7 +91,10 @@ def test_a_quick_measure_gives_positive_costs_and_exp_above_add() -> None:
     assert operators["exp.f64"]["ns"] > operators["add.f64"]["ns"]
     assert all(entry["ns"] >= 0 for entry in operators.values())
     assert found.measured["memory"]["stream"]
-    assert all(row["gbps"] > 0 for row in found.measured["memory"]["stream"])
+    stream = found.measured["memory"]["stream"]
+    assert all(row["gbps"] is None or row["gbps"] > 0 for row in stream)
+    assert stream[-1]["gbps"], "4 MiB of stream is well past the call's overhead"
+    assert found.measured["memory"]["call_overhead_ns"] > 0
     assert found.measured["memory"]["gather"]
     assert found.key == identity_key(found.identity)
     assert "hostname" not in json.dumps(found.to_json())

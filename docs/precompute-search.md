@@ -252,7 +252,13 @@ repository:
 - **memory**: the cache sizes, the stream rate `y[i] = a[i] + s * b[i]` at
   footprints from 4 KiB to 256 MiB, and the gather rate `y[i] = t[idx[i]]`
   from tables of 4 KiB to 64 MiB, which is what reading a precomputed table
-  through an index array costs;
+  through an index array costs. A call of the compiled code through loopy's
+  executor costs tens of microseconds in Python, which at a few kilobytes is
+  all a call would measure: the smallest stream's call is timed as that
+  overhead and taken off every rate, and a footprint whose call takes less
+  than twice the overhead has no rate, only a note. So the rates of the
+  smallest footprints, inside the first caches, are not resolved, and the
+  model reads the smallest resolved rate there;
 - **identity**: what the costs are costs of. The hardware's ISA, and the ISA
   the build actually uses, read off the compiler's macros under the exact
   flags: Python's default flags often build for the baseline ISA, so a machine

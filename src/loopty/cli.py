@@ -984,13 +984,20 @@ def platform_command(args: Any) -> int:
             madds = entry.get("madds")
             shown = "" if madds is None else f", {madds:.1f} multiply-adds"
             print(f"  {key}: {entry.get('ns', 0.0):.3g} ns{shown}")
-        for row in found.measured.get("memory", {}).get("stream", []):
-            print(f"  stream {row['bytes']} bytes: {row.get('gbps') or 0:.3g} GB/s")
-        for row in found.measured.get("memory", {}).get("gather", []):
-            print(
-                f"  gather from {row['table_bytes']} bytes: "
-                f"{row.get('gbps') or 0:.3g} GB/s"
-            )
+        memory = found.measured.get("memory", {})
+
+        def shown_rate(row: dict) -> str:
+            if row.get("gbps") is None:
+                return row.get("note", "not measured")
+            return f"{row['gbps']:.3g} GB/s"
+
+        overhead = memory.get("call_overhead_ns")
+        if overhead is not None:
+            print(f"  a call's overhead, taken off: {overhead / 1e3:.3g} us")
+        for row in memory.get("stream", []):
+            print(f"  stream {row['bytes']} bytes: {shown_rate(row)}")
+        for row in memory.get("gather", []):
+            print(f"  gather from {row['table_bytes']} bytes: {shown_rate(row)}")
         return 0
     print("loopty platform measure --out FILE, or loopty platform show FILE")
     return 2
