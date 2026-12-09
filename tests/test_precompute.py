@@ -46,12 +46,17 @@ def classes_exact(
     t: Real.exact,
     y: Arr[Fin[ne], Fin[nq], Real.exact],  # noqa: F821
 ):
-    """The same, compared bit for bit: compiled without contraction."""
+    """A class factor without a call or a quotient, compared bit for bit.
+
+    A call or a quotient makes a sum ``approx`` (the trace's
+    ``reduction_exactness``), and an ``approx`` output leaves contraction to
+    the compiler; this sum of products of exact reals stays ``exact``, so the
+    kernel is compiled without contraction.
+    """
     for e in y.dom:
         for q in y.dom[e]:
             y[e, q] = reduce_sum(
-                exp(-(off[cls[e]] + R[q] - R[s]) / t) * R[s] * u[e, s]
-                for s in R.dom
+                (off[cls[e]] + R[q] - R[s]) * t * R[s] * u[e, s] for s in R.dom
             )
 
 
@@ -150,7 +155,14 @@ def test_the_leading_operands_are_stored_and_the_statement_reads_them() -> None:
     assert reader.assignee.array == "y"
     (table,) = fast.precomputed
     assert table.name == "G"
-    assert table.leading, "exp(...) * R[s] leads the product and is stored"
+    # The trace builds a * b * c two operands at a time, as (a * b) * c, so
+    # exp(...) * R[s] is a whole subterm here, stored as it stands; an n-ary
+    # product would offer the same operands as its leading ones.
+    part = table.part
+    assert isinstance(part, prim.Product) and len(part.children) == 2
+    call, weight = part.children
+    assert isinstance(call, prim.Call)
+    assert isinstance(weight, prim.Subscript) and weight.aggregate.name == "R"
     assert table.reads == 1
     # the statement reads G at the class of e, then multiplies by u
     product = reader.expr.body
