@@ -15,9 +15,10 @@ again at 512 and then 1024 bits, each time against the previous precision;
 a cell still unstable is excluded from the comparison and counted
 (:attr:`Reference.unstable`).
 
-*What is not mpmath.* A call of a function mpmath has no counterpart for (a
-``@library`` function, say) is computed by its binary64 function, its
-argument rounded to binary64, and the reference says so
+*What is not mpmath.* ``loopty.math``'s ``expm1``, ``log1p`` and Bessel
+functions are mpmath's. A call of a function mpmath has no counterpart for
+(a ``@library`` function of the caller's, say) is computed by its binary64
+function, its argument rounded to binary64, and the reference says so
 (:attr:`Reference.binary64`).
 
 The integer arithmetic of the term (loop variables, subscripts, index
@@ -75,6 +76,8 @@ _MPMATH = {
     "tanh": "tanh",
     "erf": "erf",
     "erfc": "erfc",
+    "expm1": "expm1",
+    "log1p": "log1p",
     "floor": "floor",
     "ceil": "ceil",
     "fabs": "fabs",
@@ -177,6 +180,10 @@ class _Lifted(_Run):
             return getattr(mpmath, _MPMATH[name])(*arguments)
         if name == "log2":
             return mpmath.log(arguments[0], 2)
+        if name in ("bessel_j", "bessel_y"):
+            # loopty.math's Bessel functions of an integer order
+            bessel = mpmath.besselj if name == "bessel_j" else mpmath.bessely
+            return bessel(arguments[0], arguments[1])
         if name == "abs":
             return abs(arguments[0])
         if name in ("pow", "ipow"):
@@ -210,6 +217,12 @@ class _Lifted(_Run):
             found = given
         else:
             found = _FUNCTIONS.get(name) if name is not None else None
+        if found is None and name is not None:
+            # a function of a target's library without a counterpart here:
+            # its Python reference, in binary64
+            from loopty.library import native_function
+
+            found = native_function(name)
         if found is None:
             raise InterpretError(f"the high-precision reference has no function {name}")
         # anything else in binary64, and the reference says so

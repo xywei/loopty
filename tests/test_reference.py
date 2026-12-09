@@ -7,7 +7,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.math import exp
+from loopty.math import bessel_j, exp, expm1
 
 mpmath = pytest.importorskip("mpmath")
 
@@ -93,3 +93,22 @@ def test_a_library_function_is_computed_by_mpmath() -> None:
     assert found.binary64 == ()
     errors = relative_errors(np.exp(-(x * x)), found, "y")
     assert errors["max"] < 1e-15
+
+
+@kernel
+def small_growth(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    """``expm1(x) + J_1(x)``: functions of a target's library, in mpmath here."""
+    for i in y.dom:
+        y[i] = expm1(x[i]) + bessel_j(1, x[i])
+
+
+def test_the_library_functions_of_loopty_math_are_computed_by_mpmath() -> None:
+    x = np.array([1e-10, 0.75])
+    found = reference(small_growth.term, {"x": Arr.from_numpy(x), "y": Arr.zeros(2)})
+    assert found.binary64 == ()
+    with mpmath.workprec(256):
+        want = mpmath.expm1(mpmath.mpf(0.75)) + mpmath.besselj(1, mpmath.mpf(0.75))
+    assert abs(found.values["y"][1] - want) < mpmath.mpf(2) ** -200
