@@ -439,8 +439,12 @@ def measure(
     runs, which at a few kilobytes is all a stream call would measure: the
     call of the smallest stream, sixteen elements, is timed as that overhead
     and taken off every stream and gather time, and a footprint whose time is
-    less than twice the overhead is not resolved (no rate, a note). Each kernel is
-    compiled once, its compile time kept apart, called three times untimed,
+    less than twice the overhead is not resolved (no rate, a note). An
+    operator whose net time over the copy is less than the overhead is
+    marked as not resolved too (``resolved`` false, a note): its cost is
+    still given, but it is inside the noise of the call. Each kernel's first
+    call is kept apart (its build, unless loopy's caches held it), it is
+    called three times untimed,
     then timed in three rounds of fifteen calls with the kernels shuffled in
     each round (one round of five with ``quick``); per kernel the median of
     the rounds' medians and the interquartile range, and ``noisy`` where the
@@ -473,11 +477,11 @@ def measure(
         return Schedule(built[name], target=target)
 
     calls: dict[str, Any] = {}
-    compile_seconds: dict[str, float] = {}
+    first_call_seconds: dict[str, float] = {}
     say("compiling the operators")
     x = rng.uniform(1.0, 2.0, size=count)
     calls["copy"] = prepare(scheduled("micro_copy"), {"x": x, "y": np.zeros(count)})
-    compile_seconds["copy"] = calls["copy"].compile_seconds
+    first_call_seconds["copy"] = calls["copy"].first_call_seconds
     for op in listed:
         low, high = op.domain
         arguments = {"x": rng.uniform(low, high, size=count), "y": np.zeros(count)}
@@ -486,7 +490,7 @@ def measure(
         except Exception as exc:  # noqa: BLE001 - an operator that does not build is said
             say(f"{op.key}: not measured: {type(exc).__name__}: {exc}")
             continue
-        compile_seconds[op.key] = calls[op.key].compile_seconds
+        first_call_seconds[op.key] = calls[op.key].first_call_seconds
     say("timing the operators")
     times = _timed_one(calls, rounds, repeat, seed)
     copy_ns = times["copy"].median_of_rounds
@@ -504,7 +508,7 @@ def measure(
             "ns": max(per, 0.0),
             "iqr_ns": [low / (count * op.per), high / (count * op.per)],
             "per_element": op.per,
-            "compile_s": compile_seconds.get(op.key),
+            "first_call_s": first_call_seconds.get(op.key),
         }
         if per <= 0:
             entry["note"] = "no slower than the copy at this size"
@@ -532,6 +536,17 @@ def measure(
         "call"
     ].median_of_rounds
     del smallest
+    for entry in operators_out.values():
+        # the operator's own time, the copy's taken off: where it is less
+        # than the call's overhead, the noise of the call is of its size
+        net_ns = entry["ns"] * count * entry["per_element"]
+        entry["net_ns"] = net_ns
+        if not net_ns >= overhead_ns:
+            entry["resolved"] = False
+            entry.setdefault(
+                "note",
+                "net time within the call's overhead: not resolved at this size",
+            )
 
     def rate(moved: int, timing: Any) -> dict[str, Any]:
         """``moved`` bytes over the time of a call less the overhead."""

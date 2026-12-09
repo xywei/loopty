@@ -983,6 +983,8 @@ def platform_command(args: Any) -> int:
         for key, entry in sorted(found.measured.get("operators", {}).items()):
             madds = entry.get("madds")
             shown = "" if madds is None else f", {madds:.1f} multiply-adds"
+            if entry.get("resolved") is False:
+                shown += " (within the call's overhead: not resolved)"
             print(f"  {key}: {entry.get('ns', 0.0):.3g} ns{shown}")
         memory = found.measured.get("memory", {})
 

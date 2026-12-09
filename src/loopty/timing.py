@@ -46,9 +46,15 @@ class Prepared:
     """One schedule compiled, with its call's arguments laid out.
 
     ``call`` are loopy's arguments, ``initial`` a copy of each output as it
-    was before the first call, ``compile_seconds`` the time of the first
-    call (code generation, the compiler and one run), and ``executor`` and
-    ``kernel`` loopy's. :meth:`__call__` runs the compiled code once.
+    was before the first call, ``first_call_seconds`` the wall of the first
+    call through the executor, and ``executor`` and ``kernel`` loopy's.
+    :meth:`__call__` runs the compiled code once.
+
+    The first call is the executor's checks and one run, plus code
+    generation and the compiler only where neither this process nor loopy's
+    caches on disk hold the kernel yet. It is not a compile time: a search
+    has usually built the same kernel in its accuracy and artifact gates
+    before it prepares the timed call.
     """
 
     schedule: Any
@@ -57,7 +63,7 @@ class Prepared:
     lowering: Any
     call: dict[str, Any]
     initial: dict[str, np.ndarray]
-    compile_seconds: float
+    first_call_seconds: float
     outputs: tuple[str, ...]
     last: Any = None
 
@@ -97,10 +103,10 @@ def prepare(schedule: Any, arguments: Mapping[str, Any]) -> Prepared:
         )
     copies = {name: ex._copy(value) for name, value in arguments.items()}
     # the executor's own checks of the call, once, outside any timer; the
-    # first call is code generation, the compiler and one run
+    # first call builds the kernel only where no cache holds it yet
     start = time.perf_counter()
     ex.LoopyExecutor().run(schedule, **{n: ex._copy(v) for n, v in copies.items()})
-    compiled = time.perf_counter() - start
+    first_call = time.perf_counter() - start
     with declining():
         term, kernel, lowering, _target = ex._resolve(schedule)
         supplied = dict(copies)
@@ -132,7 +138,7 @@ def prepare(schedule: Any, arguments: Mapping[str, Any]) -> Prepared:
         lowering=lowering,
         call=call,
         initial=initial,
-        compile_seconds=compiled,
+        first_call_seconds=first_call,
         outputs=outputs,
         last=last,
     )

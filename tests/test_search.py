@@ -21,7 +21,7 @@ def point(recipe: str, error: float, median: float, spread: float = 1.0, **kw) -
         steps=(recipe,),
         error={"max": error, "p99": error, "bits": 0.0},
         wall={"median_ns": median, "iqr_ns": [median - spread, median + spread]},
-        cold_s=0.0,
+        first_call_s=0.0,
         weakest="decided",
         artifact="decided",
         **kw,
@@ -172,6 +172,7 @@ def test_the_protocol_with_an_injected_clock() -> None:
 
 
 def test_a_real_search_of_the_example_at_a_small_budget() -> None:
+    pytest.importorskip("mpmath")
     from lanky.check import import_path
 
     from loopty.math import exp

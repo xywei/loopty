@@ -38,19 +38,21 @@ Accuracy: against the high-precision reference (:mod:`loopty.reference`) on
 the accuracy inputs, the largest relative error above ``within`` drops it,
 with its error. Then the wall.
 
-*The wall.* On ``inputs``, each candidate compiled once (its first call kept
-apart as cold), three untimed calls, then three rounds of seven timed calls
+*The wall.* On ``inputs``, each candidate's first call through the executor
+kept apart (not a compile time: the gates before have usually built the
+kernel), three untimed calls, then three rounds of seven timed calls
 with the candidates shuffled in each round by a fixed seed
 (:mod:`loopty.timing`); per candidate the median, the interquartile range
 and the minimum. Two candidates are ordered only when their interquartile
 ranges are disjoint; otherwise they tie. Where the kernel as written varies
 by more than ten percent the whole run is marked noisy.
 
-*The model* orders candidates, never decides: a predicted wall from the
-platform's measured costs (:mod:`loopty.platform`), the larger of the
-operations' time and the memory's, used to choose which ``budget``
-candidates are measured where there are more, and reported beside every
-measured wall with the rank correlation of the two.
+*The model* orders candidates and ranks no measured one: a predicted wall
+from the platform's measured costs (:mod:`loopty.platform`), the larger of
+the operations' time and the memory's. Where there are more than ``budget``
+candidates it does decide which are measured, and the ones it leaves out are
+listed by recipe; it is reported beside every measured wall with the rank
+correlation of the two.
 
 *The result* is a :class:`Frontier`: every measured point, the Pareto set of
 error against wall, what was dropped at which gate and why, and for each
@@ -80,6 +82,13 @@ MOST_AXES = 4
 #: The coefficient of variation of the kernel as written above which a run is noisy.
 NOISY = 0.10
 
+#: The least relative difference of two medians that orders two candidates,
+#: their interquartile ranges disjoint too. Within one process the ranges of
+#: a few calls are tight, and they part at differences of a percent or two
+#: that another run of the same build does not reproduce; inside this margin
+#: two candidates tie, and a tie goes to the fewer steps.
+MARGIN = 0.03
+
 
 # {{{ results
 
@@ -92,7 +101,7 @@ class Point:
     steps: tuple[str, ...]
     error: dict[str, Any]
     wall: dict[str, Any]
-    cold_s: float
+    first_call_s: float
     weakest: str
     artifact: str
     predicted_ns: float | None = None
@@ -117,7 +126,7 @@ class Point:
             "steps": list(self.steps),
             "error": self.error,
             "wall": self.wall,
-            "cold_s": self.cold_s,
+            "first_call_s": self.first_call_s,
             "weakest": self.weakest,
             "artifact": self.artifact,
             "predicted_ns": self.predicted_ns,
@@ -142,16 +151,17 @@ class Dropped:
 
 
 def _faster(a: Point, b: Point) -> bool:
-    """Whether ``a`` is faster than ``b``: medians apart, ranges disjoint."""
+    """Whether ``a`` is faster than ``b``: ranges disjoint, medians apart.
+
+    Apart by more than :data:`MARGIN` of ``b``'s.
+    """
     from loopty.timing import disjoint
 
-    return disjoint(a.iqr, b.iqr) and a.median < b.median
+    return disjoint(a.iqr, b.iqr) and a.median < b.median * (1.0 - MARGIN)
 
 
 def _no_slower(a: Point, b: Point) -> bool:
-    from loopty.timing import disjoint
-
-    return _faster(a, b) or not disjoint(a.iqr, b.iqr)
+    return not _faster(b, a)
 
 
 def dominated(point: Point, others: Sequence[Point]) -> bool:
@@ -233,7 +243,8 @@ class Frontier:
     def best(self, within: float | None = None) -> Point | None:
         """The fastest point within ``within`` (the search's by default).
 
-        Two points whose ranges overlap tie, and of a tie the one with fewer
+        Two points whose ranges overlap, or whose medians are within
+        :data:`MARGIN` of each other, tie, and of a tie the one with fewer
         steps is taken, the kernel as written first.
         """
         limit = self.within if within is None else within
@@ -254,8 +265,8 @@ class Frontier:
             f"({str(self.platform.get('key', ''))[:19]}), within {self.within:g}"
             + (", noisy" if self.noisy else ""),
             "",
-            "| | recipe | max error | p99 | bits | median | IQR | cold | weakest | "
-            "artifact | predicted |",
+            "| | recipe | max error | p99 | bits | median | IQR | first call | "
+            "weakest | artifact | predicted |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for point in sorted(self.points, key=lambda point: point.median):
@@ -268,7 +279,7 @@ class Frontier:
                 f"{point.max_error:.2g} | {point.error.get('p99', float('nan')):.2g} | "
                 f"{point.error.get('bits', float('nan')):.1f} | "
                 f"{_seconds(point.median)} | {_seconds(low)} to {_seconds(high)} | "
-                f"{point.cold_s:.2f} s | {point.weakest} | {point.artifact} | "
+                f"{point.first_call_s:.2f} s | {point.weakest} | {point.artifact} | "
                 f"{predicted} |"
             )
         if self.dropped:
@@ -278,7 +289,21 @@ class Frontier:
                 lines.append(f"- {_short(drop.recipe)} ({drop.gate}): {drop.reason}")
         if self.unmeasured:
             lines.append("")
-            lines.append(f"Not measured (budget): {len(self.unmeasured)} candidates")
+            lines.append(
+                f"Not measured (the model left them out under the budget): "
+                f"{len(self.unmeasured)} candidates"
+            )
+            for left in self.unmeasured:
+                predicted = left.get("predicted_ns")
+                shown = _seconds(predicted) if predicted is not None else "?"
+                lines.append(f"- {_short(left['recipe'])} (predicted {shown})")
+        overhead = self.state.get("call_overhead_ns")
+        if overhead is not None:
+            lines.append("")
+            lines.append(
+                f"Each wall includes the executor's call overhead, about "
+                f"{_seconds(overhead)} on this platform."
+            )
         correlation = self.correlation
         if correlation is not None:
             lines.append("")
@@ -1238,6 +1263,12 @@ def search(
         measured.append(candidate)
     say("timing the candidates")
     frontier.state["before"] = machine_state()
+    if found_platform is not None:
+        # the executor's Python call, measured by the platform; every wall
+        # below includes it, and at small sizes it is most of the wall
+        overhead = found_platform.measured.get("memory", {}).get("call_overhead_ns")
+        if overhead is not None:
+            frontier.state["call_overhead_ns"] = overhead
     calls = {}
     resets = {}
     for position, candidate in enumerate(measured):
@@ -1270,7 +1301,7 @@ def search(
                 steps=tuple(candidate.schedule.history),
                 error=candidate.error or {},
                 wall=timing_.to_json(),
-                cold_s=candidate.prepared.compile_seconds,
+                first_call_s=candidate.prepared.first_call_seconds,
                 weakest=candidate.weakest,
                 artifact=candidate.artifact or ("not read" if not artifact else ""),
                 predicted_ns=candidate.predicted_ns,
