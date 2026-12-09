@@ -6,7 +6,9 @@ issues were filed: these are notes so that the next person meets the answer
 instead of the symptom.
 
 Versions these were observed against: loopy 2025.2, islpy 2025.2.5, codepy as
-pinned by loopy, on CPython 3.13.
+pinned by loopy, on CPython 3.13. loopty also runs on loopy's main branch,
+whose domains are namedisl sets; what changes there is in
+[loopy-main.md](loopy-main.md).
 
 ## 1. The C target's host wrapper and device signature disagree about arguments
 
@@ -95,22 +97,35 @@ typed null pointer, `arg_t()`, at the C call. This also works when a symbolic
 no cells to visit. The zero-row regression checks the result still has shape
 `(0,)`.
 
-## 4. Why `islpy<2026`, and why CI stays on 3.12 and 3.13
+## 4. Why `islpy<2026.2`, and why CI stays on 3.12 and 3.13
 
-**The pin.** loopy 2025.2 calls two islpy methods that islpy 2026.2.2 removed:
+**The pin.** loopy 2025.2 calls two islpy methods that islpy 2026.2 removed:
 `Aff.is_equal`, in `simplify_pw_aff` during code generation for a tiled loop
-nest, and `BasicMap.is_bijective`, in `map_domain`. With islpy 2026 installed
-the whole stencil demo fails with an `AttributeError` raised from inside loopy.
-`pyproject.toml` therefore carries `islpy<2026` with that reason beside it.
-Drop the ceiling when a loopy release supports islpy 2026, not before. The skew
+nest, and `BasicMap.is_bijective`, in `map_domain`. With islpy 2026.2.2
+installed the whole stencil demo fails with an `AttributeError` raised from
+inside loopy. islpy 2026.1 still has both (its `_isl.pyi` lists them, and the
+suite passes on it), so `pyproject.toml` carries `islpy>=2025.2.5,<2026.2`
+with that reason beside it. The window matters because loopy's main branch
+(2026.1, whose domains are namedisl sets) also asks only `islpy>=2025.2.5`: a
+project that pins loopy main with islpy 2026.1 can install loopty next to it,
+and one islpy serves both loopies ([loopy-main.md](loopy-main.md)). The skew
 used to go through `map_domain`; since it became an affine map rewritten by
 loopty itself (note 13), nothing in loopty calls `map_domain`, and only the
 first method holds the pin.
 
-islpy 2025.x publishes no CPython 3.14 wheels. Loopty declares
-`requires-python = ">=3.12,<3.14"` for this dependency range. CI runs the
-suite on 3.12 and 3.13 and checks that pip rejects the wheel on 3.14.
-Revisit the interpreter range and CI matrix together when the islpy pin moves.
+Metadata cannot say "islpy below 2026.2 only beside loopy 2025.2", so a pair
+outside the window, loopy 2025.2 with islpy 2026.2 or later, is refused when
+loopty first imports loopy, in words that name the fix, before loopy fails
+from inside (`loopty.named.UnsupportedPair`). Drop the ceiling with the loopy
+2025.2 side, when a loopy release on namedisl is on PyPI, not before.
+
+**The interpreter range.** Loopty declares `requires-python = ">=3.12,<3.14"`.
+The 3.13 ceiling is a choice, not something the dependencies force: islpy
+2025.x publishes no CPython 3.14 wheels, but islpy 2026.1, inside the window,
+does, and loopy is pure Python. Loopty is not tested on 3.14 yet. CI runs the
+suite on 3.12 and 3.13 and checks that pip rejects the wheel on 3.14. A 3.14
+leg on islpy 2026.1 is the step that would lift the ceiling; move the
+interpreter range and the CI matrix together.
 
 ## 5. Two deprecation warnings that are loopy's, not loopty's
 
@@ -131,7 +146,7 @@ on the command line overrides the ini file):
   machine that has generated the kernel before, code generation is skipped and
   the warning never fires. A fresh CI runner has no cache and fails eight tests
   on it. To see what CI sees, run the suite with `XDG_CACHE_HOME` pointed at an
-  empty directory.
+  empty directory. On islpy 2026.1 the suite needs no other exemption.
 
 There used to be a third, `BasicMap.is_bijective with implicit conversion of
 self to Map is deprecated`, raised by `lp.map_domain`: it requires an

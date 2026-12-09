@@ -104,6 +104,7 @@ from loopty.flow import (
 )
 from loopty.idx import linearize
 from loopty.isl_reading import affine_form, declining, require_active
+from loopty.named import to_named, to_named_set
 from loopty.names import check_names, rename
 from loopty.operations import (
     CODE_DIGEST,
@@ -4293,14 +4294,14 @@ def lower_generic(
     contraction = allows_contraction(term)
     preambles = () if contraction else _no_contraction_preambles(target)
     kernel = lp.make_kernel(
-        merged,
+        [_backend_domain(domain) for domain in merged],
         _distinguish_scalars(insns),
         args,
         target=target_for(target),
         lang_version=_LANG_VERSION,
         name=_kernel_name(term.name, [arg.name for arg in args]),
         preambles=(*preambles, *_power_preambles(term, target)),
-        assumptions=_no_assumptions(merged),
+        assumptions=to_named_set(_no_assumptions(merged)),
     )
     for dtype in sorted(set(builder.bit_tables.values()), key=lambda d: d.name):
         name = f"loopty_table_{dtype.name}"
@@ -4317,11 +4318,11 @@ def lower_generic(
     if "log2" in _called_functions(term):
         for name in ("log2", "log2f"):
             kernel = lp.register_callable(kernel, name, _RealLog2(name))
-    assumptions = _scalar_assumptions(term, {arg.name for arg in args})
+    assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:
         # Not ``if assumptions:``: truthiness on an isl set is ``__len__``,
         # which islpy deprecates for a BasicSet.
-        kernel = lp.assume(kernel, assumptions)
+        kernel = lp.assume(kernel, to_named_set(assumptions))
     # Pin the loop nest to the order the body was written in. loopy is free to
     # choose an order otherwise, and its choice is not checked against the term:
     # for the Jacobi stencil it puts the space loop outside the time loop, which
@@ -4454,6 +4455,21 @@ def _written_as_product(power: prim.Power) -> bool:
     return isinstance(exponent, int | float | np.number) and exponent in (0, 1, 2)
 
 
+def _backend_domain(domain: isl.Set) -> Any:
+    """``domain`` as loopy keeps a kernel's domain: one piece when it is convex.
+
+    loopy main keeps a domain as a set of several pieces, and the disjoint
+    cases of ``i < min(n, m)`` then acquire a nonconvex gist in its bounds
+    generation; a convex domain is given to it as its hull. loopy 2025.2
+    makes the same hull of a set itself (``isl_helpers.convexify``).
+    """
+    if domain.n_basic_set() > 1:
+        hull = domain.simple_hull().to_set()
+        if hull.is_equal(domain):
+            domain = hull
+    return to_named_set(domain)
+
+
 def _no_assumptions(domains: Sequence[isl.Set]) -> isl.BasicSet:
     """The kernel's first assumptions: none, over its parameters in a fixed order.
 
@@ -4479,7 +4495,9 @@ def _no_assumptions(domains: Sequence[isl.Set]) -> isl.BasicSet:
     return isl.BasicSet.universe(space)
 
 
-def _scalar_assumptions(term: Term, declared: set[str]) -> isl.BasicSet | None:
+def _scalar_assumptions(
+    term: Term, declared: set[str], builder: _Builder
+) -> isl.BasicSet | None:
     """What the sorts of the scalar parameters say about them, for loopy.
 
     ``i: Fin[n]`` is a *declaration* that ``0 <= i < n``, and loopy has no other
@@ -4495,15 +4513,17 @@ def _scalar_assumptions(term: Term, declared: set[str]) -> isl.BasicSet | None:
     ``Int`` nothing. A constraint naming something loopy does not have as a
     parameter is dropped rather than guessed at.
 
-    The sizes the kernel is passed are said to be non-negative too, whenever
-    anything is said. An assumption brings every parameter of the kernel into
-    the domain loopy checks an access over, and loopy checks an access only
-    when that domain names everything the array's shape does. So ``off[0]``
-    of ``off: Arr[Fin[n + 1], Nat]``, written outside any loop, went unchecked
-    until a ``Nat`` scalar made ``n`` a parameter of the assumption, and was
-    then refused for ``n = -1``. The contract refuses the one argument that
-    would make it so, an ``off`` of no cells
-    (:func:`loopty.contract.sizes_not_negative`).
+    The sizes the kernel is passed are said to be non-negative too, always.
+    loopy main checks an access over the domain of its instruction intersected
+    with the kernel's assumptions, aligned by name, which brings every
+    parameter of the kernel into it (loopy 2025.2 left the assumptions out
+    when they said nothing), and it checks an access only when that domain
+    names everything the array's shape does. So ``off[0]`` of ``off:
+    Arr[Fin[n + 1], Nat]``, written outside any loop, is checked, and refused
+    for ``n = -1`` unless loopy is told that sizes are not negative. The
+    contract refuses the one argument that would make it so, an ``off`` of
+    no cells (:func:`loopty.contract.sizes_not_negative`), and every fact
+    about a kernel is decided with its sizes non-negative.
     """
     from loopty.contract import sort_bound
 
@@ -4540,12 +4560,36 @@ def _scalar_assumptions(term: Term, declared: set[str]) -> isl.BasicSet | None:
             if high is not None:
                 pieces.append(f"{name} < {high}")
             names.add(name)
-    if not pieces:
-        return None
     for name in term.sizes:
         if name in declared:
             pieces.append(f"{name} >= 0")
             names.add(name)
+    # The executor allocates a flat temporary from its domain at the call's
+    # sizes. Tell loopy that length when its affine box volume is exact.
+    for name, length in builder.temporary_sizes.items():
+        domain = builder.arr_types[name].domain
+        regions = domain.pieces if isinstance(domain, Union) else (domain,)
+        if not all(all(region.extents_never_negative()) for region in regions):
+            continue
+        if builder.storage[name] == "packed" and any(
+            region.constraints or len(region.binders) != 1 for region in regions
+        ):
+            continue
+        size = _total(
+            _volume(tuple(_plain(extent) for extent in region.box()))
+            for region in regions
+        )
+        free = _names_in(size)
+        if not free <= declared:
+            continue
+        try:
+            expression = expr_text(size)
+        except NonAffine:
+            continue
+        names.update({length, *free})
+        pieces.append(f"{length} = {expression}")
+    if not pieces:
+        return None
     # A set rather than the text ``lp.assume`` also accepts: that path wraps the
     # constraint in the kernel's own outer parameters, and a scalar argument is
     # not one of them until this assumption introduces it.
@@ -4725,7 +4769,7 @@ def _narrowing_predicates(
         if extra.plain_is_universe():  # pragma: no cover - is_equal caught this
             continue
         try:
-            out.append(set_to_cond_expr(extra))
+            out.append(set_to_cond_expr(to_named(extra)))
         except Exception as exc:
             raise LoweringError(
                 f"the domain of {insn_id}, {domain}, is narrower than the "

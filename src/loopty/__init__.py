@@ -59,6 +59,7 @@ _EXPORTS = {
     "Kernel": "loopty.kernel",
     "Program": "loopty.kernel",
     "Reduction": "loopty.term",
+    "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
     "Sigma": "loopty.domain",
     "Stmt": "loopty.term",
@@ -102,6 +103,7 @@ __all__ = [
     "Kernel",
     "Program",
     "Reduction",
+    "Rows",
     "Schedule",
     "Sigma",
     "Stmt",
@@ -167,6 +169,7 @@ sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
     from loopty.arr import Arr
+    from loopty.compiled import Rows
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
     from loopty.idx import Distinct, Fin

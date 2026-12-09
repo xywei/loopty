@@ -46,16 +46,14 @@ def describe_window(unit, storage, *, domain_of=None):
             "compiler flags or custom code require a separate comparison"
         )
     if domain_of is None:
-        from loopy.symbolic import condition_to_set
+        from loopty.named import guarded_domain
 
         def domain_of(kernel, instruction):
-            dom = kernel.get_inames_domain(instruction.within_inames).to_set()
-            dom = dom.intersect_params(kernel.assumptions.to_set())
-            for guard in instruction.predicates:
-                condition = condition_to_set(dom.space, guard)
-                if condition is None:
-                    raise UnsupportedWindow("a guard is not affine")
-                dom = dom.intersect(condition)
+            dom = guarded_domain(
+                kernel, instruction.within_inames, instruction.predicates
+            )
+            if dom is None:
+                raise UnsupportedWindow("a guard is not affine")
             return dom
 
     insns = entry.instructions

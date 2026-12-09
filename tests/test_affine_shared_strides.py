@@ -6,6 +6,7 @@ import pytest
 
 from loopty import Schedule
 from loopty.executor import LoopyExecutor
+from loopty.named import as_isl_set, domains_of
 from loopty.schedule import _common_strides
 from test_examples import _module
 
@@ -34,8 +35,8 @@ def test_coupled_diamond_visits_exactly_the_union_and_runs_both_parities():
             expected = expected.union(image)
         else:
             expected = image
-    (physical,) = scheduled._kernel.default_entrypoint.domains
-    assert physical.to_set().is_equal(expected)
+    (physical,) = domains_of(scheduled._kernel.default_entrypoint)
+    assert as_isl_set(physical).is_equal(expected)
     executor = LoopyExecutor()
     for nt, nx in ((5, 6), (6, 7)):
         data = wave.initial(nt, nx)

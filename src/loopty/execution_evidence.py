@@ -21,6 +21,7 @@ from loopy.schedule import (
 from loopy.tools import LoopyKeyBuilder
 
 from loopty.backend_evidence import InvalidStorageEvidence, _versions
+from loopty.named import as_isl, guarded_domain
 from loopty.storage_input import UnsupportedInput
 
 
@@ -68,7 +69,7 @@ def _source_order(checkpoint: Any) -> tuple[str, tuple[str, str]]:
 
 def _window_edge(checkpoint, axis, order):
     """Compose the writer's logical cell map with each reader's inverse map."""
-    from loopy.symbolic import condition_to_set, get_access_map
+    from loopy.symbolic import get_access_map
 
     from loopty.window import _walk
 
@@ -77,14 +78,10 @@ def _window_edge(checkpoint, axis, order):
     array = checkpoint.request.array
 
     def cells(insn, expr):
-        domain = entry.get_inames_domain(insn.within_inames).to_set()
-        domain = domain.intersect_params(entry.assumptions.to_set())
-        for pred in insn.predicates:
-            restriction = condition_to_set(domain.space, pred)
-            if restriction is None:
-                raise UnsupportedInput("the window guard has no exact affine domain")
-            domain = domain.intersect(restriction)
-        return get_access_map(domain, expr.index_tuple)
+        domain = guarded_domain(entry, insn.within_inames, insn.predicates)
+        if domain is None:
+            raise UnsupportedInput("the window guard has no exact affine domain")
+        return as_isl(get_access_map(domain, expr.index_tuple))
 
     _require(
         isinstance(writer.assignee, prim.Subscript)
