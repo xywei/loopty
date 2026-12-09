@@ -54,6 +54,30 @@ def logarithm(
         y[i] = log(x[i])
 
 
+@kernel
+def scaled(
+    a: Arr[Fin[ne], Real],  # noqa: F821
+    b: Arr[Fin[nq], Real],  # noqa: F821
+    y: Arr[Fin[ne], Fin[nq], Real],  # noqa: F821
+):
+    """A plain assignment with a call: ``exp(a[e])`` scaled by ``b[q]``."""
+    for e in y.dom:
+        for q in y.dom[e]:
+            y[e, q] = exp(a[e]) * b[q]
+
+
+@kernel
+def scaled_exact(
+    a: Arr[Fin[ne], Real.exact],  # noqa: F821
+    b: Arr[Fin[nq], Real.exact],  # noqa: F821
+    y: Arr[Fin[ne], Fin[nq], Real.exact],  # noqa: F821
+):
+    """The same, compared bit for bit."""
+    for e in y.dom:
+        for q in y.dom[e]:
+            y[e, q] = exp(a[e]) * b[q]
+
+
 def tabled(degree: int = 10, panels: int = 16) -> Schedule:
     return Schedule(expo).tabulate(
         expo.y, exp, domain=(-4.0, 0.0), degree=degree, panels=panels
@@ -135,6 +159,27 @@ def test_an_exact_output_is_refused() -> None:
         Schedule(expo_exact).tabulate(
             expo_exact.y, exp, domain=(-4.0, 0.0), degree=8, panels=8
         )
+
+
+def test_a_table_an_exact_output_reads_is_not_tabulated() -> None:
+    # the table's own element type is approx, and y, which reads it, is not
+    fast = Schedule(scaled_exact).precompute(
+        scaled_exact.y, over=(scaled_exact.e,), name="G"
+    )
+    assert "G" in {table.name for table in fast.precomputed}
+    with pytest.raises(IllegalTabulate, match="compared exact"):
+        fast.tabulate(fast.G, exp, domain=(-4.0, 0.0), degree=8, panels=8)
+
+
+def test_a_tabulated_table_makes_what_reads_it_approx() -> None:
+    fast = Schedule(scaled).precompute(scaled.y, over=(scaled.e,), name="G")
+    tabled = fast.tabulate(fast.G, exp, domain=(-4.0, 0.0), degree=8, panels=8)
+    assert {"G", "y"} <= tabled.rewritten
+    said = [fact.statement for fact in tabled.facts() if fact.kind == "exactness"]
+    assert any("G is compared at approx" in text for text in said), said
+    assert any(
+        "y is compared at approx" in text and "reads G" in text for text in said
+    ), said
 
 
 def test_a_function_the_statement_does_not_call_is_refused() -> None:

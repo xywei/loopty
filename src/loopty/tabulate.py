@@ -71,6 +71,7 @@ __all__ = [
     "coefficients",
     "evaluate",
     "function_name",
+    "reached_from",
     "sample_bound",
     "table_check",
     "tabulate_term",
@@ -555,6 +556,41 @@ def _double(promotion: Any, node: Any) -> bool:
     return dtype is not None and np.dtype(dtype) == np.dtype(np.float64)
 
 
+def reached_from(term: Term, array: str) -> tuple[str, ...]:
+    """``array``, and every array whose statement reads it, to any depth.
+
+    A tabulation changes what ``array`` stores, and so what every statement
+    that reads it computes: a table a precompute made is read by the
+    statement it came from, whose array then holds an approximation too.
+    ``array`` first, the others as they are found.
+    """
+    from loopty.term import Access
+    from loopty.trace import _nodes
+
+    reached = [array]
+    changed = True
+    while changed:
+        changed = False
+        for stmt in term.stmts:
+            written = stmt.assignee.array
+            if written in reached:
+                continue
+            sources = (stmt.expr, tuple(stmt.assignee.indices), stmt.guard)
+            for node in _nodes(sources):
+                read = (
+                    node.array
+                    if isinstance(node, Access)
+                    else getattr(node.aggregate, "name", None)
+                    if isinstance(node, prim.Subscript)
+                    else None
+                )
+                if read in reached:
+                    reached.append(written)
+                    changed = True
+                    break
+    return tuple(reached)
+
+
 def tabulate_term(
     term: Term,
     array: str,
@@ -682,12 +718,27 @@ def table_check(done: Tabulated) -> str | None:
 class TabulateRows:
     """The rows of one tabulation, made when they are first asked for."""
 
-    def __init__(self, done: Tabulated, identifier: Any, where: str, was: str) -> None:
+    def __init__(
+        self,
+        done: Tabulated,
+        identifier: Any,
+        where: str,
+        was: str,
+        reached: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         self.done = done
         self.identifier = identifier
         self.where = where
         self.was = was
+        #: Each array whose value the table reaches and its class before the
+        #: step: the tabulated array first, then what reads it, to any depth.
+        self.reached = reached or ((done.array, was),)
         self._rows: tuple[Fact, ...] | None = None
+
+    @property
+    def arrays(self) -> tuple[str, ...]:
+        """The arrays that hold an approximation after the step."""
+        return tuple(name for name, _was in self.reached)
 
     @property
     def array(self) -> str:
@@ -781,20 +832,27 @@ class TabulateRows:
             where=self.where,
             owner=owner,
         )
-        exactness = Fact(
-            id=self.identifier(f"exactness:{done.array}"),
-            kind="exactness",
-            statement=(
-                f"after {done.text}, {done.array} is compared at approx (it was "
-                f"{self.was})"
-            ),
-            status=Status.DECIDED,
-            decided_by="type",
-            provenance={"detail": f"exactness of {done.array} after a tabulation"},
-            where=self.where,
-            owner=owner,
+        exactness = tuple(
+            Fact(
+                id=self.identifier(f"exactness:{name}"),
+                kind="exactness",
+                statement=(
+                    f"after {done.text}, {name} is compared at approx (it was {was})"
+                    + (
+                        ""
+                        if name == done.array
+                        else f"; it reads {done.array}, to any depth"
+                    )
+                ),
+                status=Status.DECIDED,
+                decided_by="type",
+                provenance={"detail": f"exactness of {name} after a tabulation"},
+                where=self.where,
+                owner=owner,
+            )
+            for name, was in self.reached
         )
-        return (bound_fact, table_fact, exactness)
+        return (bound_fact, table_fact, *exactness)
 
 
 # }}}

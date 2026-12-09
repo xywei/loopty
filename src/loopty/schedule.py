@@ -3925,12 +3925,14 @@ class Schedule:
         """The arrays a math step rewrote, compared at ``approx`` (:meth:`rewrite`).
 
         A tabulation (:meth:`tabulate`) rewrites what an array stores into an
-        approximation of it, and its array is one of them too.
+        approximation of it, and its array is one of them too, with every
+        array whose statement reads it, to any depth: a table a precompute
+        made and the output that reads it.
         """
         steps = self.__dict__.get("_rewrites", ())
         tabulated = self.__dict__.get("_tabulates", ())
         return frozenset(rows.rewritten.array for rows in steps) | frozenset(
-            rows.array for rows in tabulated
+            name for rows in tabulated for name in rows.arrays
         )
 
     @property
@@ -8539,8 +8541,11 @@ class Schedule:
         bound meets it.
 
         An approximate step: it changes the value, never claims equality,
-        and ``where``'s class becomes ``approx``; an ``exact`` output is
-        refused, as :meth:`rewrite` refuses it. A term step, before any
+        and ``where``'s class becomes ``approx``, with that of every array
+        whose statement reads it, to any depth; where any of them is
+        ``exact`` the step is refused, as :meth:`rewrite` refuses it. A table
+        a precompute made, ``tabulate(fast.G, exp, ...)``, is refused where
+        the output that reads it is compared bit for bit. A term step, before any
         cast. Its rows: the bound, ``tested`` on the binary64 polynomial at
         the panels' extrema, their ends and drawn points against mpmath, with
         the number of points it reached; the coefficients, ``decided`` by
@@ -8550,6 +8555,7 @@ class Schedule:
             IllegalTabulate,
             TabulateRows,
             function_name,
+            reached_from,
             tabulate_term,
         )
         from loopty.tolerance import output_class
@@ -8565,12 +8571,26 @@ class Schedule:
         array = self._array(where, text)
         shown = self._shown_array(array)
         self._term_step_refused(text, f"tabulate({shown}, ...)")
-        was = output_class(self._term, array, self._reassoc, self.rewritten)
+        reached = tuple(
+            (name, output_class(self._term, name, self._reassoc, self.rewritten))
+            for name in reached_from(self._term, array)
+        )
+        was = reached[0][1]
         if was == "exact":
             raise IllegalTabulate(
                 f"{text}: {shown} is compared exact, bit for bit, and a table "
                 "approximates; tabulate is for an output whose class is approx, "
                 "as rewrite is"
+            )
+        exact = [name for name, of in reached[1:] if of == "exact"]
+        if exact:
+            readers = _joined([self._shown_array(name) for name in exact])
+            raise IllegalTabulate(
+                f"{text}: {readers} {'reads' if len(exact) == 1 else 'read'} "
+                f"{shown} and {'is' if len(exact) == 1 else 'are'} compared exact, "
+                "bit for bit, and a table approximates what reaches "
+                f"{'it' if len(exact) == 1 else 'them'}; tabulate where every "
+                "array the table reaches is approx"
             )
         from loopty.lower import allows_contraction
 
@@ -8593,7 +8613,9 @@ class Schedule:
         def identifier(detail: str) -> str:
             return out._fact_id("tabulate", steps, detail, target=False)
 
-        rows = TabulateRows(done, identifier, at or self._kernel_where(), was)
+        rows = TabulateRows(
+            done, identifier, at or self._kernel_where(), was, reached
+        )
         out._tabulates = (*out._tabulates, rows)
         return out
 
