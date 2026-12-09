@@ -540,9 +540,8 @@ def tabulate_options(
     on the domain; computed once per function, domain and degree, before
     any kernel is built.
     """
-    import pymbolic.primitives as prim
 
-    from loopty.lower import allows_contraction, walk
+    from loopty.lower import allows_contraction
     from loopty.tabulate import (
         IllegalTabulate,
         coefficients,
@@ -558,18 +557,7 @@ def tabulate_options(
         lo, hi = float(domain[0]), float(domain[1])
         probe = coefficients(name, lo, hi, 4, 16)
         scale = float(np.max(np.abs(probe.coefficients[:, 0]))) or 1.0
-        arrays = sorted(
-            {
-                stmt.assignee.array
-                for stmt in term.stmts
-                if any(
-                    isinstance(node, prim.Call)
-                    and isinstance(node.function, prim.Variable)
-                    and node.function.name == name
-                    for node in walk(stmt.expr)
-                )
-            }
-        )
+        arrays = _calling(term, name)
         for degree in degrees:
             try:
                 table, bound = panels_within(
@@ -580,6 +568,53 @@ def tabulate_options(
             for array in arrays:
                 out.append((array, name, (lo, hi), degree, table.panels, bound.claimed))
     return out
+
+
+def _calling(term: Any, name: str) -> list[str]:
+    """The arrays whose statement calls the function ``name``, sorted."""
+    import pymbolic.primitives as prim
+
+    from loopty.lower import walk
+
+    return sorted(
+        {
+            stmt.assignee.array
+            for stmt in term.stmts
+            if any(
+                isinstance(node, prim.Call)
+                and isinstance(node.function, prim.Variable)
+                and node.function.name == name
+                for node in walk(stmt.expr)
+            )
+        }
+    )
+
+
+def _tabulate_where_called(
+    schedule: Any,
+    arrays: Mapping[str, Any],
+    function: str,
+    domain: tuple[float, float],
+    degree: int,
+    panels: int,
+) -> Any:
+    """``schedule`` with ``function`` tabulated in every statement that calls it.
+
+    After a precompute the call is in the table's fill, not in the statement
+    it was precomputed from, so the arrays are looked up in the schedule's
+    term, and a table's handle is the schedule's own (``fast.G``).
+    """
+    from loopty.tabulate import IllegalTabulate
+
+    found = _calling(schedule.term, function)
+    if not found:
+        raise IllegalTabulate(f"no statement calls {function} after the steps")
+    for name in found:
+        where = arrays[name] if name in arrays else getattr(schedule, name)
+        schedule = schedule.tabulate(
+            where, function, domain=domain, degree=degree, panels=panels
+        )
+    return schedule
 
 
 def candidates(
@@ -667,14 +702,13 @@ def candidates(
 
             def tab(
                 schedule: Any,
-                array=array,
                 function=function,
                 domain=domain,
                 degree=degree,
                 panels=panels,
             ) -> Any:
-                return schedule.tabulate(
-                    arrays[array], function, domain=domain, degree=degree, panels=panels
+                return _tabulate_where_called(
+                    schedule, arrays, function, domain, degree, panels
                 )
 
             terms.append(
