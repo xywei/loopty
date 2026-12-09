@@ -55,6 +55,7 @@ NAMES = (
     "l2p",
     "hexahedra",
     "advection",
+    "gaussian_pairs",
 )
 
 _RESULTS: dict[tuple[str, str], tuple[Any, list[dict]]] = {}
@@ -215,6 +216,7 @@ KERNELS = {
         "surface",
         "volume_and_lift",
     },
+    "gaussian_pairs": {"pairs", "pairs_irregular"},
     "travel": {
         "number",
         "number_quiet",
