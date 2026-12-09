@@ -51,6 +51,25 @@ if TYPE_CHECKING:
 __all__ = ["Arr", "ArrSpec", "Dom", "LayoutError"]
 
 
+#: The refusal of offsets that go down somewhere, in the words a ragged array
+#: built here and a :class:`loopty.compiled.Rows` checked on a device share.
+DECREASING_OFFSETS = "offsets must be non-decreasing"
+
+
+def offsets_start_message(first: int) -> str:
+    """The refusal of offsets that do not start at 0."""
+    return (
+        f"offsets must start at 0, not {first}: row r "
+        "occupies values[offsets[r]:offsets[r + 1]] of the flat "
+        "buffer, so the first row starts at its beginning"
+    )
+
+
+def offsets_end_message(last: int, size: int) -> str:
+    """The refusal of offsets whose last entry is not the number of values."""
+    return f"offsets end at {last} but there are {size} values"
+
+
 def _for_names(frame: Any) -> tuple[str, ...] | None:
     """The names the ``for`` asking ``frame``'s domain for points binds, or ``None``."""
     from loopty.bytecode import for_targets
@@ -234,7 +253,7 @@ class Arr:
             if offsets.ndim != 1 or offsets.size < 1:
                 raise ValueError("offsets must be a 1-D array with at least one entry")
             if np.any(np.diff(offsets) < 0):
-                raise ValueError("offsets must be non-decreasing")
+                raise ValueError(DECREASING_OFFSETS)
             if int(offsets[0]) != 0:
                 # Only differences and the last entry were checked once, so a
                 # monotone but shifted family such as [-1, 2] was accepted. It
@@ -242,18 +261,11 @@ class Arr:
                 # negative flat index wraps round to the end of the buffer under
                 # numpy while the generated C reads in front of it. The CSR
                 # convention is the fix and the contract, so it is enforced.
-                raise ValueError(
-                    f"offsets must start at 0, not {int(offsets[0])}: row r "
-                    "occupies values[offsets[r]:offsets[r + 1]] of the flat "
-                    "buffer, so the first row starts at its beginning"
-                )
+                raise ValueError(offsets_start_message(int(offsets[0])))
             if np.any(offsets < 0):  # pragma: no cover - implied by the two above
                 raise ValueError("offsets must be non-negative")
             if int(offsets[-1]) != values.size:
-                raise ValueError(
-                    f"offsets end at {int(offsets[-1])} but there are "
-                    f"{values.size} values"
-                )
+                raise ValueError(offsets_end_message(int(offsets[-1]), values.size))
             self._values = values
             self._offsets = offsets
         self._layout: tuple[Any, Any] | None = None

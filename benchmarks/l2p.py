@@ -33,8 +33,12 @@ three can run where their dependencies are:
     compared at the same flags; ``--no-wrapv`` builds it with loopy's alone.
 ``loopty``
     the kernels of ``examples/l2p.py``, written out at the order of the
-    inputs (the example fixes its order as sumpy fixes a kernel's), lowered
-    and compiled by loopty, then called as the loopy kernel they are.
+    inputs (the example fixes its order as sumpy fixes a kernel's), compiled
+    once by loopty (``schedule.compiled(queue)``, or ``compiled()`` on C) and
+    called on arrays made once where the call runs. ``--checks`` times the
+    argument contract's checks with every call, on a device by the wall time
+    of the call; without it the arrays are checked on the first call only
+    (``checking_once``).
     ``--variant windowed`` is the example's ``contracted``, each box's
     triangle and table kept in windows of the box, as plain loopy keeps them
     in a temporary of the box; ``fused`` keeps every box's in the arrays the
@@ -318,13 +322,19 @@ def opencl_queue() -> Any:
 
 
 def time_opencl(
-    call: Any, queue: Any, warmup: int, repeat: int, kernels: int | None = 1
+    call: Any,
+    queue: Any,
+    warmup: int,
+    repeat: int,
+    kernels: int | None = 1,
+    by_wall: bool = False,
 ) -> list[float]:
     """The device time of ``repeat`` calls of ``call()``, after ``warmup`` calls.
 
     ``call`` returns the event of the kernel it enqueues. Where loopy splits a
     kernel in several (``kernels`` > 1), the event is the last one's, and the
-    wall time of the call to ``queue.finish()`` is taken instead.
+    wall time of the call to ``queue.finish()`` is taken instead; so it is
+    with ``by_wall``, for a call that does more than enqueue its kernel.
     """
     for _ in range(warmup):
         call()
@@ -336,7 +346,7 @@ def time_opencl(
         queue.finish()
         wall = time.perf_counter() - start
         device = None
-        if kernels in (1, None):
+        if kernels in (1, None) and not by_wall:
             with contextlib.suppress(Exception):
                 device = (event.profile.end - event.profile.start) * 1e-9
         times.append(wall if device is None else device)
@@ -804,17 +814,39 @@ def loopty_schedule(example: Any, variant: str, target: str) -> Any:
     return schedule
 
 
+def compiled_arguments(call: Any, inputs: dict, place: Any) -> dict:
+    """The inputs as the arguments of the compiled call ``call`` of ``l2p``.
+
+    Each array in the dtype the call reads it as (``call.dtypes``), a ragged
+    one as :class:`loopty.Rows` with offsets in ``call.offsets_dtypes``, and
+    put where the call runs by ``place``; made once, before anything is timed.
+    """
+    from loopty import Arr, Rows
+
+    out = {}
+    for name, value in loopty_arguments(inputs).items():
+        if isinstance(value, Arr) and value.is_ragged:
+            values = np.ascontiguousarray(value.numpy(), dtype=call.dtypes[name])
+            offsets = value.offsets.astype(call.offsets_dtypes[name])
+            out[name] = Rows(place(values), offsets=place(offsets))
+        elif isinstance(value, Arr):
+            out[name] = place(np.ascontiguousarray(value.numpy(), call.dtypes[name]))
+        else:
+            out[name] = value
+    return out
+
+
 def run_loopty(inputs: dict, args: argparse.Namespace) -> tuple[dict, np.ndarray]:
-    """One of the example's schedules, lowered by loopty, called as its loopy kernel.
+    """One of the example's schedules, compiled by loopty, called on its arrays.
 
     The schedule is the example's own (``--variant`` names it), retargeted to
-    ``--target``. The call is the one loopty's executor makes (the arguments
-    as it lays them out), timed around loopy's executor alone, so that what
-    is timed is the compiled code and not loopty's checks of the call.
+    ``--target`` and compiled once, ``schedule.compiled(queue)`` on a device
+    and ``schedule.compiled()`` on C, then called on arrays made once where
+    the call runs. The first call checks the argument contract. The timed
+    calls check it again with ``--checks``, and otherwise check the arrays on
+    first use only (``checking_once``): they are the same arrays at every
+    call, so what is timed is the compiled code and the call.
     """
-    from loopty import executor as ex
-    from loopty.isl_reading import declining
-
     order = inputs["order"]
     nboxes = inputs["centers"].shape[1]
     ntargets = inputs["targets"].shape[1]
@@ -826,69 +858,65 @@ def run_loopty(inputs: dict, args: argparse.Namespace) -> tuple[dict, np.ndarray
         "nboxes": nboxes,
         "ntargets": ntargets,
         "cold": args.cold,
+        "checks": args.checks,
         "versions": versions("loopty", "lanky", "loopy", "islpy", "pymbolic",
                              "pytools", "pyopencl", "numpy", "codepy"),
     }
     import loopy  # noqa: F401 - imported before anything is timed
 
     import loopty.kernel  # noqa: F401 - and loopty's tracer
+    from loopty.executor import emit_code
+    from loopty.isl_reading import declining
 
     queue = opencl_queue() if args.target == "opencl" else None
-    # loopy reads loopty's kernels with loopty's readings of their subscripts
-    # and guards, which it has inside declining() (docs/loopy-notes.md, note 23)
-    with declining():
+    start = time.perf_counter()
+    example = example_at(order)
+    schedule = loopty_schedule(example, args.variant, args.target)
+    # tracing, checking every fact and cast of the file, lowering, and on a
+    # device the code generation and build, which compiled() does once
+    call = schedule.compiled(queue) if queue is not None else schedule.compiled()
+    record["prepare"] = time.perf_counter() - start
+    if not args.checks:
+        call = call.checking_once()
+    if queue is not None:
+        import pyopencl.array as cla
+
+        arrays = compiled_arguments(call, inputs, lambda a: cla.to_device(queue, a))
+
+        def run() -> Any:
+            call(**arrays)
+            return call.last_event
+
         start = time.perf_counter()
-        example = example_at(order)
-        schedule = loopty_schedule(example, args.variant, args.target)
-        term, kernel, lowering, target_name = ex._resolve(schedule)
-        supplied = loopty_arguments(inputs)
-        layouts = ex._declared_layouts(term, lowering, supplied)
-        call = ex._call_arguments(term, lowering, (), dict(supplied), layouts)
-        if target_name != "opencl":
-            kernel, heap = ex._off_the_stack(kernel, term, supplied)
-            for name, (shape, dtype) in heap.items():
-                call[name] = np.zeros(shape, dtype=dtype)
-        # tracing, checking every fact and cast of the file, and lowering
-        record["prepare"] = time.perf_counter() - start
-        if target_name == "c":
-            start = time.perf_counter()
-            executor = kernel.executor()
+        run()
+        queue.finish()
+        record["compile"] = time.perf_counter() - start
+        # loopy reads loopty's kernels with loopty's readings of their
+        # subscripts and guards, which it has inside declining()
+        # (docs/loopy-notes.md, note 23)
+        with declining():
+            record["device_kernels"] = device_kernels(schedule.kernel)
+        # with --checks a call also runs the contract's reductions and waits
+        # for their counts, which the kernel's event does not see
+        times = time_opencl(
+            run, queue, args.warmup, args.repeat, record["device_kernels"],
+            by_wall=args.checks,
+        )
+        record["device"] = opencl_device(queue)
+        pot = arrays["pot"].values.get()
+    else:
+        arrays = compiled_arguments(call, inputs, lambda a: a)
 
-            def run() -> Any:
-                return executor(**call)
+        def run() -> Any:
+            return call(**arrays)
 
-            run()
-            record["compile"] = time.perf_counter() - start
-            times = time_c(run, args.warmup, args.repeat)
-            record["toolchain"] = c_toolchain(kernel)
-            pot = call["pot"]
-        else:
-            import pyopencl.array as cla
-
-            device_call = {
-                key: cla.to_device(queue, value) if isinstance(value, np.ndarray)
-                and value.ndim else value
-                for key, value in call.items()
-            }
-            start = time.perf_counter()
-            executor = kernel.executor(queue.context)
-
-            def run() -> Any:
-                event, _out = executor(queue, **device_call)
-                return event
-
-            run()
-            queue.finish()
-            record["compile"] = time.perf_counter() - start
-            record["device_kernels"] = device_kernels(kernel)
-            times = time_opencl(
-                run, queue, args.warmup, args.repeat, record["device_kernels"]
-            )
-            record["device"] = opencl_device(queue)
-            pot = device_call["pot"].get()
-        record["code"] = {
-            "fp_contract_off": "FP_CONTRACT OFF" in ex.emit_code(schedule),
-        }
+        start = time.perf_counter()
+        run()
+        record["compile"] = time.perf_counter() - start
+        times = time_c(run, args.warmup, args.repeat)
+        record["toolchain"] = c_toolchain(schedule.kernel)
+        pot = arrays["pot"].values
+    record["code"] = {"fp_contract_off": "FP_CONTRACT OFF" in emit_code(schedule)}
     record["first_call"] = record["prepare"] + record["compile"]
     record["time"] = summary(times)
     record["times"] = times
@@ -1029,6 +1057,13 @@ def main(argv: list[str] | None = None) -> int:
                 "--no-wrapv", dest="wrap", action="store_false",
                 help="on C, build with loopy's flags alone, without the -fwrapv "
                 "loopty builds every kernel with",
+            )
+        if name == "loopty":
+            run.add_argument(
+                "--checks", action="store_true",
+                help="check the argument contract at every timed call; by "
+                "default the arrays are checked on first use only, since every "
+                "call passes the same ones",
             )
         if name != "sumpy":
             run.add_argument("--target", choices=("c", "opencl"), default="c")

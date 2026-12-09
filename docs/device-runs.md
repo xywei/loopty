@@ -30,9 +30,9 @@ wrote down is not evidence of anything.
 Software: Python 3.13.15, numpy 2.5.3, pymbolic 2025.1, islpy 2025.2.5,
 loopy 2025.2, pyopencl 2026.1.4, lanky 0.1.0.dev0, loopty 0.1.0.dev0, in a fresh
 virtual environment holding nothing but those. The islpy ceiling matters: loopy
-2025.2 calls `Aff.is_equal` and `BasicMap.is_bijective`, which islpy 2026 removed,
-so `islpy<2026` in `pyproject.toml` is what lets the skewed stencil compile at
-all.
+2025.2 calls `Aff.is_equal` and `BasicMap.is_bijective`, which islpy 2026.2
+removed, so the ceiling in `pyproject.toml` (then `islpy<2026`, now
+`islpy<2026.2`) is what lets the skewed stencil compile at all.
 
 Every result below is identical on the two device classes. That is worth saying
 plainly: nothing loopty did depended on the device, and the one refusal below is
@@ -71,6 +71,99 @@ with a guarded reduction on those CPU runtimes. The device check is
 `tests/test_hoist.py::test_guarded_sum_on_an_opencl_device`.
 The original release-gate investigation includes a smaller OpenCL C reproducer.
 [Loopty issue #331](https://github.com/xywei/loopty/issues/331)
+
+## Compiled calls on device arrays
+
+`LoopyExecutor.run` takes numpy arrays: it copies them to the device, runs,
+and copies the outputs back. A library that keeps its arrays on a device
+calls a compiled call instead. `schedule.compiled(queue)` builds the schedule
+once for the context of the caller's queue, and each call enqueues the kernel
+on that queue on the arrays passed:
+
+```python
+import pyopencl as cl
+import pyopencl.array as cla
+from loopty import Rows, Schedule
+
+queue = cl.CommandQueue(context)            # the caller's, reused
+schedule = Schedule(p2p, target="opencl").on_groups(p2p.t)
+p2p_on_device = schedule.compiled(queue)    # traced, checked, built once
+
+p2p_on_device(
+    cnt=cnt_d, x=x_d, y=y_d, q=q_d,
+    lst=Rows(lst_d, offsets=offsets_d),     # a ragged argument
+    contribution=Rows(contribution_d, offsets=offsets_d),
+    pot=pot_d,                              # written in place
+)
+```
+
+- Arguments are passed by name. The outputs are written into the arrays
+  passed, and the call returns them by name.
+- Nothing is converted. Each array has the dtype the kernel reads it as
+  (`p2p_on_device.dtypes`; a ragged argument's offsets,
+  `p2p_on_device.offsets_dtypes`), starts its buffer, is contiguous, and is
+  in the queue's context. Anything else is refused, by name.
+- A ragged argument is a `Rows` of device arrays. Arguments of one counts
+  family may share one offsets array. The offsets the lowering adds are
+  32-bit, and declared ones follow their sort (`Nat`, 64-bit).
+- The call returns once the kernel is enqueued. `wait_for=` takes events,
+  and `last_event` is the launch. Read an output after waiting for it, or
+  with `.get()`, which waits.
+- `LoopyExecutor(queue=queue).run(...)` runs numpy arrays on that queue.
+  Without a queue, the runs of a process share one context, made the first
+  time it is needed. A child process made by `fork` makes its own on first
+  use and never runs on its parent's.
+
+### The argument contract, on the device
+
+The contract a call owes the term (`loopty.contract`) is checked where the
+arrays are, with the host's messages. Only one count per check comes back,
+read after a single wait. A refused call reads back the few values its
+message names.
+
+| check | on the device |
+|---|---|
+| an element of `Fin[m]` in range, of `Nat` non-negative | one reduction counting elements outside bounds the host evaluates from the sizes |
+| an index array has an integral dtype | its dtype; a float array is refused without reading it |
+| an element of `Bool` is 0 or 1 | one reduction |
+| `Distinct[Fin[m]]` | an atomic count of hits into `m` zeroed cells, then their maximum |
+| ragged rows: offsets start at 0, never decrease, end at the values' length, agree with the counts | one reduction |
+| two ragged arguments of a family, or an offsets argument beside one | one reduction where they are not one buffer |
+| no two arguments share storage where the kernel writes either | buffer extents, on the host |
+| scalars, sizes and shapes | the host, by the checks `run()` makes (`loopty.contract.shape_checks`) |
+
+The checks are plain pyopencl reductions and elementwise kernels. They wait
+for the data, so a checked call waits for the queue before it launches.
+`p2p_on_device.checking_once("lst", "cnt")` checks those arguments the first
+time a call passes a buffer for them and assumes them unchanged afterwards.
+A new array, a new companion array or new sizes is checked again. The
+contract rows say which: `p2p_on_device.contract` lists
+`lst: rows laid out by its offsets, rows as long as cnt says, in bounds,
+checked on first use of this buffer, assumed unchanged since (assumed)`,
+where an argument checked at every call reads `(tested)`.
+
+A kernel with a checked point (a program whose later call's contract is
+checked between the calls) reads its flag of four bytes after the launch.
+It raises the error `run()` raises, after the calls before the point have
+written their outputs, as natively.
+
+### What a compiled call on a device does not do
+
+- An argument over a polyhedral domain is refused; `run()` takes it.
+- `run()` replays the body on the host where its argument values decide
+  whether an access stays in bounds. A device call would have to copy
+  every argument there, so it refuses such a call and says so. A C call
+  replays as `run()` does.
+- Where a program's later call is refused at the call's sizes, `run()` runs
+  the program up to that call. A compiled call refuses before it runs
+  anything; the same holds where a program's array would have a negative
+  length.
+
+The tests are `tests/test_compiled.py`. Its device part ran on a PoCL 7.0
+CPU device (Intel Xeon, Ivy Bridge class) with pyopencl 2026.1.4 and loopy
+2025.2. The compiled call agreed with the native run, with `run()` and with
+the same p2p loops written in plain loopy, and each device refusal matched
+the host's message.
 
 ## The three commands, per demo
 
@@ -281,7 +374,7 @@ example's own schedule there, retargeted from C, and agrees.
 ## Reproducing
 
 ```bash
-uv venv --python 3.13 .venv          # islpy<2026 has no cp314 wheels
+uv venv --python 3.13 .venv          # loopty is not tested on 3.14 yet
 uv pip install -e ../lanky -e . pyopencl
 python -c "import pyopencl as cl; [print(i, p.name, [d.name for d in p.get_devices()]) for i, p in enumerate(cl.get_platforms())]"
 PYOPENCL_CTX=<platform>:<device> python docs/device-runs/device_demos.py

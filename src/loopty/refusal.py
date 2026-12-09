@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GuardNotRead",
+    "NeedsHostValues",
     "RefusedNatively",
     "naming_the_fix",
     "refuse_where_native_does",
@@ -351,6 +352,18 @@ class _NeedsValues(Exception):
     """The concrete guard, row length or expression decides this conversion."""
 
 
+class NeedsHostValues(Exception):
+    """:func:`refuse_where_native_does` cannot answer from the sizes alone.
+
+    Raised when it is asked with ``values=False`` and the answer rests on the
+    argument values: a guard or a row length the data decide, a conversion
+    whose operands are read from an array, or an access whose in-bounds fact
+    is not decided at the call's sizes. Each is checked natively by replaying
+    the body on host copies of the arguments, which a compiled call on a
+    device does not make (:mod:`loopty.compiled`).
+    """
+
+
 def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
     """Project the ledger's possible out-of-bounds accesses onto call parameters.
 
@@ -463,7 +476,12 @@ _CONVERTING = (
 
 
 def refuse_where_native_does(
-    term: Term, supplied: Mapping[str, Any], *, kernel: Any, lowering: Lowering,
+    term: Term,
+    supplied: Mapping[str, Any],
+    *,
+    kernel: Any,
+    lowering: Lowering,
+    values: bool = True,
 ) -> _CallRefusal | None:
     """Refuse the compiled run of ``term`` on ``supplied`` where the native run is.
 
@@ -513,6 +531,11 @@ def refuse_where_native_does(
     up to the statement's call and raise it once the run has shown that
     those points passed, before anything a later point says. A later call
     every run reaches likewise keeps the writes before it.
+
+    With ``values=False`` the arguments are read for their sizes only, and a
+    question the values decide raises :class:`NeedsHostValues` instead of
+    replaying the body on them. The answer then depends on the sizes alone,
+    which is what a compiled call keeps per size (:mod:`loopty.compiled`).
     """
     from loopty.contract import resolve_sizes
     from loopty.promotion import Promotion
@@ -547,10 +570,13 @@ def refuse_where_native_does(
                     needs_values=needs_values,
                 )
             try:
-                _store(term, stmt, promotion, sizes, flags, supplied)
+                given = supplied if values else None
+                _store(term, stmt, promotion, sizes, flags, given)
             except _NeedsValues:
                 needs_values.add(stmt.id)
             if needs_values and not checked_values:
+                if not values:
+                    raise NeedsHostValues(stmt.id)
                 concrete = _check_concrete_values(term, supplied, flags)
                 if concrete is not None:
                     return concrete
@@ -585,6 +611,8 @@ def refuse_where_native_does(
             with naming_the_fix(lowering):
                 lp.generate_code_v2(kernel)
         if not checked_values:
+            if not values:
+                raise NeedsHostValues(term.name)
             concrete = _check_concrete_values(term, supplied, flags)
             if concrete is not None:
                 if deferred is not None and deferred.statement == concrete.statement:

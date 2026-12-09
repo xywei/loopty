@@ -293,6 +293,75 @@ an intermediate array the program keeps to itself; `examples/fusion.py` fuses
 the two kernels' loops into one, a cast checked on the edge, and then stores
 none of the intermediate, computing it where it is read.
 
+### Call it many times, on arrays where they are
+
+`loopty run` and `LoopyExecutor().run` take numpy arrays and `Arr`s, convert
+each array into the dtype the kernel reads, check the arguments, and copy the
+outputs back. A library that applies one kernel many times wants the build
+kept and its arrays left where they are. `schedule.compiled()` builds the
+schedule once and returns that call:
+
+```python
+import numpy as np
+from loopty import Rows, Schedule
+from spmv import rows_split, spmv         # examples/spmv.py
+
+spmv_on_host = rows_split.compiled()      # traced, checked, built once
+spmv_on_host.dtypes                       # what each array is read as
+# {'cnt': dtype('int64'), 'col': dtype('int32'), 'val': dtype('float64'), ...}
+
+off = np.array([0, 2, 3, 3], dtype=np.int32)   # where each row starts
+y = np.zeros(3)
+spmv_on_host(
+    cnt=np.diff(off).astype(np.int64),
+    col=Rows(np.array([0, 4, 1], dtype=np.int32), offsets=off),
+    val=Rows(np.array([1.0, 2.0, 3.0]), offsets=off),
+    x=np.arange(5.0),
+    y=y,                                  # written in place
+)
+```
+
+A ragged argument is a `Rows`: its flat values and its offsets, both kept as
+they are. Every array is used as it is, so one in another dtype, or strided,
+is refused by name rather than copied:
+`the argument col holds int64, and the kernel reads col as int32, the dtype it
+stores Fin(m) in. A compiled call does not convert its arguments, which would
+be a copy: pass col.astype(np.int32)`.
+
+On a device the call takes the caller's pyopencl queue and device arrays.
+It enqueues the kernel on that queue, writes the outputs into the arrays
+passed, and copies nothing to the host:
+
+```python
+import pyopencl as cl
+import pyopencl.array as cla
+
+queue = cl.CommandQueue(context)          # the caller's, reused
+spmv_on_device = (
+    Schedule(spmv, target="opencl").on_groups(spmv.r).compiled(queue)
+)
+off_d = cla.to_device(queue, off)
+col_d = cla.to_device(queue, np.array([0, 4, 1], dtype=np.int32))
+val_d = cla.to_device(queue, np.array([1.0, 2.0, 3.0]))
+y_d = cla.zeros(queue, 3, np.float64)
+spmv_on_device(
+    cnt=cla.to_device(queue, np.diff(off).astype(np.int64)),
+    col=Rows(col_d, offsets=off_d),
+    val=Rows(val_d, offsets=off_d),
+    x=cla.to_device(queue, np.arange(5.0)),
+    y=y_d,
+)
+y_d.get()                                 # waits for the kernel
+```
+
+The argument contract is checked where the arrays are: on the device, with
+the same messages as on the host, and only a count per check read back. An
+array built once and applied many times can be checked once per buffer:
+`spmv_on_device.checking_once("col")`, whose contract row then reads
+`col: ..., checked on first use of this buffer, assumed unchanged since
+(assumed)`. [device-runs.md](device-runs.md#compiled-calls-on-device-arrays)
+has the rest.
+
 ## The stencil, and a transformation that is refused
 
 `examples/stencil_skew.py` is one-dimensional Jacobi in time:
@@ -320,6 +389,32 @@ statement say that its domain is wider than the instances that write. A
 condition is a truth value: write the complement of a comparison as a
 comparison (`i <= 0`) or with `not`, not with `~`, which is bitwise on a
 Python bool and gives `-2` or `-1`.
+
+A sum takes conditions too, in plain Python. The generator's `if` clause says
+which points count:
+
+```python
+for e in y.dom:
+    y[e] = reduce_sum(u[e, n] * w[n] for n in u.dom[e] if active[e, n])
+```
+
+The part of the clause isl can state narrows the sum's domain, as a guard
+narrows a statement's. The rest, here a read of `active`, stays in the term,
+which adds `t if c else 0`: the same bits as skipping the point, and `t` is
+computed only where `c` holds, so an index that is valid only there, `x[nbr[e,
+k]] ... if nbr[e, k] >= 0`, is never read. A branch inside the term itself
+traces as any branch does:
+
+```python
+hits[i] = reduce_sum(1.0 if abs(x[i] - nodes[j]) < tol else 0.0 for j in nodes.dom)
+```
+
+The trace runs the term both ways and joins the two sums into one whose term
+chooses between them; `min(a, b)` and an `if` in a helper the term calls work
+the same way. Each such condition doubles the runs, as one in the body does.
+This needs a lanky that tells a generator's `if` clause from the term's own
+questions (`lanky.terms.asked_by_if_clause`); with an older one the trace
+refuses the branch and says what to write instead.
 
 The dependences are the classic pair, `(1, 1)` and `(1, -1)`. A rectangular tile
 of the `(t, i)` nest cuts both.
