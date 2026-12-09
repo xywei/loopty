@@ -372,6 +372,10 @@ def test_the_bits_row_where_contraction_is_allowed_is_tested() -> None:
     (bits,) = rows(fast)["precompute-bits"]
     assert bits.status is Status.TESTED, bits.provenance
     assert "multiply-add" in bits.statement
+    # what is said is what is tested: the reassoc room, not the approx one
+    assert "1e-12" in bits.statement
+    assert bits.provenance["max_ulps"] >= 0.0
+    assert bits.provenance["tolerance"].startswith("1e-12")
 
 
 def test_the_round_trip_compiles_to_the_same_bits() -> None:

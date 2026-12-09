@@ -1134,10 +1134,12 @@ def table_facts(
 
     The accesses of the fill statements and the reads of the tables are in
     bounds, by type and by isl (:func:`loopty.typing.in_bounds_facts`). The
-    other three are decided by loopty from the term, which states them so:
-    a fill stores the cell its loops name, once each, over the box of the
-    table, in a block before every statement that reads it; it reads no
-    array any statement writes.
+    other three are decided by loopty by reading the term after the step
+    again (:func:`_fill_problems`): one statement stores each table, an
+    assignment without a guard whose loops are the table's, each once, and
+    whose subscript is those loops in order; its domain holds the table's
+    box (isl); every statement that reads the table is in a block after the
+    fill's; and the fill reads no array any statement writes.
     """
     from loopty.typing import in_bounds_facts
 
@@ -1175,8 +1177,20 @@ def table_facts(
             if array in names:
                 bounds[array].append(fact.id)
     written = {stmt.assignee.array for stmt in after.stmts}
+
+    def status_of(problem: str | None, unknown: str | None) -> Status:
+        if problem is not None:
+            return Status.REFUTED
+        return Status.ASSUMED if unknown is not None else Status.DECIDED
+
+    def why(problem: str | None, unknown: str | None) -> dict[str, str]:
+        reason = problem if problem is not None else unknown
+        return {} if reason is None else {"reason": reason}
+
     for table in tables:
         loops = ", ".join(table.spelled)
+        single, defined, unknown = _fill_problems(after, table)
+        status = status_of(single, None)
         out.append(
             Fact(
                 id=identifier(f"single-assignment:{table.name}"),
@@ -1185,17 +1199,23 @@ def table_facts(
                     f"no cell of {table.name} is stored twice: its fill stores "
                     f"{table.name}[{loops}] once at every {loops}"
                 ),
-                status=Status.DECIDED,
+                status=status,
                 decided_by="loopty",
                 provenance={
                     "array": table.name,
-                    "check": "the fill's subscript is its loops, each once",
+                    "check": (
+                        "the term read again: one statement stores the table, an "
+                        "assignment whose loops are the table's, each once, and "
+                        "whose subscript is those loops in order"
+                    ),
                     "trust_class": "decision-procedure",
+                    **why(single, None),
                 },
                 where=where,
                 owner=owner,
             )
         )
+        status = status_of(defined, unknown)
         out.append(
             Fact(
                 id=identifier(f"definedness:{table.name}"),
@@ -1205,12 +1225,17 @@ def table_facts(
                     "before: the fill stores every cell of the table's box, in a "
                     "block before the statements that read it"
                 ),
-                status=Status.DECIDED,
-                decided_by="loopty",
+                status=status,
+                decided_by=None if status is Status.ASSUMED else "loopty",
                 provenance={
                     "array": table.name,
-                    "check": "the fill runs over the whole box first",
+                    "check": (
+                        "the term read again: the fill has no guard, its domain "
+                        "holds the table's box (isl), and every statement that "
+                        "reads the table is in a block after the fill's"
+                    ),
                     "trust_class": "decision-procedure",
+                    **why(defined, unknown),
                 },
                 where=where,
                 owner=owner,
@@ -1245,6 +1270,72 @@ def table_facts(
             )
         )
     return out
+
+
+def _fill_problems(
+    after: Term, table: Table
+) -> tuple[str | None, str | None, str | None]:
+    """What the term after a precompute shows against a table's two facts.
+
+    Three reasons, each ``None`` where there is none: why a cell of the
+    table may be stored twice; why a cell read may not have been stored
+    first; and why the second could not be decided (isl did not answer).
+    """
+    from loopty.flow import domain_set
+
+    stores = [stmt for stmt in after.stmts if stmt.assignee.array == table.name]
+    if len(stores) != 1 or stores[0].id != table.stmt:
+        found = (
+            f"{len(stores)} statements store {table.name}, where its fill "
+            f"{table.stmt} is to be the one"
+        )
+        return found, found, None
+    fill = stores[0]
+    loops = tuple(table.loops)
+    single = None
+    if fill.kind != "assign":
+        single = f"the fill of {table.name} accumulates"
+    elif len(set(loops)) != len(loops) or tuple(fill.inames) != loops:
+        single = (
+            f"the fill of {table.name} runs over {', '.join(fill.inames)}, not "
+            f"over {', '.join(loops)}, each once"
+        )
+    elif [_key(index) for index in fill.assignee.indices] != [
+        _key(Var(loop)) for loop in loops
+    ]:
+        single = f"the fill's subscript of {table.name} is not its loops in order"
+    defined = None
+    unknown = None
+    if fill.guard is not None:
+        defined = f"the fill of {table.name} has a guard"
+    else:
+        try:
+            box = domain_set(loops, table.shape, reflections=after.reflections)
+            if not box.is_subset(fill.domain):
+                defined = f"the fill of {table.name} does not run over its whole box"
+        except Exception as exc:  # noqa: BLE001 - said as the reason
+            unknown = f"isl did not compare the fill's domain with the box: {exc}"
+    if defined is None:
+        position = after.stmts.index(fill)
+        first = fill.order[0] if fill.order else None
+        for at, stmt in enumerate(after.stmts):
+            if stmt is fill or not any(
+                node.aggregate.name == table.name
+                for node in _subscript_nodes((stmt.expr, stmt.guard))
+            ):
+                continue
+            ahead = (
+                stmt.order[0] > first
+                if first is not None and stmt.order
+                else at > position
+            )
+            if not ahead:
+                defined = (
+                    f"{stmt.text or stmt.id} reads {table.name} in a block not after "
+                    "its fill's"
+                )
+                break
+    return single, defined, unknown
 
 
 def _subscript_nodes(expr: Any) -> list[Any]:
@@ -1411,7 +1502,9 @@ class PrecomputeRows:
         return (row, *support, *assignment)
 
     def bits(self, schedule: Any) -> Fact:
-        """What the compiled code computes: the bits, or within one multiply-add.
+        """What the compiled code computes: the bits, or within roundoff.
+
+        Within roundoff where the kernel allows contraction.
 
         One per schedule, since it rests on that schedule's compiled
         artifact (:mod:`loopty.artifact`).
@@ -1423,6 +1516,35 @@ class PrecomputeRows:
         return found
 
 
+def _stored_word(term: Term, array: str) -> str:
+    """The IEEE name of the type the compiled code stores ``array`` in."""
+    from loopty.contract import compiled_storage
+
+    typ = term.array_types.get(array)
+    dtype = compiled_storage(typ.dtype) if typ is not None else None
+    if dtype is None:
+        return "stored"
+    dtype = np.dtype(dtype)
+    if dtype.kind == "f":
+        return f"binary{8 * dtype.itemsize}"
+    if dtype.kind == "c":
+        return f"complex binary{4 * dtype.itemsize}"
+    return dtype.name
+
+
+def _ulps(got: np.ndarray, want: np.ndarray) -> float:
+    """The largest difference of ``got`` from ``want``, in ``want``'s last places."""
+    if not got.size or got.dtype.kind not in "fc":
+        return 0.0
+    difference = np.abs(got - want)
+    real = np.abs(want).astype(np.finfo(want.dtype).dtype, copy=False)
+    spacing = np.spacing(real)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(difference == 0, 0.0, difference / spacing)
+    finite = ratio[np.isfinite(ratio)]
+    return float(finite.max()) if finite.size else float("inf")
+
+
 def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
     """The ``precompute-bits`` row of one schedule."""
     from loopty.lower import allows_contraction
@@ -1432,12 +1554,13 @@ def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
     names = ", ".join(table.name for table in done.tables)
     identifier = schedule._fact_id(BITS, schedule._steps, done.array, target=True)
     artifact = schedule.fact_id("compiled-artifact")
+    stored = _stored_word(done.before, done.array)
     if not allows_contraction(schedule.term):
         return Fact(
             id=identifier,
             kind=BITS,
             statement=(
-                f"the compiled {done.array} computes the binary64 values it computed "
+                f"the compiled {done.array} computes the {stored} values it computed "
                 f"before {done.text}: each table stores its part in the type it is "
                 f"computed in where it stands, a leading operand C computes first, "
                 f"and the kernel is compiled without contraction"
@@ -1453,9 +1576,20 @@ def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
             owner=owner,
             rests_on=(artifact,),
         )
+    from loopty.tolerance import ROUNDOFF, TOLERANCE_FLOOR
+
+    # What is tested is what is said: the reassoc class's room at every
+    # cell, the room another rounding of the same arithmetic needs. Where
+    # contraction is allowed, a multiply-add at an edge of a table may round
+    # once where it rounded twice, and that is how the two builds may differ;
+    # the size of the difference in units in the last place is recorded.
     statement = (
-        f"the compiled {done.array} computes what it computed before {done.text}, "
-        f"within the rounding of one multiply-add at each edge of {names}"
+        f"the compiled {done.array} computes what it computed before {done.text} "
+        f"to within roundoff on the example inputs: at every cell the two differ "
+        f"by at most {ROUNDOFF:g} times the cell's magnitude plus "
+        f"{TOLERANCE_FLOOR:g}, the room another rounding of the same arithmetic "
+        f"needs (contraction is allowed, so a multiply-add at an edge of {names} "
+        f"may round once where it rounded twice)"
     )
     from loopty.timing import examples_of
 
@@ -1494,17 +1628,21 @@ def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
         if got.dtype == want.dtype
         else False
     )
-    from loopty.tolerance import TOLERANCE, TOLERANCE_FLOOR
-
-    difference = float(np.max(np.abs(got - want))) if got.size else 0.0
-    allowed = TOLERANCE["approx"]
-    within = bool(
-        np.all(np.abs(got - want) <= allowed * (np.abs(want) + TOLERANCE_FLOOR))
+    shapes = got.shape == want.shape
+    difference = (
+        float(np.max(np.abs(got - want))) if shapes and got.size else 0.0
+    )
+    ulps = _ulps(got, want) if shapes else float("inf")
+    within = shapes and bool(
+        np.all(np.abs(got - want) <= ROUNDOFF * (np.abs(want) + TOLERANCE_FLOOR))
     )
     detail = (
         "bit for bit on the example inputs"
         if identical
-        else f"largest difference {difference:.3g} on the example inputs"
+        else f"largest difference {difference:.3g}, {ulps:.3g} units in the last "
+        "place, on the example inputs"
+        if shapes
+        else f"shapes {got.shape} and {want.shape} differ"
     )
     return Fact(
         id=identifier,
@@ -1515,7 +1653,10 @@ def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
         provenance={
             "detail": detail,
             "difference": difference,
+            "max_ulps": ulps,
+            "tolerance": f"{ROUNDOFF:g} * (|value| + {TOLERANCE_FLOOR:g})",
             "identical": identical,
+            "cells": int(want.size),
             **({} if within else {"reason": f"{statement}: {detail}"}),
         },
         where=rows.where,
