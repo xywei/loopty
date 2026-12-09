@@ -61,6 +61,9 @@ All notable changes to loopty are recorded here. The format follows
   statement that calls one is compared at the `approx` class. scipy is
   optional (`loopty[special]`), and only the native run needs it.
 
+- Add `loopty.math.where(c, a, b)`: a value chosen by a condition as one
+  select, without running the body once more per condition.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 

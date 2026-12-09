@@ -41,6 +41,16 @@ its postcondition, keep the kernel's spelling (:func:`as_traced`), which is
 what its body's trace compares them with, and :func:`as_stated` puts a
 kernel's term in a theorem's.
 
+``where(c, a, b)`` is ``a`` where the condition ``c`` holds and ``b`` where it
+does not, numpy's ``where`` of one cell. It chooses a value and branches
+nothing: traced, it is a select the term keeps as it is, which C computes
+with ``?:`` (only the chosen side), where an ``if`` on data runs the body
+once more per condition and a body with many is refused (``MAX_RUNS``).
+Natively both sides are computed, as the arguments of any call are, so a
+side that is out of its domain where it is not chosen should be given an
+argument clamped into it: ``where(x <= 1, series(fmin(x, 1)), tail(fmax(x,
+1)))``.
+
 ``bessel_j(n, x)`` and ``bessel_y(n, x)`` are the Bessel functions of the
 first and the second kind of an integer order ``n``, and ``expm1`` and
 ``log1p`` are ``exp(x) - 1`` and ``log(1 + x)``, accurate where ``x`` is
@@ -79,7 +89,7 @@ __all__ = [
     "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
     "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "exp", "expm1",
     "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log", "log1p",
-    "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh",
+    "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh", "where",
 ]
 
 def integer_power(x: Any, n: Any) -> Any:
@@ -448,3 +458,29 @@ def ipow(x: Any, n: Any) -> Any:
         return Call(Var("ipow"), (x, n))
     return integer_power(x, n)
 
+
+def where(condition: Any, then: Any, otherwise: Any) -> Any:
+    """``then`` where ``condition`` holds and ``otherwise`` where it does not.
+
+    One value, chosen without branching the body: traced, the select
+    ``(then if condition else otherwise)`` goes into the term as it is,
+    and C computes only the side it chooses; natively ``then`` and
+    ``otherwise`` were both computed before the call, as any call's
+    arguments are. A condition of plain numbers chooses in Python.
+    ``where(X <= 40.0, exp(-X), 0.0)``.
+    """
+    from loopty.arr import Arr
+
+    named = ((condition, "condition"), (then, "then"), (otherwise, "otherwise"))
+    for value, what in named:
+        if isinstance(value, Arr) or isinstance(value, np.ndarray) and value.ndim:
+            raise TypeError(
+                f"loopty.math.where takes one value for its {what}, such as "
+                "where(x[i] > 0, x[i], 0.0), and not an array: a kernel "
+                "computes cell by cell"
+            )
+    if isinstance(condition, prim.ExpressionNode):
+        from loopty.trace import Chosen
+
+        return Chosen(condition, then, otherwise)
+    return then if condition else otherwise
