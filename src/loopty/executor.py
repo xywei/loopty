@@ -55,7 +55,9 @@ disagreement prints them always.
 from __future__ import annotations
 
 import math
+import os
 import re
+import threading
 import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -88,11 +90,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "TOLERANCE",
+    "ArgumentPlan",
     "LoopyExecutor",
     "agreement",
     "differences",
     "emit_code",
     "exactness_of_output",
+    "for_device",
+    "process_queue",
 ]
 
 def _resolve(
@@ -297,84 +302,160 @@ def _call_arguments(
     call determines that it takes as a value argument, since a flat buffer
     has no shape for loopy to read a size off; so is one with an array a
     math step set aside, whose shape the code no longer has.
-    """
-    from loopty.arr import Arr
-    from loopty.contract import resolve_sizes
 
-    names = [name for name, _ in term.params]
-    supplied: dict[str, Any] = dict(zip(names, args, strict=False))
-    for key, value in kwargs.items():
-        supplied[key] = value
+    The work is :class:`ArgumentPlan`'s: which loopy argument each parameter
+    becomes, worked out once, and its application to these values
+    (:meth:`ArgumentPlan.host_call`). A compiled call
+    (:mod:`loopty.compiled`) applies the same plan to its arrays as they are.
+    """
+    plan = ArgumentPlan(term, lowering)
+    supplied = plan.supplied(args, kwargs)
     if layouts is None:
         layouts = _declared_layouts(term, lowering, supplied)
+    return plan.host_call(supplied, layouts)
 
-    dtypes = {
-        arg.name: arg.dtype.numpy_dtype
-        for arg in lowering.kernel.default_entrypoint.args
-        if arg.dtype is not None
-    }
-    shapeless = {
-        arg.name
-        for arg in lowering.kernel.default_entrypoint.args
-        if getattr(arg, "shape", "missing") is None
-    }
-    out: dict[str, np.ndarray] = {}
-    declared = {arg.name for arg in lowering.kernel.default_entrypoint.args}
-    aside = False
-    omittable = term.omittable_inputs
-    for name, value in supplied.items():
-        if name in omittable and name not in declared:
-            # a math step left it unread, and the compiled code takes no such
-            # argument (loopty.term.Term.set_aside)
-            aside = True
-            continue
-        if isinstance(value, Arr) and value.domain is not None:
-            storage = lowering.storage.get(name, "box")
-            layout = layouts[name]
-            buffer = value.stored(storage, layout)
-            if name in shapeless and isinstance(storage, str):
-                buffer = buffer.reshape(-1)
-            out[name] = _as_numpy(buffer, dtypes.get(name))
-            table = lowering.tables.get(name)
-            if table is not None:
-                out[table] = _as_numpy(layout.table(), dtypes.get(table))
-            continue
-        if isinstance(value, Arr) and value.is_ragged:
-            offsets = lowering.ragged.get(name)
-            if offsets is not None and offsets not in supplied:
-                out[offsets] = _as_numpy(value.offsets, dtypes.get(offsets))
-        if isinstance(value, np.ndarray | Arr):
-            out[name] = _as_numpy(value, dtypes.get(name))
-        else:
-            out[name] = _as_scalar(value, dtypes.get(name))
-    for name, length in lowering.temporary_sizes.items():
-        layout = layouts[name]
-        shape = layout.storage_shape(lowering.storage[name])
-        # An empty logical domain visits no cells. One inert physical slot
-        # lets the C wrapper and OpenCL allocator accept the same buffer.
-        out[length] = max(1, math.prod(shape))
-        table = lowering.tables.get(name)
-        if table is not None:
-            out[table] = _as_numpy(layout.table(), dtypes.get(table))
-    for name, owner in term.stored_counts:
-        if name not in declared:
-            continue
-        physical = stored_row_counts(owner, supplied, lowering.results)
-        out[name] = _as_numpy(physical, dtypes.get(name))
-    for flag in lowering.checks:
-        # A checked point's flag starts clear; see loopty.compose.
-        out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
-    for argument, (array, piece) in lowering.bases.items():
-        layout = layouts[array]
-        packed = lowering.storage[array] == "packed"
-        out[argument] = (layout.table_bases if packed else layout.box_bases)[piece]
-    if lowering.storage or aside:
-        # a size an array set aside carried has no shape left to be read off
-        sizes = resolve_sizes(dict(term.params), supplied)
-        for name in lowering.value_args:
-            if name not in out and name in sizes:
-                out[name] = sizes[name]
-    return out
+
+class ArgumentPlan:
+    """Which loopy arguments a term's parameters become, worked out once.
+
+    The plan reads the lowering: the dtype each kernel argument is lowered
+    to, which arguments loopy declares without a shape (the flat buffer of a
+    ragged axis), which parameters a math step set aside, and the arguments
+    the lowering adds that no caller passes (the offsets of a ragged
+    family, a table of rows, the start of a union's piece, the length of a
+    program's array, the flag of a checked point). Its application to the
+    values of a call is per call (:meth:`host_call`, and the compiled call's
+    own in :mod:`loopty.compiled`); the pieces that depend only on the
+    call's sizes are :meth:`sized`, which a compiled call keeps per size.
+    :meth:`LoopyExecutor.run` and a compiled call apply one plan, so that
+    the two cannot pass a kernel different arguments.
+    """
+
+    def __init__(self, term: Term, lowering: Lowering) -> None:
+        entry = lowering.kernel.default_entrypoint
+        self.term = term
+        self.lowering = lowering
+        self.names = tuple(name for name, _ in term.params)
+        self.types = dict(term.params)
+        #: The numpy dtype of each kernel argument, as the lowering declares it.
+        self.dtypes = {
+            arg.name: arg.dtype.numpy_dtype
+            for arg in entry.args
+            if arg.dtype is not None
+        }
+        #: The arguments loopy declares without a shape: flat buffers.
+        self.shapeless = frozenset(
+            arg.name for arg in entry.args if getattr(arg, "shape", "missing") is None
+        )
+        #: Every argument the kernel declares.
+        self.declared = frozenset(arg.name for arg in entry.args)
+        #: Parameters a math step left unread, which the kernel may not take.
+        self.omittable = frozenset(term.omittable_inputs)
+
+    def supplied(self, args: tuple, kwargs: Mapping[str, Any]) -> dict[str, Any]:
+        """Positional arguments in parameter order, then keyword arguments, by name."""
+        supplied: dict[str, Any] = dict(zip(self.names, args, strict=False))
+        supplied.update(kwargs)
+        return supplied
+
+    def set_aside(self, name: str) -> bool:
+        """Whether ``name`` is a parameter the compiled code takes no argument for."""
+        return name in self.omittable and name not in self.declared
+
+    def sized(
+        self,
+        layouts: Mapping[str, Fixed],
+        sizes: Mapping[str, int],
+        aside: bool,
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        """The arguments the call's sizes alone determine.
+
+        Two maps. The first holds what is passed whatever the caller gave:
+        the table of rows of each packed array (as numpy, in its lowered
+        dtype), the length of each array a program makes, and the start of
+        each union's piece that is not a term of the sizes. The second holds
+        the sizes the kernel takes as value arguments, passed only where the
+        caller gave none of that name; it is empty unless the kernel stores an
+        array over a domain or a parameter was set aside (``aside``), since
+        otherwise loopy reads every size off a shape.
+        """
+        lowering = self.lowering
+        fixed: dict[str, Any] = {}
+        for name, table in lowering.tables.items():
+            layout = layouts.get(name)
+            if layout is not None and table in self.declared:
+                fixed[table] = _as_numpy(layout.table(), self.dtypes.get(table))
+        for name, length in lowering.temporary_sizes.items():
+            shape = layouts[name].storage_shape(lowering.storage[name])
+            # An empty logical domain visits no cells. One inert physical slot
+            # lets the C wrapper and OpenCL allocator accept the same buffer.
+            fixed[length] = max(1, math.prod(shape))
+        for argument, (array, piece) in lowering.bases.items():
+            layout = layouts[array]
+            packed = lowering.storage[array] == "packed"
+            starts = layout.table_bases if packed else layout.box_bases
+            fixed[argument] = starts[piece]
+        values: dict[str, int] = {}
+        if lowering.storage or aside:
+            # a size an array set aside carried has no shape left to be read off
+            values = {
+                name: sizes[name] for name in lowering.value_args if name in sizes
+            }
+        return fixed, values
+
+    def host_call(
+        self, supplied: Mapping[str, Any], layouts: Mapping[str, Fixed]
+    ) -> dict[str, Any]:
+        """The arguments of the kernel for numpy values, converted where they differ.
+
+        What :meth:`LoopyExecutor.run` passes: each array in the dtype its
+        parameter is lowered to, a copy where it is not stored so
+        (:func:`_as_numpy`), an array over a domain in the lowered layout,
+        a ragged one as its values and its offsets, and the flags of
+        checked points zeroed.
+        """
+        from loopty.arr import Arr
+        from loopty.contract import resolve_sizes
+
+        lowering = self.lowering
+        dtypes = self.dtypes
+        out: dict[str, Any] = {}
+        aside = False
+        for name, value in supplied.items():
+            if self.set_aside(name):
+                # a math step left it unread, and the compiled code takes no such
+                # argument (loopty.term.Term.set_aside)
+                aside = True
+                continue
+            if isinstance(value, Arr) and value.domain is not None:
+                storage = lowering.storage.get(name, "box")
+                buffer = value.stored(storage, layouts[name])
+                if name in self.shapeless and isinstance(storage, str):
+                    buffer = buffer.reshape(-1)
+                out[name] = _as_numpy(buffer, dtypes.get(name))
+                continue
+            if isinstance(value, Arr) and value.is_ragged:
+                offsets = lowering.ragged.get(name)
+                if offsets is not None and offsets not in supplied:
+                    out[offsets] = _as_numpy(value.offsets, dtypes.get(offsets))
+            if isinstance(value, np.ndarray | Arr):
+                out[name] = _as_numpy(value, dtypes.get(name))
+            else:
+                out[name] = _as_scalar(value, dtypes.get(name))
+        sizes = resolve_sizes(self.types, supplied) if lowering.storage or aside else {}
+        fixed, values = self.sized(layouts, sizes, aside)
+        out.update(fixed)
+        for name, owner in self.term.stored_counts:
+            if name not in self.declared:
+                continue
+            physical = stored_row_counts(owner, supplied, lowering.results)
+            out[name] = _as_numpy(physical, dtypes.get(name))
+        for flag in lowering.checks:
+            # A checked point's flag starts clear; see loopty.compose.
+            out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
+        for name, value in values.items():
+            out.setdefault(name, value)
+        return out
 
 
 @contextmanager
@@ -513,6 +594,99 @@ def _check_allocations(term: Term, supplied: Mapping[str, Any]) -> None:
             raise
 
 
+#: The queue of :func:`process_queue`, with the id of the process that made it.
+_PROCESS_QUEUE: list[tuple[int, Any]] = []
+_PROCESS_LOCK = threading.Lock()
+#: Queues a child made by ``fork`` inherited from its parent: kept and never
+#: used. Dropping one would release it through a runtime that did not
+#: survive the fork.
+_INHERITED_QUEUES: list[tuple[int, Any]] = []
+
+
+def _forget_the_parents_queue() -> None:
+    """In a child made by ``fork``, set the parent's queue and lock aside.
+
+    A child inherits the parent's OpenCL context as memory, without the
+    runtime's threads behind it, and a run on it hangs or crashes. Another
+    thread of the parent may also have held the lock at the fork.
+    """
+    global _PROCESS_LOCK
+    _PROCESS_LOCK = threading.Lock()
+    _INHERITED_QUEUES.extend(_PROCESS_QUEUE)
+    _PROCESS_QUEUE.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_the_parents_queue)
+
+
+def process_queue() -> Any:
+    """The queue every OpenCL run of the process without one of its own is made on.
+
+    Made the first time it is asked for, from ``PYOPENCL_CTX`` as
+    ``pyopencl.create_some_context`` reads it, and kept: a context per run
+    built every kernel again for a new context and paid for the context
+    itself, which on some platforms is most of a small run.
+
+    Kept per process: a child made by ``fork`` (``multiprocessing``'s default
+    on Linux before Python 3.14) makes its own on first use, as every run
+    did before the queue was kept, and never runs on its parent's.
+    """
+    pid = os.getpid()
+    with _PROCESS_LOCK:
+        if not _PROCESS_QUEUE or _PROCESS_QUEUE[0][0] != pid:
+            import pyopencl as cl  # noqa: PLC0415 - deliberately local
+
+            _INHERITED_QUEUES.extend(_PROCESS_QUEUE)
+            context = cl.create_some_context(interactive=False)
+            _PROCESS_QUEUE[:] = [(pid, cl.CommandQueue(context))]
+        return _PROCESS_QUEUE[0][1]
+
+
+#: Whether a device's CPU optimizer is one that miscompiles a guarded sum
+#: (:func:`for_device`), by device.
+_LOSES_GUARDED_LOOPS: dict[Any, bool] = {}
+
+
+def _loses_guarded_loops(device: Any) -> bool:
+    """Whether ``device`` is a PoCL 7.0 or 7.1 CPU device, asked once per device."""
+    key = getattr(device, "int_ptr", device)
+    known = _LOSES_GUARDED_LOOPS.get(key)
+    if known is None:
+        import pyopencl as cl  # noqa: PLC0415 - deliberately local
+
+        known = bool(
+            device.type & cl.device_type.CPU
+            and re.search(r"\bPoCL 7\.[01]\b", device.platform.version)
+        )
+        _LOSES_GUARDED_LOOPS[key] = known
+    return known
+
+
+def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
+    """``kernel`` as it is built for ``device``.
+
+    The CPU optimizers of PoCL 7.0 and 7.1 lose the inner loop on the first
+    active row after a skipped row (#331), so a kernel with a guarded
+    reduction is built there with ``-cl-opt-disable``. The original
+    reduction is inspected, even when scheduling has since realized it into
+    assignments. The device is asked once (:func:`_loses_guarded_loops`); a
+    compiled call asks when it is built, and :meth:`LoopyExecutor.run` at
+    each run.
+    """
+    if not _loses_guarded_loops(device) or not any(
+        insn.predicates and insn.reduction_inames()
+        for insn in lowering.kernel.default_entrypoint.instructions
+    ):
+        return kernel
+    import loopy as lp
+
+    options = kernel.default_entrypoint.options.build_options
+    if "-cl-opt-disable" in options:
+        return kernel
+    return lp.set_options(kernel, build_options=[*options, "-cl-opt-disable"])
+
+
 class LoopyExecutor:
     """The executor loopty registers under ``lanky.executors``.
 
@@ -526,12 +700,29 @@ class LoopyExecutor:
     keyword of :meth:`run` belongs to the kernel. It used to be popped from the
     keywords as ``target=``, which made a kernel parameter of that name
     unreachable by keyword: its value was taken for the name of a backend.
+
+    ``queue`` is a pyopencl command queue, and an OpenCL run is made on it,
+    in its context: ``LoopyExecutor(target="opencl", queue=queue)``. Without
+    one, every OpenCL run of the process shares one context, made the first
+    time it is needed, where each run used to make a context of its own.
+    :meth:`run` still takes numpy arrays, copies them to the device and the
+    outputs back; a call on arrays that stay on the device is a compiled
+    call, :meth:`loopty.schedule.Schedule.compiled`.
     """
 
     name = "loopy"
 
-    def __init__(self, target: str | None = None) -> None:
-        self.target = target
+    def __init__(self, target: str | None = None, queue: Any = None) -> None:
+        if queue is not None and target not in (None, "opencl"):
+            raise ValueError(
+                f"a queue is an OpenCL device's, and the target here is {target!r}; "
+                "give the queue to an executor for target 'opencl'"
+            )
+        self.target = "opencl" if queue is not None else target
+        #: The pyopencl queue an OpenCL run is made on, the caller's. ``None``
+        #: runs on one context made for the process, the first time a device
+        #: run needs one (:func:`process_queue`).
+        self.queue = queue
 
     def trust_class(self) -> str:
         """Running is evidence, not proof: an execution is a test."""
@@ -727,31 +918,14 @@ class LoopyExecutor:
     def _run_opencl(
         self, kernel: Any, lowering: Lowering, call: dict
     ) -> dict[str, np.ndarray]:
-        """Run on a device. Imported here so that loopty never needs pyopencl."""
-        import pyopencl as cl  # noqa: PLC0415 - deliberately local
+        """Run on a device: the executor's queue, or the process's.
 
-        context = cl.create_some_context(interactive=False)
-        queue = cl.CommandQueue(context)
-        device = queue.device
-        if (
-            device.type & cl.device_type.CPU
-            and re.search(r"\bPoCL 7\.[01]\b", device.platform.version)
-            and any(
-                insn.predicates and insn.reduction_inames()
-                for insn in lowering.kernel.default_entrypoint.instructions
-            )
-        ):
-            # These CPU optimizers lose the inner loop on the first active
-            # row after a skipped row. Inspect the original reduction even
-            # when scheduling has since realized it into assignments (#331).
-            import loopy as lp
-
-            options = kernel.default_entrypoint.options.build_options
-            if "-cl-opt-disable" not in options:
-                kernel = lp.set_options(
-                    kernel, build_options=[*options, "-cl-opt-disable"]
-                )
-        _event, results = kernel.executor(context)(queue, **call)
+        pyopencl is imported by :func:`process_queue` and nowhere at import,
+        so that loopty never needs it.
+        """
+        queue = self.queue if self.queue is not None else process_queue()
+        kernel = for_device(kernel, lowering, queue.device)
+        _event, results = kernel.executor(queue.context)(queue, **call)
         return self._collect(lowering, call, results)
 
     def emit_code(self, obj: Any, target: str | None = None) -> str:
