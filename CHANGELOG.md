@@ -16,13 +16,20 @@ All notable changes to loopty are recorded here. The format follows
 - Add `Schedule.tabulate`, an approximate step that reads a function of one real
   argument from a piecewise polynomial inside a domain, with a sampled error
   bound (`tested`) and its coefficients `decided` by computing them again.
+  Every array the tabulated one reaches, a precompute's table and the output
+  that reads it, becomes `approx`; where one of them is `exact` the step is
+  refused.
 - Add the platform file (`loopty-platform/1`) and `loopty platform measure`:
   operator costs, stream and gather rates measured with loopty kernels, keyed by
   the machine and build identity.
 - Add `loopty.search` and `loopty search`: the precomputes and tabulations of a
   kernel, gated by their facts, the compiled artifact and their accuracy
   against a high-precision reference, timed, with the Pareto set of error
-  against wall and a recipe per point. `mpmath` is the new `search` extra.
+  against wall and a recipe per point. Two walls within 3 % tie, and a tie
+  goes to the fewer steps. `mpmath` is the new `search` extra.
+- Building a schedule lists each statement's accesses once when computing
+  dependences: it was quadratic in a statement's accesses, which a
+  tabulation's large expressions exposed.
 - Add `Schedule.artifact_facts()`: what the C build actually does, read off its
   GIMPLE or LLVM IR, its machine code, its effective flags and its imports.
 - `rewrite` may follow a precompute or a tabulation: term steps come first

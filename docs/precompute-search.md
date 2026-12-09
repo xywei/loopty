@@ -153,10 +153,16 @@ it stands, and a leading operand is what C computes first, so an output
 compared bit for bit (`Real.exact`), whose kernel is compiled without
 multiply-add contraction, reads the same bits it computed before. That row is
 `decided` and rests on the compiled-artifact fact (below), which checks that
-the build really fused nothing. Where an output allows contraction (`Real`), a
-multiply-add the compiler fuses across the table's edge may round once instead
-of twice, and the row says "within the rounding of one multiply-add at each
-edge of G", `tested` by compiling both schedules on the example inputs.
+the build really fused nothing. What it is worth is what that fact is worth:
+`schedule.artifact_facts()` makes the artifact fact on request, and a ledger
+that does not hold it counts the row as resting on a missing fact, so the row
+reads `assumed` there until the artifact fact is added. Where an output allows
+contraction (`Real`), a multiply-add the compiler fuses across the table's edge
+may round once instead of twice. The row then says what is checked: on the
+example inputs the two compiled runs differ at every cell by at most the
+`reassoc` class's room, `1e-12 * (|value| + 1)`, the room another rounding of
+the same arithmetic needs. It is `tested` by compiling both schedules, and its
+provenance records the largest difference in units in the last place.
 
 ## The converse: substitute
 
@@ -269,8 +275,8 @@ The file's `key` hashes the identity alone. Measuring the same machine again
 keeps the key and replaces the numbers; a different compiler, flag, C library,
 ISA or version changes it. Times from two keys are never compared in one table.
 
-The protocol: each kernel compiled once with its compile time kept apart, three
-untimed calls, three rounds of fifteen timed calls with the kernels shuffled
+The protocol: each kernel's first call (its build, unless loopy's caches held
+it, and one run) kept apart, three untimed calls, three rounds of fifteen timed calls with the kernels shuffled
 each round, the median of the rounds' medians and the interquartile range, and
 `noisy` where calls vary by more than 5 %. Run it single-threaded on a quiet
 machine (pin the process and set `OMP_NUM_THREADS=1`); the affinity and the
@@ -339,18 +345,29 @@ max(|ref|, 1e-3 * scale)`, `scale` the largest `|ref|` of the output, so a cell
 near zero is measured against the output's scale. The table reports the
 largest, the 99th percentile, and the mean bits of error, `log2(1 + ulps)`.
 
-**The wall** is measured on the production inputs: each candidate compiled once
-(its first call reported apart as cold), three untimed calls, then three rounds
-of seven timed calls with the candidates shuffled each round by a fixed seed, so
-a drift of the machine spreads over all of them. Two candidates are ordered only
-when their interquartile ranges are disjoint; otherwise they tie. Where the
-kernel as written varies by more than 10 %, the run is marked noisy.
+**The wall** is measured on the production inputs: each candidate's first call
+through the executor reported apart ("first call"), three untimed calls, then
+three rounds of seven timed calls with the candidates shuffled each round by a
+fixed seed, so a drift of the machine spreads over all of them. The first call
+is not a compile time: the accuracy and artifact gates have usually built the
+same kernel already, and loopy keeps generated code and builds in caches on
+disk, so it is the executor's checks and one run, plus a build only where no
+cache held one. The wall excludes compilation. It includes the executor's
+Python call, which the platform measures (`call_overhead_ns`, tens of
+microseconds or less) and the table states; at small sizes that is most of the
+wall. Two candidates are ordered only when their interquartile ranges are
+disjoint and their medians differ by more than 3 % (`loopty.search.MARGIN`);
+otherwise they tie, and a tie goes to the fewer steps. Within one process the
+ranges of a few calls are tight enough to part at one or two percent, which
+another run of the same build does not reproduce. Where the kernel as written
+varies by more than 10 %, the run is marked noisy.
 
-**The model** only orders candidates when there are more than `budget`: the
-larger of the operations' predicted time (counts times the platform's
-nanoseconds) and the memory's (bytes over the platform's stream or gather rate
-at the footprint). It is reported beside every measured wall, with the rank
-correlation of the two, and never decides anything.
+**The model** ranks no measured candidate. Where there are more candidates than
+`budget`, it decides which are measured: the larger of the operations' predicted
+time (counts times the platform's nanoseconds) and the memory's (bytes over the
+platform's stream or gather rate at the footprint). The ones it leaves out are
+listed by recipe with their predictions, so a biased model shows. It is
+reported beside every measured wall, with the rank correlation of the two.
 
 **The result** is a `Frontier`: every measured point, the Pareto set (a point is
 dominated when another is no worse in error, no slower under the tie rule, and
@@ -386,9 +403,13 @@ build, with GCC or clang:
 1. The schedule is compiled on its example inputs as the executor compiles it,
    and the loaded library, its source and its kernel symbol are found.
 2. The same source is built again with the identical command plus a dump option
-   (GCC's `-fdump-tree-optimized`, clang's `-S -emit-llvm`), and the rebuilt
-   symbol's machine code is compared with the loaded one's, so the dump is
-   bound to the build that runs; where they differ, the check declines.
+   (GCC's `-fdump-tree-optimized`), and the rebuilt symbol's machine code is
+   compared with the loaded one's, so the dump is bound to the build that runs;
+   where they differ, the check declines. With clang the library is rebuilt
+   with the identical command and its machine code compared the same way, but
+   the LLVM IR comes from a separate `-S -emit-llvm` compile of that command:
+   the machine code read is bound to the build that runs, and the IR only by
+   being the same command on the same source.
 3. In the kernel's function only: floating reductions that reassociate
    (`.REDUC_PLUS`, an LLVM `fadd reassoc`; `.FOLD_LEFT_PLUS` keeps order and is
    allowed), fused multiply-adds (`.FMA`, `llvm.fmuladd`, and `vfmadd*` or
@@ -416,8 +437,8 @@ the check cannot attribute.
 | --- | --- |
 | a precompute or its converse leaves what the statement stores unchanged, over the reals | decided by the structural check; proved by Lean with Mathlib |
 | a table is filled once, in bounds, before it is read | decided |
-| the compiled code computes the same bits after a precompute (exact output) | decided, resting on the compiled-artifact fact |
-| the same, where contraction is allowed | tested on the example inputs |
+| the compiled code computes the same bits after a precompute (exact output) | decided, resting on the compiled-artifact fact; worth `assumed` in a ledger that does not hold that fact |
+| the same within roundoff, where contraction is allowed | tested on the example inputs, the largest difference in units in the last place recorded |
 | a tabulation's error is within its bound | tested by sampling, with the points counted |
 | a tabulation's coefficients are the ones computed | decided |
 | the compiled build keeps order, fuses nothing, calls IEEE functions | decided by reading the build, resting on the compilers' documented semantics (assumed) |
@@ -437,6 +458,23 @@ where the compiled-artifact fact is `decided`.
 - Searching loop schedules: casts come from the recipes given.
 - Two precomputes of one statement combined in one candidate.
 - Multithreaded C and device timing; reading a device compiler's code.
+- A fill runs over the table's whole box, including cells no read uses (a
+  class no pair has, the diagonal of a sum over `s != q`). A part with a
+  partial function, `1 / (R[q] - R[s])`, `log`, `sqrt`, is then evaluated
+  where the kernel as written never evaluated it. The compiled IEEE result
+  there is never read; an interpreter run of the scheduled term in high
+  precision, or a definedness check of the fill, can still object to it.
+  Guarding the fill with the reader's domain, where that is not a box, is
+  not done.
+- A tabulation's bound is absolute. Where the function is small on part of
+  its domain (`exp` near -30), an absolute bound sized from the largest value
+  is a large relative error there, and only accuracy inputs that reach that
+  part of the domain show it; the range of arguments they reached is not
+  reported.
+- Operator costs at `2**14` elements: the cheapest operators (add, multiply)
+  net about the call's overhead there, and two measurements of one machine
+  moved by about 20 %. Such entries are marked not resolved; measure again
+  before reading a small difference.
 
 ## A follow-up: rewriting a summand with e-graphs
 

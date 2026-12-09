@@ -115,13 +115,15 @@ $ loopty search FILE --kernel NAME --platform ~/platforms/LABEL.json \
   Outside it the function itself is called, so a wrong range costs time, not
   correctness.
 - Read `frontier.table()`: every measured point, the Pareto set (marked),
-  what each gate dropped and why, and the `Not measured (budget)` line. If
-  candidates went unmeasured, raise `--budget` or narrow the space. The model
-  only orders candidates; it never decides (its rank correlation with the
-  walls was 0.59 to 0.81 in the pilot).
-- `frontier.best()` is the fastest point within the target, ties to fewer
-  steps. When it picks an approximate point over an exact one by a few
-  percent, take the exact one: see the wall protocol.
+  what each gate dropped and why, and the `Not measured` list. If candidates
+  went unmeasured, raise `--budget` or narrow the space: under the budget the
+  model decides which candidates are measured, and it can be biased (its rank
+  correlation with the walls was 0.59 to 0.81 in the pilot). It never ranks a
+  measured candidate.
+- `frontier.best()` is the fastest point within the target; points within 3 %
+  of each other tie, and a tie goes to fewer steps. When it picks an
+  approximate point over an exact one by a few percent more than that, still
+  take the exact one: see the wall protocol.
 - Compare platforms with `loopty search --compare A.json B.json`, one platform
   at a time.
 
@@ -145,21 +147,24 @@ $ loopty search FILE --kernel NAME --platform ~/platforms/LABEL.json \
 - Time at production sizes, on the machine the platform file describes, one
   pinned thread (`taskset -c N`, `OMP_NUM_THREADS=1`), nothing else heavy on
   the socket, load average checked before and after (the search records both).
-- The search compiles once and reports the cold call apart, makes three
-  untimed calls, then three rounds of seven calls shuffled each round; it
-  reports median and interquartile range, orders two points only when their
-  ranges are disjoint, and marks the run noisy when the kernel as written
-  varies by more than 10 %.
+- The search reports each candidate's first call apart (the executor's checks
+  and one run; not a compile time, since the gates before it usually built the
+  kernel and loopy caches builds on disk), makes three untimed calls, then
+  three rounds of seven calls shuffled each round; it reports median and
+  interquartile range, orders two points only when their ranges are disjoint
+  and their medians differ by more than 3 % (`MARGIN`), and marks the run
+  noisy when the kernel as written varies by more than 10 %.
 - A call through the executor costs tens of microseconds. Size problems so a
   call takes milliseconds; a stream rate at a footprint inside that overhead is
   reported as not resolved.
 - Within one process the ranges are very tight (0.1 % in the pilot), so a 1 to
-  2 % gap is code placement, not a win. Treat gaps of a few percent as ties
-  across builds and prefer the exact, shorter recipe.
+  2 % gap is code placement, not a win. The search ties gaps under 3 % and
+  gives a tie to the shorter recipe; across builds, treat a few percent more
+  as a tie too and prefer the exact recipe.
 - Operator costs moved about 20 % between two measurements of one machine.
   Measure again before reading a difference that small.
-- Report the platform label and key, the sizes, cold and warm apart, median
-  and range, and the noisy mark. Never put times from two platform keys in one
+- Report the platform label and key, the sizes, the first call and the warm
+  calls apart, median and range, and the noisy mark. Never put times from two platform keys in one
   table.
 
 ## 7. The compiled artifact and contraction
@@ -255,9 +260,9 @@ y[e, q, m] = reduce_sum(
    | `pairs_irregular`: per element, fused and contracted | never faster than per pair | never faster than per pair |
 
    The same step wins on both classes; how much it wins does not transfer.
-   On the AVX-512 server `best()` chose the per-class table with `exp`
-   tabulated in its 64-cell fill, by 0.5 to 1.8 %; that is a tie, so keep the
-   exact per-class table. No tabulation of `exp` clearly beat the library `exp`.
+   On the AVX-512 server the per-class table with `exp` tabulated in its
+   64-cell fill was faster by 0.5 to 1.8 %; that is a tie, and with the 3 %
+   margin `best()` keeps the exact per-class table. No tabulation of `exp` clearly beat the library `exp`.
 
 6. **Paste the winner** as a module-level schedule, so `lanky check` checks
    it, and keep the kernel as written as the fallback:
