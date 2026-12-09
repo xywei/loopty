@@ -46,8 +46,18 @@ is known rather than guessed from an accumulator loop. It takes an ordinary
 generator expression; internally Lanky's binder tracing supplies the bound
 variable and its name, and this module only has to say what a symbolic ``.dom``
 yields when the binder tracer asks it for a point. The generator's ``if``
-clause is a constraint of the sum's domain; a branch inside the term it sums is
-refused by lanky, with the clause to write instead.
+clause is a constraint of the sum's domain where isl states it. A part it
+cannot state, one that reads an array (``if active[e, n]``) or compares with
+``!=`` or with a ``Real`` scalar, masks the sum's term instead, which is then
+``t if c else 0`` (:class:`Masked`) and adds what skipping the point adds,
+bit for bit. A branch inside the term, ``1.0 if abs(x - nodes[j]) < tol else
+0.0``, ``min(a, b)`` or an ``if`` in a helper the term calls, is followed both
+ways, as a branch of the body is: the runs differ only inside the sum's term,
+and are joined into one sum whose term is a select (:func:`_select`). That
+needs lanky to say which question is the generator's ``if`` clause
+(``lanky.terms.asked_by_if_clause``); with a lanky that cannot, a branch
+inside the term is refused, and the message names the clause to write, or a
+``where``.
 
 What the tracer produces is a :class:`~loopty.term.Term`: parameters with their
 array types, the free size parameters, the statements with their isl domains,
@@ -142,6 +152,7 @@ from loopty.flow import (
     is_isl_keyword,
 )
 from loopty.idx import Reflections
+from loopty.library import refuse_library_operands
 from loopty.source import frame_statement_text, statement_text
 from loopty.term import (
     Access,
@@ -210,6 +221,8 @@ _NUMPY_NAMES = {
     "arctan": "arctan",
     "log2": "log2",
     "log10": "log10",
+    "expm1": "expm1",
+    "log1p": "log1p",
     "real": "real",
     "imag": "imag",
     "conjugate": "conj",
@@ -226,7 +239,8 @@ _UFUNC_OF_AN_OBJECT = re.compile(
 #: What loopty.math has, for a message about a function it has not.
 _MATH_HAS = (
     "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
-    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag and conj"
+    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag, conj, expm1, "
+    "log1p, bessel_j and bessel_y"
 )
 
 
@@ -293,9 +307,10 @@ def _math_fix(numpy_name: str) -> str:
     return (
         f"loopty.math has {_MATH_HAS}, each numpy's when the body runs natively "
         f"and the target's when it is compiled, and no {numpy_name} yet. Until "
-        "it has, a body builds the call itself where it is traced, "
-        f"pymbolic.primitives.Call(Variable({numpy_name!r}), (x,)), and calls "
-        "numpy's on numbers (note 2 in docs/loopy-notes.md)"
+        "it has, declare it with @library (from loopty import library), "
+        f"@library(c={numpy_name!r}, within=...) above a Python function that "
+        "computes it natively: the symbol the target's library has, and the "
+        "agreement it keeps with the function"
     )
 
 
@@ -766,6 +781,14 @@ class Tracer:
         #: Every condition asked in any run, by index, as the trace computed
         #: it, with the line that asked it first.
         self.conditions: list[tuple[Any, str]] = []
+        #: The conditions asked inside a sum's term, by index, each with the
+        #: binders open where it was asked first, outermost first, and the
+        #: line of the innermost sum's ``for`` clause: a branch there chooses
+        #: between two terms of that sum, and the runs are joined into one
+        #: sum whose term is a select (:meth:`joined`).
+        self.in_sums: dict[int, tuple[tuple[str, ...], str]] = {}
+        #: The line of the ``for`` clause each sum's binder was bound at.
+        self._binder_lines: dict[str, str] = {}
         #: The write each condition is asked after, by index: the place of the
         #: last statement before the ask that writes an array the condition
         #: reads, or ``None``. ``if x[i] > 0:`` asked again after ``x[i] =
@@ -836,11 +859,18 @@ class Tracer:
         if named is not None and stem is not None:
             # The name an earlier run gave this binder, so that the runs agree.
             binder_trace.names[position] = named
+        elif named is not None and position == len(binder_trace.names):
+            # A binder the generator names nothing for, which lanky would
+            # name from a global counter, _i<k>, another in every run: the
+            # place's name is canonical, so the runs' sums are alike where
+            # their binders are (_select compares them by name).
+            binder_trace.names.append(named)
         elif self.inlining and stem is not None and self._binder_clashes(stem):
             binder_trace.names[position] = self._fresh_binder(stem)
         var = binder_trace.bind(domain)
         self._named.setdefault(place, var.name)
         self.binders.add(var.name)
+        self._binder_lines[var.name] = where
         self.binder_records.append(
             Binder(
                 var.name,
@@ -1332,7 +1362,17 @@ class Tracer:
             raise TraceError(
                 _escaped_message(loops, f"the condition {_shown(condition)!r}", where)
             )
-        asking = (frame.f_code, frame.f_lasti, tuple(id(loop) for loop in self.loops))
+        binders = self.open_sum_binders()
+        # A sum's generator is a loop of Python's that lanky runs once per
+        # sum, at its generic point: asked again in one run, it is another
+        # sum's (a helper's called twice), not another pass of a while.
+        summing = self._driven_sum() if binders else None
+        asking = (
+            frame.f_code,
+            frame.f_lasti,
+            tuple(id(loop) for loop in self.loops),
+            summing,
+        )
         if asking in self._asked_at and loops_back(frame.f_code, frame.f_lasti):
             # The second pass of a while on it: the first may be an if
             # ending a while True, which asks once per pass as well.
@@ -1352,6 +1392,9 @@ class Tracer:
         else:
             index = self.condition_index(condition, where, self._epoch(condition))
             self._asked_values[id(held)] = (held, index)
+        if binders:
+            line = self._binder_lines.get(binders[-1]) or where
+            self.in_sums.setdefault(index, (binders, line))
         for asked, value in self.answers:
             if asked == index:
                 self._literal(index, value, where)
@@ -1361,6 +1404,32 @@ class Tracer:
         self.answers.append((index, value))
         self._literal(index, value, where)
         return value
+
+    def open_sum_binders(self) -> tuple[str, ...]:
+        """The binders of the sums whose terms are being traced now, outermost first.
+
+        A binder loopty bound over a domain (:meth:`bind`), and one lanky
+        bound itself, over a ``Fin`` of a size, in the innermost generator.
+        Empty outside every sum's generator.
+        """
+        from lanky.terms import current_trace
+
+        names = [var.name for _iterator, var, _domain, _trace in self.open_binders]
+        trace = current_trace()
+        if trace is not None:
+            names.extend(var.name for var, _domain in trace.binders)
+        return tuple(dict.fromkeys(names))
+
+    def _driven_sum(self) -> int:
+        """Which generator of this run lanky is driving now, by its trace."""
+        from lanky.terms import current_trace
+
+        trace = current_trace()
+        for number, known in enumerate(self._run.sums):
+            if known is trace:
+                return number
+        self._run.sums.append(trace)
+        return len(self._run.sums) - 1
 
     def _literal(self, index: int, value: bool, where: str) -> None:
         """Put the answer on the path of what follows, unless it is on it already.
@@ -1377,9 +1446,11 @@ class Tracer:
             raise _EmptyPath
         if self._empty_with(self._said(index, not value)):
             return
-        if _arrays_read(self.conditions[index][0]):
+        if index not in self.in_sums and _arrays_read(self.conditions[index][0]):
             # Where it went on the path among the statements, for what a
             # write after it does to those under it (_refuse_stale_conditions).
+            # A condition in a sum's term reads at the sum's points, which
+            # its reduction lists, and is no evaluation of the statement's.
             parent = self.loops[-1].key if self.loops else None
             self._run.children.setdefault(parent, []).append(("cond", index))
             before = self.path()
@@ -1784,6 +1855,7 @@ class Tracer:
                     final_of[key] = len(finals)
                 number, index = entry.records[0]
                 finals.append((runs[number].records[index], entry))
+        self._refuse_unjoined_sum_branches(finals)
         self._refuse_closed_choices(finals)
         self._refuse_stale_conditions(final_of, finals)
         self._refuse_held_reads()
@@ -1803,6 +1875,7 @@ class Tracer:
                     for item in runs[number].records[index].stmt.unrolled
                 )
             )
+            self._refuse_selects_outside_sums(built)
             stmts.append(
                 dataclasses.replace(
                     built, id=ids[final], order=orders[final], unrolled=unrolled
@@ -1810,6 +1883,79 @@ class Tracer:
             )
         calls = self._joined_calls(final_of, ids, ranked)
         return stmts, calls
+
+    def _refuse_unjoined_sum_branches(
+        self, finals: Sequence[tuple[_Record, _Entry]]
+    ) -> None:
+        """Refuse a statement left under a condition on a sum's binder.
+
+        A condition asked in a sum's term that mentions its binders chooses
+        between two terms of that sum, and the runs that answer it apart are
+        joined into one sum whose term is a select (:func:`_select`). A
+        statement still under such a condition is one whose two runs differ
+        in more than the sum's term: the condition decided which points the
+        sum adds, ``if a or b`` in the generator's clause, or how it is
+        bounded.
+        """
+        for record, entry in finals:
+            for index, _value, _term in entry.path:
+                if self.binders_mentioned(index):
+                    raise TraceError(self._unjoined_message(index, record.stmt))
+
+    def _refuse_selects_outside_sums(self, stmt: Stmt) -> None:
+        """Refuse a select whose condition mentions a binder of no sum around it."""
+        index_of = {
+            id(condition): index
+            for index, (condition, _where) in enumerate(self.conditions)
+        }
+
+        def visit(node: Any, bound: frozenset[str]) -> None:
+            if isinstance(node, Reduction):
+                visit(node.body, bound | set(node.inames))
+                return
+            if isinstance(node, Select) and not isinstance(node, Masked):
+                loose = (
+                    _variable_names(node.condition) & self.binders
+                ) - bound - set(stmt.inames)
+                if loose:
+                    index = index_of.get(id(node.condition))
+                    if index is None:
+                        index = next(
+                            (
+                                known
+                                for known, (condition, _where) in enumerate(
+                                    self.conditions
+                                )
+                                if _same(condition, node.condition)
+                            ),
+                            None,
+                        )
+                    if index is not None and index in self.in_sums:
+                        raise TraceError(self._unjoined_message(index, stmt))
+            if isinstance(node, prim.ExpressionNode):
+                for arg in init_args(node):
+                    visit(arg, bound)
+            elif isinstance(node, tuple | list):
+                for item in node:
+                    visit(item, bound)
+
+        visit(stmt.expr, frozenset())
+
+    def _unjoined_message(self, index: int, stmt: Stmt) -> str:
+        """Why a branch in a sum's term that the runs could not join is refused."""
+        condition, where = self.conditions[index]
+        binders, line = self.in_sums[index]
+        return (
+            f"{_shown_stmt(stmt)} rests on the condition {_shown(condition)!r} at "
+            f"{where}, asked inside the sum over {', '.join(binders)} at "
+            f"{line}, and the two "
+            "ways it goes differ in more than the value of its term: in which "
+            "points the sum adds, or how it is bounded. Put a condition on "
+            "which points count in the generator's if clause, written with "
+            "'&', '|' and '~' rather than 'and', 'or' and 'not': "
+            "reduce_sum(t for k in D if (a) | (b)); and choose a value in the "
+            f"term with {_choice_hint()}"
+        )
 
     def _refuse_held_reads(self) -> None:
         """Find a write between the source read and its reevaluation in the term."""
@@ -1947,13 +2093,34 @@ class Tracer:
             return None
         then, otherwise = (one, other) if mine[index] else (other, one)
         condition = self.conditions[index][0]
+        inside = self.binders_mentioned(index)
+        within = frozenset(self.in_sums.get(index, ((), ""))[0])
         source = _select(
-            condition, then.source, then.lowered, otherwise.source, otherwise.lowered
+            condition,
+            then.source,
+            then.lowered,
+            otherwise.source,
+            otherwise.lowered,
+            inside,
+            within,
         )
         lowered = _select(
-            condition, then.lowered, then.lowered, otherwise.lowered, otherwise.lowered
+            condition,
+            then.lowered,
+            then.lowered,
+            otherwise.lowered,
+            otherwise.lowered,
+            inside,
+            within,
         )
         return _Entry(path, source, lowered, records, chosen | {index})
+
+    def binders_mentioned(self, index: int) -> frozenset[str]:
+        """The binders of the sums condition ``index`` was asked in that it mentions."""
+        binders, _line = self.in_sums.get(index, ((), ""))
+        if not binders:
+            return frozenset()
+        return frozenset(binders) & _variable_names(self.conditions[index][0])
 
     def _chooses(self, index: int) -> bool:
         """Whether condition ``index`` can choose a value: isl states neither answer.
@@ -2437,6 +2604,9 @@ class _Run:
     binders: list[Binder] = dataclasses.field(default_factory=list)
     #: Every answer the run gave, by the condition's index.
     answers: dict[int, bool] = dataclasses.field(default_factory=dict)
+    #: The generators lanky drove for sums in which the run asked a
+    #: condition, kept so that each is told from the next by identity.
+    sums: list[Any] = dataclasses.field(default_factory=list)
 
 
 @dataclass
@@ -2500,6 +2670,31 @@ class Select(prim.If):
         )
 
 
+class Masked(Select):
+    """A sum's term where a part of its generator's ``if`` clause holds, else zero.
+
+    ``reduce_sum(u[e, n] * w[n] for n in u.dom[e] if active[e, n])``: isl
+    states an affine comparison of integers and nothing else, so the part of
+    the clause that reads an array, compares with ``!=`` or with a ``Real``
+    scalar cannot narrow the sum's domain. It stays in the term instead, as
+    ``(t if c else 0)`` with ``0`` of the term's type, and the domain keeps the
+    part isl states (:func:`lower_reductions`). C computes it with ``?:``,
+    which evaluates ``t`` only where ``c`` holds, and the interpreter adds the
+    term only at the points where ``c`` holds, as the native run does; at a
+    point where it does not, a read in ``t`` is never made, so an index that
+    is valid only under the condition, ``x[nbr[e, n]] ... if nbr[e, n] >= 0``,
+    is never read past its array.
+
+    It adds the same value as skipping the point, bit for bit, wherever the
+    sum is accumulated in order from zero, as the native run and an
+    unreassociated compiled loop are: ``s + 0`` is ``s`` for every ``s`` but
+    ``-0.0``, and an accumulator that starts at ``+0.0`` is never ``-0.0``
+    (``+0.0 + -0.0`` is ``+0.0``). Integers add a zero exactly. A sum a
+    schedule reassociates (``reassoc``) adds the same terms in another order,
+    where only the sign of a zero result can differ, which that class allows.
+    """
+
+
 #: The arithmetic a select goes inside of, so that it chooses between the
 #: smallest parts that differ: ``vn * (a if c else b)``. Not a read, whose
 #: indices isl has to read, and not a sum, whose domain is its own.
@@ -2515,7 +2710,13 @@ _SELECT_INSIDE = (
 
 
 def _select(
-    condition: Any, then: Any, then_lowered: Any, other: Any, other_lowered: Any
+    condition: Any,
+    then: Any,
+    then_lowered: Any,
+    other: Any,
+    other_lowered: Any,
+    inside: frozenset[str] = frozenset(),
+    within: frozenset[str] = frozenset(),
 ) -> Any:
     """``then if condition else other``, chosen where the two differ.
 
@@ -2523,9 +2724,23 @@ def _select(
     ``then_lowered`` and ``other_lowered`` the same as they were recorded,
     which are what is compared: the parts both have alike are kept, and a
     select is put where they differ.
+
+    ``within`` names the binders of the sums ``condition`` was asked in, and
+    ``inside`` those of them it mentions and no sum around this value binds:
+    a condition on a sum's term, ``1.0 if abs(x - nodes[j]) < tol else
+    0.0``. A select on it goes inside the sum, ``Sum(j, (t1 if c else t2))``,
+    and inside each sum it was asked in until it is inside all the binders
+    it mentions, where two runs' sums are alike but for their terms
+    (:func:`_inside_sums`); a condition that mentions no binder of a sum may
+    choose between two sums, as it does outside one.
     """
     if _same(then_lowered, other_lowered):
         return then
+    summed = _inside_sums(
+        condition, then, then_lowered, other, other_lowered, inside, within
+    )
+    if summed is not None:
+        return summed
     if (
         type(then) is type(other)
         and isinstance(then, _SELECT_INSIDE)
@@ -2541,11 +2756,109 @@ def _select(
         ]
         if len({len(part) for part in parts}) == 1:
             chosen = [
-                _select_part(condition, *items) for items in zip(*parts, strict=True)
+                _select_part(condition, *items, inside=inside, within=within)
+                for items in zip(*parts, strict=True)
             ]
             if all(part is not _NO_SELECT for part in chosen):
                 return type(then)(*chosen)
     return Select(condition, then, other)
+
+
+def _inside_sums(
+    condition: Any,
+    then: Any,
+    then_lowered: Any,
+    other: Any,
+    other_lowered: Any,
+    inside: frozenset[str],
+    within: frozenset[str],
+) -> Any:
+    """The select of two sums put inside them, or ``None`` where it cannot go.
+
+    Two sums are alike where they bind the same binders, by name, over the
+    same domain, under the same ``if`` clause: the runs name a sum's binder
+    by its place in the source (:meth:`Tracer.bind`), so a binder lanky
+    would name from a global counter is named alike too. The select goes
+    inside a sum ``condition`` was asked in (``within``) while it mentions a
+    binder no sum around it binds yet (``inside``), which it cannot be
+    outside of: ``b[k] > 0`` asked in a sum over ``k`` nested in one over
+    ``j`` goes inside both. ``then`` is a lanky ``Sum`` as the body
+    built it beside its :class:`~loopty.term.Reduction` as recorded, or a
+    reduction twice (the recorded value joined on its own); a reduction's
+    term masked by its clause (:class:`Masked`) is compared without the
+    mask, which the two share.
+    """
+    if not inside:
+        return None
+    if isinstance(then, Sum) and isinstance(other, Sum):
+        names = [var.name for var, _domain in then.binders]
+        if (
+            names != [var.name for var, _domain in other.binders]
+            or not within.issuperset(names)
+            or not _same(then.guard, other.guard)
+            or not _alike_reductions(then_lowered, other_lowered)
+        ):
+            return None
+        body = _select(
+            condition,
+            then.body,
+            _unmasked(then_lowered.body),
+            other.body,
+            _unmasked(other_lowered.body),
+            inside.difference(names),
+            within,
+        )
+        return type(then)(then.binders, body, then.guard)
+    if (
+        isinstance(then, Reduction)
+        and then is then_lowered
+        and other is other_lowered
+        and _alike_reductions(then, other)
+        and within.issuperset(then.inames)
+    ):
+        rest = inside.difference(then.inames)
+        mine, theirs = then.body, other.body
+        if isinstance(mine, Masked) and isinstance(theirs, Masked):
+            chosen = _select(
+                condition, mine.then, mine.then, theirs.then, theirs.then, rest, within
+            )
+            body = Masked(mine.condition, chosen, mine.else_)
+        else:
+            body = _select(condition, mine, mine, theirs, theirs, rest, within)
+        return dataclasses.replace(
+            then, body=body, exactness=join_exactness(then.exactness, other.exactness)
+        )
+    return None
+
+
+def _alike_reductions(one: Any, other: Any) -> bool:
+    """Whether two recorded sums are one sum but for their terms."""
+    return (
+        isinstance(one, Reduction)
+        and isinstance(other, Reduction)
+        and one.op == other.op
+        and one.inames == other.inames
+        and one.unnarrowed == other.unnarrowed
+        and _same(one.domain, other.domain)
+        and _same(one.loop_domain, other.loop_domain)
+        and isinstance(one.body, Masked) == isinstance(other.body, Masked)
+        and (
+            not isinstance(one.body, Masked)
+            or _same(one.body.condition, other.body.condition)
+        )
+    )
+
+
+def _unmasked(body: Any) -> Any:
+    """A recorded sum's term without the mask its clause put on it."""
+    return body.then if isinstance(body, Masked) else body
+
+
+def _variable_names(expr: Any) -> frozenset[str]:
+    """The names of the variables ``expr`` mentions, its arrays' included."""
+    return frozenset(
+        node.name for node in _nodes(expr) if isinstance(node, prim.Variable)
+    )
 
 
 #: A part of a node no select can stand for: an operator, a name.
@@ -2553,7 +2866,13 @@ _NO_SELECT = object()
 
 
 def _select_part(
-    condition: Any, then: Any, then_lowered: Any, other: Any, other_lowered: Any
+    condition: Any,
+    then: Any,
+    then_lowered: Any,
+    other: Any,
+    other_lowered: Any,
+    inside: frozenset[str] = frozenset(),
+    within: frozenset[str] = frozenset(),
 ) -> Any:
     """One argument of a node, chosen as :func:`_select` chooses a value."""
     if _same(then_lowered, other_lowered):
@@ -2562,7 +2881,7 @@ def _select_part(
         if not (len(then) == len(other) == len(then_lowered) == len(other_lowered)):
             return _NO_SELECT
         chosen = [
-            _select_part(condition, *items)
+            _select_part(condition, *items, inside=inside, within=within)
             for items in zip(then, then_lowered, other, other_lowered, strict=True)
         ]
         if any(part is _NO_SELECT for part in chosen):
@@ -2570,7 +2889,7 @@ def _select_part(
         return tuple(chosen)
     if isinstance(then, tuple | str) or isinstance(other, tuple | str):
         return _NO_SELECT
-    return _select(condition, then, then_lowered, other, other_lowered)
+    return _select(condition, then, then_lowered, other, other_lowered, inside, within)
 
 
 def _same(one: Any, other: Any) -> bool:
@@ -2700,18 +3019,79 @@ def _unending_message(condition: Any, where: str) -> str:
 
 
 def _paths_message(name: str, tracer: Tracer) -> str:
-    """Why a body with more paths than :data:`MAX_RUNS` is refused."""
-    asked = [_shown(condition) for condition, _where in tracer.conditions[:6]]
+    """Why a body with more paths than :data:`MAX_RUNS` is refused.
+
+    A condition asked in a sum's term branches the body as one asked in a
+    loop does, and the message says which sums those were.
+    """
+    asked = []
+    for index, (condition, _where) in enumerate(tracer.conditions[:6]):
+        summed = tracer.in_sums.get(index)
+        if summed:
+            binders, line = summed
+            asked.append(
+                f"{_shown(condition)} (inside the sum over "
+                f"{', '.join(binders)} at {line})"
+            )
+        else:
+            asked.append(_shown(condition))
     more = len(tracer.conditions) - len(asked)
     listed = ", ".join(asked) + (f" and {more} more" if more > 0 else "")
+    sums = list(
+        dict.fromkeys(
+            f"the sum over {', '.join(binders)} at {line}"
+            for binders, line in tracer.in_sums.values()
+        )
+    )
+    summed = ""
+    if sums:
+        count = len(tracer.in_sums)
+        summed = (
+            f" {count} of them {'is' if count == 1 else 'are'} asked inside a "
+            f"sum ({'; '.join(sums)}), where each one doubles the paths as "
+            f"well; choose a value there with {_choice_hint()}."
+        )
     return (
         f"{name} has more than {MAX_RUNS} paths through its branches, on the "
         f"conditions {listed}: tracing runs the body once per path, and every "
         "condition asked in sequence doubles the paths after it (k of them "
-        "make 2^k). Ask fewer: join conditions that go together into one "
-        "('if (a < 2) & (b < 1):' is one, where 'a < 2 and b < 1' is two), "
+        f"make 2^k).{summed} Ask fewer: join conditions that go together into "
+        "one ('if (a < 2) & (b < 1):' is one, where 'a < 2 and b < 1' is two), "
         "choose a value with a conditional expression rather than a block, or "
         "split the body into kernels"
+    )
+
+
+def _choice_hint() -> str:
+    """How a body chooses a value without a branch, as far as this loopty can."""
+    import loopty.math
+
+    if hasattr(loopty.math, "where"):
+        return "where(c, a, b), which chooses without branching"
+    return (
+        "an indexed cell, 't[k] = a if c else b', summed after the loop that "
+        "writes it"
+    )
+
+
+def _branch_in_sum_message(exc: BaseException) -> str:
+    """Why a truth value a sum's generator asked for, other than its clause, is refused.
+
+    lanky answers the generator's ``if`` clause, and says why it refuses
+    anything else; where it cannot tell the trace which question is the
+    clause (:func:`_if_clause_question`), the trace cannot follow the term
+    both ways.
+    """
+    where = _body_location(exc)
+    at = f" at {where}" if where else ""
+    if _if_clause_question() is None:
+        branch = "A sum's term does not branch on a value yet"
+    else:
+        branch = "A sum's generator asks for it where the trace cannot follow it"
+    return (
+        f"{exc}\n{branch}{at}. Write the choice as {_choice_hint()}, or put a "
+        "condition on which points count in the generator's if clause: "
+        "reduce_sum(t for k in D if c)."
     )
 
 
@@ -5389,6 +5769,7 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
         elif isinstance(node, prim.Call):
             _refuse_math_domain(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
+            refuse_library_operands(node, promotion, where)
         _refuse_unheld_literal(node, promotion, where)
     _refuse_untyped_literals(expr, promotion, where)
 
@@ -6251,6 +6632,9 @@ def _value_exactness(node: Any, tracer: Tracer) -> str:
         node, prim.Comparison | prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot
     ):
         return "exact"
+    if isinstance(node, Masked):
+        # The zero of a masked term adds nothing, exactly, in every type.
+        return _value_exactness(node.then, tracer)
     if isinstance(node, prim.If):
         return join_exactness(
             _value_exactness(node.then, tracer), _value_exactness(node.else_, tracer)
@@ -6346,18 +6730,19 @@ def lower_reductions(
     differential test judges the compiled run by, and the permission a schedule
     needs before it may build a reduction tree.
 
-    A generator's ``if`` clause is a constraint of the domain, and a reduction
-    has nowhere else to keep it. So a condition isl cannot state (one that
-    reads an array, or compares with ``!=``) is refused here, with ``where``
-    the statement's location, rather than dropped: the term would sum over
-    every point while the body skips the ones the condition excludes.
+    A generator's ``if`` clause is a constraint of the domain where isl
+    states it, an affine comparison of loop variables, sizes, binders and
+    integral scalars. A part it cannot state (one that reads an array,
+    compares with ``!=`` or with a ``Real`` scalar) stays in the term, which
+    is then :class:`Masked`, ``t if c else 0`` with ``0`` of the term's type,
+    and the reduction lists that part as ``unnarrowed``: its domain holds the
+    points the part excludes, where the term adds nothing. It used to be
+    refused, since dropping it would sum every point the body skips.
     """
     if isinstance(expr, Sum):
         binders = [var.name for var, _domain in expr.binders]
         bound = {*(name for name, _bound in enclosing), *binders}
         unstated = _unstated(expr.guard, tracer, bound)
-        if unstated:
-            raise TraceError(_reduction_condition_message(unstated, binders, where))
         inames: list[str] = []
         bounds: list[Any] = []
         # A binder over the fiber of a polyhedral domain is bounded by the
@@ -6406,6 +6791,8 @@ def lower_reductions(
         texts = _domain_texts(fibers, tracer, bound, spelled)
         guards = (*outer_guards, expr.guard, *fibers)
         body = lower_reductions(expr.body, tracer, inner, guards, where)
+        if unstated:
+            body = _masked(body, [part for part, _why in unstated], tracer)
         domain = domain_set(
             (*tracer.inames, *inames),
             (*tracer.bounds, *bounds),
@@ -6453,6 +6840,7 @@ def lower_reductions(
             body,
             reduction_exactness(body, tracer),
             loop_domain=loop_domain,
+            unnarrowed=tuple((_shown(part), why) for part, why in unstated),
         )
     if isinstance(expr, prim.ExpressionNode):
         return type(expr)(
@@ -6469,33 +6857,41 @@ def lower_reductions(
     return expr
 
 
-def _reduction_condition_message(
-    parts: Sequence[tuple[Any, str]], binders: Sequence[str], where: str
-) -> str:
-    """What to say about a reduction condition its domain cannot state.
+def _masked(body: Any, parts: Sequence[Any], tracer: Tracer) -> Any:
+    """``body`` where every one of ``parts`` holds, and zero elsewhere.
 
-    ``parts`` are the conjuncts its domain cannot state, each with the reason
-    :func:`constraints_of` gives for dropping it.
+    ``parts`` are the conjuncts of a generator's ``if`` clause its sum's
+    domain cannot state, in the order the clause asks them. The zero is of
+    the term's type (:func:`_zero_of`), so the select has the type the term
+    has and the sum accumulates in it, as natively. A clause that is the
+    constant ``False`` keeps no point, and the term is that zero.
     """
-    listed = " and ".join(repr(_shown(part)) for part, _why in parts)
-    at = f" at {where}" if where else ""
-    why = "; ".join(dict.fromkeys(why for _part, why in parts))
-    unequal = any(why == _UNEQUAL for _part, why in parts)
-    split = (
-        " For '!=', split the sum in two, one over '<' and one over '>'."
-        if unequal
-        else ""
-    )
-    return (
-        f"the condition {listed} of the reduction over {', '.join(binders)}{at} "
-        "cannot be a constraint of the reduction's domain, which is the only "
-        "place a reduction keeps its condition: the term would sum over every "
-        "point, while the body skips the points the condition excludes. isl "
-        "states an affine comparison of loop variables, sizes and integral "
-        f"scalars, and this condition {why}.{split} Otherwise write each term "
-        "to an indexed cell, 't[k] = term if condition else 0.0', and sum the "
-        "cells."
-    )
+    zero = _zero_of(body, tracer)
+    if any(part is False or isinstance(part, np.bool_) and not part for part in parts):
+        return zero
+    condition = parts[0] if len(parts) == 1 else prim.LogicalAnd(tuple(parts))
+    return Masked(condition, body, zero)
+
+
+def _zero_of(body: Any, tracer: Tracer) -> Any:
+    """A zero of the type numpy computes ``body`` in, for a masked term.
+
+    A numpy scalar of the term's dtype, ``np.float32(0)`` of a ``float32``
+    term, or a Python number of a Python number's kind (a binder's ``int``,
+    a literal's ``float``), which numpy and loopy give the type of what it
+    meets, as they give the term's. ``0`` where the type is not one.
+    """
+    from loopty.promotion import Promotion
+
+    promotion = Promotion.of_sorts({**tracer.params, **tracer.array_types})
+    try:
+        native = promotion.types(body)[0]
+    except Exception:  # noqa: BLE001 - a term promotion cannot type adds int 0
+        native = None
+    if not native or len(native) != 1:
+        return 0
+    (sample,) = native
+    return type(sample)(0)
 
 
 def _binder_constraints(
@@ -7226,20 +7622,48 @@ def _as_asked(own: Any) -> Any:
 def _deciding() -> Tracer | None:
     """The tracer that answers a truth value asked now, or ``None``.
 
-    The innermost trace's, in the thread running its body, unless lanky is
-    driving a generator expression for a sum: there the question is the
-    generator's ``if`` clause, which lanky records as the sum's condition.
+    The innermost trace's, in the thread running its body. Inside a
+    generator lanky drives for a sum, the question may be the generator's
+    ``if`` clause, which is lanky's to record as the sum's condition, or
+    anything else, which is the tracer's to follow both ways: the caller
+    tells them apart (:func:`_decides_in_sum`).
     """
     if not getattr(_BRANCHING, "depth", 0):
         return None
     tracer = current_tracer()
     if tracer is None or tracer.thread != threading.get_ident():
         return None
+    return tracer
+
+
+def _if_clause_question() -> Callable[[Any, Any], bool] | None:
+    """lanky's ``asked_by_if_clause``, where the lanky installed has it.
+
+    It tells the generator's ``if`` clause from every other truth value its
+    code asks for. A lanky without it answers only the clause, and refuses
+    the rest; so does the trace then (:func:`_branch_in_sum_message`).
+    """
+    import lanky.terms
+
+    return getattr(lanky.terms, "asked_by_if_clause", None)
+
+
+def _decides_in_sum(frame: Any, prop: Any) -> bool:
+    """Whether the tracer answers ``prop``, asked by ``frame``, as a branch.
+
+    Outside a generator lanky traces for a sum, every truth value the body
+    asks is a branch. Inside one, the generator's ``if`` clause is lanky's
+    (the sum's condition), and any other question, a conditional expression
+    in the term, ``not``, ``min`` of two terms, an ``if`` in a helper the term
+    calls, is a branch where lanky can tell the two apart; where it cannot,
+    it is lanky's, which refuses it.
+    """
     from lanky.terms import current_trace
 
-    if current_trace() is not None:
-        return None
-    return tracer
+    if current_trace() is None:
+        return True
+    asked = _if_clause_question()
+    return asked is not None and not asked(frame, prop)
 
 
 def _asked_by_body(frame: Any, tracer: Tracer) -> bool:
@@ -7263,7 +7687,7 @@ def _proposition_truth(self: Any) -> bool:
     tracer = _deciding()
     if tracer is not None:
         frame = sys._getframe(1)
-        if _asked_by_body(frame, tracer):
+        if _asked_by_body(frame, tracer) and _decides_in_sum(frame, self):
             return tracer.decide(self, frame)
     return _TRUTH_OWN["proposition"](self)
 
@@ -7274,6 +7698,11 @@ def _number_truth(self: Any) -> bool:
     ``if k:`` of a term ``k`` is Python's ``if k != 0:``, which is what it
     tests natively; pymbolic's own answer is the term's shape, ``True`` for
     ``i`` and ``False`` for ``i*0``, which is what pymbolic asks it for.
+
+    A generator's ``if`` clause on a number, ``reduce_sum(... for n in
+    u.dom[e] if active[e, n])``, is lanky's question about ``active[e, n] !=
+    0``, which records it as the sum's condition. It used to be answered by
+    the shape, ``True``, and the sum added every point.
     """
     tracer = _deciding()
     if tracer is not None:
@@ -7281,7 +7710,11 @@ def _number_truth(self: Any) -> bool:
         if _asked_by_body(frame, tracer):
             from lanky.terms import Comparison
 
-            return tracer.decide(Comparison(self, "!=", 0), frame)
+            condition = Comparison(self, "!=", 0)
+            if _decides_in_sum(frame, condition):
+                return tracer.decide(condition, frame)
+            # lanky's own truth sees the frame past this one (_as_asked).
+            return _TRUTH_OWN["proposition"](condition)
     return _TRUTH_OWN["number"](self)
 
 
@@ -7502,12 +7935,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
             _run_every_path(tracer, name, function, arguments, result, post_annotation)
             stmts, calls = tracer.joined()
     except SymbolicBoolError as exc:
-        raise TraceError(
-            f"{exc}\nA sum's term is traced once, at its binders' generic "
-            "point, and does not branch: put the condition in the generator's "
-            "if clause, reduce_sum(x[k] for k in x.dom if k < m), or compute "
-            "the term in the loop around the sum."
-        ) from exc
+        raise TraceError(_branch_in_sum_message(exc)) from exc
     except Exception as exc:
         message = _numbers_message(exc)
         if message is None:

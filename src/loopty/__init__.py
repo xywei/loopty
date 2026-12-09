@@ -59,6 +59,7 @@ _EXPORTS = {
     "Kernel": "loopty.kernel",
     "Program": "loopty.kernel",
     "Reduction": "loopty.term",
+    "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
     "Sigma": "loopty.domain",
     "Stmt": "loopty.term",
@@ -71,6 +72,7 @@ _EXPORTS = {
     "facts_for": "loopty.typing",
     "kernel": "loopty.kernel",
     "layout": "loopty.layout",
+    "library": "loopty.library",
     "program": "loopty.kernel",
     "reduce_sum": "loopty.reduction",
     "scope": "loopty.handles",
@@ -102,6 +104,7 @@ __all__ = [
     "Kernel",
     "Program",
     "Reduction",
+    "Rows",
     "Schedule",
     "Sigma",
     "Stmt",
@@ -115,6 +118,7 @@ __all__ = [
     "facts_for",
     "kernel",
     "layout",
+    "library",
     "program",
     "reduce_sum",
     "scope",
@@ -167,11 +171,13 @@ sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
     from loopty.arr import Arr
+    from loopty.compiled import Rows
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
     from loopty.idx import Distinct, Fin
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.layout import layout
+    from loopty.library import library
     from loopty.oracle import IslOracle
     from loopty.reduction import reduce_sum
     from loopty.rewriting import IllegalRewrite

@@ -283,7 +283,7 @@ import sys
 import sysconfig
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import islpy as isl
 import loopy as lp
@@ -330,6 +330,9 @@ from loopty.reduction_endpoints import ReductionEndpoints, local_reduction_endpo
 from loopty.source import Named, as_spelled, instances_text
 from loopty.term import Stmt, Term, commutes
 from loopty.typing import layout_fact_ids
+
+if TYPE_CHECKING:
+    from loopty.compiled import Compiled
 
 __all__ = [
     "IllegalCast",
@@ -4003,6 +4006,32 @@ class Schedule:
             made = (self._code, hoist_invariants(self._code))
             self._hoisted = made
         return made[1]
+
+    def compiled(self, queue: Any = None) -> Compiled:
+        """The schedule built once, as a call on arrays where they are.
+
+        ``schedule.compiled(queue)`` for a device schedule: the code is
+        generated and built for the context of the caller's pyopencl
+        ``queue``, once, and the call takes the kernel's arguments by name as
+        device arrays, enqueues the kernel on that queue and writes its
+        outputs into the arrays passed, with nothing copied to the host. A
+        ragged argument is a :class:`~loopty.compiled.Rows`. The argument
+        contract is checked on the device, and ``.checking_once(...)`` checks
+        named arguments on first use of each buffer only::
+
+            schedule = Schedule(p2p, target="opencl").on_groups(p2p.t)
+            p2p_on_device = schedule.compiled(queue)
+            p2p_on_device(x=x_d, ..., lst=Rows(lst_d, offsets=offsets_d), pot=pot_d)
+
+        ``schedule.compiled()`` for a C schedule: numpy arrays in, used as
+        they are, the build kept between calls. An argument that is not of
+        the dtype the kernel reads, or not contiguous, is refused by name,
+        where :meth:`loopty.executor.LoopyExecutor.run` converts it. See
+        :mod:`loopty.compiled`.
+        """
+        from loopty.compiled import Compiled
+
+        return Compiled(self, queue)
 
     @property
     def strides(self) -> dict[str, str]:

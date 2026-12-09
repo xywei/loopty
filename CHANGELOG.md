@@ -28,6 +28,61 @@ All notable changes to loopty are recorded here. The format follows
 - `rewrite` may follow a precompute or a tabulation: term steps come first
   together.
 
+- Add compiled calls. `schedule.compiled(queue)` builds a device schedule
+  once for the caller's pyopencl queue. The call takes device arrays by name,
+  enqueues on that queue, writes outputs in place and copies nothing to the
+  host. `schedule.compiled()` does the same for a C schedule on numpy arrays.
+  An argument in another dtype, strided or in another context is refused by
+  name instead of being converted. `wait_for=` and `last_event` work as in
+  pyopencl. A downstream library that keeps its arrays on the device can now
+  call loopty kernels without a round trip per call.
+- Add `loopty.Rows(values, offsets=...)`, a ragged argument of a compiled
+  call whose buffers stay where they are. `Rows.numpy()` copies to the host
+  as an `Arr`. `run()` and native calls refuse a `Rows` or a device array and
+  name the call that takes it.
+- Check the argument contract of a device call on the device, with the
+  host's messages: index ranges, `Bool` values and `Nat` signs by one
+  reduction each, `Distinct` by an atomic count of hits, ragged offsets and
+  their counts in one reduction, aliasing from buffer extents. Only counts
+  come back. `checking_once(...)` checks named arguments on first use of each
+  buffer; its contract rows read `assumed`.
+- `LoopyExecutor(queue=queue)` runs on the caller's queue. Without one, every
+  OpenCL run of a process shares one lazily made context instead of making a
+  context per run. A child made by `fork` makes its own on first use and never
+  runs on its parent's. The PoCL 7.0/7.1 CPU decision is made once per device.
+- `benchmarks/l2p.py loopty` times the public compiled call; `--checks`
+  includes the contract's checks in each timed call.
+- A compiled call refuses where `run()` would replay the body on the host
+  to check an access its values decide; on the host it replays as `run()`
+  does. Ragged offsets are read in the dtype the lowering gives them (32 bits
+  for the offsets it adds, `Nat`'s 64 for declared ones); others are refused.
+
+- A sum's generator may take a condition that reads data:
+  `reduce_sum(u[e, n] * w[n] for n in u.dom[e] if active[e, n])`. The part isl
+  states narrows the sum's domain. The rest masks the term, which adds the same
+  bits as skipping the point and reads nothing where the condition fails. It
+  used to be refused. A read in the masked term notes the conjuncts its fact's
+  domain leaves out, as a read under a statement's data guard does.
+- Fix `if flag[j]` on a number in a generator's `if` clause: it was taken as
+  true at every point, and the sum added them all. It is the condition
+  `flag[j] != 0` now.
+- A branch inside a sum's term traces where lanky can tell a generator's `if`
+  clause from the term's own questions (`lanky.terms.asked_by_if_clause`): a
+  conditional expression, `not`, `min(a, b)`, or an `if` in a helper the term
+  calls. The runs are joined into one sum whose term is a select, which C
+  computes with `?:`. The run cap counts these conditions too, and its message
+  names the sums they are in. Without that lanky, the refusal names the `if`
+  clause to write instead.
+
+- Call a target's library function from a kernel, written in Python:
+  `@library(c="jn", opencl="bessel_jn", within=1e-14)` above a function whose
+  body is the reference and whose annotations are sorts. `loopty.math` gains
+  `bessel_j` and `bessel_y` of an integer order (glibc's `jn` and `yn` on C,
+  pyopencl's sources on OpenCL, scipy's `jv` and `yv` natively), `expm1` and
+  `log1p`; `loopty.library.hankel1` is `bessel_j + 1j * bessel_y`. A
+  statement that calls one is compared at the `approx` class. scipy is
+  optional (`loopty[special]`), and only the native run needs it.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 

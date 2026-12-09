@@ -77,6 +77,7 @@ from loopty.contract import (
     stored_row_counts,
 )
 from loopty.flow import bounds_dimension, ragged_bound_params
+from loopty.library import native_function
 from loopty.math import integer_power
 from loopty.names import check_names, rename
 from loopty.term import (
@@ -88,7 +89,7 @@ from loopty.term import (
     declared_layout,
     subtracted,
 )
-from loopty.trace import accesses_in, reductions_in
+from loopty.trace import Masked, accesses_in, reductions_in
 
 __all__ = ["CheckFailed", "InterpretError", "TooLarge", "Touch", "interpret"]
 
@@ -1261,6 +1262,9 @@ class _Run:
             return given(*(self.value(arg, env) for arg in node.parameters))
         numpy_function = _FUNCTIONS.get(name) if name is not None else None
         if numpy_function is None:
+            # A function of a target's library: its Python reference.
+            numpy_function = native_function(name)
+        if numpy_function is None:
             raise InterpretError(
                 f"no numpy counterpart for the call {_text(node)}; the "
                 f"interpreter knows {', '.join(sorted(_FUNCTIONS))}"
@@ -1281,14 +1285,28 @@ class _Run:
         row's length in ``reduce_sum(val[r, k] for k in val.dom[r])`` inside
         ``for j in val.dom[r]`` included, which is a parameter of its own
         (:meth:`read_apart`).
+
+        A term the generator's clause masks (:class:`loopty.trace.Masked`) is
+        evaluated at the points where the clause's condition holds, the
+        subset the native run adds, and only there.
         """
         if node.op != "sum":
             raise InterpretError(f"no meaning for a reduction of kind {node.op!r}")
         known = {**self._known(), **env}
+        body = node.body
+        # A term masked by the part of the clause isl cannot state is added
+        # only at the points where that part holds, and evaluated nowhere
+        # else, as the native run skips them: an index valid only under the
+        # condition is never read. Not numpy's where, which computes both.
+        condition = body.condition if isinstance(body, Masked) else None
+        summand = body.then if condition is not None else body
         terms = []
         for point in self.points(node.domain, known):
             self.spend()
-            terms.append(self.value(node.body, {**env, **point}))
+            at = {**env, **point}
+            if condition is not None and not self.truth(condition, at):
+                continue
+            terms.append(self.value(summand, at))
         return builtins.sum(terms)
 
     # }}}

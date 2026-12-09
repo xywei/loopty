@@ -108,14 +108,18 @@ __all__ = [
     "axis_extents",
     "check_arguments",
     "checked_storage",
+    "counts_message",
     "compiled_storage",
     "conversion_name",
     "convert_scalar",
     "counts_family",
     "disjoint_arguments",
+    "distinct_message",
     "domain_arguments",
     "element_bound",
     "element_types",
+    "explicit_offsets_message",
+    "family_message",
     "holds_natively",
     "inherited_storage",
     "integral_range",
@@ -125,13 +129,18 @@ __all__ = [
     "native_copy",
     "native_scalar",
     "native_storage",
+    "outside_message",
+    "product_extents",
     "ragged_arguments",
     "read_storage",
     "resolve_sizes",
     "scalar_parameters",
+    "shape_checks",
+    "shared_storage_message",
     "sizes_not_negative",
     "sort_bound",
     "storage_wanted",
+    "truth_message",
     "truth_sort",
     "written_storage",
 ]
@@ -220,15 +229,24 @@ def disjoint_arguments(
                 known = None if names is None else set(names)
             if known is not None and first not in known and second not in known:
                 continue
-            raise ValueError(
-                f"the arguments {first} and {second} share storage. loopty "
-                "assumes two distinct array parameters are two distinct "
-                "buffers where the kernel writes either: dependences are "
-                "computed per array name, so nothing between them is ever "
-                "reported and a schedule may run them in parallel. Pass "
-                "separate arrays, or write the kernel with one parameter for "
-                "the buffer they share"
-            )
+            raise ValueError(shared_storage_message(first, second))
+
+
+def shared_storage_message(first: str, second: str) -> str:
+    """The refusal of two array arguments that share storage, one of them written.
+
+    :func:`disjoint_arguments` says it of numpy arrays, and
+    :mod:`loopty.device_contract` of device buffers, in the same words.
+    """
+    return (
+        f"the arguments {first} and {second} share storage. loopty "
+        "assumes two distinct array parameters are two distinct "
+        "buffers where the kernel writes either: dependences are "
+        "computed per array name, so nothing between them is ever "
+        "reported and a schedule may run them in parallel. Pass "
+        "separate arrays, or write the kernel with one parameter for "
+        "the buffer they share"
+    )
 
 
 # }}}
@@ -299,15 +317,7 @@ def ragged_arguments(
             continue
         counts = np.asarray(value.counts)
         if counts.shape != declared.shape or not np.array_equal(counts, declared):
-            raise ValueError(
-                f"the ragged argument {name} has row counts "
-                f"{counts.tolist()}, but the counts array its type names, "
-                f"{family}, holds {declared.tolist()}. The type "
-                f"{name}: Arr[..., Fin[{family}], ...] says those are the same "
-                f"numbers: the generated loop over a row is bounded by "
-                f"{family}[r] while the access into {name} is flattened through "
-                "its offsets, so a disagreement reads past the end of a row"
-            )
+            raise ValueError(counts_message(name, counts, family, declared))
 
     for family, members in families.items():
         first_name, first = members[0]
@@ -315,11 +325,7 @@ def ragged_arguments(
             if first.shape == offsets.shape and np.array_equal(first, offsets):
                 continue
             raise ValueError(
-                f"the ragged arguments {first_name} and {name} are both laid "
-                f"out over the counts family {family} but have different "
-                f"offsets, {first.tolist()} and {offsets.tolist()}. They are "
-                "flattened through one offsets argument, so one of the two "
-                "would be indexed by the other's row starts"
+                family_message(first_name, name, family, first, offsets)
             )
         for name, offsets in members:
             explicit = offsets_args.get(name)
@@ -330,12 +336,48 @@ def ragged_arguments(
                 continue
             if given.shape == offsets.shape and np.array_equal(given, offsets):
                 continue
-            raise ValueError(
-                f"the offsets argument {explicit} holds {given.tolist()}, but "
-                f"the ragged argument {name} it flattens carries "
-                f"{offsets.tolist()}. The two are the same layout written twice "
-                "and have to agree; pass one of them, or make them equal"
-            )
+            raise ValueError(explicit_offsets_message(explicit, given, name, offsets))
+
+
+def counts_message(
+    name: str, counts: np.ndarray, family: str, declared: np.ndarray
+) -> str:
+    """The refusal of a ragged argument whose row counts are not its family's."""
+    return (
+        f"the ragged argument {name} has row counts "
+        f"{np.asarray(counts).tolist()}, but the counts array its type names, "
+        f"{family}, holds {np.asarray(declared).tolist()}. The type "
+        f"{name}: Arr[..., Fin[{family}], ...] says those are the same "
+        f"numbers: the generated loop over a row is bounded by "
+        f"{family}[r] while the access into {name} is flattened through "
+        "its offsets, so a disagreement reads past the end of a row"
+    )
+
+
+def family_message(
+    first_name: str, name: str, family: str, first: np.ndarray, offsets: np.ndarray
+) -> str:
+    """The refusal of two ragged arguments of one family with different offsets."""
+    return (
+        f"the ragged arguments {first_name} and {name} are both laid "
+        f"out over the counts family {family} but have different "
+        f"offsets, {np.asarray(first).tolist()} and "
+        f"{np.asarray(offsets).tolist()}. They are "
+        "flattened through one offsets argument, so one of the two "
+        "would be indexed by the other's row starts"
+    )
+
+
+def explicit_offsets_message(
+    explicit: str, given: np.ndarray, name: str, offsets: np.ndarray
+) -> str:
+    """The refusal of an offsets argument that is not a ragged argument's own."""
+    return (
+        f"the offsets argument {explicit} holds {np.asarray(given).tolist()}, "
+        f"but the ragged argument {name} it flattens carries "
+        f"{np.asarray(offsets).tolist()}. The two are the same layout written "
+        "twice and have to agree; pass one of them, or make them equal"
+    )
 
 
 # }}}
@@ -563,6 +605,27 @@ def sizes_not_negative(
                 "negative, and every fact about the kernel is decided with its "
                 "sizes non-negative, so the argument is too short for its type"
             )
+
+
+def product_extents(
+    types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
+) -> None:
+    """Refuse an axis written as a product whose extent the other axes contradict.
+
+    A compiled array with a product extent can be declared by its reflected
+    bound, or without a shape. Tie that bound to the caller's other axes
+    whenever they determine it, before the body can touch the buffer.
+    """
+    for name, typ in types.items():
+        if isinstance(typ, ArrType) and typ.domain is None and name in supplied:
+            for expr, extent in _axis_extents_of(supplied[name], typ):
+                if not is_affine(expr):
+                    expected = _evaluate_bound(expr, sizes)
+                    if expected is not None and extent != expected:
+                        raise ValueError(
+                            f"{name} has extent {extent} on its axis {expr}, "
+                            f"which the other arguments give extent {expected}"
+                        )
 
 
 def made_extents(
@@ -1188,7 +1251,14 @@ def _linear(expr: Any) -> bool:
 
 
 def _index_shape(value: Any, typ: ArrType) -> tuple[int, ...] | None:
-    """The extents of an argument in its *index* axes, not in flat storage."""
+    """The extents of an argument in its *index* axes, not in flat storage.
+
+    Read off shapes alone, so that a compiled call's arguments, a
+    :class:`loopty.compiled.Rows` and a device array, give their sizes
+    without a value leaving the device: a ragged argument has as many rows
+    as its offsets have entries less one, and an array the extents of its
+    shape.
+    """
     if isinstance(value, Arr):
         if value.is_ragged:
             return (int(np.asarray(value.offsets).size - 1),)
@@ -1196,6 +1266,12 @@ def _index_shape(value: Any, typ: ArrType) -> tuple[int, ...] | None:
     if isinstance(value, np.ndarray):
         if any(typ.ragged):
             return None
+        return tuple(int(s) for s in value.shape)
+    from loopty.compiled import Rows, on_a_device
+
+    if isinstance(value, Rows):
+        return (value.nrows,)
+    if on_a_device(value) and not any(typ.ragged):
         return tuple(int(s) for s in value.shape)
     return None
 
@@ -1456,13 +1532,10 @@ def element_types(
             if offenders.size:
                 position = int(offenders[0])
                 raise ValueError(
-                    f"{_cell_label(name, value, position)} is {flat[position]}, "
-                    f"which is not a value of {typ.dtype}: an element of {name} "
-                    "has to be a truth value, stored as a bool or as 0 or 1. The "
-                    f"compiled run stores {name} as bytes, and a byte holds a "
-                    "truth value as a bool does only when it is 0 or 1: C "
-                    "converts 0.5 into a byte as 0 and keeps 2 as 2, where a "
-                    "bool holds True for both"
+                    truth_message(
+                        _cell_label(name, value, position), flat[position],
+                        typ.dtype, name,
+                    )
                 )
         if integral_sort(typ.dtype):
             position = _not_an_integer(flat)
@@ -1484,14 +1557,11 @@ def element_types(
             offenders = np.flatnonzero(outside)
             if offenders.size:
                 position = int(offenders[0])
-                where = _cell_label(name, value, position)
-                allowed = f"{low} <= v" if high is None else f"{low} <= v < {high}"
                 raise ValueError(
-                    f"{where} is {flat[position]}, which is not a value of "
-                    f"{typ.dtype}: an element of {name} has to satisfy {allowed}. "
-                    "loopty discharges an indirection through this array as in "
-                    "bounds *by type*, with no check in the generated code, so the "
-                    "element type has to hold of the data that is passed in"
+                    outside_message(
+                        _cell_label(name, value, position), flat[position],
+                        typ.dtype, name, low, high,
+                    )
                 )
         if isinstance(_base_sort(typ.dtype), Distinct):
             if any(typ.ragged) and not (isinstance(value, Arr) and value.is_ragged):
@@ -1502,10 +1572,7 @@ def element_types(
             values, counts = np.unique(flat, return_counts=True)
             repeated = values[counts > 1]
             if repeated.size:
-                raise ValueError(
-                    f"{name} declares {typ.dtype}, but index {repeated[0]} occurs "
-                    "in more than one cell"
-                )
+                raise ValueError(distinct_message(name, typ.dtype, repeated[0]))
         if integral_sort(typ.dtype):
             low, high = integral_range(typ.dtype)
             offenders = np.flatnonzero((flat < low) | (flat >= high))
@@ -1519,6 +1586,46 @@ def element_types(
                         f"the elements of {name}",
                     )
                 )
+
+
+def outside_message(
+    where: str, value: Any, sort: Any, name: str, low: int, high: int | None
+) -> str:
+    """The refusal of an element outside the range its sort allows.
+
+    ``where`` names the cell (:func:`_cell_label`); :func:`element_types`
+    says it of a numpy array, and :mod:`loopty.device_contract` of a device
+    one, in the same words.
+    """
+    allowed = f"{low} <= v" if high is None else f"{low} <= v < {high}"
+    return (
+        f"{where} is {value}, which is not a value of "
+        f"{sort}: an element of {name} has to satisfy {allowed}. "
+        "loopty discharges an indirection through this array as in "
+        "bounds *by type*, with no check in the generated code, so the "
+        "element type has to hold of the data that is passed in"
+    )
+
+
+def truth_message(where: str, value: Any, sort: Any, name: str) -> str:
+    """The refusal of an element of ``Bool`` stored as a number other than 0 or 1."""
+    return (
+        f"{where} is {value}, "
+        f"which is not a value of {sort}: an element of {name} "
+        "has to be a truth value, stored as a bool or as 0 or 1. The "
+        f"compiled run stores {name} as bytes, and a byte holds a "
+        "truth value as a bool does only when it is 0 or 1: C "
+        "converts 0.5 into a byte as 0 and keeps 2 as 2, where a "
+        "bool holds True for both"
+    )
+
+
+def distinct_message(name: str, sort: Any, repeated: Any) -> str:
+    """The refusal of a ``Distinct`` index array with an index in two cells.
+
+    ``repeated`` is the least index that occurs more than once.
+    """
+    return f"{name} declares {sort}, but index {repeated} occurs in more than one cell"
 
 
 def _integral_range_message(where: str, value: Any, sort: Any, held: str) -> str:
@@ -1867,6 +1974,23 @@ def no_tables(supplied: Mapping[str, Any]) -> None:
             raise ValueError(passed_message(name, value))
 
 
+def shape_checks(
+    types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
+) -> None:
+    """The checks of an argument list that read shapes alone, never a value.
+
+    Every call makes them, in this order: :func:`check_arguments` on numpy
+    arrays, and a compiled call (:mod:`loopty.device_contract`) on numpy
+    arrays, device arrays and :class:`~loopty.compiled.Rows`, whose extents
+    :func:`_index_shape` reads without a value leaving the device. A new check
+    that reads shapes alone goes here, so that both kinds of call make it.
+    ``sizes`` are :func:`resolve_sizes`' of the same arguments.
+    """
+    sizes_not_negative(types, supplied)
+    product_extents(types, supplied, sizes)
+    domain_arguments(types, supplied, sizes)
+
+
 def check_arguments(
     types: Mapping[str, Any],
     supplied: Mapping[str, Any],
@@ -1874,6 +1998,8 @@ def check_arguments(
     written: Iterable[str] | None = None,
     writes: Callable[[], Iterable[str] | None] | None = None,
     deferred_counts: Iterable[str] = (),
+    *,
+    checks: Any = None,
 ) -> None:
     """Everything an argument list owes a term, in one call.
 
@@ -1893,28 +2019,26 @@ def check_arguments(
     The sizes are resolved once and handed to both element checks, so that an
     array and a scalar declared over the same ``Fin[n]`` are measured against
     the same ``n``.
+
+    ``checks`` is a compiled call's contract
+    (:class:`loopty.device_contract.CallContract`), and the call's arguments
+    are checked where they are: on their device, for device arrays and
+    :class:`~loopty.compiled.Rows` of them, with the same checks and the same
+    messages (:mod:`loopty.device_contract`). Without it, a device array is
+    refused: the native run and :meth:`loopty.executor.LoopyExecutor.run`
+    take numpy arrays.
     """
+    from loopty.compiled import compiled_only
+
+    if checks is not None:
+        checks.check(types, supplied, offsets_args, written, deferred_counts)
+        return
+    compiled_only(supplied)
     no_tables(supplied)
     disjoint_arguments(supplied, written if written is not None else writes)
     ragged_arguments(types, supplied, offsets_args, deferred_counts)
-    sizes_not_negative(types, supplied)
     sizes = resolve_sizes(types, supplied)
-    # A compiled array with a product extent can be declared by its reflected
-    # bound, or without a shape. Tie that bound to the caller's other axes
-    # whenever they determine it, before the body can touch the buffer.
-    from loopty.idx import is_affine
-
-    for name, typ in types.items():
-        if isinstance(typ, ArrType) and typ.domain is None and name in supplied:
-            for expr, extent in _axis_extents_of(supplied[name], typ):
-                if not is_affine(expr):
-                    expected = _evaluate_bound(expr, sizes)
-                    if expected is not None and extent != expected:
-                        raise ValueError(
-                            f"{name} has extent {extent} on its axis {expr}, "
-                            f"which the other arguments give extent {expected}"
-                        )
-    domain_arguments(types, supplied, sizes)
+    shape_checks(types, supplied, sizes)
     extents = axis_extents(types, supplied)
     element_types(types, supplied, sizes, extents)
     scalar_parameters(types, supplied, sizes, extents)

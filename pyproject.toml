@@ -86,6 +86,9 @@ opencl = ["pyopencl>=2022.3"]
 # when they are, and a missing mpmath is refused naming this extra. The dev
 # group has it through lanky's cas extra.
 search = ["mpmath>=1.3"]
+# The native run of loopty.math's Bessel functions, whose reference is scipy's.
+# The compiled run calls the target's library and needs none of it.
+special = ["scipy>=1.13"]
 
 [project.urls]
 Homepage = "https://github.com/xywei/loopty"
@@ -135,7 +138,9 @@ include = [
 # checkout's environment too: an identity sympy decides reads `decided
 # (heuristic) cas` there, and the transcripts the refresh script writes, and
 # CI checks, are what a reader's install prints (#303).
-dev = ["pytest", "ruff", "lanky[cas]"]
+# scipy is the reference of loopty.math's Bessel functions, which the tests
+# compare the compiled ones with.
+dev = ["pytest", "ruff", "lanky[cas]", "scipy>=1.13"]
 
 # Development only: uv resolves lanky from a sibling checkout, which is what CI
 # lays out too. A built sdist or wheel carries the requirement above instead.

@@ -246,6 +246,15 @@ class Reduction:
     the sum's own bound in it, so what reads a bound reads it here (#111).
     ``None`` means "the same as ``domain``", which is right for a sum with
     no guard around it and no clause, and for a term written by hand.
+
+    ``unnarrowed`` lists the conjuncts of the generator's ``if`` clause that
+    ``domain`` does not state, each as ``(conjunct, why)``, as
+    :attr:`Stmt.unnarrowed` lists a statement's: a read of an array, ``!=``,
+    a comparison with a ``Real`` scalar. The sum keeps them in its term,
+    which is then ``t if c else 0`` (:class:`loopty.trace.Masked`), so
+    ``domain`` holds points that add nothing, and a fact about a read of the
+    term over it says so (:func:`loopty.typing.in_bounds_facts`). Empty for
+    a sum whose clause isl states whole, and for a term written by hand.
     """
 
     op: str
@@ -254,6 +263,7 @@ class Reduction:
     body: Expression
     exactness: str
     loop_domain: isl.Set | None = None
+    unnarrowed: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         binders = ", ".join(self.inames)
