@@ -45,6 +45,18 @@ def axpy(
         y[i] = a[i] * b[i] + c[i]
 
 
+@kernel
+def axpy_approx(
+    a: Arr[Fin[n], Real],  # noqa: F821
+    b: Arr[Fin[n], Real],  # noqa: F821
+    c: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    """A multiply and an add the kernel lets the compiler fuse."""
+    for i in y.dom:
+        y[i] = a[i] * b[i] + c[i]
+
+
 def matvec_inputs(n: int = 64, m: int = 64) -> dict:
     rng = np.random.default_rng(0)
     return {
@@ -182,15 +194,40 @@ def test_a_fast_math_build_of_the_same_source_is_refuted(compiler: str) -> None:
     )
 
 
-def test_a_contracted_build_of_kept_apart_operations_is_refuted(compiler: str) -> None:
+def _fusing_flags() -> list[str]:
     flags = ["-ffp-contract=fast"]
     if stdlib_platform.machine() == "x86_64":
         flags.append("-mfma")
-    fact, _assumption = artifact_facts(Schedule(axpy), axpy_inputs(), build_flags=flags)
+    return flags
+
+
+def test_a_contracting_build_of_kept_apart_operations_is_refuted(compiler: str) -> None:
+    fact, _assumption = artifact_facts(
+        Schedule(axpy), axpy_inputs(), build_flags=_fusing_flags()
+    )
     assert fact.status is Status.REFUTED, fact.provenance
-    # the fused operation itself, in the dump or the machine code, not the flag
     witnesses = fact.provenance["witnesses"]
-    assert any(witness.startswith("fuses:") for witness in witnesses), witnesses
+    if compiler == "gcc":
+        # the kernel's own pragma, GCC optimize ("fp-contract=off"), holds
+        # against the command line: the function is not fused, and the flag
+        # is refuted on its own, which errs on the side of refuting
+        assert any(witness.startswith("enables:") for witness in witnesses)
+        assert not any(witness.startswith("fuses:") for witness in witnesses)
+    else:
+        # clang's -ffp-contract=fast fuses whatever the pragmas say
+        assert any(w.startswith(("fuses:", "enables:")) for w in witnesses)
+
+
+def test_a_multiply_add_the_compiler_fused_is_found_in_a_real_build(
+    compiler: str,
+) -> None:
+    fact, _assumption = artifact_facts(
+        Schedule(axpy_approx), axpy_inputs(), build_flags=_fusing_flags()
+    )
+    # the kernel allows contraction: what the build fused is recorded, from
+    # the dump or the machine code, and refutes nothing
+    assert fact.status is Status.DECIDED, fact.provenance
+    assert fact.provenance.get("fused"), fact.provenance
 
 
 def test_the_dump_scan_alone_refutes_a_build_with_clean_flags(
@@ -204,26 +241,32 @@ def test_the_dump_scan_alone_refutes_a_build_with_clean_flags(
         block = real_gimple(dump, symbol)
         if block is None:
             return None
-        return block + "\n  _99 = .REDUC_PLUS (vect_acc_99.9);\n"
+        return (
+            block + "\n  _99 = .REDUC_PLUS (vect_acc_99.9);"
+            "\n  _98 = .FMA (_97, _96, _95);\n"
+        )
 
     def llvm_with_a_reduction(ir: str, symbol: str) -> str | None:
         block = real_llvm(ir, symbol)
         if block is None:
             return None
-        return block + "\n  %99 = fadd reassoc double %a99, %b99\n"
+        return (
+            block + "\n  %99 = fadd reassoc double %a99, %b99"
+            "\n  %98 = call double @llvm.fmuladd.f64(double %a, double %b, double %c)\n"
+        )
 
     monkeypatch.setattr(artifact, "gimple_function", gimple_with_a_reduction)
     monkeypatch.setattr(artifact, "llvm_function", llvm_with_a_reduction)
     fact, _assumption = artifact_facts(Schedule(matvec), matvec_inputs())
     assert fact.status is Status.REFUTED, fact.provenance
-    # nothing but the scan saw it: the flags, the machine code and the
+    # nothing but the scan saw them: the flags, the machine code and the
     # imports of the default build are clean
-    assert fact.provenance["witnesses"] == [
-        witness
-        for witness in fact.provenance["witnesses"]
-        if witness.startswith("reassociates:")
-    ]
-    assert "99" in fact.provenance["witness"]
+    witnesses = fact.provenance["witnesses"]
+    assert [witness.split(":", 1)[0] for witness in witnesses] == [
+        "reassociates",
+        "fuses",
+    ], witnesses
+    assert "99" in witnesses[0] and "98" in witnesses[1]
 
 
 def test_a_rebuild_that_does_not_match_declines(compiler: str, monkeypatch) -> None:

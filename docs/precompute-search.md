@@ -415,7 +415,10 @@ build, with GCC or clang:
    allowed), fused multiply-adds (`.FMA`, `llvm.fmuladd`, and `vfmadd*` or
    `fmadd` in the machine code), the effective flags (`-fassociative-math`,
    `-ffinite-math-only`, `-ffp-contract=fast` where the kernel pins contraction
-   off) and the imports (`*_finite`, vector `_ZGV*` variants).
+   off) and the imports (`*_finite`, vector `_ZGV*` variants). The flag is read
+   on its own: GCC keeps the kernel's `#pragma GCC optimize ("fp-contract=off")`
+   against a command-line `-ffp-contract=fast`, so such a build fuses nothing in
+   the kernel and is refuted on the flag anyway, which errs toward refuting.
 
 It states one `compiled-artifact` fact, for example "the C build of pairs (gcc
 14.2.1, -O3 -fwrapv -ffp-contract=off ...) keeps every exact accumulation in
