@@ -61,6 +61,10 @@ All notable changes to loopty are recorded here. The format follows
   statement that calls one is compared at the `approx` class. scipy is
   optional (`loopty[special]`), and only the native run needs it.
 
+- Refuse arguments that disagree on a size they share, naming both, before a
+  compiled run could read past an array or at the wrong stride. A compiled
+  call makes the check too, as one of `contract.shape_checks`.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
