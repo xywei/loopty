@@ -140,7 +140,10 @@ def make_inputs(
         "y": Arr.zeros((ne, nq, nm)),
     }
     if irregular:
-        centers = np.arange(ne, dtype=np.float64)[:, None]
+        # Centers in [-1, 1], as the classes' offsets are: two nodes are then
+        # less than 3 apart, the Gaussian's argument stays in [-9, 0], and
+        # exp is computed rather than flushed to zero, at any ne.
+        centers = rng.uniform(-1.0, 1.0, size=(ne, 1))
         data["x"] = Arr.from_numpy(centers + 0.5 * nodes[0][None, :])
     else:
         classes = rng.integers(0, nc, size=(ne, nk)).astype(np.int64)
