@@ -120,6 +120,22 @@ def blocks_of(lines: list[str]) -> list[Block]:
     return out
 
 
+# An approx output's agreement reads ``difference 0`` on one machine and
+# ``difference at roundoff`` on another when its kernel calls a libm function:
+# numpy's vectorized ``exp`` and the C library's can differ in the last bit on
+# some processors and agree on others. Both words say the same thing about an
+# approx output, that the two runs agree to roundoff, so the check reads them
+# as one; an exact output keeps its ``0``.
+ROUNDOFF_WORDS = re.compile(
+    r"(difference|measured) (?:0|at roundoff)( within .*\(approx\)|\))"
+)
+
+
+def settled(line: str) -> str:
+    """A line with an approx output's ``0`` and ``at roundoff`` read alike."""
+    return ROUNDOFF_WORDS.sub(r"\1 ~\2", line)
+
+
 def shape(line: str) -> str:
     """A line with what moves between runs blurred: numbers, padding and rules.
 
@@ -231,6 +247,12 @@ def refresh(path: Path, root: Path, check: bool) -> tuple[bool, list[str]]:
                 failed.append(block.command)
                 continue
         if lines[block.start : block.stop] == captured:
+            continue
+        if [settled(line) for line in lines[block.start : block.stop]] == [
+            settled(line) for line in captured
+        ]:
+            # only an approx output's 0 against at roundoff: keep the block as
+            # it is, so that refreshing on another machine does not churn it
             continue
         changed = True
         if check:
