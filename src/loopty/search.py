@@ -73,8 +73,9 @@ __all__ = ["Dropped", "Frontier", "Point", "search", "spearman"]
 #: The degrees a tabulation is tried at.
 DEGREES = (6, 8, 10, 12, 16)
 
-#: The most axes a precompute is tried over.
-MOST_AXES = 3
+#: The most axes a precompute is tried over: a table per pair of elements
+#: and per pair of their nodes has four.
+MOST_AXES = 4
 
 #: The coefficient of variation of the kernel as written above which a run is noisy.
 NOISY = 0.10
@@ -908,9 +909,7 @@ def proof_gate(
         effective = ledger.support(fact).effective
         if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
             weakest = effective
-        if fact.kind == "rewrite" and (
-            ":precompute:" in fact.id or ":recompute:" in fact.id
-        ):
+        if fact.kind == "rewrite" and fact.id.startswith(("precompute:", "recompute:")):
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status.DECIDED]:
                 return (
                     f"the equality of an exact step is worth {effective.value}, below "
