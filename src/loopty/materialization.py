@@ -15,6 +15,7 @@ import numpy as np
 import pymbolic.primitives as prim
 
 from loopty.backend_evidence import InvalidStorageEvidence
+from loopty.named import as_isl, guarded_domain
 from loopty.storage_input import UnsupportedInput
 from loopty.window import _walk
 
@@ -92,20 +93,14 @@ def check_residence(expected: tuple[isl.Map, ...], candidate: Residence) -> None
 
 
 def _accesses(entry, instruction, array, *, write=False):
-    from loopy.symbolic import condition_to_set, get_access_map
+    from loopy.symbolic import get_access_map
 
-    domain = entry.get_inames_domain(instruction.within_inames).to_set()
-    domain = domain.intersect_params(entry.assumptions.to_set())
-    for predicate in instruction.predicates:
-        condition = condition_to_set(domain.space, predicate)
-        if condition is None:
-            raise UnsupportedInput(
-                "cannot reconstruct a non-affine materialization guard"
-            )
-        domain = domain.intersect(condition)
+    domain = guarded_domain(entry, instruction.within_inames, instruction.predicates)
+    if domain is None:
+        raise UnsupportedInput("cannot reconstruct a non-affine materialization guard")
     nodes = [instruction.assignee] if write else _walk(instruction.expression)
     return tuple(
-        get_access_map(domain, node.index_tuple)
+        as_isl(get_access_map(domain, node.index_tuple))
         for node in nodes
         if isinstance(node, prim.Subscript) and node.aggregate.name == array
     )

@@ -33,6 +33,7 @@ from lines import where
 from loopty import Arr, Fin, kernel, program, reduce_sum
 from loopty.handles import scope
 from loopty.isl_reading import declining
+from loopty.named import NAMEDISL
 from loopty.schedule import IllegalCast, Schedule
 from loopty.term import Access, Stmt, Term
 
@@ -861,7 +862,10 @@ def test_a_program_runs_without_the_zeros_no_read_sees(plain_opencl):
     with lp_quiet(plain_opencl):
         code = plain_opencl.generate_code_v2(split.kernel).device_code()
     assert "(0.0)" not in code, code
-    assert "f[4 * gid(0) + lid(0)] = 2.0 * x[4 * gid(0) + lid(0)];" in code, code
+    # loopy main prints an affine expression in namedisl's order of names:
+    # f[lid(0) + 4 * gid(0)], where loopy 2025.2 writes 4 * gid(0) first
+    cell = "lid(0) + 4 * gid(0)" if NAMEDISL else "4 * gid(0) + lid(0)"
+    assert f"f[{cell}] = 2.0 * x[{cell}];" in code, code
 
 
 def test_visible_boundary_zeros_follow_the_split_or_affine_writer(plain_opencl):

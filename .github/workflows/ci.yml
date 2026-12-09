@@ -29,15 +29,64 @@ jobs:
           grep -F "Package 'loopty' requires a different Python: 3.14" install.log
 
   test:
+    name: test (${{ matrix.leg }}, python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    # The head of loopy's main branch is informational: a change there shows
+    # here before anyone meets it, and does not block a merge.
+    continue-on-error: ${{ matrix.leg == 'loopy main head' }}
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 is the ceiling, and it is the `islpy<2026` pin that sets it, not
-        # a preference: loopy 2025.2 needs islpy 2025.x, which publishes no
-        # cp314 wheels, so 3.14 cannot install loopty at all. The pin and this
-        # matrix move together; see docs/loopy-notes.md.
-        python-version: ["3.12", "3.13"]
+        # One release of loopty runs on two loopies (loopty.named): loopy
+        # 2025.2 from PyPI, whose domains are islpy sets, and loopy's main
+        # branch, whose domains are namedisl sets. Each leg installs its pair
+        # over the lock with `uv pip install` (one lock cannot hold two
+        # loopies), and runs with `uv run --no-sync` so that it stays.
+        #
+        # 3.13 is the ceiling by choice: islpy 2026.1, inside the window,
+        # publishes cp314 wheels and loopy is pure Python, but loopty is not
+        # tested on 3.14 yet. requires-python and this matrix move together;
+        # see docs/loopy-notes.md.
+        include:
+          # loopy 2025.2 on its own floor, islpy 2025.2.5.
+          - leg: loopy 2025.2, islpy 2025.2.5
+            python-version: "3.12"
+            pair: "loopy==2025.2 islpy==2025.2.5"
+          - leg: loopy 2025.2, islpy 2025.2.5
+            python-version: "3.13"
+            pair: "loopy==2025.2 islpy==2025.2.5"
+          # loopy 2025.2 on the newest islpy it runs on, which is the islpy a
+          # project that pins loopy main shares with it.
+          - leg: loopy 2025.2, islpy 2026.1
+            python-version: "3.12"
+            pair: "loopy==2025.2 islpy==2026.1"
+            every-example: true
+          - leg: loopy 2025.2, islpy 2026.1
+            python-version: "3.13"
+            pair: "loopy==2025.2 islpy==2026.1"
+            every-example: true
+          # loopy main at the commit loopty is tested against, with namedisl's
+          # release and islpy 2026.1.
+          - leg: loopy main
+            python-version: "3.13"
+            pair: >-
+              loopy@git+https://github.com/inducer/loopy.git@24a2da6ad55c29cab8995d7adfa28d552f46ebb5
+              islpy==2026.1 namedisl==2026.1.1
+            every-example: true
+          # An earlier commit of loopy main that downstream projects pin: a
+          # smoke, the tests of the crossing and the worked example.
+          - leg: loopy main 8807bdd
+            python-version: "3.13"
+            pair: >-
+              loopy@git+https://github.com/inducer/loopy.git@8807bdd42344ef619106866f8f41908e1a461a6f
+              islpy==2026.1 namedisl==2026.1.1
+            smoke: true
+          - leg: loopy main head
+            python-version: "3.13"
+            pair: >-
+              loopy@git+https://github.com/inducer/loopy.git@main
+              namedisl
+            every-example: true
     env:
       # loopty depends on lanky, and lanky's Lean oracle is absent here by
       # design: nothing installs the `lean` extra, and this makes the oracle a
@@ -82,33 +131,86 @@ jobs:
         working-directory: loopty
         run: uv sync --group dev --python ${{ matrix.python-version }}
 
-      - name: Ruff
+      - name: Install this leg's loopy and islpy over the lock
         working-directory: loopty
-        run: uv run ruff check .
+        run: uv pip install ${{ matrix.pair }}
+
+      - name: Say which loopy this is
+        working-directory: loopty
+        run: |
+          uv run --no-sync loopty --version
+          uv run --no-sync python - <<'PY'
+          import importlib.metadata as m
+          import json
+
+          for name in ("loopy", "islpy", "namedisl"):
+              try:
+                  dist = m.distribution(name)
+              except m.PackageNotFoundError:
+                  print(name, "not installed")
+                  continue
+              url = dist.read_text("direct_url.json")
+              commit = json.loads(url).get("vcs_info", {}).get("commit_id") if url else None
+              print(f"{name} {dist.version}", f"at {commit}" if commit else "")
+          PY
+
+      - name: Ruff
+        if: ${{ !matrix.smoke }}
+        working-directory: loopty
+        run: uv run --no-sync ruff check .
 
       - name: Pytest
+        if: ${{ !matrix.smoke }}
         working-directory: loopty
-        run: uv run pytest -q
+        run: uv run --no-sync pytest -q
+
+      - name: Smoke the crossing
+        if: ${{ matrix.smoke }}
+        working-directory: loopty
+        run: >-
+          uv run --no-sync pytest -q tests/test_backend_pair.py
+          tests/test_loopy_main.py tests/test_isl_reading.py tests/test_hoist.py
 
       # The three commands the project promises, on the worked example, so
       # that a change which keeps the unit tests green but breaks the ledger or
       # the C-target run is still caught.
       - name: Check the worked example
         working-directory: loopty
-        run: uv run lanky check examples/spmv.py
+        run: uv run --no-sync lanky check examples/spmv.py
 
       - name: Run the worked example
         working-directory: loopty
-        run: uv run loopty run examples/spmv.py
+        run: uv run --no-sync loopty run examples/spmv.py
+
+      # On the legs whose pair is not the lock's, the three commands on every
+      # example: a change in loopy or islpy that keeps the unit tests green
+      # but breaks a ledger or a compiled run is caught here.
+      - name: Run every example three ways
+        if: ${{ matrix.every-example }}
+        working-directory: loopty
+        run: |
+          set -euo pipefail
+          for file in examples/*.py; do
+            echo "::group::${file}"
+            uv run --no-sync python "${file}"
+            uv run --no-sync lanky check "${file}"
+            uv run --no-sync loopty run "${file}"
+            echo "::endgroup::"
+          done
 
       # Every console block in the documentation that shows one command is that
       # command's output, and an excerpt marked with `...` keeps only lines of
       # it, verbatim. A change that moves a line number, a fact count or a
       # tolerance fails here until the script is rerun without --check and the
-      # documents are committed.
+      # documents are committed. The same on both loopies.
       - name: Check the transcripts in the documentation
+        if: ${{ !matrix.smoke }}
         working-directory: loopty
-        run: uv run python scripts/refresh_example_outputs.py --check
+        env:
+          # The documented commands are `uv run ...`; this keeps them on the
+          # leg's pair rather than the lock's.
+          UV_NO_SYNC: "1"
+        run: uv run --no-sync python scripts/refresh_example_outputs.py --check
 
   # What `pip install loopty` gets: lanky from PyPI, as `lanky>=...` in the
   # metadata asks, and not the sibling checkout the job above uses (#147).
