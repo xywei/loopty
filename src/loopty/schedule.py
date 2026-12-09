@@ -1121,10 +1121,13 @@ def _dependences(
     for the question a schedule asks of them instead.
     """
     out: list[_Dep] = []
-    for a in term.stmts:
-        for b in term.stmts:
-            for a_kind, a_array, a_indices, a_part in _accesses(a, term):
-                for b_kind, b_array, b_indices, b_part in _accesses(b, term):
+    # Each statement's accesses once: listing them walks the whole statement,
+    # and a large one (a tabulation's polynomial) has hundreds of accesses.
+    listed = [_accesses(stmt, term) for stmt in term.stmts]
+    for a, a_accesses in zip(term.stmts, listed, strict=True):
+        for b, b_accesses in zip(term.stmts, listed, strict=True):
+            for a_kind, a_array, a_indices, a_part in a_accesses:
+                for b_kind, b_array, b_indices, b_part in b_accesses:
                     if a_array != b_array:
                         continue
                     if a_kind == "read" and b_kind == "read":
