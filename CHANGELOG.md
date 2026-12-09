@@ -61,6 +61,12 @@ All notable changes to loopty are recorded here. The format follows
   statement that calls one is compared at the `approx` class. scipy is
   optional (`loopty[special]`), and only the native run needs it.
 
+- Keep a kernel's lowering and loopy's executor across calls, so a compiled
+  call no longer re-lowers or looks its code up again; remember the
+  loop-arithmetic refusal walk for a repeated call it refused nothing in (same
+  term, sizes, dtypes and integers), so that call is not walked again. A
+  `@library` function declared again is picked up at the next call.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 

@@ -475,6 +475,102 @@ _CONVERTING = (
 )
 
 
+#: Calls the refusal walk found nothing to refuse in, by their key (:func:`call_key`),
+#: with the term each key names kept alive so that its identity is not reused.
+_NOT_REFUSED: dict[tuple, Term] = {}
+
+#: How many times the walk has run the native interpreter on a call's values.
+_VALUE_CHECKS = [0]
+
+#: The largest integer array whose contents a key hashes; a call with a larger
+#: one, or with one not stored contiguously, is walked every time.
+_FINGERPRINT_LIMIT = 1 << 22
+
+
+def _fingerprint(value: Any) -> Any:
+    """What of an argument the walk can depend on, in a hashable form.
+
+    The walk asks about the sizes (in the key separately), the dtypes, and the
+    integers a call computes with: an integer or truth-valued array's contents
+    (an index, a row length), an integer scalar's value. A floating array's
+    values are read only on the native-interpreter path, which a cached result
+    never took. ``None`` where an argument is not understood: such a call is
+    not cached.
+    """
+    import hashlib
+
+    from loopty.arr import Arr
+
+    if isinstance(value, Arr):
+        ragged = getattr(value, "_offsets", None) is not None
+        if ragged or getattr(value, "domain", None) is not None:
+            return None
+        value = value.numpy()
+    if isinstance(value, bool | np.bool_ | int | np.integer):
+        return ("int", type(value).__name__, int(value))
+    if isinstance(value, float | complex | np.floating | np.complexfloating):
+        return ("num", type(value).__name__)
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind in "biu":
+            if value.size > _FINGERPRINT_LIMIT or not value.flags.c_contiguous:
+                return None
+            digest = hashlib.blake2b(memoryview(value).cast("B"), digest_size=16)
+            return ("ints", value.dtype.str, value.shape, digest.hexdigest())
+        if value.dtype.kind in "fc":
+            return ("floats", value.dtype.str, value.shape)
+    return None
+
+
+def call_key(term: Term, supplied: Mapping[str, Any]) -> tuple | None:
+    """A key under which two calls of ``term`` are walked alike, or ``None``.
+
+    It includes the count of ``@library`` registrations
+    (``loopty.library._VERSION``): the walk types a library call by what is
+    registered under its name.
+    """
+    from loopty.contract import resolve_sizes
+    from loopty.library import _VERSION
+
+    try:
+        sizes = resolve_sizes(dict(term.params), supplied)
+    except Exception:  # noqa: BLE001 - the walk itself will say what is wrong
+        return None
+    parts = []
+    for name in sorted(supplied):
+        found = _fingerprint(supplied[name])
+        if found is None:
+            return None
+        parts.append((name, found))
+    return (id(term), _VERSION[0], tuple(sorted(sizes.items())), tuple(parts))
+
+
+def refuse_where_native_does_cached(
+    term: Term, supplied: Mapping[str, Any], *, kernel: Any, lowering: Lowering,
+) -> _CallRefusal | None:
+    """:func:`refuse_where_native_does`, remembered for a call it refused nothing in.
+
+    The walk visits every operation of every statement and types each with
+    numpy's promotion, which for a kernel of hundreds of statements cost most
+    of a second at every call. Its answer depends only on the term, the sizes,
+    the dtypes and the integers the call passes (:func:`call_key`), except
+    where it runs the native interpreter on the call's values; so a call that
+    was walked, refused nothing and needed no values is not walked again with
+    the same key. A refusal is never remembered.
+    """
+    key = call_key(term, supplied)
+    if key is not None and _NOT_REFUSED.get(key) is term:
+        return None
+    before = _VALUE_CHECKS[0]
+    refused = refuse_where_native_does(
+        term, supplied, kernel=kernel, lowering=lowering
+    )
+    if refused is None and key is not None and _VALUE_CHECKS[0] == before:
+        if len(_NOT_REFUSED) >= 1024:
+            _NOT_REFUSED.clear()
+        _NOT_REFUSED[key] = term
+    return refused
+
+
 def refuse_where_native_does(
     term: Term,
     supplied: Mapping[str, Any],
@@ -633,11 +729,15 @@ def _check_concrete_values(
 ) -> RefusedNatively | None:
     """Run the existing NumPy term interpreter on private written buffers.
 
+    Counted in :data:`_VALUE_CHECKS`: a call whose walk ran this is not
+    remembered as refusing nothing (:func:`refuse_where_native_does_cached`).
+
     A shape proof cannot see a row length that the code reads, the contents
     of a masked store, or a value produced by an earlier program call. Walking
     the source schedule keeps those reads, writes and checkpoint failures in
     their native order. Successful calls still execute their compiled schedule.
     """
+    _VALUE_CHECKS[0] += 1
     from loopty.executor import _copy
     from loopty.interpret import CheckFailed, _Run
 

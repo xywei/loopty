@@ -134,12 +134,57 @@ def _resolve(
     if not isinstance(term, Term):
         raise TypeError(f"{obj!r} is neither a kernel, a schedule, nor a term")
     from loopty.hoist import hoist_invariants
+    from loopty.library import _VERSION
     from loopty.lower import lower_generic, require_pyopencl
 
-    lowering = lower_generic(term, target or "c")
+    # A kernel's term never changes, and its lowering changes only when a
+    # ``@library`` function is registered, which can change what a call of
+    # one compiles to (``loopty.library._VERSION`` counts registrations).
+    # Kept on the kernel by target, with that count, so that calling it
+    # again costs its arguments and its run, not a new loopy kernel and a new
+    # code-cache lookup (see :func:`_executor_of`).
+    kept = (
+        obj.__dict__.setdefault("_lowered_by_target", {})
+        if hasattr(obj, "__dict__")
+        else {}
+    )
+    target = target or "c"
+    entry = kept.get(target)
+    if entry is None or entry[0] is not term or entry[3] != _VERSION[0]:
+        lowering = lower_generic(term, target)
+        kept[target] = (
+            term, lowering, hoist_invariants(lowering.kernel), _VERSION[0]
+        )
+    _term, lowering, hoisted, _registrations = kept[target]
     if running:
         require_pyopencl(lowering.kernel)
-    return term, hoist_invariants(lowering.kernel), lowering, target or "c"
+    return term, hoisted, lowering, target
+
+
+#: loopy's compiled-code executors, by the translation unit they run.
+_EXECUTORS: dict[int, tuple[Any, Any]] = {}
+
+
+def _executor_of(kernel: Any) -> Any:
+    """``kernel.executor()``, made once per translation unit and kept.
+
+    loopy makes a new executor at every call of ``executor()``, and a new C
+    executor looks its code up in the compiler cache again, which hashes the
+    translation unit and asks the compiler for its version in a subprocess:
+    milliseconds for a small kernel, a large part of a second for one with
+    hundreds of statements, at every call. The executor is kept by the
+    identity of the translation unit, which a kernel's lowering and a
+    schedule both keep, and with the unit itself, so that an identity is
+    never reused for another unit while the entry lives.
+    """
+    entry = _EXECUTORS.get(id(kernel))
+    if entry is not None and entry[0] is kernel:
+        return entry[1]
+    if len(_EXECUTORS) >= 512:
+        _EXECUTORS.clear()
+    made = kernel.executor()
+    _EXECUTORS[id(kernel)] = (kernel, made)
+    return made
 
 
 def _off_the_stack(
@@ -790,9 +835,9 @@ class LoopyExecutor:
         _check_assumptions(obj, term, supplied)
         if term.temporaries:
             _check_allocations(term, supplied)
-        from loopty.refusal import naming_the_fix, refuse_where_native_does
+        from loopty.refusal import naming_the_fix, refuse_where_native_does_cached
 
-        refused = refuse_where_native_does(
+        refused = refuse_where_native_does_cached(
             term, supplied, kernel=kernel, lowering=lowering
         )
         if refused is not None:
@@ -821,7 +866,7 @@ class LoopyExecutor:
                 # The executor object is where loopy keeps its compiled-code
                 # cache; calling the translation unit directly recompiles, and
                 # says so.
-                _event, results = kernel.executor()(**call)
+                _event, results = _executor_of(kernel)(**call)
                 out = self._collect(lowering, call, results)
         for name, original in empty.items():
             # The pad is not a result: an empty output stays empty, so that a
