@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 
+from loopty.library import library_outputs
 from loopty.term import ArrType, Term
 from loopty.trace import EXACTNESS_ORDER, reductions_in
 
@@ -121,13 +122,15 @@ def output_class(
     ``realize(..., tree=True)``, or a step that reorders or runs at once the
     updates of an array, records, and ``approx`` if it is among the
     ``rewritten`` ones, whose expression a math step changed
-    (:meth:`loopty.schedule.Schedule.rewrite`). Weakest wins because error
-    does not cancel.
+    (:meth:`loopty.schedule.Schedule.rewrite`), or if a library function's
+    value reaches it (:func:`loopty.library.library_outputs`), which the
+    target's library and the Python reference round each their own way.
+    Weakest wins because error does not cancel.
     """
     classes = ["exact"]
     if name in reassociated:
         classes.append("reassoc")
-    if name in rewritten:
+    if name in rewritten or name in library_outputs(term):
         classes.append("approx")
     # A program's temporaries have element sorts too (see Term.temporaries),
     # and a Real one is no more exact for being nobody's argument.

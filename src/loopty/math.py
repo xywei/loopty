@@ -41,6 +41,20 @@ its postcondition, keep the kernel's spelling (:func:`as_traced`), which is
 what its body's trace compares them with, and :func:`as_stated` puts a
 kernel's term in a theorem's.
 
+``bessel_j(n, x)`` and ``bessel_y(n, x)`` are the Bessel functions of the
+first and the second kind of an integer order ``n``, and ``expm1`` and
+``log1p`` are ``exp(x) - 1`` and ``log(1 + x)``, accurate where ``x`` is
+small. They are functions of a target's library (:mod:`loopty.library`):
+compiled, glibc's ``jn`` and ``yn`` on the C target and pyopencl's
+``bessel_jn`` and ``bessel_yn`` on OpenCL, and C's and OpenCL's own
+``expm1`` and ``log1p``; natively, scipy's ``jv`` and ``yv`` and numpy's
+``expm1`` and ``log1p``. scipy is optional, and only the native run needs
+it. They take a real argument, and the order an integer, and a statement
+that calls one is compared with its native run at the ``approx`` class,
+since two libraries round each their own way. ``hankel1(n, x)``, the Hankel
+function of the first kind, is ``bessel_j(n, x) + 1j * bessel_y(n, x)``, in
+:mod:`loopty.library`.
+
 ``ipow(x, n)`` is ``x`` to the integer power ``n``, multiplied out as loopy
 computes an integer power: by squaring, ``x * x`` and the odd factors taken
 along, rounded at every product. ``x ** n`` of a real ``x`` is numpy's, the C
@@ -59,11 +73,13 @@ from typing import Any
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.library import bessel_j, bessel_y, expm1, log1p
+
 __all__ = [
     "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
-    "ceil", "conj", "cos", "cosh", "exp", "floor", "fmax", "fmin", "imag",
-    "integer_power", "ipow", "log", "log2", "log10", "pow", "real", "sin", "sinh",
-    "sqrt", "tan", "tanh",
+    "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "exp", "expm1",
+    "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log", "log1p",
+    "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh",
 ]
 
 def integer_power(x: Any, n: Any) -> Any:

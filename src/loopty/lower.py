@@ -104,6 +104,7 @@ from loopty.flow import (
 )
 from loopty.idx import linearize
 from loopty.isl_reading import affine_form, declining, require_active
+from loopty.library import called_symbols, lowered_call, register_callables
 from loopty.named import to_named, to_named_set
 from loopty.names import check_names, rename
 from loopty.operations import (
@@ -1463,6 +1464,9 @@ class ExpressionLowerer(Mapper):
         )
 
     def map_call(self, expr: Any) -> prim.Expression:
+        library = lowered_call(self, expr)  # a function of a target's library
+        if library is not None:
+            return library
         function = expr.function
         if (
             isinstance(function, prim.Variable)
@@ -2552,9 +2556,10 @@ def _called_functions(term: Term) -> frozenset[str]:
 
     Each function a statement calls, ``sqrt``, in every form loopy may write
     it in by the type (``sqrtf``, ``sqrtl``, ``csqrt``, ...), ``abs`` as
-    ``fabs`` and ``cabs`` too, and the forms of ``pow`` where a statement has
-    a power. The helpers of loopy and loopty are refused by their pattern
-    (:data:`_HELPER_FUNCTION`) whether called or not.
+    ``fabs`` and ``cabs`` too, the forms of ``pow`` where a statement has
+    a power, and the symbols of a library function it calls, ``jn`` for
+    ``bessel_j`` (:mod:`loopty.library`). The helpers of loopy and loopty are
+    refused by their pattern (:data:`_HELPER_FUNCTION`) whether called or not.
     """
     names: set[str] = set()
 
@@ -2572,6 +2577,7 @@ def _called_functions(term: Term) -> frozenset[str]:
         for node in walk(sources):
             if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
                 names |= forms(node.function.name)
+                names |= called_symbols(node.function.name)
                 if node.function.name == "abs":
                     names |= forms("fabs")
             elif isinstance(node, Abs):
@@ -4318,6 +4324,7 @@ def lower_generic(
     if "log2" in _called_functions(term):
         for name in ("log2", "log2f"):
             kernel = lp.register_callable(kernel, name, _RealLog2(name))
+    kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:
         # Not ``if assumptions:``: truthiness on an isl set is ``__len__``,
