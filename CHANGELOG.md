@@ -6,6 +6,28 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Add precompute and recompute as checked term steps.
+  `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
+  a statement's value that read only the given loops, sums' binders and index
+  arrays of `Fin` elements in tables filled once, and the statement reads them.
+  Its equality over the reals is decided by a structural check and stated for
+  Lean by unfolding the tables; `Schedule.substitute` of a table is the
+  converse, and `Schedule.part` with a storage plan is the same step as a stage.
+- Add `Schedule.tabulate`, an approximate step that reads a function of one real
+  argument from a piecewise polynomial inside a domain, with a sampled error
+  bound (`tested`) and its coefficients `decided` by computing them again.
+- Add the platform file (`loopty-platform/1`) and `loopty platform measure`:
+  operator costs, stream and gather rates measured with loopty kernels, keyed by
+  the machine and build identity.
+- Add `loopty.search` and `loopty search`: the precomputes and tabulations of a
+  kernel, gated by their facts, the compiled artifact and their accuracy
+  against a high-precision reference, timed, with the Pareto set of error
+  against wall and a recipe per point. `mpmath` is the new `search` extra.
+- Add `Schedule.artifact_facts()`: what the C build actually does, read off its
+  GIMPLE or LLVM IR, its machine code, its effective flags and its imports.
+- `rewrite` may follow a precompute or a tabulation: term steps come first
+  together.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
