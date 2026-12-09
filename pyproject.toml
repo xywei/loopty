@@ -81,6 +81,11 @@ dependencies = [
 # target, which loopty's is built on. CI never runs a device; the runs on real
 # devices are in docs/device-runs.md.
 opencl = ["pyopencl>=2022.3"]
+# The search over term steps (loopty.search): the high-precision reference
+# and a tabulation's coefficients are computed with mpmath, imported only
+# when they are, and a missing mpmath is refused naming this extra. The dev
+# group has it through lanky's cas extra.
+search = ["mpmath>=1.3"]
 
 [project.urls]
 Homepage = "https://github.com/xywei/loopty"
@@ -151,6 +156,8 @@ select = ["E", "F", "I", "UP", "W"]
 [tool.ruff.lint.per-file-ignores]
 "tests/kernels/*.py" = ["F821"]
 "examples/*.py" = ["F821"]
+# The kernels a platform is measured with (loopty.platform.measure).
+"src/loopty/microbench.py" = ["F821"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
