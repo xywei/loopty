@@ -809,17 +809,38 @@ def _op_cost(node: Any, platform: Any) -> float:
 
 
 def _reads(node: Any) -> list[str]:
-    """The arrays ``node`` reads, once per read."""
+    """The arrays one evaluation of ``node`` reads, once per distinct read.
+
+    A conditional value evaluates its condition and one branch, and, as
+    :func:`_op_cost` does, the first branch is the one counted: a
+    tabulation's tree of panels reads its argument along one path, not
+    once per panel. A read spelled twice (``d * d``) is loaded once, as
+    the compiler loads it.
+    """
     import pymbolic.primitives as prim
 
-    from loopty.lower import walk
+    from loopty.lower import _children
 
-    return [
-        item.aggregate.name
-        for item in walk(node)
-        if isinstance(item, prim.Subscript)
-        and isinstance(item.aggregate, prim.Variable)
-    ]
+    out: list[str] = []
+    seen: set[Any] = set()
+
+    def visit(item: Any) -> None:
+        if isinstance(item, prim.If):
+            visit(item.condition)
+            visit(item.then)
+            return
+        if isinstance(item, prim.Subscript) and isinstance(
+            item.aggregate, prim.Variable
+        ):
+            key = _key(item)
+            if key not in seen:
+                seen.add(key)
+                out.append(item.aggregate.name)
+        for child in _children(item):
+            visit(child)
+
+    visit(node)
+    return out
 
 
 def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | None:
