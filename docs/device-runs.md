@@ -30,9 +30,9 @@ wrote down is not evidence of anything.
 Software: Python 3.13.15, numpy 2.5.3, pymbolic 2025.1, islpy 2025.2.5,
 loopy 2025.2, pyopencl 2026.1.4, lanky 0.1.0.dev0, loopty 0.1.0.dev0, in a fresh
 virtual environment holding nothing but those. The islpy ceiling matters: loopy
-2025.2 calls `Aff.is_equal` and `BasicMap.is_bijective`, which islpy 2026 removed,
-so `islpy<2026` in `pyproject.toml` is what lets the skewed stencil compile at
-all.
+2025.2 calls `Aff.is_equal` and `BasicMap.is_bijective`, which islpy 2026.2
+removed, so the ceiling in `pyproject.toml` (then `islpy<2026`, now
+`islpy<2026.2`) is what lets the skewed stencil compile at all.
 
 Every result below is identical on the two device classes. That is worth saying
 plainly: nothing loopty did depended on the device, and the one refusal below is
@@ -374,7 +374,7 @@ example's own schedule there, retargeted from C, and agrees.
 ## Reproducing
 
 ```bash
-uv venv --python 3.13 .venv          # islpy<2026 has no cp314 wheels
+uv venv --python 3.13 .venv          # loopty is not tested on 3.14 yet
 uv pip install -e ../lanky -e . pyopencl
 python -c "import pyopencl as cl; [print(i, p.name, [d.name for d in p.get_devices()]) for i, p in enumerate(cl.get_platforms())]"
 PYOPENCL_CTX=<platform>:<device> python docs/device-runs/device_demos.py
