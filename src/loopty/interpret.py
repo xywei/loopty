@@ -88,7 +88,7 @@ from loopty.term import (
     declared_layout,
     subtracted,
 )
-from loopty.trace import accesses_in, reductions_in
+from loopty.trace import Masked, accesses_in, reductions_in
 
 __all__ = ["CheckFailed", "InterpretError", "TooLarge", "Touch", "interpret"]
 
@@ -1281,14 +1281,28 @@ class _Run:
         row's length in ``reduce_sum(val[r, k] for k in val.dom[r])`` inside
         ``for j in val.dom[r]`` included, which is a parameter of its own
         (:meth:`read_apart`).
+
+        A term the generator's clause masks (:class:`loopty.trace.Masked`) is
+        evaluated at the points where the clause's condition holds, the
+        subset the native run adds, and only there.
         """
         if node.op != "sum":
             raise InterpretError(f"no meaning for a reduction of kind {node.op!r}")
         known = {**self._known(), **env}
+        body = node.body
+        # A term masked by the part of the clause isl cannot state is added
+        # only at the points where that part holds, and evaluated nowhere
+        # else, as the native run skips them: an index valid only under the
+        # condition is never read. Not numpy's where, which computes both.
+        condition = body.condition if isinstance(body, Masked) else None
+        summand = body.then if condition is not None else body
         terms = []
         for point in self.points(node.domain, known):
             self.spend()
-            terms.append(self.value(node.body, {**env, **point}))
+            at = {**env, **point}
+            if condition is not None and not self.truth(condition, at):
+                continue
+            terms.append(self.value(summand, at))
         return builtins.sum(terms)
 
     # }}}

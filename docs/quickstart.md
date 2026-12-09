@@ -390,6 +390,32 @@ condition is a truth value: write the complement of a comparison as a
 comparison (`i <= 0`) or with `not`, not with `~`, which is bitwise on a
 Python bool and gives `-2` or `-1`.
 
+A sum takes conditions too, in plain Python. The generator's `if` clause says
+which points count:
+
+```python
+for e in y.dom:
+    y[e] = reduce_sum(u[e, n] * w[n] for n in u.dom[e] if active[e, n])
+```
+
+The part of the clause isl can state narrows the sum's domain, as a guard
+narrows a statement's. The rest, here a read of `active`, stays in the term,
+which adds `t if c else 0`: the same bits as skipping the point, and `t` is
+computed only where `c` holds, so an index that is valid only there, `x[nbr[e,
+k]] ... if nbr[e, k] >= 0`, is never read. A branch inside the term itself
+traces as any branch does:
+
+```python
+hits[i] = reduce_sum(1.0 if abs(x[i] - nodes[j]) < tol else 0.0 for j in nodes.dom)
+```
+
+The trace runs the term both ways and joins the two sums into one whose term
+chooses between them; `min(a, b)` and an `if` in a helper the term calls work
+the same way. Each such condition doubles the runs, as one in the body does.
+This needs a lanky that tells a generator's `if` clause from the term's own
+questions (`lanky.terms.asked_by_if_clause`); with an older one the trace
+refuses the branch and says what to write instead.
+
 The dependences are the classic pair, `(1, 1)` and `(1, -1)`. A rectangular tile
 of the `(t, i)` nest cuts both.
 

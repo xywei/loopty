@@ -54,7 +54,14 @@ computed it at each of its terms, of which there may be none:
   a division by zero included (:mod:`loopty.operations`).
 - Nothing is moved out of a branch that is not always taken, of a
   conditional, an ``and`` or an ``or``, out of a subscript, which loopy reads
-  as affine, or out of a substitution.
+  as affine, or out of a substitution. A sum's term its generator's clause
+  masks, ``t if c else 0`` (:class:`loopty.trace.Masked`), is such a
+  conditional, and nothing in ``t`` moves, since the sum computes it only
+  where ``c`` holds. An operand both sides of a select read is not inside
+  it: the trace puts a select between the smallest parts its two sides
+  differ in (``w[i] * 2.0 * (a[j] if c else b[j])``), and such an operand
+  moves from where it stands, as any other does. The select's two classes
+  are joined in the sum's (:func:`loopty.trace.join_exactness`).
 - Nothing is moved out of a statement with a sum on a hardware axis,
   ``l.0`` say: loopy runs the statement on that axis, and every instruction
   of a kernel on every local axis it uses, which a temporary of the

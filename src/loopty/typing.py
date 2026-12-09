@@ -430,6 +430,7 @@ def in_bounds_facts(
             )
         roles = _layout_roles(stmt, term)
         listed, over = _gathered_over_unrolled(stmt, listed, types, roles, sizes)
+        masked = _masked_reads(stmt)
         for (array, kind, text), places in listed.items():
             arrtype = types[array]
             indices = places[0][0]
@@ -582,6 +583,7 @@ def in_bounds_facts(
                 continue
             exact = _exact_guard_places(stmt)
             wide = any(id(place[2]) not in exact for place in places)
+            masks = masked.get((array, text), ())
             facts.append(
                 Fact(
                     id=identifier,
@@ -608,7 +610,7 @@ def in_bounds_facts(
                         "access": text,
                         "statement": stmt.id,
                         **layout,
-                        **(_unnarrowed(stmt) if wide else {}),
+                        **_unnarrowed(stmt, wide=wide, masks=masks),
                     },
                     where=stmt.where,
                     owner=owner,
@@ -987,7 +989,9 @@ def _names(term: Term) -> Named:
     return statement_names(term)
 
 
-def _unnarrowed(stmt: Any) -> dict[str, Any]:
+def _unnarrowed(
+    stmt: Any, wide: bool = True, masks: Sequence[tuple[str, str]] = ()
+) -> dict[str, Any]:
     """The provenance of a fact stated over a domain its guard left wide.
 
     A guard conjunct isl cannot state (:attr:`loopty.term.Stmt.unnarrowed`)
@@ -996,14 +1000,75 @@ def _unnarrowed(stmt: Any) -> dict[str, Any]:
     masks as well. Proved, it holds for the instances that write all the same;
     refuted, its witness may be one of the masked ones. The fact records which
     conjuncts were left out, and why, under ``unnarrowed``.
+
+    A read in a sum's term that the generator's clause masks is the same
+    case, one level down: the sum's domain holds the points the clause's
+    unstated part excludes (:attr:`loopty.term.Reduction.unnarrowed`), where
+    the term reads nothing. ``masks`` are those conjuncts, of every sum around
+    the read (:func:`_masked_reads`), and are listed after the statement's,
+    which ``wide`` says apply.
     """
-    if not stmt.unnarrowed:
+    entries = list(stmt.unnarrowed) if wide else []
+    entries += [mask for mask in masks if mask not in entries]
+    if not entries:
         return {}
     return {
-        "unnarrowed": [
-            {"conjunct": conjunct, "why": why} for conjunct, why in stmt.unnarrowed
-        ]
+        "unnarrowed": [{"conjunct": conjunct, "why": why} for conjunct, why in entries]
     }
+
+
+def _masked_reads(stmt: Any) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """The reads a sum's masked term makes in ``stmt``, with the conjuncts masking each.
+
+    By ``(array, text)``, as :func:`in_bounds_facts` names an access. A sum
+    whose generator's clause has a part its domain cannot state keeps the
+    part in its term, ``t if c else 0`` (:class:`loopty.trace.Masked`), and
+    ``t`` reads only where ``c`` holds; a sum nested in such a term is under
+    the outer mask too. The condition's own reads are made at every point of
+    the sum's domain, which is where the fact is stated, and are not masked
+    by it: a read the condition makes is left out, as a guard's own read is
+    (:func:`_exact_guard_places`).
+    """
+    from loopty.term import Reduction
+    from loopty.trace import Masked, _index_tuple
+
+    masked: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    plain: set[tuple[str, str]] = set()
+
+    def visit(node: Any, masks: tuple[tuple[str, str], ...]) -> None:
+        if isinstance(node, Reduction):
+            body = node.body
+            if isinstance(body, Masked) and node.unnarrowed:
+                inner = (*masks, *node.unnarrowed)
+                for access in accesses_in(body.condition, into_reductions=False):
+                    text = _access_text(access.array, access.indices)
+                    plain.add((access.array, text))
+                visit(body.condition, masks)
+                visit(body.then, inner)
+                return
+            visit(body, masks)
+            return
+        if isinstance(node, prim.Subscript) and isinstance(
+            node.aggregate, prim.Variable
+        ):
+            if masks:
+                name = node.aggregate.name
+                key = (name, _access_text(name, _index_tuple(node.index)))
+                known = masked.setdefault(key, [])
+                known.extend(mask for mask in masks if mask not in known)
+            visit(node.index, masks)
+            return
+        if isinstance(node, prim.ExpressionNode):
+            for arg in init_args(node):
+                visit(arg, masks)
+        elif isinstance(node, tuple | list):
+            for item in node:
+                visit(item, masks)
+
+    for source in (stmt.expr, tuple(stmt.assignee.indices), stmt.guard):
+        if source is not None:
+            visit(source, ())
+    return {key: masks for key, masks in masked.items() if key not in plain}
 
 
 def _exact_guard_places(stmt: Any) -> set[int]:

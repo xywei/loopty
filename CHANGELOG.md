@@ -35,6 +35,23 @@ All notable changes to loopty are recorded here. The format follows
   does. Ragged offsets are read in the dtype the lowering gives them (32 bits
   for the offsets it adds, `Nat`'s 64 for declared ones); others are refused.
 
+- A sum's generator may take a condition that reads data:
+  `reduce_sum(u[e, n] * w[n] for n in u.dom[e] if active[e, n])`. The part isl
+  states narrows the sum's domain. The rest masks the term, which adds the same
+  bits as skipping the point and reads nothing where the condition fails. It
+  used to be refused. A read in the masked term notes the conjuncts its fact's
+  domain leaves out, as a read under a statement's data guard does.
+- Fix `if flag[j]` on a number in a generator's `if` clause: it was taken as
+  true at every point, and the sum added them all. It is the condition
+  `flag[j] != 0` now.
+- A branch inside a sum's term traces where lanky can tell a generator's `if`
+  clause from the term's own questions (`lanky.terms.asked_by_if_clause`): a
+  conditional expression, `not`, `min(a, b)`, or an `if` in a helper the term
+  calls. The runs are joined into one sum whose term is a select, which C
+  computes with `?:`. The run cap counts these conditions too, and its message
+  names the sums they are in. Without that lanky, the refusal names the `if`
+  clause to write instead.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
