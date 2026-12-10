@@ -195,7 +195,7 @@ def test_a_local_the_sum_reads_is_computed_once_per_point() -> None:
     code = body(emit_code(taylor), "taylor")
     once = "invariant_0 = (t[i] + -1.0 * centre) / scale;"
     assert once in code
-    assert code.index(once) < code.index("for (int32_t k = 0;")
+    assert code.index(once) < code.index("for (int64_t k = 0;")
     assert "acc_k = acc_k + c[k] * loopy_pow_float64_int32(invariant_0, k);" in code
     assert "double invariant_0;" in code
 
@@ -407,7 +407,7 @@ def test_guarded_sum_on_an_opencl_device() -> None:
 def test_an_operand_of_an_inner_sum_moves_only_if_it_reads_no_outer_binder() -> None:
     code = body(emit_code(nested), "nested")
     assert "invariant_0 = x[i] * 3.0;" in code
-    assert code.index("invariant_0 = x[i] * 3.0;") < code.index("for (int32_t j")
+    assert code.index("invariant_0 = x[i] * 3.0;") < code.index("for (int64_t j")
     assert "acc_k = acc_k + b[k] * invariant_0 * (a[j] * 2.0);" in code
     rng = np.random.default_rng(2)
     agrees(

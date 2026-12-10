@@ -6,6 +6,13 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- The C target declares its loop counters as 64-bit integers (`for (int64_t i
+  = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
+  subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove
+  the address affine and left the loop scalar; the same loop is vectorized now.
+  Only the declaration changes: loopy still types a loop variable as `int32`,
+  so every operation it writes is the one it wrote, and no value changes. The
+  sizes are still passed as `int32`, and OpenCL keeps 32-bit counters.
 - Add precompute and recompute as checked term steps.
   `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
   a statement's value that read only the given loops, sums' binders and index
