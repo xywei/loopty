@@ -274,9 +274,9 @@ class Compiled:
 
                 self._heap(frozenset(movable_temporaries(kernel, term)), None)
         self._contract = CallContract(dict(term.params), self._queue)
-        self._prepare_sizes()
+        self._find_probes()
 
-    def _prepare_sizes(self) -> None:
+    def _find_probes(self) -> None:
         """Find now what every call asks of its sizes, the same at every size.
 
         The typing of the walk that refuses where the native run does
@@ -290,7 +290,7 @@ class Compiled:
 
         term = self._term
         with declining():
-            walk_of(term).prepare()
+            walk_of(term).find_probes()
             try:
                 term.access_check_sizes  # noqa: B018 - a cached property, made now
             except Exception:  # noqa: BLE001 - raised again where a call asks it

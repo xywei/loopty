@@ -61,6 +61,7 @@ import os
 import re
 import shutil
 import tempfile
+import weakref
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -5731,19 +5732,20 @@ def heap_temporaries(
     return heaped, allocations
 
 
-#: For a kernel and a term, by their ids: both, kept so that the ids stay
-#: theirs, the temporaries :func:`heap_temporaries` may move, and the kernel
+#: For a kernel and a term, by their ids: each by a weak reference, so that
+#: an id is told apart from a later object's and the entry goes with the
+#: kernel; the temporaries :func:`heap_temporaries` may move; and the kernel
 #: with each set of them moved.
-_HEAP: dict[tuple[int, int], tuple[Any, Term, tuple[tuple[str, Any], ...], dict]] = {}
+_HEAP: dict[tuple[int, int], tuple[Any, Any, tuple[tuple[str, Any], ...], dict]] = {}
 
 
 def _heap_entry(
     kernel: Any, term: Term
-) -> tuple[Any, Term, tuple[tuple[str, Any], ...], dict]:
+) -> tuple[Any, Any, tuple[tuple[str, Any], ...], dict]:
     """The kept :data:`_HEAP` entry of ``kernel`` and ``term``, made if need be."""
     key = (id(kernel), id(term))
     entry = _HEAP.get(key)
-    if entry is not None and entry[0] is kernel and entry[1] is term:
+    if entry is not None and entry[0]() is kernel and entry[1]() is term:
         return entry
     flags = dict(term.checks)
     kernel_entry = kernel.default_entrypoint
@@ -5766,9 +5768,22 @@ def _heap_entry(
         movable.append((name, temporary))
     if len(_HEAP) >= 256:
         _HEAP.clear()
-    entry = (kernel, term, tuple(movable), {})
+    entry = (_referent(kernel), _referent(term), tuple(movable), {})
     _HEAP[key] = entry
+    try:
+        # The kernels made from this one are its own: they go with it.
+        weakref.finalize(kernel, _HEAP.pop, key, None)
+    except TypeError:
+        pass
     return entry
+
+
+def _referent(obj: Any) -> Any:
+    """A weak reference to ``obj``; a strong one where it takes none."""
+    try:
+        return weakref.ref(obj)
+    except TypeError:
+        return lambda: obj
 
 
 def movable_temporaries(kernel: Any, term: Term) -> tuple[str, ...]:

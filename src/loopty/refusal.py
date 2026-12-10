@@ -768,9 +768,12 @@ class Walk:
     as the whole walk answered it.
 
     Each statement's and each call's probes are found when the walk first
-    reaches it, as the walk typed it, so that an error typing a statement
-    is raised where it was. The typing depends on what ``@library`` has
-    registered, which the walk is kept with (:func:`walk_of`).
+    reaches it, the whole statement at once: an error typing a statement is
+    raised when the walk reaches that statement, before any probe of it is
+    asked. Within one statement the typing comes first, so an error typing a
+    later operation is raised ahead of a refusal the sizes decide of an
+    earlier one. The typing depends on what ``@library`` has registered,
+    which the walk is kept with (:func:`walk_of`).
     """
 
     def __init__(self, term: Term, version: int) -> None:
@@ -842,7 +845,7 @@ class Walk:
             self._rounded = _rounded_address(self.term, self.promotion)
         return self._rounded
 
-    def prepare(self) -> None:
+    def find_probes(self) -> None:
         """Find every statement's and every call's probes now, before a call asks.
 
         A statement whose typing raises is left for the walk to reach, which

@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from lanky.prelude import Real
+from lanky.prelude import Nat, Real
 
 import loopty.compiled as compiled_module
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, Where, kernel, program, reduce_sum
 from loopty.executor import LoopyExecutor
 from loopty.refusal import RefusedNatively
 
@@ -59,6 +59,38 @@ def smoothed_square(u, out):
     f = Arr.zeros_like(u)
     square(u, f)
     smooth(f, out)
+
+
+@kernel
+def high_bits(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = 1.0 * (i << 62)
+
+
+@kernel
+def as_int8(s: np.int8) -> Real:
+    return s * 1.0
+
+
+@kernel
+def past_int8(y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = as_int8(i + 125)
+
+
+@kernel
+def even_row(row: Arr[Where[k : Fin[4], k % 2 == 0], Real]) -> Real:  # noqa: F821
+    return 1.0
+
+
+@kernel
+def row_picked(
+    a: Arr[Where[i : Fin[n], j : Fin[4], i >= 1, j % 2 == 0], Real],  # noqa: F821
+    r: Nat,
+    out: Arr[Fin[1], Real],
+):
+    if a.dom.size > 1:
+        out[0] = even_row(a[r]) + a[a.dom.size - 1, 0]
 
 
 def _gathered_at(size: int, call) -> dict:
@@ -124,11 +156,21 @@ def test_a_call_at_a_new_size_does_not_type_the_kernel_again(promotions) -> None
     assert len(promotions) == typed
 
 
-def test_the_typing_is_done_when_the_call_is_compiled() -> None:
-    call = Schedule(gathered).compiled()
-    term = call._term
-    assert "_refusal_walk" in term.__dict__
-    assert "access_check_sizes" in term.__dict__
+def test_the_typing_is_done_when_the_call_is_compiled(promotions) -> None:
+    @kernel
+    def weighted(w: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = w[i] * i
+
+    schedule = Schedule(weighted)
+    call = schedule.compiled()
+    assert promotions
+    assert "access_check_sizes" in vars(schedule.term)
+    typed = len(promotions)
+    y = np.zeros(5)
+    call(w=np.full(5, 2.0), y=y)
+    assert np.array_equal(y, 2.0 * np.arange(5))
+    assert len(promotions) == typed
 
 
 def test_what_the_sizes_decide_is_asked_at_every_new_size() -> None:
@@ -146,6 +188,43 @@ def test_what_the_sizes_decide_is_asked_at_every_new_size() -> None:
     assert np.array_equal(y, np.arange(128))
     with pytest.raises(RefusedNatively, match="128"):
         LoopyExecutor().run(numbered, y=np.zeros(129, dtype))
+
+
+def test_loop_arithmetic_leaving_int64_is_asked_at_every_new_size() -> None:
+    call = Schedule(high_bits).compiled()
+    y = np.zeros(2)
+    call(y=y)
+    assert np.array_equal(y, [0.0, 2.0**62])
+    for _ in range(2):
+        with pytest.raises(OverflowError, match="signed 64-bit.*at i = 2"):
+            call(y=np.zeros(3))
+    call(y=np.zeros(1))
+
+
+def test_a_scalar_a_call_converts_is_asked_at_every_new_size() -> None:
+    call = Schedule(past_int8).compiled()
+    y = np.zeros(2)
+    call(y=y)
+    assert np.array_equal(y, [125.0, 126.0])
+    for _ in range(2):
+        with pytest.raises(RefusedNatively, match="int8"):
+            call(y=np.zeros(4))
+    y = np.zeros(3)
+    call(y=y)
+    assert np.array_equal(y, [125.0, 126.0, 127.0])
+
+
+def test_a_row_a_call_is_passed_is_asked_at_every_new_size() -> None:
+    call = Schedule(row_picked).compiled()
+    domain = row_picked.arg_types["a"].domain
+    for size, inside in ((4, 2), (6, 5)):
+        a = Arr.zeros(domain, n=size)
+        out = np.zeros(1)
+        call(a=a, r=inside, out=out)
+        assert out[0] == 1.0
+        for _ in range(2):
+            with pytest.raises(IndexError, match="row of"):
+                call(a=a, r=0, out=np.zeros(1))
 
 
 def test_a_program_builds_its_heap_executor_once(executors) -> None:
