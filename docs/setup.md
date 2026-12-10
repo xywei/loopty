@@ -29,32 +29,48 @@ against its matching Lanky source, use the [README commands](../README.md#run-it
 
 `Schedule(k)` traces `k`, lowers its term to a loopy kernel, finds the
 dependences and cross-checks them with `loopty.flow`. After the trace, that
-is a function of the term alone, and for a kernel of a few hundred
-operations it is seconds, in every process. loopty keeps it on disk and
-reads it back in the next process that schedules the same term:
+is a function of the term, the target and the layouts, and for a kernel of a
+few hundred operations it is seconds, in every process. loopty keeps it on
+disk and reads it back in the next process that schedules the same term:
 
 - Where: the directory `LOOPTY_BUILD_CACHE` names, and otherwise
-  `$XDG_CACHE_HOME/loopty/builds` (`~/.cache/loopty/builds`).
+  `$XDG_CACHE_HOME/loopty/builds` (`~/.cache/loopty/builds`). An empty
+  `LOOPTY_BUILD_CACHE` is the same as none.
 - Off: `LOOPTY_BUILD_CACHE=off`.
 - Kept under: a digest of the term's whole content, the target and the
   loopy target it makes in this process (`"opencl"` is checked and not run
   where pyopencl is not installed), the layouts, the `@library` functions
-  registered, and the versions of Python, numpy, islpy, pymbolic, pytools,
-  loopy, lanky and loopty's own source. A change to any of them is another
-  entry. A term the digest cannot read (one holding a function with a
-  closure, say) is built as before and not kept.
+  registered, and the code a build runs: the source files of loopty, lanky,
+  loopy, pymbolic and pytools, read where they were imported from (a
+  checkout installs loopty and lanky from their sources, so a change to
+  either is another entry, whatever its version says); numpy and islpy by
+  version where they came from a package index, and by their files
+  otherwise; Python's version, the platform and the machine. A change to
+  any of them is another entry. A term the digest cannot read (one holding
+  a function with a closure, say) is built as before and not kept.
+- A process in which one of those source files changes after loopty was
+  imported (an edit, a pull, an autoreload) builds without the cache from
+  then on, since the code it runs may not be the code on disk.
 - Not kept: the trace, the steps after it (each is checked again), code
   generation and the compiler; loopy keeps the generated code in its own
   cache.
 - `schedule.cached` says whether a schedule's start was read back;
   `loopty.build_cache.clear()` empties the directory.
 
-Processes may share the directory: an entry is written to a temporary file
-and renamed into place. An entry is a pickle, read back with `pickle`, so
-keep the directory one only you can write; loopty makes it readable and
-writable by its owner alone. Nothing is removed from it but by `clear()`;
-the entries of five small kernels and one of a few hundred operations took
-under a megabyte together.
+A user's processes may share the directory: an entry is written to a
+temporary file and renamed into place. An entry is a pickle, and reading one
+runs the code it names, so the directory must be yours alone. loopty makes
+the directory it creates readable and writable by you alone, and it uses
+only a directory that you own and no other user may write. It builds
+without the cache in any other and says so once, with a warning
+(`loopty.build_cache.UnsafeBuildCache`) that names the directory and the
+fix, `chmod 700` or another directory. Do not point two users at one
+directory.
+
+Nothing is removed from the directory but by `clear()`, and every change to
+the source files above starts new entries beside the old: clear it now and
+then. Five kernels, one of them of a few hundred operations, took 764 kB
+together.
 
 ## OpenCL
 

@@ -34,7 +34,7 @@ def pytest_configure(config: pytest.Config) -> None:
     import os
     import tempfile
 
-    if "LOOPTY_BUILD_CACHE" not in os.environ:
+    if not os.environ.get("LOOPTY_BUILD_CACHE", "").strip():
         _MADE.append(tempfile.mkdtemp(prefix="loopty-builds-"))
         os.environ["LOOPTY_BUILD_CACHE"] = _MADE[-1]
 
