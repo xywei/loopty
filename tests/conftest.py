@@ -23,6 +23,38 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """Keep the run's builds in a directory of its own, unless one is named.
+
+    The build cache (:mod:`loopty.build_cache`) is on by default and kept in
+    the user's cache directory; a test run starts from an empty one, so that
+    it does not read what another run, of other sources, wrote. Name one in
+    ``LOOPTY_BUILD_CACHE`` to run against it, or ``off``.
+    """
+    import os
+    import tempfile
+
+    if "LOOPTY_BUILD_CACHE" not in os.environ:
+        _MADE.append(tempfile.mkdtemp(prefix="loopty-builds-"))
+        os.environ["LOOPTY_BUILD_CACHE"] = _MADE[-1]
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Remove the run's own build directory."""
+    import os
+    import shutil
+
+    for directory in _MADE:
+        shutil.rmtree(directory, ignore_errors=True)
+        if os.environ.get("LOOPTY_BUILD_CACHE") == directory:
+            del os.environ["LOOPTY_BUILD_CACHE"]
+    _MADE.clear()
+
+
+#: The build directory this run made, which it removes.
+_MADE: list[str] = []
+
+
 @pytest.fixture(autouse=True)
 def _silence_loopys_own_deprecations() -> Iterator[None]:
     """Let a deprecation from loopty fail the run, and only from loopty.

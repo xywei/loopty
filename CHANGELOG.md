@@ -6,6 +6,27 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Builds are kept across processes. After the trace, `Schedule(k)` lowers
+  the term to a loopy kernel, finds its dependences and cross-checks them
+  with `loopty.flow`: a function of the term alone, paid again in every
+  process, and most of the build of a larger kernel. The build cache
+  (`loopty.build_cache`) keeps it on disk under a digest of the term's
+  content, the target and the loopy target it makes here (`"opencl"` is
+  checked and not run where pyopencl is not installed), the layouts, the
+  `@library` functions, and the versions of Python, numpy, islpy, pymbolic,
+  pytools, loopy, lanky and loopty's source. A schedule of the same term in
+  another process reads it back, and `schedule.cached` says so. The trace
+  and every step are made and checked again. Five kernels, among them a
+  Newton-type step with twelve sums through two levels of index arrays,
+  took 18.6 s to build in a process and take 7.4 s in the next, 6.2 s of it
+  the trace; the process that writes the cache pays 0.4 s more (one pinned
+  thread of a 2014 server CPU). The cache is kept in
+  `$XDG_CACHE_HOME/loopty/builds`, or in the directory `LOOPTY_BUILD_CACHE`
+  names; `LOOPTY_BUILD_CACHE=off` turns it off, and
+  `loopty.build_cache.clear()` empties it. Processes may share it. The test
+  suite runs against a directory of its own. `docs/setup.md` has the
+  details.
+
 - The C target declares its loop counters as 64-bit integers (`for (int64_t i
   = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
   subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove
