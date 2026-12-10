@@ -26,6 +26,16 @@ All notable changes to loopty are recorded here. The format follows
   in a `where` may vectorize without the flag where the vector instructions
   mask lanes (AVX-512). The flag changes no value. Note 36 in
   `docs/loopy-notes.md` has the branch-free form for a build without it.
+
+- An index whose `Fin` element type is shorter than the axis it indexes is in
+  bounds by type: `fs: Arr[Fin[nf], Fin[120]]` read as `C[q, fs[f], i]` with
+  that axis 240 long, or `Fin[m]` into `Fin[m + 1]`. The rule asked for the
+  same type, so the fact was left to the values and every compiled call
+  replayed the body in Python on its arguments: a call of a small gather took
+  42 ms, and now takes 88 us. A value of the shorter type written into an
+  array of the longer one is a point of it by type too.
+- A compiled call that still replays the body on its arguments says so once,
+  with a `loopty.compiled.SlowCall` warning naming the access it checks.
 - Add precompute and recompute as checked term steps.
   `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
   a statement's value that read only the given loops, sums' binders and index

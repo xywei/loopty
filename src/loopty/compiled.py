@@ -47,7 +47,18 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["Compiled", "Rows", "compiled_only", "on_a_device"]
+__all__ = ["Compiled", "Rows", "SlowCall", "compiled_only", "on_a_device"]
+
+
+class SlowCall(UserWarning):
+    """A compiled call that runs the kernel's body in Python before the kernel.
+
+    Issued once per compiled call, the first time it does so: an access whose
+    in-bounds fact is not decided at the call's sizes, or a conversion whose
+    safety the argument values decide, is checked by replaying the body on the
+    arguments at every call, which can cost thousands of times the kernel.
+    The message names what is checked and how to have it decided instead.
+    """
 
 
 def on_a_device(value: Any) -> bool:
@@ -212,6 +223,8 @@ class Compiled:
         self._offsets_args = _entry_offsets(term, lowering)
         self._sized: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._pads: dict[np.dtype, Any] = {}
+        #: Whether :class:`SlowCall` was issued; shared with a copy.
+        self._said_slow = [False]
         self.last_event: Any = None
         if target == "opencl":
             if queue is None:
@@ -442,6 +455,7 @@ class Compiled:
         sizes = resolve_sizes(dict(term.params), supplied)
         sized = self._sized_at(sizes, supplied)
         if sized["refusal"] is _NEEDS_VALUES:
+            self._say_slow(sized, sizes)
             self._refuse_on_values(supplied)
         call, flags = self._call(supplied, sized)
         executor = sized.get("executor") or self._executor
@@ -722,8 +736,9 @@ class Compiled:
                     term, supplied, kernel=self._kernel, lowering=lowering,
                     values=False,
                 )
-            except NeedsHostValues:
+            except NeedsHostValues as needs:
                 refused = _NEEDS_VALUES
+                replayed_for = str(needs.args[0]) if needs.args else term.name
         if refused is not None and refused is not _NEEDS_VALUES:
             # A program's later call refused at these sizes: run() runs the
             # program up to it, and a compiled call refuses before it runs.
@@ -733,6 +748,8 @@ class Compiled:
         made: dict[str, Any] = {
             "layouts": layouts, "values": values, "refusal": refused,
         }
+        if refused is _NEEDS_VALUES:
+            made["replayed_for"] = replayed_for
         if self._queue is not None:
             import pyopencl.array as cla
 
@@ -753,6 +770,40 @@ class Compiled:
                 made["executor"] = kernel.executor()
             self._build(made["executor"])
         return made
+
+    def _say_slow(self, sized: Mapping[str, Any], sizes: Mapping[str, int]) -> None:
+        """Say once per compiled call that it replays the body (:class:`SlowCall`)."""
+        if self._said_slow[0]:
+            return
+        self._said_slow[0] = True
+        import warnings
+
+        from loopty.refusal import _said, undecided_accesses
+
+        term = self._term
+        accesses = undecided_accesses(term, sizes)
+        if accesses:
+            what = "; ".join(accesses[:3]) + ("; ..." if len(accesses) > 3 else "")
+            why = (
+                "an access whose in-bounds fact is not decided at these sizes: "
+                f"{what}. Index the axis with an array whose element type is "
+                "the axis's, or a shorter one (Arr[..., Fin[m]]), or guard the "
+                "access, and it is checked once, when the kernel is built"
+            )
+        else:
+            stmt = sized.get("replayed_for", term.name)
+            said = _said(term, stmt) if any(s.id == stmt for s in term.stmts) else stmt
+            why = (
+                f"a conversion in {said} whose safety the argument values "
+                "decide. State the bound that decides it (lanky check names it)"
+            )
+        warnings.warn(
+            SlowCall(
+                f"{self._display()}: every call runs the body in Python on its "
+                f"arguments before the kernel, to check {why}"
+            ),
+            stacklevel=3,
+        )
 
     def _refuse_on_values(self, supplied: Mapping[str, Any]) -> None:
         """A call whose refusal question its values decide: the host's, or none.
