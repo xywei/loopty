@@ -66,4 +66,8 @@ class Launcher:
                 packed.append(self.dtypes[name].type(value))
             else:
                 packed.append(value)
-        self.function(grid, block, tuple(packed), stream=stream)
+        if stream is None:
+            self.function(grid, block, tuple(packed))
+        else:
+            with stream:
+                self.function(grid, block, tuple(packed))
