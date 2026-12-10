@@ -143,10 +143,10 @@ include = [
 dev = ["pytest", "ruff", "lanky[cas]", "scipy>=1.13"]
 
 # uv installs no bytecode unless asked, so every process of a checkout compiled
-# numpy, islpy, pymbolic, loopy and lanky from source on import: 0.56 s of the
-# 0.76 s an import of loopty with a kernel's names took, every time, where the
-# environment cannot write bytecode beside the sources (a read-only install,
-# or PYTHONDONTWRITEBYTECODE=1). `uv sync` compiles it once at install now, as
+# numpy, islpy, pymbolic, loopy and lanky from source on import, most of what
+# an import of loopty with a kernel's names took, wherever the environment
+# cannot write bytecode beside the sources (a read-only install, or
+# PYTHONDONTWRITEBYTECODE=1). `uv sync` compiles it once at install now, as
 # pip does. docs/setup.md has the rest.
 [tool.uv]
 compile-bytecode = true

@@ -30,9 +30,9 @@ against its matching Lanky source, use the [README commands](../README.md#run-it
 A process that builds or runs a kernel imports numpy, islpy, pymbolic, loopy
 and lanky before anything else. Python reads each module from its bytecode,
 compiled once and kept beside the source in `__pycache__`; without it, every
-module is compiled again in every process. On one core of a 2014 server
-CPU, the imports of a kernel file took 1.56 s from source and 0.46 s from
-bytecode.
+module is compiled again in every process that may not write it. On one
+core of a 2014 server CPU, the imports of a kernel file took 1.56 s from
+source and 0.46 s from bytecode.
 
 - pip compiles the bytecode of what it installs. uv does not by default;
   a checkout's `uv sync` does here (`[tool.uv] compile-bytecode = true` in

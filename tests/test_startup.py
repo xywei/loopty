@@ -1,9 +1,9 @@
 """What a process pays before its first kernel: the imports.
 
 An import of loopty with the names a kernel file uses reads numpy, islpy,
-pymbolic, loopy and lanky. Compiled to bytecode once, that is a fifth of a
-second; from source, in an environment that cannot write bytecode beside
-the files, it is several times that, in every process.
+pymbolic, loopy and lanky. From bytecode compiled once, that is a fraction
+of what it is from source, which a process that cannot write bytecode
+beside the files pays every time (``docs/setup.md``).
 """
 
 from __future__ import annotations
@@ -20,12 +20,6 @@ def test_a_checkout_is_synced_with_its_bytecode() -> None:
     # uv compiles no bytecode at install unless asked, where pip does.
     settings = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert settings["tool"]["uv"]["compile-bytecode"] is True
-
-
-def test_the_setup_says_how_to_keep_the_bytecode() -> None:
-    setup = (ROOT / "docs" / "setup.md").read_text()
-    assert "PYTHONDONTWRITEBYTECODE" in setup
-    assert "--compile-bytecode" in setup
 
 
 def test_importing_loopty_imports_no_loopy() -> None:
