@@ -20,7 +20,7 @@ All notable changes to loopty are recorded here. The format follows
   platform and the machine. A schedule of the same term in another process
   reads it back, and `schedule.cached` says so. The trace and every step are
   made and checked again. Five kernels, among them a Newton-type step with
-  twelve sums through two levels of index arrays, took 18.6 s to build in a
+  twelve sums through two levels of index arrays, took 18.7 s to build in a
   process and take 7.4 s in the next, 6.2 s of it the trace; the process
   that writes the cache pays 0.4 s more (one pinned thread of a 2014 server
   CPU). The cache is kept in `$XDG_CACHE_HOME/loopty/builds`, or in the
