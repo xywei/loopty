@@ -74,7 +74,12 @@ def described(difference: float, scale: float = 1.0) -> str | None:
     measures 6.11e-16, and a transcript that printed the figure would hold on
     one of them only. The bound is four orders of magnitude above roundoff,
     so only a difference the math sets, which every machine measures alike
-    to its leading digits, comes near it.
+    to its leading digits, comes near it. The choice between ``"0"`` and
+    ``"at roundoff"`` can still follow the machine where a kernel calls a
+    libm function: numpy's vectorized ``exp`` and the C library's differ in
+    the last bit on some processors and agree on others. The transcript
+    check (``scripts/refresh_example_outputs.py``) reads the two alike for
+    an approx output.
 
     Anything larger, and a difference that is not a number, is ``None``: the
     caller says only that it is within the allowance, or prints the figure

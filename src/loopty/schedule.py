@@ -316,6 +316,8 @@ from loopty.handles import (
 from loopty.hoist import hoist_invariants
 from loopty.isl_reading import declining_methods
 from loopty.lower import (
+    HostLanes,
+    HostThreads,
     Lowering,
     _plain,
     _reduction_nesting,
@@ -323,6 +325,7 @@ from loopty.lower import (
     is_reserved,
     lower_generic,
     reductions_of,
+    with_host_flags,
 )
 from loopty.named import as_isl, domains_of, guarded_domain, to_named, with_domains
 from loopty.obligations import IslOnly
@@ -351,13 +354,22 @@ __all__ = [
 #: order their instances either; :func:`_work_items` is the rest of that.
 _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 
+#: The host's own concurrency on the C target, which loopy 2025.2 has no tag
+#: for: ``"threads"``, the iterations of a loop on OpenMP threads
+#: (:meth:`Schedule.parallel`), and ``"lanes"``, in vector lanes
+#: (:meth:`Schedule.simd`). loopy runs the loop in sequence, and loopty's C
+#: code puts the pragma before it (:class:`loopty.lower.HostThreads`).
+_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes}
+
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
 
 def parallel_tag(tag: str) -> bool:
     """Does ``tag`` mark an iname as carrying no order?"""
-    return tag in _C_SIMD_TAGS or any(
-        tag.startswith(prefix) for prefix in PARALLEL_TAG_PREFIXES
+    return (
+        tag in _C_SIMD_TAGS
+        or tag in _HOST_TAGS
+        or any(tag.startswith(prefix) for prefix in PARALLEL_TAG_PREFIXES)
     )
 
 
@@ -1124,10 +1136,13 @@ def _dependences(
     for the question a schedule asks of them instead.
     """
     out: list[_Dep] = []
-    for a in term.stmts:
-        for b in term.stmts:
-            for a_kind, a_array, a_indices, a_part in _accesses(a, term):
-                for b_kind, b_array, b_indices, b_part in _accesses(b, term):
+    # Each statement's accesses once: listing them walks the whole statement,
+    # and a large one (a tabulation's polynomial) has hundreds of accesses.
+    listed = [_accesses(stmt, term) for stmt in term.stmts]
+    for a, a_accesses in zip(term.stmts, listed, strict=True):
+        for b, b_accesses in zip(term.stmts, listed, strict=True):
+            for a_kind, a_array, a_indices, a_part in a_accesses:
+                for b_kind, b_array, b_indices, b_part in b_accesses:
                     if a_array != b_array:
                         continue
                     if a_kind == "read" and b_kind == "read":
@@ -1841,9 +1856,15 @@ def data_dependent_inames(
 
 
 def _loopy_tag(tag: Any) -> Any:
-    """loopy's own reading of a tag, whether it is given as text or not."""
+    """loopy's own reading of a tag, whether it is given as text or not.
+
+    The host's tags (:data:`_HOST_TAGS`) are loopty's, which loopy holds as
+    tags with no implementation of their own: it runs such a loop in sequence.
+    """
     from loopy.kernel.data import parse_tag
 
+    if isinstance(tag, str) and tag in _HOST_TAGS:
+        return _HOST_TAGS[tag]()
     return parse_tag(tag)
 
 
@@ -2207,10 +2228,9 @@ def _reduction_role(tag: str | None) -> str:
         LocalInameTagBase,
         UnrolledIlpTag,
         UnrollTag,
-        parse_tag,
     )
 
-    parsed = parse_tag(tag)
+    parsed = _loopy_tag(tag)
     if isinstance(parsed, UnrolledIlpTag):
         return "ilp"
     if isinstance(parsed, UnrollTag):
@@ -3680,6 +3700,15 @@ class Schedule:
         #: The math steps taken, each a :class:`loopty.rewriting.Rewritten`
         #: with its rows (:meth:`rewrite`).
         self._rewrites: tuple[Any, ...] = ()
+        #: The precomputes and recomputes taken, each with its rows
+        #: (:meth:`precompute`, :mod:`loopty.precompute`), and the
+        #: tabulations (:meth:`tabulate`, :mod:`loopty.tabulate`).
+        self._precomputes: tuple[Any, ...] = ()
+        self._tabulates: tuple[Any, ...] = ()
+        #: How many of the steps, from the first, are term steps: math steps,
+        #: precomputes, recomputes and tabulations, which come before any
+        #: other step (:meth:`_term_step_refused`).
+        self._term_steps = 0
         #: Where the schedule was made, ``Schedule(...)``; see :attr:`where`.
         self._made_at = _called_at()
         #: What the ids of the schedule's facts name the kernel by; see
@@ -3910,9 +3939,18 @@ class Schedule:
 
     @property
     def rewritten(self) -> frozenset[str]:
-        """The arrays a math step rewrote, compared at ``approx`` (:meth:`rewrite`)."""
+        """The arrays a math step rewrote, compared at ``approx`` (:meth:`rewrite`).
+
+        A tabulation (:meth:`tabulate`) rewrites what an array stores into an
+        approximation of it, and its array is one of them too, with every
+        array whose statement reads it, to any depth: a table a precompute
+        made and the output that reads it.
+        """
         steps = self.__dict__.get("_rewrites", ())
-        return frozenset(rows.rewritten.array for rows in steps)
+        tabulated = self.__dict__.get("_tabulates", ())
+        return frozenset(rows.rewritten.array for rows in steps) | frozenset(
+            name for rows in tabulated for name in rows.arrays
+        )
 
     @property
     def where(self) -> str:
@@ -4650,7 +4688,6 @@ class Schedule:
         :meth:`on_groups` and :meth:`on_items` are this step written in
         words, and their facts and history say it as they were written.
         """
-        from loopy.kernel.data import parse_tag
 
         if isinstance(loop, Mapping):
             if tag is not None:
@@ -4694,7 +4731,7 @@ class Schedule:
                 given.setdefault(name, handle)
         for name, value in inames.items():
             try:
-                parse_tag(value)
+                _loopy_tag(value)
             except ValueError as exc:
                 if value in _C_SIMD_TAGS:
                     raise ValueError(
@@ -4705,6 +4742,27 @@ class Schedule:
                     f"{text}: loopy cannot read the tag {value!r} of "
                     f"{self._shown(name)}: {exc}"
                 ) from exc
+        for name, value in inames.items():
+            if value in _HOST_TAGS and draft.target not in _C_TARGETS:
+                raise ValueError(
+                    f"{text}: the host's threads and lanes are the C target's; "
+                    f"on {draft.target!r} put {self._shown(name)} on a hardware "
+                    f"axis, on_groups({given[name]!r})"
+                )
+            if value == "threads" and self._atomic and draft.target in _C_TARGETS:
+                raise ValueError(
+                    f"{text}: the C target makes updates atomic in one thread "
+                    f"only, and {', '.join(sorted(self._atomic))} is updated "
+                    "atomically; run its updates in sequence"
+                )
+            if value in _HOST_TAGS and name in draft.reductions:
+                raise ValueError(
+                    f"{text}: {self._shown(name)} is the loop of a sum, whose "
+                    "iterations add into one accumulator; run the loop of the "
+                    "statement around it on the host's "
+                    + ("threads" if value == "threads" else "lanes")
+                    + " instead"
+                )
         for name, value in inames.items():
             if name not in draft.reductions or not parallel_tag(value):
                 continue
@@ -4745,8 +4803,15 @@ class Schedule:
         zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
         draft.tags.update(zeros)
         draft.kernel = _transformed(
-            draft.kernel, lp.tag_inames, {**dict(inames), **zeros}
+            draft.kernel,
+            lp.tag_inames,
+            {
+                name: _loopy_tag(value) if value in _HOST_TAGS else value
+                for name, value in {**dict(inames), **zeros}.items()
+            },
         )
+        if any(value in _HOST_TAGS for value in inames.values()):
+            draft.kernel = _transformed(draft.kernel, with_host_flags)
         draft.kernel = _transformed(
             draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
@@ -4754,6 +4819,82 @@ class Schedule:
                for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
+
+    def parallel(self, loop: Any) -> Schedule:
+        """Run a loop's iterations on the host's threads: ``parallel(k.box)``.
+
+        The C target's parallel loop, ``#pragma omp parallel for`` before it,
+        each temporary its iterations write private to each thread, and the
+        kernel built with ``-fopenmp``; ``OMP_NUM_THREADS`` sets how many
+        threads run it. It is checked as a work group axis is on a device:
+        two iterations of the loop run in no order, so a dependence between
+        two of them, through any array, is refused with the pair. A sum's
+        loop is refused, since its iterations add into one accumulator; the
+        loop of the statement the sum is in is the one to run in parallel.
+        On a device, :meth:`on_groups` is the same step.
+        """
+        if isinstance(loop, Mapping):
+            raise TypeError("parallel() takes one loop handle")
+        return self._tag(
+            loop, "threads", text=f"parallel({loop!r})",
+            recipe=("parallel", (loop,), {}),
+        )
+
+    def simd(self, loop: Any) -> Schedule:
+        """Run a loop's iterations in the host's vector lanes: ``simd(k.b)``.
+
+        ``#pragma omp simd`` before the loop, each temporary its iterations
+        write private to each lane, the kernel built with ``-fopenmp-simd``.
+        Checked as :meth:`parallel` is: the lanes run in no order. Pair it with
+        :meth:`with_host_isa` where the kernel's types allow contraction, so
+        the compiler has the host's vector instructions to use.
+        """
+        if isinstance(loop, Mapping):
+            raise TypeError("simd() takes one loop handle")
+        return self._tag(
+            loop, "lanes", text=f"simd({loop!r})", recipe=("simd", (loop,), {})
+        )
+
+    def with_host_isa(self) -> Schedule:
+        """Build for the host's own instruction set: ``-march=native``.
+
+        loopy builds C with ``-O3`` for a generic processor, so the compiler
+        has neither the host's widest vectors nor its fused multiply-add.
+        This step adds ``-march=native`` and ``-fno-math-errno`` (a library
+        call such as ``sqrt`` sets no ``errno``, so it may be an instruction
+        and be vectorized), and, where every output's class allows a
+        contraction (see :func:`loopty.lower.allows_contraction`),
+        ``-ffp-contract=fast``, so ``a * b + c`` may be one rounding; a
+        kernel with an ``exact`` output keeps ``-ffp-contract=off``. The flags
+        are part of the kernel's build and of the code cache's key, and a
+        build for one host is not a build for another. It moves no instance
+        and is checked as the steps around it are.
+        """
+        from loopty.lower import NO_CONTRACTION_FLAG, allows_contraction
+
+        text = "with_host_isa()"
+        recipe = ("with_host_isa", (), {})
+        draft = self._draft()
+        if draft.target not in _C_TARGETS:
+            raise ValueError(
+                f"{text}: a host build is the C target's; {draft.target!r} "
+                "builds for its device"
+            )
+        flags = ["-march=native", "-fno-math-errno"]
+        if allows_contraction(self._term):
+            flags.append("-ffp-contract=fast")
+
+        def built(kernel: Any) -> Any:
+            entry = kernel.default_entrypoint
+            options = [
+                flag for flag in (entry.options.build_options or ())
+                if not (flag == NO_CONTRACTION_FLAG and "-ffp-contract=fast" in flags)
+            ]
+            added = [flag for flag in flags if flag not in options]
+            return lp.set_options(kernel, build_options=[*options, *added])
+
+        draft.kernel = _transformed(draft.kernel, built)
+        return self._commit(draft, text, recipe, cast=False)
 
     def on_groups(self, loop: Any, axis: int = 0) -> Schedule:
         """Run each value of a loop in a work group of its own: ``tag(loop, "g.0")``.
@@ -6415,6 +6556,12 @@ class Schedule:
     def substitute(self, handle: Any) -> Schedule:
         """Compute an array the program makes where it is read, and store none of it.
 
+        A table :meth:`precompute` made is computed where it is read again,
+        the converse step: each read of it replaced by what its fill
+        stores, and the fill and the table taken out. A term step, before
+        any cast, with a row of its own (:class:`loopty.precompute.RecomputeRows`).
+        What follows is the substitution of an array a program makes.
+
         ``f = Arr.zeros_like(u)`` in a program is a temporary of its kernel
         (:mod:`loopty.compose`), stored in full between the call that writes
         it and the calls that read it. When one statement writes it, one
@@ -6468,6 +6615,9 @@ class Schedule:
         window of cells that are live at once (:meth:`contract`) is the other
         way of storing it less, and an array is stored one way or the other.
         """
+        found = self._precomputed(handle)
+        if found is not None:
+            return self._recompute(handle, *found)
         text = f"substitute({handle!r})"
         recipe = ("substitute", (handle,), {})
         array = self._array(handle, text)
@@ -8202,13 +8352,7 @@ class Schedule:
         text = _call_text(recipe)
         array = self._array(where, text)
         shown = self._shown_array(array)
-        taken = [
-            shown_step
-            for (method, _args, _kwargs), shown_step in zip(
-                self._steps, self._history, strict=False
-            )
-            if method != "rewrite"
-        ]
+        taken = list(self._history[self.__dict__.get("_term_steps", 0) :])
         if taken:
             raise IllegalRewrite(
                 f"{text} comes after {taken[0]}: a math step changes what the "
@@ -8262,6 +8406,9 @@ class Schedule:
         out._steps = (*self._steps, recipe)
         at = _called_at()
         out._steps_at = (*self._steps_at, at)
+        out._precomputes = self.__dict__.get("_precomputes", ())
+        out._tabulates = self.__dict__.get("_tabulates", ())
+        out._term_steps = len(out._steps)
         steps = out._steps
 
         def identifier(detail: str) -> str:
@@ -8283,17 +8430,337 @@ class Schedule:
         """The math steps taken, each a :class:`loopty.rewriting.Rewritten`."""
         return tuple(rows.rewritten for rows in self.__dict__.get("_rewrites", ()))
 
+    # {{{ term steps: precompute, recompute, tabulate
+
+    def _term_step_refused(self, text: str, put: str) -> None:
+        """Refuse a term step taken after any other step, saying where to put it.
+
+        A term step changes what the instances compute or which arrays there
+        are, and every later step is checked on the term it leaves, so it
+        comes first, as :meth:`rewrite` does.
+        """
+        from loopty.precompute import IllegalPrecompute
+
+        taken = self._history[self.__dict__.get("_term_steps", 0) :]
+        if taken:
+            raise IllegalPrecompute(
+                f"{text} comes after {taken[0]}: a term step changes what the "
+                "instances compute or which arrays there are, and the steps after "
+                "it are checked on what it leaves, so it comes before the loops; "
+                f"put {put} before {taken[0]}"
+            )
+
+    def _from_term(
+        self, after: Term, text: str, recipe: tuple[str, tuple, dict]
+    ) -> Schedule:
+        """The schedule built again from the term a term step left, as :meth:`rewrite`.
+
+        The kernel's body stays the math as written (:attr:`traced`), and
+        the steps, the examples and the rows of the term steps so far come
+        along.
+        """
+        out = Schedule(
+            self._source,
+            target=self._target,
+            sizes=dict(self._sizes),
+            _layouts=dict(self._layouts),
+            _term=after,
+        )
+        out._traced = self.traced
+        out._made_at = self._made_at
+        out._examples = self._examples
+        out._history = (*self._history, text)
+        out._steps = (*self._steps, recipe)
+        out._steps_at = (*self._steps_at, _called_at())
+        out._rewrites = self.__dict__.get("_rewrites", ())
+        out._precomputes = self.__dict__.get("_precomputes", ())
+        out._tabulates = self.__dict__.get("_tabulates", ())
+        out._term_steps = len(out._steps)
+        return out
+
+    def _axis_items(
+        self, over: Any, text: str
+    ) -> tuple[tuple[str, str, str, str], ...]:
+        """``over=`` as ``(kind, name, spelled, shown)``: loops and index arrays."""
+        items = tuple(over) if isinstance(over, tuple | list) else (over,)
+        out = []
+        for item in items:
+            if isinstance(item, _Several):
+                raise ValueError(f"{text}: {item.message}")
+            if isinstance(item, Loop):
+                self._own(item, text)
+                binder = item.binder
+                if binder is None or item.part or item.made is not None:
+                    raise ValueError(
+                        f"{text}: over= takes loops of the source, and {item!r} is "
+                        "one a step made"
+                    )
+                out.append(("loop", binder.name, binder.binder, repr(item)))
+            elif isinstance(item, Array | Kept):
+                name = self._array(item, text)
+                out.append(("array", name, name, repr(item)))
+            else:
+                raise TypeError(
+                    self._wanted(item, text, "loop", "loop or index array")
+                )
+        return tuple(out)
+
+    def precompute(self, where: Any, *, over: Any, name: Any = None) -> Schedule:
+        """Store a part of what ``where`` stores in a table over ``over``, once.
+
+        ``Schedule(pairs).precompute(pairs.y, over=(pairs.cls, pairs.q,
+        pairs.s), name="G")`` reads "precompute, for ``y``, the part that
+        depends only on ``cls``, ``q`` and ``s``, as ``G``": the largest
+        subterms of the statement that read no loop but those axes (an
+        index array of ``Fin[m]`` elements, ``cls``, counting as an axis of
+        ``m`` cells where the part reads it) are stored by a statement of
+        their own, over the box of the axes, before every other statement,
+        and the statement reads ``G[cls[e, k], q, s]`` where it computed
+        them (:mod:`loopty.precompute`). ``name=`` names one table per part,
+        a tuple where there are several; a single part is named after the
+        array when no name is given.
+
+        A term step, as :meth:`rewrite` is: it comes before any cast, and
+        one after a cast is refused, with where to put it. The kernel's
+        body stays the reference (:attr:`traced`). Its rows, made when
+        :meth:`facts` is first asked: the statement reads what it computed,
+        over the reals, decided by a structural check and proved by Lean
+        with Mathlib; the tables are stored once, in bounds, before they
+        are read; and ``precompute-bits``, what the compiled code computes
+        (:meth:`artifact_facts`).
+
+        Refused, before anything is rewritten, where no part reads only
+        those axes (naming what each subterm reads besides), a part reads
+        two cells of one index array, a table's extent names a loop, or an
+        axis is no loop of the statement and no index array.
+        """
+        from loopty.precompute import PrecomputeRows, precompute_term
+
+        kwargs: dict[str, Any] = {"over": over}
+        if name is not None:
+            kwargs["name"] = name
+        recipe = ("precompute", (where,), kwargs)
+        text = _call_text(recipe)
+        array = self._array(where, text)
+        shown = self._shown_array(array)
+        self._term_step_refused(text, f"precompute({shown}, ...)")
+        items = self._axis_items(over, text)
+        names = (
+            None
+            if name is None
+            else (name,)
+            if isinstance(name, str)
+            else tuple(name)
+        )
+        at = _called_at()
+        done = precompute_term(self._term, array, items, names, text, shown, at)
+        out = self._from_term(done.after, text, recipe)
+        steps = out._steps
+
+        def identifier(detail: str) -> str:
+            return out._fact_id("precompute", steps, detail, target=False)
+
+        rows = PrecomputeRows(done, self, identifier, at or self._kernel_where())
+        out._precomputes = (*out._precomputes, rows)
+        return out
+
+    def part(self, where: Any, *, over: Any) -> Any:
+        """The part of what ``where`` stores over ``over``, as a value stored nowhere.
+
+        A value that lives nowhere is computed where it is used; given to
+        :meth:`storage`, a stage gives it a residence, and
+        ``materialize(plan)`` is :meth:`precompute` with the stage's name.
+        Refused here as :meth:`precompute` refuses it.
+        """
+        from loopty.precompute import Part, precompute_term
+
+        text = _call_text(("part", (where,), {"over": over}))
+        array = self._array(where, text)
+        shown = self._shown_array(array)
+        items = self._axis_items(over, text)
+        precompute_term(self._term, array, items, None, text, shown)
+        axes = tuple(over) if isinstance(over, tuple | list) else (over,)
+        return Part(self, where, axes)
+
+    @property
+    def precomputed(self) -> tuple[Any, ...]:
+        """The tables :meth:`precompute` stores, while they are stored.
+
+        Each a :class:`loopty.precompute.Table`: its name, its axes and
+        shape, the part it holds and the statement that reads it.
+        """
+        stored = {name for name, _typ in self._term.temporaries}
+        return tuple(
+            table
+            for rows in self.__dict__.get("_precomputes", ())
+            for table in getattr(getattr(rows, "done", None), "tables", ())
+            if table.name in stored
+        )
+
+    def _precomputed(self, handle: Any) -> tuple[Any, Any] | None:
+        """The precompute that made the table ``handle`` names, while it is stored."""
+        from loopty.precompute import PrecomputeRows
+
+        if not isinstance(handle, Kept):
+            return None
+        stored = {name for name, _typ in self._term.temporaries}
+        if handle.name not in stored:
+            return None
+        for rows in self.__dict__.get("_precomputes", ()):
+            if not isinstance(rows, PrecomputeRows):
+                continue
+            for table in rows.tables:
+                if table.name == handle.name:
+                    return rows, table
+        return None
+
+    def _recompute(self, handle: Any, rows: Any, table: Any) -> Schedule:
+        """:meth:`substitute` of a table :meth:`precompute` made: the converse step."""
+        from loopty.precompute import RecomputeRows, inline_term
+
+        text = f"substitute({handle!r})"
+        recipe = ("substitute", (handle,), {})
+        self._term_step_refused(text, text)
+        after = inline_term(self._term, (table,))
+        out = self._from_term(after, text, recipe)
+        steps = out._steps
+
+        def identifier(detail: str) -> str:
+            return out._fact_id("recompute", steps, detail, target=False)
+
+        support = tuple(
+            rows.identifier(f"{kind}:{table.name}")
+            for kind in ("single-assignment", "definedness", "monotone")
+        )
+        at = _called_at() or self._kernel_where()
+        recomputed = RecomputeRows(
+            self._term, after, (table,), text, support, identifier, at
+        )
+        out._precomputes = (*out._precomputes, recomputed)
+        return out
+
+    def tabulate(
+        self,
+        where: Any,
+        function: Any,
+        *,
+        domain: tuple[float, float],
+        degree: int = 10,
+        panels: int | None = None,
+        within: float | None = None,
+    ) -> Schedule:
+        """Read ``function`` in what ``where`` stores from a piecewise polynomial table.
+
+        ``Schedule(pairs).tabulate(pairs.y, exp, domain=(-30.0, 0.0),
+        degree=10, panels=64)`` reads "tabulate exp in y over [-30, 0],
+        degree 10 on 64 panels": each call ``exp(x)`` in the statement
+        becomes a polynomial of the panel ``x`` falls in where ``x`` is in
+        the domain, and the call itself elsewhere, a NaN and the infinities
+        included (:mod:`loopty.tabulate`). ``within=`` instead of
+        ``panels=`` takes the fewest power-of-two panels whose sampled
+        bound meets it.
+
+        An approximate step: it changes the value, never claims equality,
+        and ``where``'s class becomes ``approx``, with that of every array
+        whose statement reads it, to any depth; where any of them is
+        ``exact`` the step is refused, as :meth:`rewrite` refuses it. A table
+        a precompute made, ``tabulate(fast.G, exp, ...)``, is refused where
+        the output that reads it is compared bit for bit. A term step, before any
+        cast. Its rows: the bound, ``tested`` on the binary64 polynomial at
+        the panels' extrema, their ends and drawn points against mpmath, with
+        the number of points it reached; the coefficients, ``decided`` by
+        computing them again.
+        """
+        from loopty.tabulate import (
+            IllegalTabulate,
+            TabulateRows,
+            function_name,
+            reached_from,
+            tabulate_term,
+        )
+        from loopty.tolerance import output_class
+
+        named = function_name(function)
+        kwargs: dict[str, Any] = {"domain": tuple(domain), "degree": degree}
+        if panels is not None:
+            kwargs["panels"] = panels
+        if within is not None:
+            kwargs["within"] = within
+        recipe = ("tabulate", (where, named), kwargs)
+        text = _call_text(recipe)
+        array = self._array(where, text)
+        shown = self._shown_array(array)
+        self._term_step_refused(text, f"tabulate({shown}, ...)")
+        reached = tuple(
+            (name, output_class(self._term, name, self._reassoc, self.rewritten))
+            for name in reached_from(self._term, array)
+        )
+        was = reached[0][1]
+        if was == "exact":
+            raise IllegalTabulate(
+                f"{text}: {shown} is compared exact, bit for bit, and a table "
+                "approximates; tabulate is for an output whose class is approx, "
+                "as rewrite is"
+            )
+        exact = [name for name, of in reached[1:] if of == "exact"]
+        if exact:
+            readers = _joined([self._shown_array(name) for name in exact])
+            raise IllegalTabulate(
+                f"{text}: {readers} {'reads' if len(exact) == 1 else 'read'} "
+                f"{shown} and {'is' if len(exact) == 1 else 'are'} compared exact, "
+                "bit for bit, and a table approximates what reaches "
+                f"{'it' if len(exact) == 1 else 'them'}; tabulate where every "
+                "array the table reaches is approx"
+            )
+        from loopty.lower import allows_contraction
+
+        at = _called_at()
+        done = tabulate_term(
+            self._term,
+            array,
+            named,
+            tuple(domain),
+            degree,
+            panels,
+            within,
+            text,
+            shown,
+            contraction=allows_contraction(self._term),
+        )
+        out = self._from_term(done.after, text, recipe)
+        steps = out._steps
+
+        def identifier(detail: str) -> str:
+            return out._fact_id("tabulate", steps, detail, target=False)
+
+        rows = TabulateRows(
+            done, identifier, at or self._kernel_where(), was, reached
+        )
+        out._tabulates = (*out._tabulates, rows)
+        return out
+
+    # }}}
+
     def __getattr__(self, name: str) -> Any:
         """An array a math step kept, and its nest: ``factored.r_pass``, ``.r_pass.c``.
 
         :meth:`rewrite` with ``keep=`` stores a nested sum in an array of the
         schedule's own, which no line of the source makes, so its handle is
-        the schedule's. Every other attribute is the class's.
+        the schedule's; so does :meth:`precompute`, ``fast.G``, while the
+        table is stored. Every other attribute is the class's.
         """
         if name.startswith("_"):
             raise AttributeError(name)
         steps = self.__dict__.get("_rewrites", ())
         kept = [kept.name for rows in steps for kept in rows.rewritten.kept]
+        term = self.__dict__.get("_term")
+        stored = {held for held, _typ in getattr(term, "temporaries", ())}
+        kept += [
+            table.name
+            for rows in self.__dict__.get("_precomputes", ())
+            for table in getattr(getattr(rows, "done", None), "tables", ())
+            if table.name in stored
+        ]
         if name in kept:
             return Kept(self.__dict__["_handles"], (name,), name)
         hint = f"; the arrays its math steps keep are {_joined(kept)}" if kept else ""
@@ -8563,6 +9030,13 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
+        threads = sorted(name for name, tag in draft.tags.items() if tag == "threads")
+        if threads and draft.target in _C_TARGETS:
+            raise ValueError(
+                f"{text}: the C target's updates are atomic in one thread only, "
+                f"and {', '.join(map(self._shown, threads))} runs on the host's "
+                "threads; leave that loop in sequence, or update distinct cells"
+            )
         draft.atomic.add(array)
         if draft.target not in _C_TARGETS:
             ids = {self._lowering.insn_ids[stmt.id] for stmt in updates}
@@ -9985,15 +10459,36 @@ class Schedule:
         )
 
     def facts(self) -> tuple:
-        """The facts of the steps taken so far: the math steps' rows, then the casts'.
+        """The facts of the steps taken so far: the term steps' rows, then the casts'.
 
-        A math step's rows (:meth:`rewrite`) are made when they are first
-        asked for, under ``lanky check`` and ``loopty run``, since they run
-        the kernel: never when the file is imported.
+        A math step's rows (:meth:`rewrite`), a precompute's and a
+        tabulation's (:meth:`precompute`, :meth:`tabulate`) are made when
+        they are first asked for, under ``lanky check`` and ``loopty run``,
+        since they may run the kernel: never when the file is imported.
         """
-        steps = self.__dict__.get("_rewrites", ())
+        steps = (
+            *self.__dict__.get("_rewrites", ()),
+            *self.__dict__.get("_precomputes", ()),
+            *self.__dict__.get("_tabulates", ()),
+        )
         rows = tuple(fact for step in steps for fact in step.facts(self))
         return (*rows, *self._facts)
+
+    def artifact_facts(self, arguments: Mapping[str, Any] | None = None) -> tuple:
+        """What the compiled library of this schedule does, read off the build.
+
+        Opt-in, as :meth:`storage_facts` is: the schedule is compiled on
+        ``arguments`` (its example inputs, or its file's, when none are
+        given), and the build's intermediate code, machine code, flags and
+        imports are read (:mod:`loopty.artifact`). One ``compiled-artifact``
+        fact, ``decided`` at the trust class of a decision procedure for
+        the fragment it reads, ``refuted`` with the line that breaks it, or
+        ``assumed`` where it declines; and the ``assumption`` about the
+        compiler's semantics it rests on.
+        """
+        from loopty.artifact import artifact_facts
+
+        return artifact_facts(self, arguments)
 
 
 def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
