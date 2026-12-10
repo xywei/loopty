@@ -237,12 +237,20 @@ _UFUNC_OF_AN_OBJECT = re.compile(
     r"callable (\w+) method"
 )
 
+#: What a ufunc with no loop over objects, such as scipy's, says of a traced
+#: value: it cannot cast a term to a number.
+_UFUNC_WITHOUT_OBJECTS = re.compile(r"ufunc '(\w+)' not supported for the input types")
+
 #: What loopty.math has, for a message about a function it has not.
 _MATH_HAS = (
     "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
-    "arctan, arctan2, floor, ceil, fmin, fmax, pow, real, imag, conj, expm1, "
-    "log1p, bessel_j and bessel_y"
+    "arctan, arctan2, erf, erfc, floor, ceil, fmin, fmax, pow, real, imag, conj, "
+    "expm1, log1p, bessel_j and bessel_y"
 )
+
+#: The C library's functions :mod:`loopty.math` has and numpy has not, which a
+#: body meets as scipy's ufuncs or Python's ``math`` functions.
+_LIBRARY_NAMES = ("erf", "erfc")
 
 
 def _numbers_message(exc: BaseException) -> str | None:
@@ -263,10 +271,17 @@ def _numbers_message(exc: BaseException) -> str | None:
     if isinstance(exc, TypeError):
         match = _UFUNC_OF_AN_OBJECT.search(str(exc))
         if match is None:
-            return None
-        numpy_name = match.group(1)
+            match = _UFUNC_WITHOUT_OBJECTS.search(str(exc))
+            if match is None:
+                return None
+            numpy_name = match.group(1)
+            called = f"the ufunc {numpy_name}"
+        else:
+            numpy_name = match.group(1)
+            library = numpy_name in _LIBRARY_NAMES
+            called = numpy_name if library else f"numpy.{numpy_name}"
         return (
-            f"numpy.{numpy_name} of a traced value{at}: numpy's functions "
+            f"{called} of a traced value{at}: numpy's functions "
             "compute on numbers, and while a kernel is traced its values are "
             f"terms. {_math_fix(numpy_name)}"
         )
@@ -290,8 +305,8 @@ def _numbers_message(exc: BaseException) -> str | None:
             "math.sqrt and the other functions of Python's math and cmath "
             "modules: while a kernel is traced its values are terms, not "
             f"numbers. Call loopty.math's functions on them ({_MATH_HAS}; "
-            "from loopty.math import sqrt), which are numpy's when the body "
-            "runs natively and the target's when it is compiled"
+            "from loopty.math import sqrt), which compute on numbers when the "
+            "body runs natively and are the target's when it is compiled"
         )
     return None
 
@@ -305,10 +320,17 @@ def _math_fix(numpy_name: str) -> str:
             f"{math_name}), which is numpy.{numpy_name} when the body runs "
             "natively and the target's when it is compiled"
         )
+    if numpy_name in _LIBRARY_NAMES:
+        return (
+            f"Write {numpy_name}(...) from loopty.math (from loopty.math import "
+            f"{numpy_name}), which is the C library's {numpy_name} when the body "
+            f"runs natively, through Python's math.{numpy_name}, and the "
+            "target's when it is compiled"
+        )
     return (
-        f"loopty.math has {_MATH_HAS}, each numpy's when the body runs natively "
-        f"and the target's when it is compiled, and no {numpy_name} yet. Until "
-        "it has, declare it with @library (from loopty import library), "
+        f"loopty.math has {_MATH_HAS}, each computed on numbers when the body "
+        f"runs natively and the target's when it is compiled, and no {numpy_name} "
+        "yet. Until it has, declare it with @library (from loopty import library), "
         f"@library(c={numpy_name!r}, within=...) above a Python function that "
         "computes it natively: the symbol the target's library has, and the "
         "agreement it keeps with the function"
@@ -5807,6 +5829,14 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
                 raise TraceError(
                     f"{shown} at {where}: numpy.{name} requires real operands; "
                     f"write real({operand}) to use its real part"
+                )
+    if function.name in ("erf", "erfc"):
+        for operand, dtype in zip(operands, operand_types, strict=True):
+            if dtype is not None and dtype.kind == "c":
+                raise TraceError(
+                    f"{shown} at {where}: loopty.math.{name} takes a real operand, "
+                    f"as the C library's does; write {name}(real({operand})) to "
+                    "use its real part"
                 )
     if function.name == "pow" and len(node.parameters) == 2:
         _refuse_negative_power(prim.Power(*node.parameters), promotion, where)

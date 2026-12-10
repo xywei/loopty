@@ -6,6 +6,35 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Add precompute and recompute as checked term steps.
+  `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
+  a statement's value that read only the given loops, sums' binders and index
+  arrays of `Fin` elements in tables filled once, and the statement reads them.
+  Its equality over the reals is decided by a structural check and stated for
+  Lean by unfolding the tables; `Schedule.substitute` of a table is the
+  converse, and `Schedule.part` with a storage plan is the same step as a stage.
+- Add `Schedule.tabulate`, an approximate step that reads a function of one real
+  argument from a piecewise polynomial inside a domain, with a sampled error
+  bound (`tested`) and its coefficients `decided` by computing them again.
+  Every array the tabulated one reaches, a precompute's table and the output
+  that reads it, becomes `approx`; where one of them is `exact` the step is
+  refused.
+- Add the platform file (`loopty-platform/1`) and `loopty platform measure`:
+  operator costs, stream and gather rates measured with loopty kernels, keyed by
+  the machine and build identity.
+- Add `loopty.search` and `loopty search`: the precomputes and tabulations of a
+  kernel, gated by their facts, the compiled artifact and their accuracy
+  against a high-precision reference, timed, with the Pareto set of error
+  against wall and a recipe per point. Two walls within 3 % tie, and a tie
+  goes to the fewer steps. `mpmath` is the new `search` extra.
+- Building a schedule lists each statement's accesses once when computing
+  dependences: it was quadratic in a statement's accesses, which a
+  tabulation's large expressions exposed.
+- Add `Schedule.artifact_facts()`: what the C build actually does, read off its
+  GIMPLE or LLVM IR, its machine code, its effective flags and its imports.
+- `rewrite` may follow a precompute or a tabulation: term steps come first
+  together.
+
 - Add compiled calls. `schedule.compiled(queue)` builds a device schedule
   once for the caller's pyopencl queue. The call takes device arrays by name,
   enqueues on that queue, writes outputs in place and copies nothing to the
@@ -60,6 +89,9 @@ All notable changes to loopty are recorded here. The format follows
   `log1p`; `loopty.library.hankel1` is `bessel_j + 1j * bessel_y`. A
   statement that calls one is compared at the `approx` class. scipy is
   optional (`loopty[special]`), and only the native run needs it.
+
+- Add `loopty.math.erf` and `erfc`, the C library's error functions, native
+  through Python's `math`, compiled as the target's.
 
 - Add `loopty.math.where(c, a, b)`: a value chosen by a condition as one
   select, without running the body once more per condition.
