@@ -1919,13 +1919,20 @@ def _kernel_tags(draft: _Draft) -> dict[str, tuple[Any, ...]]:
 
 
 def _statement_of(draft: _Draft, insn_id: str) -> str | None:
-    """The term statement an instruction of the kernel is, if it is one.
+    """The term statement an instruction of the kernel is, or computes a sum of.
 
-    The others assign a ragged row's length (:func:`loopty.lower._count_inits`),
-    which the term has no statement for.
+    A statement that reads one sum more than once has its sums computed once
+    each, by instructions of their own before it, in its loops
+    (:attr:`loopty.lower.Lowering.sum_statements`); a message names the
+    statement for them, as it would if the sums were in it. The others assign
+    a ragged row's length (:func:`loopty.lower._count_inits`), which the term
+    has no statement for.
     """
     statements = {_sanitize(stmt_id): stmt_id for stmt_id in draft.coords}
-    return statements.get(insn_id)
+    statement = statements.get(insn_id)
+    if statement is None:
+        statement = draft.sum_statements.get(insn_id)
+    return statement
 
 
 def _replicate_row_lengths(kernel: Any, initializers: Mapping[str, str]) -> Any:
@@ -3258,6 +3265,9 @@ class _Draft:
     #: How a message names an array and a statement of the term.
     array_shown: Any = None
     stmt_shown: Any = None
+    #: The instructions that compute a statement's sums once, before it, and
+    #: the statement (:attr:`loopty.lower.Lowering.sum_statements`).
+    sum_statements: dict[str, str] = field(default_factory=dict)
 
     def show(self, name: str) -> str:
         """A loop of the draft by its path, as everything printed names it."""
@@ -3916,6 +3926,7 @@ class Schedule:
             shown=self._shown,
             array_shown=self._shown_array,
             stmt_shown=self._stmt_shown,
+            sum_statements=dict(self._lowering.sum_statements),
         )
 
     @property

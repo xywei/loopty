@@ -1060,10 +1060,20 @@ def _children(expr: Any) -> tuple[Any, ...]:
 
 
 def walk(expr: Any) -> Iterator[Any]:
-    """Every node of an expression tree, parents before children."""
-    yield expr
-    for child in _children(expr):
-        yield from walk(child)
+    """Every node of an expression tree, parents before children.
+
+    With a stack of its own rather than one generator per level: a nested
+    generator hands each node up through every level above it, which made a
+    walk of a deep expression (a statement whose Python temporaries hold
+    sums, each written out at every use) cost its size times its depth.
+    """
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        yield node
+        children = _children(node)
+        if children:
+            stack.extend(reversed(children))
 
 
 def _distinguish_scalars(insns: list[Any]) -> list[Any]:
@@ -1120,6 +1130,244 @@ def _distinguish_scalars(insns: list[Any]) -> list[Any]:
 # the wrong one: it was given ``stmt.expr`` and the assignee's subscripts and
 # never the guard. :func:`loopty.flow.statement_accesses` is the only answer
 # now, and the instruction dependencies below read it.
+
+
+#: A sum's path: what C asks before it evaluates the sum, outermost first, as
+#: ``(condition, holds)`` pairs (:func:`_outermost_loopy_sums`).
+_Path = tuple[tuple[Any, bool], ...]
+
+
+def _outermost_loopy_sums(expr: Any) -> list[tuple[Any, _Path]]:
+    """The loopy reductions of ``expr`` that no other reduction holds, in order.
+
+    Each with its path: for every select ``c ? a : b`` it is an arm of,
+    ``(c, True)`` or ``(c, False)``, and for every ``&&`` or ``||`` it is a
+    later operand of, the operands before it, which have to be true or false
+    for C to evaluate it. C evaluates a sum with an empty path wherever it
+    evaluates ``expr``, and one with a path only where the path holds.
+    """
+    found: list[tuple[Any, _Path]] = []
+    stack: list[tuple[Any, _Path]] = [(expr, ())]
+    while stack:
+        node, path = stack.pop()
+        if isinstance(node, LoopyReduction):
+            found.append((node, path))
+            continue
+        if isinstance(node, prim.If):
+            stack.append((node.else_, (*path, (node.condition, False))))
+            stack.append((node.then, (*path, (node.condition, True))))
+            stack.append((node.condition, path))
+            continue
+        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+            holds = isinstance(node, prim.LogicalAnd)
+            operands = tuple(node.children)
+            for position in reversed(range(len(operands))):
+                asked = tuple((before, holds) for before in operands[:position])
+                stack.append((operands[position], (*path, *asked)))
+            continue
+        children = _children(node)
+        if children:
+            stack.extend((child, path) for child in reversed(children))
+    return found
+
+
+class _Keys:
+    """Exact keys for the nodes of one expression, as small integers.
+
+    Two nodes get one key when they are alike node for node and their numbers
+    agree in type and bits. pymbolic's equality finds ``1 == 1.0``,
+    ``np.float32(2) == np.float64(2)`` and ``-0.0 == 0.0``, which
+    :func:`_distinguish_scalars` keeps apart only once the instructions are
+    made: two sums that differ in a literal's type alone are two sums, of two
+    types. It also compares two large trees node by node wherever it is
+    asked, and a statement whose Python temporaries hold sums is asked about
+    the same few hundred sums and conditions tens of thousands of times. A
+    key is given once per node object, from its kind and its children's keys.
+    The nodes have to stay alive while the keys are used, as the nodes of a
+    statement's value do while it is lowered.
+    """
+
+    def __init__(self) -> None:
+        self._of: dict[int, int] = {}
+        self._table: dict[Any, int] = {}
+
+    def __call__(self, expr: Any) -> int:
+        known = self._of.get(id(expr))
+        if known is not None:
+            return known
+        stack: list[tuple[Any, bool]] = [(expr, False)]
+        while stack:
+            node, ready = stack.pop()
+            if id(node) in self._of:
+                continue
+            children = () if _is_literal(node) else _children(node)
+            if children and not ready:
+                stack.append((node, True))
+                stack.extend((child, False) for child in reversed(children))
+                continue
+            if _is_literal(node):
+                shape: Any = (
+                    ("number", type(node), node.dtype.str, node.tobytes())
+                    if isinstance(node, np.generic)
+                    else ("number", type(node), repr(node))
+                )
+            elif children or isinstance(node, prim.ExpressionNode | tuple | list):
+                shape = (type(node), tuple(self._of[id(child)] for child in children))
+            else:
+                try:
+                    hash(node)
+                    shape = ("leaf", type(node), node)
+                except TypeError:
+                    shape = ("leaf", type(node), repr(node))
+            self._of[id(node)] = self._table.setdefault(shape, len(self._table))
+        return self._of[id(expr)]
+
+
+def _read_where(paths: Sequence[_Path], key: _Keys) -> Any | None:
+    """Where C evaluates a sum it reaches along ``paths``; ``None`` for everywhere.
+
+    A disjunction of the paths, each a conjunction of its conditions in the
+    order C asks them, so that ``&&`` asks a condition only where the ones
+    before it hold, as the selects did. A path that asks one condition both
+    ways, or holds only where a shorter one does, is left out; and two paths
+    alike but for one condition, which one asks true and the other false, are
+    one path without it, since C asks the conditions after it either way. A
+    sum read in both arms of a select is read wherever the select is.
+    Conditions are told apart by ``key``, and the paths kept in an order of
+    their own, so that the code is the same at every build.
+    """
+    conditions: dict[int, Any] = {}
+    conjunctions: set[tuple[tuple[int, bool], ...]] = set()
+    for path in paths:
+        asked: dict[tuple[int, bool], None] = {}
+        for condition, holds in path:
+            name = key(condition)
+            conditions.setdefault(name, condition)
+            asked.setdefault((name, holds), None)
+        if not asked:
+            return None
+        conjunctions.add(tuple(asked))
+    # A path that asks one condition true and false is never taken: the
+    # condition reads the same cells both times.
+    taken = {
+        asked
+        for asked in conjunctions
+        if not any((name, not holds) in asked for name, holds in asked)
+    }
+    if taken:
+        conjunctions = taken
+    while True:
+        minimal: list[tuple[tuple[int, bool], ...]] = []
+        sets: list[frozenset[tuple[int, bool]]] = []
+        for asked in sorted(conjunctions, key=lambda asked: (len(asked), asked)):
+            mine = frozenset(asked)
+            if not any(other <= mine for other in sets):
+                minimal.append(asked)
+                sets.append(mine)
+        holes: dict[Any, tuple[tuple[int, bool], ...]] = {}
+        used: set[tuple[tuple[int, bool], ...]] = set()
+        shorter: set[tuple[tuple[int, bool], ...]] = set()
+        for asked in minimal:
+            for position, (name, holds) in enumerate(asked):
+                hole = (asked[:position], name, asked[position + 1 :])
+                other = holes.get((hole, not holds))
+                if other is not None and other not in used:
+                    if position == 0 and len(asked) == 1:
+                        return None
+                    used.update((asked, other))
+                    shorter.add(asked[:position] + asked[position + 1 :])
+                    break
+                holes.setdefault((hole, holds), asked)
+        if not used:
+            break
+        conjunctions = (set(minimal) - used) | shorter
+
+    def conjunction(asked: tuple[tuple[int, bool], ...]) -> Any:
+        terms = tuple(
+            conditions[name] if holds else prim.LogicalNot(conditions[name])
+            for name, holds in asked
+        )
+        return terms[0] if len(terms) == 1 else prim.LogicalAnd(terms)
+
+    terms = tuple(conjunction(asked) for asked in minimal)
+    return terms[0] if len(terms) == 1 else prim.LogicalOr(terms)
+
+
+class _SumsByName(IdentityMapper):
+    """Each reduction ``names`` has a temporary for, read from it instead.
+
+    ``names`` is keyed by ``key`` (:class:`_Keys`), and the mapper's cache by
+    the node itself: by pymbolic's equality, two sums that differ in a
+    literal's type are one.
+    """
+
+    def __init__(self, names: Mapping[int, str], key: _Keys) -> None:
+        super().__init__()
+        self.names = names
+        self.key = key
+
+    def get_cache_key(self, expr: Any, *args: Any, **kwargs: Any) -> int:
+        return id(expr)
+
+    def map_reduction(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+        name = self.names.get(self.key(expr))
+        if name is not None:
+            return prim.Variable(name)
+        return super().map_reduction(expr, *args, **kwargs)
+
+
+def _shared_sums(
+    body: Any, prefix: str, builder: _Builder
+) -> tuple[list[tuple[str, Any, Any | None]], Any]:
+    """A statement's sums, each computed once, where one is written more than once.
+
+    A Python temporary that holds a sum is written out at every use of it in
+    the statement's value, ``d = sqrt((o - q) * (o - q) + ...)`` with ``q`` a
+    ``where`` of three sums, and the sums of a value of a few lines multiplied
+    into hundreds. loopy realizes each occurrence as a loop of its own:
+    building such a kernel took minutes and ran out of memory. Where a sum
+    occurs twice or more, every outermost sum of the value is assigned to a
+    private temporary of its own in the statement's loops, before it and under
+    its guard, and the value reads the temporaries: each sum is computed once
+    per instance, and loopy realizes one loop per distinct sum. All of them
+    are, and not only the repeated ones, so that the statement reduces over
+    nothing while the sums it waits for do (note 8 in ``docs/loopy-notes.md``).
+
+    A sum is computed where C would evaluate it in the value, and nowhere
+    else: one read only in an arm of a select (a ``where``, or an ``if`` on
+    data) is computed where its arm is taken, under the conditions that choose
+    the arm (:func:`_read_where`). The arm not taken may read past an array
+    there, ``u[nbr[a], j]`` where ``nbr[a]`` is ``-1``, and nothing checks
+    those reads, as nothing makes them. Where one of those conditions reads a
+    sum itself, the value is left as it is: a sum's instruction would have to
+    wait for another's, which loopy cannot order when the two share a loop.
+
+    Sums are told apart by :class:`_Keys`, so that two that differ in a
+    literal's type alone get a temporary each. Returns the temporaries, by
+    name, with the sum each holds and where it is computed (``None`` for
+    wherever the statement is), and the value.
+    """
+    key = _Keys()
+    found = _outermost_loopy_sums(body)
+    keys = [key(reduction) for reduction, _path in found]
+    if len(keys) == len(set(keys)):
+        return [], body
+    sums: dict[int, Any] = {}
+    paths: dict[int, list[_Path]] = {}
+    for name, (reduction, path) in zip(keys, found, strict=True):
+        sums.setdefault(name, reduction)
+        paths.setdefault(name, []).append(path)
+    where = {name: _read_where(paths[name], key) for name in sums}
+    for condition in where.values():
+        if condition is not None and _outermost_loopy_sums(condition):
+            return [], body
+    names: dict[int, str] = {}
+    for name in sums:
+        names[name] = builder.fresh_argument(f"{prefix}_{len(names)}")
+    builder.shared_sums.update(names.values())
+    return [(names[name], sums[name], where[name]) for name in sums], (
+        _SumsByName(names, key)(body)
+    )
 
 
 def reductions_of(expr: Any) -> tuple[Reduction, ...]:
@@ -2142,6 +2390,10 @@ class Lowering:
     argument the kernel writes, so it is among ``outputs``; the executor
     passes it zeroed, reads it after the run, and keeps it out of the
     results, which :attr:`results` lists.
+
+    ``sum_statements`` maps each instruction that computes a sum of a
+    statement once, before the statement (:func:`_shared_sums`), to the
+    statement, so that a message about the instruction names the statement.
     """
 
     term: Term
@@ -2161,6 +2413,7 @@ class Lowering:
     checks: dict[str, str] = field(default_factory=dict)
     row_length_inits: dict[str, str] = field(default_factory=dict)
     temporary_sizes: dict[str, str] = field(default_factory=dict)
+    sum_statements: dict[str, str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -2861,6 +3114,11 @@ class _Builder:
         self.reduction_renames: dict[tuple[str, int], dict[str, str]] = {}
         self.reduction_domains: dict[tuple[str, int], isl.Set] = {}
         self.extra_inames: set[str] = set()
+        #: The binders of each statement's sums, by statement id.
+        self._binders: dict[str, set[str]] = {}
+        #: The private temporaries that hold a statement's sums once each
+        #: (:func:`_shared_sums`).
+        self.shared_sums: set[str] = set()
         self._renames: list[dict[str, str]] = []
         #: The statement whose expressions are being lowered, which is the
         #: other half of a reduction's key.
@@ -3207,12 +3465,15 @@ class _Builder:
         the statement's sums.
         """
         stmt = next(s for s in self.term.stmts if s.id == stmt_id)
-        binders = {
-            name
-            for reduction in reductions_of(stmt.expr)
-            for name in reduction.inames
-        }
-        binders |= self.extra_inames
+        binders = self._binders.get(stmt_id)
+        if binders is None:
+            binders = {
+                name
+                for reduction in reductions_of(stmt.expr)
+                for name in reduction.inames
+            }
+            self._binders[stmt_id] = binders
+        binders = binders | self.extra_inames
         return _without_loops_ignored(
             domain,
             _domain_over(stmt.domain, stmt.inames),
@@ -3251,6 +3512,15 @@ class _Builder:
                         break
                 if chosen is None and not any(name in owner for name in names):
                     chosen = names
+            else:
+                # Binders another statement has: fresh ones, and the same fresh
+                # ones for every sum of this statement over the same domain, as
+                # its own binders would be. A sum a Python temporary holds,
+                # written out at every use, is then one sum (_shared_sums).
+                for other, allocated in known:
+                    if allocated != names and _same_set(domain, other):
+                        chosen = allocated
+                        break
             if chosen is None:
                 chosen = self._fresh_inames(names, taken)
             if not any(allocated == chosen for _other, allocated in known):
@@ -4179,6 +4449,9 @@ def lower_generic(
     #: domain is widened by :func:`_merge_domains` can get it back as a
     #: predicate; see :func:`_restore_narrower_domains`.
     own_domains: dict[str, list[isl.Set]] = {}
+    #: Each instruction that computes a sum of a statement once, before it
+    #: (:func:`_shared_sums`), and the statement.
+    sum_statements: dict[str, str] = {}
     cuts = _depth_cuts(term, ragged_bounds)
 
     for stmt in term.stmts:
@@ -4293,6 +4566,30 @@ def lower_generic(
                     "For a conditional address, save the guard in a separate array"
                 )
             predicates = frozenset([condition])
+        sums, body = _shared_sums(body, f"sum_{insn_id}", builder)
+        # The sums wait for what the statement waits for, and not for one
+        # another: two instructions that reduce over one iname, one after the
+        # other, are a cycle to loopy (note 8 in docs/loopy-notes.md).
+        before = frozenset(depends)
+        for position, (name, reduction, where) in enumerate(sums):
+            sum_id = f"{insn_id}_sum{position}"
+            insns.append(
+                lp.Assignment(
+                    assignee=prim.Variable(name),
+                    expression=reduction,
+                    id=sum_id,
+                    within_inames=frozenset(stmt.inames),
+                    within_inames_is_final=True,
+                    depends_on=before,
+                    depends_on_is_final=True,
+                    predicates=(
+                        predicates if where is None else predicates | {where}
+                    ),
+                )
+            )
+            own_domains[sum_id] = own_domains[_sanitize(stmt.id)]
+            sum_statements[sum_id] = stmt.id
+            depends.add(sum_id)
         insns.append(
             lp.Assignment(
                 assignee=assignee,
@@ -4498,6 +4795,7 @@ def lower_generic(
         temporary_sizes=dict(builder.temporary_sizes),
         checks=dict(term.checks),
         row_length_inits=count_ids,
+        sum_statements=sum_statements,
     )
 
 
@@ -5030,6 +5328,7 @@ def _arguments(
         and name not in dict(term.params)
         and name not in temporaries
         and name not in tables
+        and name not in builder.shared_sums
     ]
     scalars = {name for name, typ in term.params if not isinstance(typ, ArrType)}
 
@@ -5194,6 +5493,13 @@ def _arguments(
         declared.add(name)
     for name, values in term.tables:
         args.append(_table(name, values, builder.target))
+        declared.add(name)
+    for name in sorted(builder.shared_sums):
+        args.append(
+            lp.TemporaryVariable(
+                name, None, shape=(), address_space=lp.AddressSpace.PRIVATE
+            )
+        )
         declared.add(name)
 
     return args, tuple(array_args), tuple(value_args), tuple(outputs)

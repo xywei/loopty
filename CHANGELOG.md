@@ -6,6 +6,16 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A statement whose value writes one sum out more than once, through Python
+  temporaries that hold sums, computes each distinct sum once, into a private
+  temporary before the statement. loopy realized every occurrence as a loop of
+  its own, and a statement of ten sums used through a few temporaries (a few
+  hundred occurrences) took minutes to build and ran out of memory. A sum read
+  only in an arm of a `where` or of an `if` on data is computed only where that
+  arm is taken, as it was inside the statement; a statement where the
+  condition that chooses such an arm reads a sum keeps its sums in place. Two
+  sums alike but for a literal's type are two sums.
+- Walking a term's expressions no longer costs their size times their depth.
 - Add precompute and recompute as checked term steps.
   `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
   a statement's value that read only the given loops, sums' binders and index
