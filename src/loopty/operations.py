@@ -336,6 +336,14 @@ class ScalarLiteral(TypeCast):
     The type-cast interface gives ordinary loopy mappers its result type
     and a child with no dependencies. Loopty's target and affine readers
     recover the scalar from its bits.
+
+    loopy's type inference still types the child, and it refuses an integer
+    constant outside ``int64`` ("integer constant too large"). So the bits are
+    kept as signed 64-bit words: one word for a scalar of up to eight bytes,
+    and for a ``complex128`` a sum of its two words, real part first, which
+    loopy types as an ``int64`` too. Read unsigned, the bits of a negative
+    ``float64`` such as ``-1.0`` are ``0xBFF0000000000000``, which is past
+    ``int64``, and a kernel with one stopped in type inference.
     """
 
     mapper_method = "map_type_cast"
@@ -343,12 +351,22 @@ class ScalarLiteral(TypeCast):
     @classmethod
     def of(cls, value: np.generic) -> ScalarLiteral:
         bits = np.asarray(value, dtype=value.dtype.newbyteorder("<")).tobytes()
-        return cls(value.dtype, int.from_bytes(bits, "little"))
+        words = [
+            int.from_bytes(bits[start:start + 8], "little", signed=True)
+            for start in range(0, len(bits), 8)
+        ]
+        child = words[0] if len(words) == 1 else prim.Sum(tuple(words))
+        return cls(value.dtype, child)
 
     @property
     def value(self) -> Any:
         dtype = self.type.numpy_dtype
-        bits = int(self.child).to_bytes(dtype.itemsize, "little")
+        child = self.child
+        words = child.children if isinstance(child, prim.Sum) else (child,)
+        size = min(dtype.itemsize, 8)
+        bits = b"".join(
+            int(word).to_bytes(size, "little", signed=True) for word in words
+        )
         return np.frombuffer(bits, dtype=dtype.newbyteorder("<"))[0]
 
 
