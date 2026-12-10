@@ -137,6 +137,7 @@ if TYPE_CHECKING:
 __all__ = [
     "COUNT_PARAM",
     "COUNT_PARAM_REFLECTED",
+    "C_COUNTER_DTYPE",
     "GCC_NO_CONTRACTION_PRAGMA",
     "NO_CONTRACTION_FLAG",
     "NO_CONTRACTION_PRAGMAS",
@@ -187,6 +188,20 @@ NO_CONTRACTION_FLAG = "-ffp-contract=off"
 #: false; ``Nat`` and ``Int`` hold the whole ``int64`` range since #101. GCC and
 #: clang both take it; OpenCL C has no such build option (note 20).
 WRAP_FLAG = "-fwrapv"
+
+#: The type the C target declares its loop counters in. loopy declares them
+#: in its index type, ``int32``, and under :data:`WRAP_FLAG` a 32-bit counter
+#: in a subscript such as ``O[n * ro[t] + i]`` may wrap round, so GCC cannot
+#: prove the address affine in ``i`` and leaves the loop scalar ("not
+#: vectorized"); with a 64-bit counter the same loop, built with the same
+#: flags, is vectorized. Only the declaration changes. loopy still types a
+#: loop variable as ``int32``, so every operation, conversion and helper it
+#: writes is the one it wrote, and a counter, which stays below its loop's
+#: bound, has the value it had; where an operation of loop variables could
+#: leave 32 bits, the lowering computes it in 64 bits already (#149). The
+#: sizes are still passed as ``int32``, and OpenCL keeps 32-bit counters.
+C_COUNTER_DTYPE = np.dtype(np.int64)
+
 
 #: GCC's own spelling of the flag in the source, behind a guard that keeps it
 #: from any other compiler. The flag pins the build loopty runs; this pins the
@@ -517,6 +532,9 @@ class _CCode(CASTBuilder):
             from cgen import Pragma
 
             hints = [*hints, Pragma(pragma)]
+        if iname_dtype.numpy_dtype == np.int32:
+            # Declared wider than loopy types it; see C_COUNTER_DTYPE.
+            iname_dtype = NumpyType(C_COUNTER_DTYPE)
         return super().emit_sequential_loop(
             codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
         )

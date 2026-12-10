@@ -103,7 +103,7 @@ def test_the_rule_runs_natively_compiled_and_interpreted_alike() -> None:
 
 def test_the_generated_code_has_the_rules_loop_inside_the_callers() -> None:
     code = emit_code(calls.matvec)
-    assert "for (int32_t k = 0; k <= -1 + n; ++k)" in code
+    assert "for (int64_t k = 0; k <= -1 + n; ++k)" in code
     assert "A[n * i + k] * x[k]" in code
 
 

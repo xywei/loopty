@@ -6,6 +6,27 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- The C target declares its loop counters as 64-bit integers (`for (int64_t i
+  = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
+  subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove
+  the address affine and left the loop scalar; the same loop is vectorized now.
+  Only the declaration changes: loopy still types a loop variable as `int32`,
+  so every operation it writes is the one it wrote, and no value changes. The
+  sizes are still passed as `int32`, and OpenCL keeps 32-bit counters.
+
+- A kernel whose statement holds a negative real literal beside an equal integer,
+  such as `(k - 1.0) * p[k - 1]`, builds: the literal's bits reached loopy as an
+  integer past `int64`, and loopy's type inference stopped with "integer
+  constant too large". The bits are kept as signed 64-bit words now.
+
+- `Schedule.with_host_isa()` builds with `-fno-trapping-math` as well, so GCC
+  vectorizes a loop such as
+  `where(ok, w[i] * (1.0 / sqrt(where(ok, r[i], 1.0))), 0.0)`, which it kept
+  scalar: it computes both arms in vector lanes and keeps one. A plain ratio
+  in a `where` may vectorize without the flag where the vector instructions
+  mask lanes (AVX-512). The flag changes no value. Note 36 in
+  `docs/loopy-notes.md` has the branch-free form for a build without it.
+
 - An index whose `Fin` element type is shorter than the axis it indexes is in
   bounds by type: `fs: Arr[Fin[nf], Fin[120]]` read as `C[q, fs[f], i]` with
   that axis 240 long, or `Fin[m]` into `Fin[m + 1]`. The rule asked for the

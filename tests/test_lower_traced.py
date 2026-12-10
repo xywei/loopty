@@ -1404,7 +1404,7 @@ def test_an_ilp_split_runs_its_lanes_in_one_loop_of_the_sum() -> None:
     )
     assert {fact.status.value for fact in schedule.facts()} == {"decided"}
     code = emit_code(schedule)
-    assert code.count("for (int32_t b = ") == 1, code
+    assert code.count("for (int64_t b = ") == 1, code
     rng = np.random.default_rng(0)
     for nq in (3, 5):  # a multiple of the split, and not
         F = rng.standard_normal((nq, 4, 4))
@@ -1442,11 +1442,11 @@ def test_a_sum_bounded_by_a_scalar_or_under_a_guard_names_no_loop() -> None:
     schedule = (
         Schedule(first_rows).split(first_rows.i, 2).tag(first_rows.i.inner, "ilp")
     )
-    assert emit_code(schedule).count("for (int32_t j = ") == 1
+    assert emit_code(schedule).count("for (int64_t j = ") == 1
     out = run(schedule, x=x, y=np.zeros(5))
     assert np.allclose(out["y"], np.where(np.arange(5) < 3, x.sum(axis=1), 0.0))
     schedule = Schedule(added_up).split(added_up.i, 2).tag(added_up.i.inner, "ilp")
-    assert emit_code(schedule).count("for (int32_t j = ") == 1
+    assert emit_code(schedule).count("for (int64_t j = ") == 1
     out = run(schedule, m=3, x=np.arange(5.0), y=np.zeros(5))
     assert np.allclose(out["y"], 3.0 * np.arange(5.0))
 
@@ -1503,7 +1503,7 @@ def long_extent(x: Arr[Fin[long], Real]):  # noqa: F821
 
 @kernel
 def double_counter(x: Arr[Fin[n], Real]):  # noqa: F821
-    """A loop variable spelled like a C type: ``for (int32_t double = 0; ...)``."""
+    """A loop variable spelled like a C type: ``for (int64_t double = 0; ...)``."""
     for double in x.dom:
         x[double] = 1.0
 
