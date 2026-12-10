@@ -112,6 +112,9 @@ All notable changes to loopty are recorded here. The format follows
 - Add `loopty.math.where(c, a, b)`: a value chosen by a condition as one
   select, without running the body once more per condition.
 
+- Add `loopty.special` with `exp1`, `ein` and `owens_t`, written from their
+  formulas with fixed operation counts, so every target can compile them.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
