@@ -37,11 +37,12 @@ import math
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
+from lanky.terms import Abs, Extremum
 from loopy.diagnostic import LoopyIndexError
 
 from loopty.lower import LoweringError, walk
@@ -1244,6 +1245,15 @@ def _overflows(
     witness = _integer_overflow(prefix, loops, sizes, bits=bits)
     if witness is None:
         return
+    raise _CompiledIntegerOverflow(
+        _overflow_message(term, stmt, prefix, bits, witness)
+    )
+
+
+def _overflow_message(
+    term: Term, stmt: Stmt, prefix: Any, bits: int, witness: _Witness
+) -> str:
+    """Why the compiled run refuses exact loop arithmetic, and the fix."""
     fix = (
         "Convert one operand to np.int64 before a value sum, "
         "or keep a loop predicate's arithmetic inside int32"
@@ -1252,12 +1262,32 @@ def _overflows(
         "operand to a real before the operation if floating-point "
         "arithmetic is intended"
     )
-    raise _CompiledIntegerOverflow(
+    written = f"{_written(prefix)} at {stmt.where}"
+    if not witness.unresolved and not witness.unbounded:
+        return (
+            f"the compiled run of {term.name} stops before it starts: "
+            f"it cannot represent {written} as a signed {bits}-bit "
+            f"integer ({witness.point}). Python computes this loop "
+            f"arithmetic exactly. {fix}"
+        )
+    if witness.unbounded:
+        why = witness.point
+    else:
+        spelled = dict(term.reflected)
+        lengths = ", ".join(
+            _shown(spelled[name]) if name in spelled else name
+            for name in witness.unresolved
+        )
+        why = (
+            f"{witness.point}, a point the loops reach for some value of "
+            f"{lengths}, which the call's sizes do not fix"
+        )
+    return (
         f"the compiled run of {term.name} stops before it starts: "
-        "it cannot represent "
-        f"{_written(prefix)} at {stmt.where} as a signed {bits}-bit "
-        f"integer ({witness}). Python computes this loop "
-        f"arithmetic exactly. {fix}"
+        f"it cannot show that {written} fits a signed {bits}-bit "
+        f"integer ({why}). Python computes this loop arithmetic "
+        "exactly, and the compiled kernel would compute it in C's type, "
+        f"where it may wrap. {fix}"
     )
 
 
@@ -1275,6 +1305,55 @@ def _integer_span(
     if affines is not None and region is not None and id(expr) in affines:
         values = affines[id(expr)].intersect_domain(region)
         return values.min_val().to_python(), values.max_val().to_python()
+    if isinstance(
+        expr, prim.Comparison | prim.LogicalNot | prim.LogicalAnd | prim.LogicalOr
+    ):
+        # A truth value, which Python adds as 0 or 1.
+        return 0, 1
+    absolute = None
+    if isinstance(expr, Abs):
+        absolute = expr.operand
+    elif (
+        isinstance(expr, prim.Call)
+        and isinstance(expr.function, prim.Variable)
+        and expr.function.name == "abs"
+        and len(expr.parameters) == 1
+    ):
+        absolute = expr.parameters[0]
+    if absolute is not None:
+        # Python's abs keeps a Python int one (loopty.promotion).
+        inner = _integer_span(absolute, variables, affines, region)
+        if inner is None:
+            return None
+        low, high = inner
+        if low >= 0:
+            return low, high
+        if high <= 0:
+            return -high, -low
+        return 0, max(-low, high)
+    smallest = isinstance(expr, prim.Min) or (
+        isinstance(expr, Extremum) and expr.function == "min"
+    )
+    largest = isinstance(expr, prim.Max) or (
+        isinstance(expr, Extremum) and expr.function == "max"
+    )
+    if smallest or largest or isinstance(expr, prim.If):
+        # A conditional expression is either branch, whichever the
+        # condition picks.
+        if isinstance(expr, prim.If):
+            parts = (expr.then, expr.else_)
+        elif isinstance(expr, Extremum):
+            parts = tuple(expr.arguments)
+        else:
+            parts = tuple(expr.children)
+        spans = [_integer_span(part, variables, affines, region) for part in parts]
+        if not spans or any(span is None for span in spans):
+            return None
+        if smallest:
+            return min(a for a, _ in spans), min(b for _, b in spans)
+        if largest:
+            return max(a for a, _ in spans), max(b for _, b in spans)
+        return min(a for a, _ in spans), max(b for _, b in spans)
     if not isinstance(expr, _CONVERTING):
         return None
     operands = _operands(expr)
@@ -1331,21 +1410,56 @@ def _integer_span(
     return current
 
 
+class _Witness(NamedTuple):
+    """Where :func:`_integer_overflow` finds loop arithmetic leaving its range.
+
+    ``point`` says where, as ``outside int64 at i = 6209``. ``unresolved``
+    names the parameters of the loops no size of the call fixes (a ragged
+    row's length), over every value of which the point was looked for, and
+    ``unbounded`` says that no bound of the value is known at all; either
+    makes the witness one the loops may reach rather than one they reach.
+    """
+
+    point: str
+    unresolved: tuple[str, ...] = ()
+    unbounded: bool = False
+
+
 def _integer_overflow(
     expr: Any, loops: isl.Set, sizes: Mapping[str, int], *, bits: int = 64
-) -> str | None:
-    """Find a concrete point where exact index arithmetic leaves its compiled range.
+) -> _Witness | None:
+    """Find a point where exact index arithmetic may leave its compiled range.
 
     Most expressions fit even over the whole index type. For the rest,
     intersect with the actual loop domain, using interval bounds to discard
     whole regions at once. Splitting a possibly overflowing box until its
     coordinates are fixed prevents spurious reports from correlated inames.
+
+    ``None`` only where the value is shown to fit. A parameter of the loops
+    that no size fixes, the length of a ragged row, ranges over the index
+    type, as the compiled loop's own counter does, and an expression whose
+    value has no known bound is a witness: unknown is never taken to fit.
     """
     names = {node.name for node in walk(expr) if isinstance(node, prim.Variable)}
+    index_limits = -(2**31), 2**31 - 1
+    unresolved = tuple(
+        name for name in loops.get_var_names(isl.dim_type.param) if name not in sizes
+    )
+    for name in unresolved:
+        # A parameter no size fixes, the length of a ragged row or the binder
+        # of an enclosing sum, is a value of the index type in the compiled
+        # code, like the counter of a loop: a dimension of the points, over
+        # every value of it, which keeps how it bounds the others.
+        k = loops.find_dim_by_name(isl.dim_type.param, name)
+        loops = loops.lower_bound_val(isl.dim_type.param, k, index_limits[0])
+        loops = loops.upper_bound_val(isl.dim_type.param, k, index_limits[1])
+        last = loops.dim(isl.dim_type.set)
+        loops = loops.move_dims(isl.dim_type.set, last, isl.dim_type.param, k, 1)
+        loops = loops.set_dim_name(isl.dim_type.set, last, name)
     dims = loops.get_var_names(isl.dim_type.set)
+    params = loops.get_var_names(isl.dim_type.param)
     fixed = {name: (int(value), int(value)) for name, value in sizes.items()}
     positions = [i for i, name in enumerate(dims) if name in names]
-    index_limits = -(2**31), 2**31 - 1
     full = {**fixed, **{dims[i]: index_limits for i in positions}}
 
     from loopty import flow
@@ -1353,17 +1467,23 @@ def _integer_overflow(
     affines: dict[int, isl.PwAff] = {}
     limit = 1 << (bits - 1)
 
-    def inside(ranges: Mapping[str, tuple[int, int]], region: isl.Set | None) -> bool:
-        span = _integer_span(expr, ranges, affines, region)
-        return span is None or (-limit <= span[0] and span[1] < limit)
+    def span(
+        ranges: Mapping[str, tuple[int, int]], region: isl.Set | None
+    ) -> tuple[int, int] | None:
+        return _integer_span(expr, ranges, affines, region)
 
-    if inside(full, None):
+    def fits(found: tuple[int, int] | None) -> bool:
+        return found is not None and -limit <= found[0] and found[1] < limit
+
+    if fits(span(full, None)):
         return None
-    params = loops.get_var_names(isl.dim_type.param)
     for k, name in enumerate(params):
-        if name not in sizes:
-            return None
         loops = loops.fix_val(isl.dim_type.param, k, int(sizes[name]))
+    if unresolved:
+        # The compiled loop counters are of the index type, as in ``full``.
+        for k in positions:
+            loops = loops.lower_bound_val(isl.dim_type.set, k, index_limits[0])
+            loops = loops.upper_bound_val(isl.dim_type.set, k, index_limits[1])
     # Correlated variables can give much sharper bounds than their individual
     # ranges. In a diagonal domain i-j may be identically zero.
     known = {name: str(value) for name, value in sizes.items() if name not in dims}
@@ -1389,11 +1509,19 @@ def _integer_overflow(
             ranges[dims[k]] = low, high
             if high - low > width:
                 width, widest = high - low, k
-        if inside(ranges, region):
+        found = span(ranges, region)
+        if fits(found):
             continue
+        coords = ", ".join(f"{dims[k]} = {ranges[dims[k]][0]}" for k in positions)
+        if found is None:
+            # No bound is known; splitting the region would not find one.
+            return _Witness(
+                "no bound of its value over the loops is known",
+                unresolved, unbounded=True,
+            )
         if widest is None:
-            coords = ", ".join(f"{dims[k]} = {ranges[dims[k]][0]}" for k in positions)
-            return f"outside int{bits} at {coords}" if coords else f"outside int{bits}"
+            point = f"outside int{bits} at {coords}" if coords else f"outside int{bits}"
+            return _Witness(point, unresolved)
         low, high = ranges[dims[widest]]
         mid = (low + high) // 2
         pending.append(region.lower_bound_val(isl.dim_type.set, widest, mid + 1))
