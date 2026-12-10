@@ -6,6 +6,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A kernel whose statement holds a negative real literal beside an equal integer,
+  such as `(k - 1.0) * p[k - 1]`, builds: the literal's bits reached loopy as an
+  integer past `int64`, and loopy's type inference stopped with "integer
+  constant too large". The bits are kept as signed 64-bit words now.
 - Add precompute and recompute as checked term steps.
   `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
   a statement's value that read only the given loops, sums' binders and index
