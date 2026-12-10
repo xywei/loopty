@@ -655,7 +655,7 @@ def test_a_sum_outside_a_sequential_loop_is_the_order_loopy_drops(
     with pytest.warns(UserWarning, match="Cannot satisfy constraint"):
         code = loopy_says_code(plain_opencl, schedule)
     assert "acc_s_outer_s_inner[" not in code
-    assert code.index("for (int32_t t_inner") < code.index("for (int32_t s_outer")
+    assert code.index("for (int64_t t_inner") < code.index("for (int64_t s_outer")
 
 
 def test_retargeting_a_device_schedule_to_c_refuses_its_axes(plain_opencl) -> None:
