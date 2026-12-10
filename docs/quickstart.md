@@ -362,6 +362,17 @@ array built once and applied many times can be checked once per buffer:
 (assumed)`. [device-runs.md](device-runs.md#compiled-calls-on-device-arrays)
 has the rest.
 
+On the host a call checks its arguments in Python before the kernel runs,
+some tens of microseconds, which is more than a small kernel's work. A call
+that passes the same arrays as the last one, and whose arguments the
+contract reads only for their layout (real arrays and numbers), is not
+checked again. A kernel applied many times to arrays refilled in place can
+also be prepared: `step = spmv_on_host.prepare(cnt=..., col=..., val=...,
+x=x, y=y)` checks that call once and runs it, and calling it, `step()`, runs
+the kernel again on the same arrays with no checks at all. The promise is
+`checking_once`'s, for every argument: the index arrays, counts and offsets
+keep their values.
+
 ## The stencil, and a transformation that is refused
 
 `examples/stencil_skew.py` is one-dimensional Jacobi in time:
