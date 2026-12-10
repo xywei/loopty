@@ -316,6 +316,8 @@ from loopty.handles import (
 from loopty.hoist import hoist_invariants
 from loopty.isl_reading import declining_methods
 from loopty.lower import (
+    HostLanes,
+    HostThreads,
     Lowering,
     _plain,
     _reduction_nesting,
@@ -323,6 +325,7 @@ from loopty.lower import (
     is_reserved,
     lower_generic,
     reductions_of,
+    with_host_flags,
 )
 from loopty.named import as_isl, domains_of, guarded_domain, to_named, with_domains
 from loopty.obligations import IslOnly
@@ -351,13 +354,22 @@ __all__ = [
 #: order their instances either; :func:`_work_items` is the rest of that.
 _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 
+#: The host's own concurrency on the C target, which loopy 2025.2 has no tag
+#: for: ``"threads"``, the iterations of a loop on OpenMP threads
+#: (:meth:`Schedule.parallel`), and ``"lanes"``, in vector lanes
+#: (:meth:`Schedule.simd`). loopy runs the loop in sequence, and loopty's C
+#: code puts the pragma before it (:class:`loopty.lower.HostThreads`).
+_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes}
+
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
 
 def parallel_tag(tag: str) -> bool:
     """Does ``tag`` mark an iname as carrying no order?"""
-    return tag in _C_SIMD_TAGS or any(
-        tag.startswith(prefix) for prefix in PARALLEL_TAG_PREFIXES
+    return (
+        tag in _C_SIMD_TAGS
+        or tag in _HOST_TAGS
+        or any(tag.startswith(prefix) for prefix in PARALLEL_TAG_PREFIXES)
     )
 
 
@@ -1844,9 +1856,15 @@ def data_dependent_inames(
 
 
 def _loopy_tag(tag: Any) -> Any:
-    """loopy's own reading of a tag, whether it is given as text or not."""
+    """loopy's own reading of a tag, whether it is given as text or not.
+
+    The host's tags (:data:`_HOST_TAGS`) are loopty's, which loopy holds as
+    tags with no implementation of their own: it runs such a loop in sequence.
+    """
     from loopy.kernel.data import parse_tag
 
+    if isinstance(tag, str) and tag in _HOST_TAGS:
+        return _HOST_TAGS[tag]()
     return parse_tag(tag)
 
 
@@ -2210,10 +2228,9 @@ def _reduction_role(tag: str | None) -> str:
         LocalInameTagBase,
         UnrolledIlpTag,
         UnrollTag,
-        parse_tag,
     )
 
-    parsed = parse_tag(tag)
+    parsed = _loopy_tag(tag)
     if isinstance(parsed, UnrolledIlpTag):
         return "ilp"
     if isinstance(parsed, UnrollTag):
@@ -4671,7 +4688,6 @@ class Schedule:
         :meth:`on_groups` and :meth:`on_items` are this step written in
         words, and their facts and history say it as they were written.
         """
-        from loopy.kernel.data import parse_tag
 
         if isinstance(loop, Mapping):
             if tag is not None:
@@ -4715,7 +4731,7 @@ class Schedule:
                 given.setdefault(name, handle)
         for name, value in inames.items():
             try:
-                parse_tag(value)
+                _loopy_tag(value)
             except ValueError as exc:
                 if value in _C_SIMD_TAGS:
                     raise ValueError(
@@ -4726,6 +4742,27 @@ class Schedule:
                     f"{text}: loopy cannot read the tag {value!r} of "
                     f"{self._shown(name)}: {exc}"
                 ) from exc
+        for name, value in inames.items():
+            if value in _HOST_TAGS and draft.target not in _C_TARGETS:
+                raise ValueError(
+                    f"{text}: the host's threads and lanes are the C target's; "
+                    f"on {draft.target!r} put {self._shown(name)} on a hardware "
+                    f"axis, on_groups({given[name]!r})"
+                )
+            if value == "threads" and self._atomic and draft.target in _C_TARGETS:
+                raise ValueError(
+                    f"{text}: the C target makes updates atomic in one thread "
+                    f"only, and {', '.join(sorted(self._atomic))} is updated "
+                    "atomically; run its updates in sequence"
+                )
+            if value in _HOST_TAGS and name in draft.reductions:
+                raise ValueError(
+                    f"{text}: {self._shown(name)} is the loop of a sum, whose "
+                    "iterations add into one accumulator; run the loop of the "
+                    "statement around it on the host's "
+                    + ("threads" if value == "threads" else "lanes")
+                    + " instead"
+                )
         for name, value in inames.items():
             if name not in draft.reductions or not parallel_tag(value):
                 continue
@@ -4766,8 +4803,15 @@ class Schedule:
         zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
         draft.tags.update(zeros)
         draft.kernel = _transformed(
-            draft.kernel, lp.tag_inames, {**dict(inames), **zeros}
+            draft.kernel,
+            lp.tag_inames,
+            {
+                name: _loopy_tag(value) if value in _HOST_TAGS else value
+                for name, value in {**dict(inames), **zeros}.items()
+            },
         )
+        if any(value in _HOST_TAGS for value in inames.values()):
+            draft.kernel = _transformed(draft.kernel, with_host_flags)
         draft.kernel = _transformed(
             draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
@@ -4775,6 +4819,82 @@ class Schedule:
                for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
+
+    def parallel(self, loop: Any) -> Schedule:
+        """Run a loop's iterations on the host's threads: ``parallel(k.box)``.
+
+        The C target's parallel loop, ``#pragma omp parallel for`` before it,
+        each temporary its iterations write private to each thread, and the
+        kernel built with ``-fopenmp``; ``OMP_NUM_THREADS`` sets how many
+        threads run it. It is checked as a work group axis is on a device:
+        two iterations of the loop run in no order, so a dependence between
+        two of them, through any array, is refused with the pair. A sum's
+        loop is refused, since its iterations add into one accumulator; the
+        loop of the statement the sum is in is the one to run in parallel.
+        On a device, :meth:`on_groups` is the same step.
+        """
+        if isinstance(loop, Mapping):
+            raise TypeError("parallel() takes one loop handle")
+        return self._tag(
+            loop, "threads", text=f"parallel({loop!r})",
+            recipe=("parallel", (loop,), {}),
+        )
+
+    def simd(self, loop: Any) -> Schedule:
+        """Run a loop's iterations in the host's vector lanes: ``simd(k.b)``.
+
+        ``#pragma omp simd`` before the loop, each temporary its iterations
+        write private to each lane, the kernel built with ``-fopenmp-simd``.
+        Checked as :meth:`parallel` is: the lanes run in no order. Pair it with
+        :meth:`with_host_isa` where the kernel's types allow contraction, so
+        the compiler has the host's vector instructions to use.
+        """
+        if isinstance(loop, Mapping):
+            raise TypeError("simd() takes one loop handle")
+        return self._tag(
+            loop, "lanes", text=f"simd({loop!r})", recipe=("simd", (loop,), {})
+        )
+
+    def with_host_isa(self) -> Schedule:
+        """Build for the host's own instruction set: ``-march=native``.
+
+        loopy builds C with ``-O3`` for a generic processor, so the compiler
+        has neither the host's widest vectors nor its fused multiply-add.
+        This step adds ``-march=native`` and ``-fno-math-errno`` (a library
+        call such as ``sqrt`` sets no ``errno``, so it may be an instruction
+        and be vectorized), and, where every output's class allows a
+        contraction (see :func:`loopty.lower.allows_contraction`),
+        ``-ffp-contract=fast``, so ``a * b + c`` may be one rounding; a
+        kernel with an ``exact`` output keeps ``-ffp-contract=off``. The flags
+        are part of the kernel's build and of the code cache's key, and a
+        build for one host is not a build for another. It moves no instance
+        and is checked as the steps around it are.
+        """
+        from loopty.lower import NO_CONTRACTION_FLAG, allows_contraction
+
+        text = "with_host_isa()"
+        recipe = ("with_host_isa", (), {})
+        draft = self._draft()
+        if draft.target not in _C_TARGETS:
+            raise ValueError(
+                f"{text}: a host build is the C target's; {draft.target!r} "
+                "builds for its device"
+            )
+        flags = ["-march=native", "-fno-math-errno"]
+        if allows_contraction(self._term):
+            flags.append("-ffp-contract=fast")
+
+        def built(kernel: Any) -> Any:
+            entry = kernel.default_entrypoint
+            options = [
+                flag for flag in (entry.options.build_options or ())
+                if not (flag == NO_CONTRACTION_FLAG and "-ffp-contract=fast" in flags)
+            ]
+            added = [flag for flag in flags if flag not in options]
+            return lp.set_options(kernel, build_options=[*options, *added])
+
+        draft.kernel = _transformed(draft.kernel, built)
+        return self._commit(draft, text, recipe, cast=False)
 
     def on_groups(self, loop: Any, axis: int = 0) -> Schedule:
         """Run each value of a loop in a work group of its own: ``tag(loop, "g.0")``.
@@ -8910,6 +9030,13 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
+        threads = sorted(name for name, tag in draft.tags.items() if tag == "threads")
+        if threads and draft.target in _C_TARGETS:
+            raise ValueError(
+                f"{text}: the C target's updates are atomic in one thread only, "
+                f"and {', '.join(map(self._shown, threads))} runs on the host's "
+                "threads; leave that loop in sequence, or update distinct cells"
+            )
         draft.atomic.add(array)
         if draft.target not in _C_TARGETS:
             ids = {self._lowering.insn_ids[stmt.id] for stmt in updates}

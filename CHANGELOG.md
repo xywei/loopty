@@ -93,6 +93,22 @@ All notable changes to loopty are recorded here. The format follows
 - Add `loopty.math.erf` and `erfc`, the C library's error functions, native
   through Python's `math`, compiled as the target's.
 
+- Add `Schedule.parallel`, `Schedule.simd` and `Schedule.with_host_isa` for the
+  C target: OpenMP threads and lanes, checked as a work-group axis is, and a
+  build for the host's instruction set where the kernel's accuracy allows. A
+  loop on threads inside a loop in lanes, which OpenMP does not allow, is
+  refused when the code is generated, naming both loops.
+
+- Refuse arguments that disagree on a size they share, naming both, before a
+  compiled run could read past an array or at the wrong stride. A compiled
+  call makes the check too, as one of `contract.shape_checks`.
+
+- Keep a kernel's lowering and loopy's executor across calls, so a compiled
+  call no longer re-lowers or looks its code up again; remember the
+  loop-arithmetic refusal walk for a repeated call it refused nothing in (same
+  term, sizes, dtypes and integers), so that call is not walked again. A
+  `@library` function declared again is picked up at the next call.
+
 - Add `loopty.math.where(c, a, b)`: a value chosen by a condition as one
   select, without running the body once more per condition.
 
