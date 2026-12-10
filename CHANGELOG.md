@@ -93,6 +93,12 @@ All notable changes to loopty are recorded here. The format follows
 - Add `loopty.math.erf` and `erfc`, the C library's error functions, native
   through Python's `math`, compiled as the target's.
 
+- Add `Schedule.parallel`, `Schedule.simd` and `Schedule.with_host_isa` for the
+  C target: OpenMP threads and lanes, checked as a work-group axis is, and a
+  build for the host's instruction set where the kernel's accuracy allows. A
+  loop on threads inside a loop in lanes, which OpenMP does not allow, is
+  refused when the code is generated, naming both loops.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 

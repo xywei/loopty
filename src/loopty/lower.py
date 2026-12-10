@@ -88,6 +88,7 @@ from loopy.target.pyopencl import (
 from loopy.types import NumpyType
 from pymbolic.mapper import Mapper
 from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
+from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.contract import CONVERSIONS, array_storage, compiled_storage
 from loopty.domain import STORAGES, Union
@@ -139,12 +140,16 @@ __all__ = [
     "GCC_NO_CONTRACTION_PRAGMA",
     "NO_CONTRACTION_FLAG",
     "NO_CONTRACTION_PRAGMAS",
+    "OPENMP_FLAG",
+    "OPENMP_SIMD_FLAG",
     "POWER_INCLUDES",
     "RESERVED_PREFIX",
     "RESERVED_WORDS",
     "WRAP_FLAG",
     "CheckedOpenCLTarget",
     "ExpressionLowerer",
+    "HostLanes",
+    "HostThreads",
     "InKernelOpenCLTarget",
     "InProcessCTarget",
     "LoweringError",
@@ -163,6 +168,7 @@ __all__ = [
     "pyopencl_installed",
     "require_pyopencl",
     "target_for",
+    "with_host_flags",
 ]
 
 _LANG_VERSION = (2018, 2)
@@ -370,16 +376,150 @@ class _RealLog2(CMathCallable):
         ), context
 
 
+@tag_dataclass
+class HostThreads(UniqueTag):
+    """A loop whose iterations run on the host's threads: ``Schedule.parallel``.
+
+    loopy 2025.2's C target has no parallel loop; loopy runs a loop with
+    this tag in sequence, as any loop with no implementation tag, and the C
+    code builders of loopty (:class:`_CCode`) put ``#pragma omp parallel for``
+    before it, with every temporary its iterations write private to each
+    thread. The kernel is then built with ``-fopenmp`` (:data:`OPENMP_FLAG`).
+    """
+
+
+@tag_dataclass
+class HostLanes(UniqueTag):
+    """A loop whose iterations run in the host's vector lanes: ``Schedule.simd``.
+
+    ``#pragma omp simd`` before the loop, with the temporaries its iterations
+    write private to each lane, built with ``-fopenmp-simd``
+    (:data:`OPENMP_SIMD_FLAG`), which honours the pragma and links nothing.
+    """
+
+
+#: The flag a kernel with a :class:`HostThreads` loop is built with.
+OPENMP_FLAG = "-fopenmp"
+
+#: The flag a kernel with a :class:`HostLanes` loop is built with.
+OPENMP_SIMD_FLAG = "-fopenmp-simd"
+
+
+def _host_pragma(codegen_state: Any, iname: str) -> str | None:
+    """The OpenMP pragma before the loop over ``iname``, or ``None``.
+
+    Every temporary an instruction inside the loop writes is a variable of
+    the function in loopy's code, declared once at its top, so each thread
+    (or lane) needs its own: ``private`` where nothing outside the loop
+    writes it too, ``firstprivate`` where something does, so that what it
+    held before the loop is what each thread starts from.
+    """
+    kernel = codegen_state.kernel
+    tags = kernel.inames[iname].tags if iname in kernel.inames else frozenset()
+    if any(isinstance(tag, HostThreads) for tag in tags):
+        lanes = _lanes_around(kernel, iname)
+        if lanes:
+            raise ValueError(
+                f"the loop over {iname} runs on the host's threads inside the "
+                f"loop over {', '.join(lanes)}, which runs in vector lanes: "
+                "OpenMP allows no threads inside a simd loop, and the C "
+                "compiler would refuse the code. Put simd() on a loop inside "
+                "the threads' loop, or leave one of the two steps out"
+            )
+        head = "omp parallel for"
+    elif any(isinstance(tag, HostLanes) for tag in tags):
+        head = "omp simd"
+    else:
+        return None
+    temporaries = set(kernel.temporary_variables)
+    inside: set[str] = set()
+    outside: set[str] = set()
+    for insn in kernel.instructions:
+        written = set(insn.assignee_var_names()) & temporaries
+        if iname in insn.within_inames:
+            inside |= written
+        else:
+            outside |= written
+    clauses = []
+    if inside - outside:
+        clauses.append(f"private({', '.join(sorted(inside - outside))})")
+    if inside & outside:
+        clauses.append(f"firstprivate({', '.join(sorted(inside & outside))})")
+    return " ".join([head, *clauses])
+
+
+def _lanes_around(kernel: Any, iname: str) -> list[str]:
+    """The loops in vector lanes that enclose a loop over ``iname``.
+
+    Read from the code's own loop nest (loopy's linearization), so the answer
+    holds however the nest came about: the order a body was written in, a
+    reordering step, or loopy's choice between two statements' loops.
+    """
+    from loopy.schedule import EnterLoop, LeaveLoop
+
+    open_loops: list[str] = []
+    around: list[str] = []
+    for item in kernel.linearization or ():
+        if isinstance(item, EnterLoop):
+            if item.iname == iname:
+                around.extend(
+                    name for name in open_loops
+                    if name not in around and name in kernel.inames
+                    and any(
+                        isinstance(tag, HostLanes)
+                        for tag in kernel.inames[name].tags
+                    )
+                )
+            open_loops.append(item.iname)
+        elif isinstance(item, LeaveLoop):
+            open_loops.pop()
+    return around
+
+
+def with_host_flags(kernel: Any) -> Any:
+    """``kernel`` built with the OpenMP flag each of its host loop tags needs."""
+    entry = (
+        kernel.default_entrypoint
+        if isinstance(kernel, lp.TranslationUnit)
+        else kernel
+    )
+    tags = {type(tag) for iname in entry.inames.values() for tag in iname.tags}
+    wanted = []
+    if HostThreads in tags:
+        wanted.append(OPENMP_FLAG)
+    if HostLanes in tags and HostThreads not in tags:
+        wanted.append(OPENMP_SIMD_FLAG)
+    options = list(entry.options.build_options or ())
+    missing = [flag for flag in wanted if flag not in options]
+    if not missing:
+        return kernel
+    return lp.set_options(kernel, build_options=[*options, *missing])
+
+
 class _CCode(CASTBuilder):
     """The device code of loopty's C targets: loopy's, with numpy's arithmetic.
 
     ``//``, ``%``, ``<<`` and ``>>`` are calls of functions defined as numpy
     defines them (:mod:`loopty.operations`), whose definitions are preambles,
-    and expressions are printed with C's precedence (:class:`_CText`).
+    and expressions are printed with C's precedence (:class:`_CText`). A loop
+    on the host's threads or lanes gets its OpenMP pragma
+    (:func:`_host_pragma`).
     """
 
     def preamble_generators(self) -> Any:
         return [*super().preamble_generators(), numpy_arithmetic_preambles]
+
+    def emit_sequential_loop(
+        self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
+    ):
+        pragma = _host_pragma(codegen_state, iname)
+        if pragma is not None:
+            from cgen import Pragma
+
+            hints = [*hints, Pragma(pragma)]
+        return super().emit_sequential_loop(
+            codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
+        )
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CExpressions(codegen_state)
