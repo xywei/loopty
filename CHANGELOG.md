@@ -6,6 +6,16 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A checkout's `uv sync` compiles the bytecode of what it installs
+  (`[tool.uv] compile-bytecode = true`), as pip does and uv does not by
+  default. Without it every process compiled numpy, islpy, pymbolic, loopy
+  and lanky from source on import wherever it could not write the bytecode
+  beside them, as under `PYTHONDONTWRITEBYTECODE=1`. The imports of a kernel
+  file (numpy, `lanky.prelude`, loopty with the names a kernel uses) took
+  1.56 s and take 1.02 s, and 0.46 s once the editable sources of loopty and
+  lanky are compiled too (one pinned thread of a 2014 server CPU, medians of
+  seven fresh processes). `docs/setup.md` has a section on start-up time.
+
 - The C target declares its loop counters as 64-bit integers (`for (int64_t i
   = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
   subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove
