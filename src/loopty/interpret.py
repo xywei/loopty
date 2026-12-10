@@ -78,7 +78,7 @@ from loopty.contract import (
 )
 from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.library import native_function
-from loopty.math import integer_power
+from loopty.math import erf_native, erfc_native, integer_power
 from loopty.names import check_names, rename
 from loopty.term import (
     Access,
@@ -136,6 +136,10 @@ _FUNCTIONS = {
     "acos": np.arccos,
     "atan": np.arctan,
     "atan2": np.arctan2,
+    # The C library's error functions, which numpy lacks: loopty.math's, cell
+    # by cell, as the native run computes them.
+    "erf": erf_native,
+    "erfc": erfc_native,
     "sinh": np.sinh,
     "cosh": np.cosh,
     "tanh": np.tanh,

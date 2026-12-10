@@ -20,8 +20,14 @@ import pymbolic.primitives as prim
 from loopty.library import refuse_in_array_function
 from loopty.math import _PUBLIC_NAME, FUNCTIONS
 
-# Integer repeated multiplication (ipow) has no NumPy namespace equivalent.
-_MATH = {_PUBLIC_NAME.get(name, name) for name in FUNCTIONS if name != "ipow"}
+# Integer repeated multiplication (ipow) has no NumPy namespace equivalent, and
+# neither have the C library's erf and erfc, which an array function reaches
+# through scipy rather than numpy.
+_MATH = {
+    _PUBLIC_NAME.get(name, name)
+    for name in FUNCTIONS
+    if name != "ipow" and hasattr(np, _PUBLIC_NAME.get(name, name))
+}
 
 
 def _math_call(name, *operands):
