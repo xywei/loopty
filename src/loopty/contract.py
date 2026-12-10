@@ -136,6 +136,7 @@ __all__ = [
     "resolve_sizes",
     "scalar_parameters",
     "shape_checks",
+    "shared_sizes",
     "shared_storage_message",
     "sizes_not_negative",
     "sort_bound",
@@ -1974,6 +1975,49 @@ def no_tables(supplied: Mapping[str, Any]) -> None:
             raise ValueError(passed_message(name, value))
 
 
+def shared_sizes(
+    types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
+) -> None:
+    """Every axis written as a size name has the extent the call gives that name.
+
+    Sizes come from the data (:func:`resolve_sizes`), each from the first
+    argument that has it, a scalar parameter or an array's axis. Two arrays that
+    share a size, ``w: Arr[Fin[nv], Real]`` and ``x: Arr[Fin[np], Fin[nv],
+    Real]``, must agree on it: the compiled kernel indexes both with the one
+    ``nv``, so an argument with another extent was read past its end or at the
+    wrong stride, and loopy's own shape check does not catch every such case.
+    Refused here, naming both arguments. A check of shapes alone
+    (:func:`shape_checks`), so a compiled call makes it on device arrays and
+    :class:`~loopty.compiled.Rows` too.
+    """
+    import pymbolic.primitives as prim
+
+    first: dict[str, str] = {}
+    for name, typ in types.items():
+        if name not in supplied:
+            continue
+        if not isinstance(typ, ArrType):
+            if name in sizes:
+                first.setdefault(name, name)
+            continue
+        if typ.domain is not None:
+            continue
+        for expr, extent in _axis_extents_of(supplied[name], typ):
+            if not isinstance(expr, prim.Variable):
+                continue
+            expected = sizes.get(expr.name)
+            if expected is None:
+                continue
+            if extent != expected:
+                source = first.get(expr.name, "another argument")
+                raise ValueError(
+                    f"shape mismatch: {name} has extent {extent} on its axis "
+                    f"{expr.name}, where {source} gives {expr.name} = {expected}; "
+                    "arguments that share a size must agree on it"
+                )
+            first.setdefault(expr.name, name)
+
+
 def shape_checks(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
@@ -1988,6 +2032,7 @@ def shape_checks(
     """
     sizes_not_negative(types, supplied)
     product_extents(types, supplied, sizes)
+    shared_sizes(types, supplied, sizes)
     domain_arguments(types, supplied, sizes)
 
 
