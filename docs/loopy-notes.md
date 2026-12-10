@@ -1,6 +1,6 @@
 # Notes on loopy and islpy
 
-Thirty-five interactions with loopty's dependencies that cost real debugging
+Thirty-six interactions with loopty's dependencies that cost real debugging
 time, each with the local workaround and the reason it is local. No upstream
 issues were filed: these are notes so that the next person meets the answer
 instead of the symptom.
@@ -1908,3 +1908,34 @@ and loopy's preambles include `stdint.h` before it.
 loopy itself is not patched: its own `bessel_jn` and `bessel_yn` on the
 GNU libc target still need the declaration given as a preamble, as
 `tests/test_library.py` does for the kernel it compares loopty's with.
+
+## 36. GCC keeps a loop scalar when a `where` holds a division
+
+**Symptom.** A kernel whose value is
+`where(ok, w[i] * (1.0 / sqrt(where(ok, r[i], 1.0))), 0.0)`, built with
+`with_host_isa()`, runs one element at a time: `-fopt-info-vec-all` says "not
+vectorized: unsupported control flow in loop". The same loop without the
+`where` vectorizes. A plain ratio, `where(ok, w[i] / r[i], 0.0)`, depends on
+the vector instructions: on an x86-64 CPU with AVX-512 GCC vectorized it
+under its defaults (likely by dividing in masked lanes only), so there the
+test of the ratio passes with or without the fix below; elsewhere it may
+stay scalar as well.
+
+**Cause.** loopy writes `where` as C's conditional expression, which
+evaluates one arm. To use vector lanes GCC computes both arms and keeps one
+per lane, which evaluates the division at points where the source does not.
+Under GCC's default `-ftrapping-math` a floating-point operation may trap,
+so GCC does not evaluate it where the source does not, and it leaves the
+loop scalar.
+
+**Local fix.** `Schedule.with_host_isa()` adds `-fno-trapping-math`. It tells
+GCC that no floating-point operation traps, which holds in the default
+floating-point environment every build runs in; it changes no value
+(`-funsafe-math-optimizations` and the flags `loopty.artifact` refuses are
+other flags). A loop like the one above is then vectorized: on an x86-64 CPU
+with AVX-512 the inverse-root form, over 2**20 elements on one thread, ran 5.7
+times faster. A build without `with_host_isa()` keeps GCC's defaults; there
+the branch-free form
+`w[i] * (1.0 / sqrt(fmax(r[i], tiny))) * where(r[i] > tiny, 1.0, 0.0)` is
+the one GCC vectorizes. `tests/test_host_isa_where.py` compiles the emitted
+source with the build's flags and asks GCC.
