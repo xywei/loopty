@@ -175,7 +175,10 @@ Read the `BY` column.
   it, so it is stated as the length of row `r` and checked like any read.
 - `type` decided two. `x[col[r, j]] is in bounds by type` is the indirection:
   the typing rule never called the oracle, because the element type of `col` is
-  the index type of `x`. `the accumulation into y[r] over j is approx` is the
+  the index type of `x`. (In another kernel, an index array whose element type
+  is shorter than the axis is decided by type too: `fs: Arr[Fin[nf],
+  Fin[120]]` read into an axis 240 long gives the reason `fs[f] : Fin(120),
+  inside Fin(240)`.) `the accumulation into y[r] over j is approx` is the
   exactness class of the reduction, read off what it sums; `realize` is what
   lowers it to `reassoc`, and that lowering is the fact that later licenses the
   tolerance in the differential run.
@@ -256,12 +259,12 @@ void spmv(int32_t const n, int64_t const *__restrict__ cnt, int32_t const *__res
   double acc_j_outer_j_inner;
   int32_t nl_cnt_r;
 
-  for (int32_t r = 0; r <= -1 + n; ++r)
+  for (int64_t r = 0; r <= -1 + n; ++r)
   {
     acc_j_outer_j_inner = (double) (0.0);
     nl_cnt_r = (int32_t) (cnt[r]);
-    for (int32_t j_outer = 0; j_outer <= -1 + loopy_floor_div_pos_b_int32(1 + nl_cnt_r, 2); ++j_outer)
-      for (int32_t j_inner = 0; j_inner <= ((1 + -1 * nl_cnt_r + 2 * j_outer == 0) ? 0 : 1); ++j_inner)
+    for (int64_t j_outer = 0; j_outer <= -1 + loopy_floor_div_pos_b_int32(1 + nl_cnt_r, 2); ++j_outer)
+      for (int64_t j_inner = 0; j_inner <= ((1 + -1 * nl_cnt_r + 2 * j_outer == 0) ? 0 : 1); ++j_inner)
         acc_j_outer_j_inner = acc_j_outer_j_inner + val[off_cnt[r] + j_inner + j_outer * 2] * x[col[off_cnt[r] + j_inner + j_outer * 2]];
     y[r] = acc_j_outer_j_inner;
   }
@@ -361,6 +364,24 @@ array built once and applied many times can be checked once per buffer:
 `col: ..., checked on first use of this buffer, assumed unchanged since
 (assumed)`. [device-runs.md](device-runs.md#compiled-calls-on-device-arrays)
 has the rest.
+
+On the host a call checks its arguments in Python before the kernel runs,
+some tens of microseconds, which is more than a small kernel's work. A call
+that passes the same arrays as the last one, and whose arguments the
+contract reads only for their layout (real arrays and numbers), is not
+checked again. A kernel applied many times to arrays refilled in place can
+also be prepared: `step = spmv_on_host.prepare(cnt=..., col=..., val=...,
+x=x, y=y)` checks that call once and runs it, and calling it, `step()`, runs
+the kernel again on the same arrays with no checks at all. The promise is
+`checking_once`'s, for every argument: the index arrays, counts and offsets
+keep their values.
+
+A call whose kernel has an access the facts leave undecided at its sizes, an
+index read from an array whose element type is longer than the axis, say,
+checks it by running the body in Python on the arguments first, at every
+call. That can cost thousands of times the kernel, so the call says it once,
+with a `loopty.compiled.SlowCall` warning naming the access and the fix:
+declare the index array's element type as the axis's, or a shorter one.
 
 ## The stencil, and a transformation that is refused
 
