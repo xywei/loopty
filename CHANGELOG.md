@@ -17,7 +17,7 @@ All notable changes to loopty are recorded here. The format follows
   integer, a store, a scalar a call converts or a row it is passed. The answers
   are the walk's, and a refusal is never kept. On a Newton-type kernel with
   twelve sums through two levels of index arrays, a call at a new size took 140
-  ms and takes 1.5 ms, against 1.0 ms at a size seen before. The first call in a
+  ms and takes 1.6 ms, against 1.0 ms at a size seen before. The first call in a
   process took 1.6 s and takes 2 ms, since the in-bounds facts the sizes leave
   open are found when the call is compiled too: `compiled()` takes 2.1 s where
   it took 0.5 s, once (one pinned thread of a 2014 server CPU;
