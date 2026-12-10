@@ -701,12 +701,7 @@ def test_an_or_in_the_clause_names_the_connective_to_write() -> None:
 
 
 def test_where_inside_a_sum_is_a_select_in_its_term() -> None:
-    where = getattr(loopty.math, "where", None)
-    if where is None:
-        pytest.skip(
-            "loopty.math.where is not on this branch yet; it comes with the "
-            "special-function work"
-        )
+    where = loopty.math.where
 
     @kernel
     def counted_near(

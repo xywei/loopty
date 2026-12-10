@@ -132,6 +132,7 @@ from lanky.terms import (
     Subscript,
     Sum,
     SymbolicBoolError,
+    SymbolicMixin,
     Var,
     init_args,
     render,
@@ -2717,6 +2718,16 @@ class Masked(Select):
     """
 
 
+class Chosen(SymbolicMixin, Select):
+    """A select a body wrote, :func:`loopty.math.where`, as a term like any other.
+
+    The tracer's own selects are made where runs are joined, once the body has
+    run; a body's ``where`` is a value the body goes on computing with, so it
+    keeps lanky's arithmetic and comparisons: ``abs(where(c, a, b)) < 1e-14``
+    is a proposition, as ``abs(x[i]) < 1e-14`` is.
+    """
+
+
 #: The arithmetic a select goes inside of, so that it chooses between the
 #: smallest parts that differ: ``vn * (a if c else b)``. Not a read, whose
 #: indices isl has to read, and not a sum, whose domain is its own.
@@ -3085,14 +3096,10 @@ def _paths_message(name: str, tracer: Tracer) -> str:
 
 
 def _choice_hint() -> str:
-    """How a body chooses a value without a branch, as far as this loopty can."""
-    import loopty.math
-
-    if hasattr(loopty.math, "where"):
-        return "where(c, a, b), which chooses without branching"
+    """How a body chooses a value without a branch: :func:`loopty.math.where`."""
     return (
-        "an indexed cell, 't[k] = a if c else b', summed after the loop that "
-        "writes it"
+        "where(c, a, b) from loopty.math (from loopty.math import where), which "
+        "chooses without branching"
     )
 
 

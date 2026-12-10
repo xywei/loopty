@@ -109,6 +109,9 @@ All notable changes to loopty are recorded here. The format follows
   term, sizes, dtypes and integers), so that call is not walked again. A
   `@library` function declared again is picked up at the next call.
 
+- Add `loopty.math.where(c, a, b)`: a value chosen by a condition as one
+  select, without running the body once more per condition.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
