@@ -4860,9 +4860,12 @@ class Schedule:
 
         loopy builds C with ``-O3`` for a generic processor, so the compiler
         has neither the host's widest vectors nor its fused multiply-add.
-        This step adds ``-march=native`` and ``-fno-math-errno`` (a library
+        This step adds ``-march=native``, ``-fno-math-errno`` (a library
         call such as ``sqrt`` sets no ``errno``, so it may be an instruction
-        and be vectorized), and, where every output's class allows a
+        and be vectorized), ``-fno-trapping-math`` (no floating-point
+        operation traps, so a loop whose ``where`` holds a division may
+        compute both arms in vector lanes and keep one; neither flag changes
+        a value), and, where every output's class allows a
         contraction (see :func:`loopty.lower.allows_contraction`),
         ``-ffp-contract=fast``, so ``a * b + c`` may be one rounding; a
         kernel with an ``exact`` output keeps ``-ffp-contract=off``. The flags
@@ -4880,7 +4883,7 @@ class Schedule:
                 f"{text}: a host build is the C target's; {draft.target!r} "
                 "builds for its device"
             )
-        flags = ["-march=native", "-fno-math-errno"]
+        flags = ["-march=native", "-fno-math-errno", "-fno-trapping-math"]
         if allows_contraction(self._term):
             flags.append("-ffp-contract=fast")
 

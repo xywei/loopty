@@ -18,6 +18,14 @@ All notable changes to loopty are recorded here. The format follows
   such as `(k - 1.0) * p[k - 1]`, builds: the literal's bits reached loopy as an
   integer past `int64`, and loopy's type inference stopped with "integer
   constant too large". The bits are kept as signed 64-bit words now.
+
+- `Schedule.with_host_isa()` builds with `-fno-trapping-math` as well, so GCC
+  vectorizes a loop such as
+  `where(ok, w[i] * (1.0 / sqrt(where(ok, r[i], 1.0))), 0.0)`, which it kept
+  scalar: it computes both arms in vector lanes and keeps one. A plain ratio
+  in a `where` may vectorize without the flag where the vector instructions
+  mask lanes (AVX-512). The flag changes no value. Note 36 in
+  `docs/loopy-notes.md` has the branch-free form for a build without it.
 - Add precompute and recompute as checked term steps.
   `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
   a statement's value that read only the given loops, sums' binders and index
