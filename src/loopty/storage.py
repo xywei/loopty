@@ -4,6 +4,12 @@ A Stage is a residence of a logical value, not a new source array. Plans are
 bound to a schedule snapshot and validate handles when constructed. The current
 released backend realizes the single-window subset; richer requests can be
 inspected but cannot silently degrade to contraction.
+
+A value may also be a part of a statement's value, which lives nowhere until
+a stage gives it one (:meth:`loopty.schedule.Schedule.part`): one stage of
+global memory with a name is a table over the part's axes, and materializing
+it is :meth:`loopty.schedule.Schedule.precompute`. Any other stage of a part
+is refused as unsupported.
 """
 
 from __future__ import annotations
@@ -46,7 +52,18 @@ class StoragePlan:
     """
 
     def __init__(self, schedule: Any, value: Any):
-        self._array = schedule._array(value, "storage")
+        from loopty.precompute import Part
+
+        self._part = value if isinstance(value, Part) else None
+        if self._part is not None:
+            if self._part.schedule is not schedule:
+                raise ValueError(
+                    "the part belongs to a different schedule snapshot; take it "
+                    "again with schedule.part(...)"
+                )
+            self._array = None
+        else:
+            self._array = schedule._array(value, "storage")
         self._schedule = schedule
         self._value = value
         self._owner = object()
@@ -126,13 +143,23 @@ class StoragePlan:
                 "a coordinate cannot both distinguish owners and reuse storage"
             )
         uses = self._uses(uses)
-        typ = self._schedule.term.array_types[self._array]
-        rank = len(typ.axes) if typ.domain is None else typ.domain.ndim
-        placed = (
-            None
-            if placement is None
-            else placement_of(placement, rank, self._array, f"storage stage {name}")
-        )
+        if self._part is not None:
+            if placement is not None:
+                raise ValueError(
+                    "a part is stored over its axes, in a table; a placement is "
+                    "for a window of an array"
+                )
+            placed = None
+        else:
+            typ = self._schedule.term.array_types[self._array]
+            rank = len(typ.axes) if typ.domain is None else typ.domain.ndim
+            placed = (
+                None
+                if placement is None
+                else placement_of(
+                    placement, rank, self._array, f"storage stage {name}"
+                )
+            )
         stage = Stage(
             name,
             self._value,
@@ -219,6 +246,8 @@ class StoragePlan:
         return None
 
     def _limit(self) -> str | None:
+        if self._part is not None:
+            return self._part_limit()
         if len(self._stages) != 1:
             return "the released backend currently lowers exactly one window stage"
         stage = self._stages[0]
@@ -232,6 +261,25 @@ class StoragePlan:
             return "explicit memory placement is not yet implemented for storage plans"
         return None
 
+    def _part_limit(self) -> str | None:
+        """What a part's plan asks that a table cannot give, or ``None``."""
+        if len(self._stages) != 1:
+            return "a part is stored in one table, by exactly one stage"
+        stage = self._stages[0]
+        if stage.source is not None or stage.at or stage.per or stage.reuse_over:
+            return (
+                "a table is filled once over the part's axes; fill contexts and "
+                "storage owners need a richer backend"
+            )
+        if stage.uses is not None or self._routes:
+            return "a table is read by the statement it was taken from, unrouted"
+        if stage.memory not in {"auto", "global"}:
+            return (
+                "a table lives in global memory in this pass; local and private "
+                "tables are not yet implemented"
+            )
+        return None
+
     def apply(self, schedule: Any) -> Any:
         if schedule is not self._schedule:
             raise ValueError(
@@ -241,6 +289,10 @@ class StoragePlan:
         if reason is not None:
             raise UnsupportedStoragePlan(reason)
         stage = self._stages[0]
+        if self._part is not None:
+            return schedule.precompute(
+                self._part.where, over=self._part.over, name=stage.name
+            )
         return schedule.contract(
             self._value, stage.placement, registers=stage.registers, memory=stage.memory
         )

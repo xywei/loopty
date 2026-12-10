@@ -97,12 +97,18 @@ def load(path: Path) -> Any:
     """Import an example or a test kernel's file as a module of its own.
 
     A file that cites ``lanky.known`` is skipped where the lanky installed has
-    no library of known facts, as the released lanky CI also tests against.
+    no library of known facts, as the released lanky CI also tests against,
+    and one that tabulates where mpmath, the search extra, is not installed.
     """
-    if "from lanky.known import" in path.read_text(encoding="utf-8") and (
+    text = path.read_text(encoding="utf-8")
+    if "from lanky.known import" in text and (
         importlib.util.find_spec("lanky.known") is None
     ):
         pytest.skip(f"{path.name} cites lanky.known, which this lanky does not have")
+    if ".tabulate(" in text and importlib.util.find_spec("mpmath") is None:
+        pytest.skip(
+            f"{path.name} tabulates, which needs mpmath (loopty's search extra)"
+        )
     name = f"lean_checks_{path.parent.name}_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)

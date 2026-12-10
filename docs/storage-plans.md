@@ -75,6 +75,27 @@ coverage checks, multistage lowering, synchronization, and evidence transport
 after fusion, splitting, retagging and retargeting. This is an experimental
 surface for that work, not a completed richer materialization interface.
 
+## A part: a value that lives nowhere until it is staged
+
+A value need not be an array to have a residence. `schedule.part(where,
+over=...)` names the part of a statement's value that depends only on the given
+axes, computed where it is used and stored nowhere:
+
+```python
+part = schedule.part(pairs.y, over=(pairs.cls, pairs.q, pairs.s))
+plan = schedule.storage(part)
+plan.stage(name="G")
+fast = schedule.materialize(plan)
+```
+
+A stage gives it a residence: a table over the part's axes in global memory,
+filled once before its reader, which is `schedule.precompute(pairs.y,
+over=(...), name="G")`. That is the "precompute a cache or compute online"
+choice as one storage question; [Precompute, recompute,
+tabulate](precompute-search.md) has the account of the step, its facts and how
+to search the choice per machine. A local or private table, a fill context and
+routed consumers are refused for a part in this pass.
+
 # Backend correspondence
 
 Window lowering now takes an internal `WindowRequest` and returns a

@@ -1,0 +1,125 @@
+{
+  "derived": {
+    "note": "made up: no machine was measured"
+  },
+  "identity": {
+    "build_isa": {
+      "fma": false,
+      "macros": [],
+      "march": null,
+      "vector_f64": 2
+    },
+    "cpu": "synthetic",
+    "hardware_isa": [],
+    "libm": "synthetic",
+    "machine": "synthetic",
+    "target": "c",
+    "threads": 1,
+    "toolchain": {
+      "cc": "cc",
+      "cflags": [],
+      "kernel_flags": [],
+      "version": ""
+    },
+    "versions": {}
+  },
+  "key": "sha256:4ff3b42662df09d076b20f1727b7dfe155d98599ea08a338883f2380d30154da",
+  "label": "synthetic",
+  "measured": {
+    "memory": {
+      "caches": [
+        {
+          "bytes": 49152,
+          "level": 1,
+          "type": "Data"
+        },
+        {
+          "bytes": 1048576,
+          "level": 2,
+          "type": "Unified"
+        }
+      ],
+      "gather": [
+        {
+          "gbps": 25.0,
+          "table_bytes": 16384
+        },
+        {
+          "gbps": 2.0,
+          "table_bytes": 67108864
+        }
+      ],
+      "stream": [
+        {
+          "bytes": 16384,
+          "gbps": 90.0
+        },
+        {
+          "bytes": 1048576,
+          "gbps": 50.0
+        },
+        {
+          "bytes": 268435456,
+          "gbps": 12.0
+        }
+      ]
+    },
+    "operators": {
+      "add.f64": {
+        "impl": "instruction",
+        "madds": 0.909091,
+        "ns": 0.3,
+        "real": "+"
+      },
+      "div.f64": {
+        "impl": "instruction",
+        "madds": 6.060606,
+        "ns": 2.0,
+        "real": "/"
+      },
+      "erf.f64": {
+        "impl": "libm erf",
+        "madds": 30.30303,
+        "ns": 10.0,
+        "real": "erf"
+      },
+      "exp.f64": {
+        "impl": "libm exp",
+        "madds": 15.151515,
+        "ns": 5.0,
+        "real": "exp"
+      },
+      "fma.f64": {
+        "impl": "two roundings",
+        "madds": 1.0,
+        "ns": 0.33,
+        "real": "a*b+c"
+      },
+      "log.f64": {
+        "impl": "libm log",
+        "madds": 15.151515,
+        "ns": 5.0,
+        "real": "log"
+      },
+      "mul.f64": {
+        "impl": "instruction",
+        "madds": 0.909091,
+        "ns": 0.3,
+        "real": "*"
+      },
+      "pow.f64": {
+        "impl": "libm pow",
+        "madds": 45.454545,
+        "ns": 15.0,
+        "real": "pow"
+      },
+      "sqrt.f64": {
+        "impl": "instruction",
+        "madds": 7.575758,
+        "ns": 2.5,
+        "real": "sqrt"
+      }
+    }
+  },
+  "schema": "loopty-platform/1"
+}
