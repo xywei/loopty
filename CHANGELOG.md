@@ -31,6 +31,17 @@ All notable changes to loopty are recorded here. The format follows
   test suite runs against a directory of its own. `docs/setup.md` has the
   details.
 
+- Exact loop arithmetic that the compiled run's integer range check could not
+  bound is refused, not accepted. It took a loop whose bound no size fixes, the
+  length of a ragged row, and a value it found no bound of, `abs` of loop
+  arithmetic, to fit: `1.0 * j ** 5` over a row of 6210 and `1.0 * abs(i - 3)
+  ** 5` at 6213 points wrapped round in the compiled run and returned a value
+  the native run does not compute. A row length, or another parameter no size
+  fixes, now ranges over the `int32` the sizes are passed in, `abs`, `min`,
+  `max`, a conditional expression and a truth value are bounded, and the
+  refusal says what it could not show and the fix. Arithmetic that fits over
+  every row length, `j * j + i`, still runs.
+
 - The C target declares its loop counters as 64-bit integers (`for (int64_t i
   = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
   subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove
