@@ -691,7 +691,7 @@ def test_outputs_of_different_integer_widths_still_agree_by_value() -> None:
 def test_emit_code_returns_something_a_person_can_read() -> None:
     code = emit_code(Schedule(ht.jacobi_term()).skew(JACOBI.i, by=JACOBI.t))
     assert "void jacobi" in code
-    assert "for (int32_t t" in code
+    assert "for (int64_t t" in code
 
 
 def test_a_schedule_is_run_on_the_target_it_was_built_for() -> None:

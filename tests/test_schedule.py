@@ -641,7 +641,7 @@ def test_a_split_sum_adds_its_terms_in_order() -> None:
     # run adds 1 + 1 first. The priority now runs them outer first.
     schedule = Schedule(total, target="c").split(total.s, 2)
     code = emit_code(schedule)
-    assert code.index("for (int32_t s_outer") < code.index("for (int32_t s_inner")
+    assert code.index("for (int64_t s_outer") < code.index("for (int64_t s_inner")
     x = np.array([1.0, 1.0, 2.0**53])
     out = run(schedule, x=x, out=np.zeros(1))["out"]
     native = Arr.zeros(1)
