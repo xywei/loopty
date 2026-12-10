@@ -41,6 +41,14 @@ its postcondition, keep the kernel's spelling (:func:`as_traced`), which is
 what its body's trace compares them with, and :func:`as_stated` puts a
 kernel's term in a theorem's.
 
+``erf`` and ``erfc`` are the error function and its complement, which the
+C library and OpenCL C have and numpy has not: natively they are Python's
+``math.erf`` and ``math.erfc``, which call the C library's, cell by cell, in
+the floating type numpy computes ``sqrt`` of the operand in; compiled they
+are the target's ``erf`` and ``erfc`` (``erff`` of a ``float32``). They take
+a real operand: of a complex number there is no library function, and the
+trace refuses it.
+
 ``bessel_j(n, x)`` and ``bessel_y(n, x)`` are the Bessel functions of the
 first and the second kind of an integer order ``n``, and ``expm1`` and
 ``log1p`` are ``exp(x) - 1`` and ``log(1 + x)``, accurate where ``x`` is
@@ -67,6 +75,7 @@ bits, which is why it has a name of its own.
 
 from __future__ import annotations
 
+import math as python_math
 from collections.abc import Callable
 from typing import Any
 
@@ -77,9 +86,9 @@ from loopty.library import bessel_j, bessel_y, expm1, log1p
 
 __all__ = [
     "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
-    "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "exp", "expm1",
-    "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log", "log1p",
-    "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh",
+    "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
+    "expm1", "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log",
+    "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh",
 ]
 
 def integer_power(x: Any, n: Any) -> Any:
@@ -129,6 +138,41 @@ def integer_power(x: Any, n: Any) -> Any:
     return x * y
 
 
+def _real_library(name: str, scalar: Callable[[float], float]) -> Callable[..., Any]:
+    """A C library function numpy lacks, cell by cell, in numpy's type for it.
+
+    ``scalar`` is Python's, which computes in double precision with the C
+    library's function. The result is in the floating type numpy computes
+    ``sqrt`` of the operand in: a double of a double or of an integer, a
+    ``float32`` of a ``float32``, and a ``float16`` of an ``int8`` or a truth
+    value, which the trace refuses as it refuses ``sqrt`` there. A numpy
+    scalar or a Python number gives a numpy scalar, an array an array, so the
+    interpreter can call it on the points of a domain at once.
+    """
+
+    def native(x: Any) -> Any:
+        array = np.asarray(x)
+        if array.dtype.kind not in "biuf":
+            raise TypeError(
+                f"loopty.math.{name} takes a real operand, not a {array.dtype}; "
+                f"write {name}(real(x)) for the real part of a complex one"
+            )
+        dtype = np.sqrt(np.zeros((), dtype=array.dtype)).dtype
+        values = [scalar(float(v)) for v in array.reshape(-1)]
+        out = np.array(values, dtype=np.float64).reshape(array.shape).astype(dtype)
+        return out[()] if out.ndim == 0 else out
+
+    native.__name__ = name
+    native.__qualname__ = name
+    native.__doc__ = f"The C library's {name}, cell by cell (Python's math.{name})."
+    return native
+
+
+#: The C library's error function and its complement, which numpy lacks.
+erf_native = _real_library("erf", python_math.erf)
+erfc_native = _real_library("erfc", python_math.erfc)
+
+
 #: The functions of this module, by the name a term's call gives each, and
 #: the numpy function that computes it natively and in the interpreter.
 FUNCTIONS: dict[str, Callable[..., Any]] = {
@@ -145,6 +189,8 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "acos": np.arccos,
     "atan": np.arctan,
     "atan2": np.arctan2,
+    "erf": erf_native,
+    "erfc": erfc_native,
     "log2": np.log2,
     "log10": np.log10,
     "floor": np.floor,
@@ -320,6 +366,20 @@ def sin(x: Any) -> Any:
 def cos(x: Any) -> Any:
     """The cosine, ``numpy.cos``."""
     return _applied("cos", x)
+
+
+def erf(x: Any) -> Any:
+    """The error function, the C library's ``erf``, of a real operand."""
+    return _applied("erf", x)
+
+
+def erfc(x: Any) -> Any:
+    """The complementary error function ``1 - erf(x)``, the C library's ``erfc``.
+
+    Computed directly, so it keeps its relative accuracy where ``erf(x)`` is
+    near one: ``erfc(6.0)`` is about ``2e-17``, where ``1 - erf(6.0)`` is ``0``.
+    """
+    return _applied("erfc", x)
 
 
 def tan(x: Any) -> Any:
