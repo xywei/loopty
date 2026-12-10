@@ -47,7 +47,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["Compiled", "Rows", "SlowCall", "compiled_only", "on_a_device"]
+__all__ = ["Compiled", "Prepared", "Rows", "SlowCall", "compiled_only", "on_a_device"]
 
 
 class SlowCall(UserWarning):
@@ -223,6 +223,11 @@ class Compiled:
         self._offsets_args = _entry_offsets(term, lowering)
         self._sized: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._pads: dict[np.dtype, Any] = {}
+        #: The key of the last host call whose checks read only their layout,
+        #: with its sizes, as one tuple that a call reads and replaces whole,
+        #: so that two threads never pair one call's key with another's
+        #: sizes; see :meth:`_layout_key`.
+        self._checked: tuple[tuple[Any, ...], Mapping[str, Any]] | None = None
         #: Whether :class:`SlowCall` was issued; shared with a copy.
         self._said_slow = [False]
         self.last_event: Any = None
@@ -438,21 +443,29 @@ class Compiled:
 
         term, lowering = self._term, self._lowering
         supplied = self._supplied(arguments)
-        self._require_layout(supplied)
-        contract = self._contract
-        contract.wait_for = wait_for
-        try:
-            check_arguments(
-                dict(term.params),
-                supplied,
-                self._offsets_args,
-                written=lowering.results,
-                deferred_counts=term.deferred_counts,
-                checks=contract,
-            )
-        finally:
-            contract.wait_for = None
-        sizes = resolve_sizes(dict(term.params), supplied)
+        key = self._layout_key(supplied)
+        checked = self._checked
+        if key is not None and checked is not None and checked[0] == key:
+            # The checks read nothing but what the key holds, and passed on it.
+            sizes = checked[1]
+        else:
+            self._require_layout(supplied)
+            contract = self._contract
+            contract.wait_for = wait_for
+            try:
+                check_arguments(
+                    dict(term.params),
+                    supplied,
+                    self._offsets_args,
+                    written=lowering.results,
+                    deferred_counts=term.deferred_counts,
+                    checks=contract,
+                )
+            finally:
+                contract.wait_for = None
+            sizes = resolve_sizes(dict(term.params), supplied)
+            if key is not None:
+                self._checked = (key, sizes)
         sized = self._sized_at(sizes, supplied)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)
@@ -474,6 +487,106 @@ class Compiled:
                 # run, as natively.
                 raise ValueError(message)
         return {name: supplied[name] for name in lowering.results}
+
+    def _layout_key(self, supplied: Mapping[str, Any]) -> tuple[Any, ...] | None:
+        """What the checks of a host call read, where they read nothing else.
+
+        For a call on the host whose arguments are numpy arrays and numbers,
+        none of whose values the contract checks (an index array's bounds, a
+        ``Nat``'s sign): each array's address, shape, strides, dtype and
+        whether it may be written, and each number. Every check such a call
+        makes (layout, dtypes, shapes, sizes, storage shared between
+        arguments) is a function of these, so a call with the key of the last
+        one that passed passes them too, and is not checked again. ``None``
+        for any other call, which is checked in full.
+        """
+        from loopty.term import ArrType
+
+        if self._queue is not None:
+            return None
+        parts: list[Any] = []
+        for name, value in supplied.items():
+            if isinstance(value, np.ndarray):
+                typ = self._plan.types.get(name)
+                if not isinstance(typ, ArrType) or self._contract.properties(name):
+                    return None
+                parts.append((
+                    name,
+                    value.__array_interface__["data"][0],
+                    value.shape,
+                    value.strides,
+                    value.dtype.str,
+                    value.flags.writeable,
+                ))
+            elif isinstance(value, int | float | np.number) and not isinstance(
+                value, bool | np.bool_
+            ):
+                parts.append((name, type(value), value))
+            else:
+                return None
+        return tuple(parts)
+
+    def prepare(self, **arguments: Any) -> Prepared:
+        """This call on these arrays, checked once now, to run again with no checks.
+
+        ``step = call.prepare(x=x, y=y)`` makes every check a call makes (the
+        argument contract, the sizes, the layout), runs the kernel once, and
+        returns a :class:`Prepared` call: calling it, ``step()``, runs the
+        kernel again on the same arrays and does nothing else. For a kernel
+        applied many times to arrays refilled in place, where the checks of an
+        ordinary call cost more than the kernel. The caller promises what
+        :meth:`checking_once` assumes, for every argument: the values of the
+        arrays a call checks (index arrays, counts, offsets) do not change
+        between runs; refilling the other arrays in place is what the
+        prepared call is for. It keeps the arrays alive. Host builds only.
+
+        Refused where a call's safety rests on the argument values, which a
+        prepared call would not ask again (an access the facts leave to the
+        values): make that ordinary call instead.
+        """
+        if self._queue is not None:
+            raise ValueError(
+                f"{self._display()} runs on a device; prepare() is for a host "
+                "build. A device call enqueues on its queue already"
+            )
+        from loopty.contract import check_arguments, resolve_sizes
+        from loopty.executor import _quiet_parameter_finder
+        from loopty.isl_reading import declining
+        from loopty.refusal import naming_the_fix
+
+        term, lowering = self._term, self._lowering
+        supplied = self._supplied(arguments)
+        self._require_layout(supplied)
+        check_arguments(
+            dict(term.params),
+            supplied,
+            self._offsets_args,
+            written=lowering.results,
+            deferred_counts=term.deferred_counts,
+            checks=self._contract,
+        )
+        sizes = resolve_sizes(dict(term.params), supplied)
+        sized = self._sized_at(sizes, supplied)
+        if sized["refusal"] is _NEEDS_VALUES:
+            raise ValueError(
+                f"{self._display()}: at these sizes a call's safety rests on its "
+                "argument values, which a prepared call would not check again: "
+                "make an ordinary call"
+            )
+        call, flags = self._call(supplied, sized)
+        executor = sized.get("executor") or self._executor
+        prepared = Prepared(
+            self._display(),
+            executor,
+            call,
+            flags,
+            dict(lowering.checks),
+            tuple(sized.get("heap", {})),
+            {name: supplied[name] for name in lowering.results},
+            (declining, naming_the_fix, lowering, _quiet_parameter_finder),
+        )
+        prepared()
+        return prepared
 
     def _supplied(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """The arguments by parameter, with a rule's result made; refuse a stray one."""
@@ -942,3 +1055,50 @@ class Compiled:
         raise ValueError(f"the ragged argument {owner} needs its physical row offsets")
 
     # }}}
+
+
+class Prepared:
+    """A host call on fixed arrays, checked once: :meth:`Compiled.prepare`.
+
+    Calling it runs the kernel again on the arrays it was prepared with and
+    returns the outputs, those arrays, by name. A program's checked point is
+    still asked after every run, and a temporary the build keeps on the heap
+    is zeroed before it, as an ordinary call does.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        executor: Any,
+        call: dict[str, Any],
+        flags: dict[str, Any],
+        checks: dict[str, str],
+        heap: tuple[str, ...],
+        results: dict[str, Any],
+        context: tuple[Any, ...],
+    ) -> None:
+        self._name = name
+        self._executor = executor
+        self._call = call
+        self._flags = flags
+        self._checks = checks
+        self._heap = tuple(call[name] for name in heap)
+        self.results = results
+        self._context = context
+
+    def __repr__(self) -> str:
+        return f"<prepared {self._name} on the host>"
+
+    def __call__(self) -> dict[str, Any]:
+        """Run the kernel again on the prepared arrays; return the outputs."""
+        declining, naming_the_fix, lowering, quiet = self._context
+        for array in self._heap:
+            array.fill(0)
+        for flag in self._flags.values():
+            flag.fill(0)
+        with declining(), naming_the_fix(lowering), quiet():
+            self._executor(**self._call)
+        for flag, message in self._checks.items():
+            if np.asarray(self._flags[flag]).reshape(-1)[0]:
+                raise ValueError(message)
+        return self.results

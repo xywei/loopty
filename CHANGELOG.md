@@ -36,6 +36,15 @@ All notable changes to loopty are recorded here. The format follows
   array of the longer one is a point of it by type too.
 - A compiled call that still replays the body on its arguments says so once,
   with a `loopty.compiled.SlowCall` warning naming the access it checks.
+
+- A compiled host call that passes the same arrays as the last one, and whose
+  arguments the contract reads only for their layout (real arrays and
+  numbers), is not checked again: its checks are a function of the arrays'
+  addresses, shapes, strides, dtypes and writability, and of the numbers.
+- Add `Compiled.prepare(**arrays)`: the call checked once, returning a
+  `Prepared` call; calling it runs the kernel again on the same arrays with
+  no checks, for a small kernel applied many times to arrays refilled in
+  place. The promise is `checking_once`'s, for every argument.
 - Add precompute and recompute as checked term steps.
   `Schedule.precompute(where, over=..., name=...)` stores the largest parts of
   a statement's value that read only the given loops, sums' binders and index
