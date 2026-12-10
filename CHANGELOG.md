@@ -103,6 +103,12 @@ All notable changes to loopty are recorded here. The format follows
   compiled run could read past an array or at the wrong stride. A compiled
   call makes the check too, as one of `contract.shape_checks`.
 
+- Keep a kernel's lowering and loopy's executor across calls, so a compiled
+  call no longer re-lowers or looks its code up again; remember the
+  loop-arithmetic refusal walk for a repeated call it refused nothing in (same
+  term, sizes, dtypes and integers), so that call is not walked again. A
+  `@library` function declared again is picked up at the next call.
+
 - Label call-requirement prerequisites with their call, kind and parameter;
   retain their full fact IDs and unresolved prerequisites in JSON.
 
