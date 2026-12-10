@@ -1,6 +1,6 @@
 # The loopty demos
 
-Nineteen files, each of which runs three ways. Every console block below is a
+Twenty files, each of which runs three ways. Every console block below is a
 snapshot of real output, not prose about it, and it is produced mechanically:
 
 ```console
@@ -35,6 +35,7 @@ marked with `...` is an excerpt and the lines it keeps are checked verbatim.
 | `calls.py` | kernels calling kernels inside their loops: a rule with a loop of its own (`dot`, loopy #1044) in a matrix-vector and a sparse product, and firedrake's P1 quadrature rule applied per element through a rule that takes the integrand (#1043), each call inlined with binders of its own and owing the caller what the callee's contract checks |
 | `taylor_reconstruction.py` | sumpy's compressed Taylor reconstruction in one file, claim, kernel and schedule: the claim proved for every order, the kernel's postcondition decided from what it stores, the claim applied to it, and the schedule's casts, in one ledger |
 | `l2p.py` | the demo's flagship, sumpy's L2P for the 2-D Laplace kernel (`E2PFromSingleBox`): the compressed Taylor claim proved for every order and its form box by box, sumpy's storage index a checked layout, the kernel that reconstructs each box's triangle with the claim applied to its postcondition, the interchange of the triangle's loops refused with its pair, the three calls fused box by box with each box's triangle and table in windows of its own, sumpy's own schedule for a GPU with each box a work group, and a row that compares the program with sumpy's own kernel, within `1e-14` of the largest value |
+| `gaussian_pairs.py` | a Gaussian pair sum whose transcendental factor depends only on a pair's class and two nodes: the factor precomputed into a table per class, `precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s))`, its equality over the reals decided by a structural check, the converse step giving the kernel back, `exp` read from a piecewise polynomial table with a sampled bound, and the irregular kernel's factor stored per pair; `loopty search` finds which pays on a machine |
 | `hexahedra.py` | grudge #418's weak gradient and weak divergence on hexahedra, the kernels for every order: each operator as the math says it, a dense kernel, with its passes derived from it by the Kronecker claim; the metric product, a pass per reference axis and the three directions summed, each a kernel and together a program, written by hand; the Kronecker claim the passes rest on, for every `n`; the DOFArray's layout at every order, the same as #418's `dim_tags` `N3,N0,N1,N2` and as the kernels' row-major arrays; the passes fused as deep as each pair allows, one loop deeper refused with its pair, and what passes between them kept a row and a slab at a time; and the three launches a device runs, every node on a work item, which `benchmarks/hexahedra.py` times |
 | `advection.py` | grudge #418's weak advection right-hand side on hexahedra, from grudge's own geometry: the upwind flux at every face node, the neighbor's value gathered through the face maps and in bounds by type; the volume term and the lift derived from grudge's dense operator by the two claims that push the inverse mass inward, under the condition on the tables that `M^-1 M` is the identity, tested at their digits, with `M^-1 S^T` and the lift's columns computed once; a third claim that the lift onto the face nodes is the face gather's transpose; the kernels fused on the element and one loop deeper refused with its pair, the fluxes kept an element at a time; every split a device runs (libParanumal's volume and surface, the fluxes first, three launches, one, one from the metric terms) checked before it runs; and libParanumal's lift onto the face nodes, refused without its barriers with the edge node two faces update, and accepted atomic. `benchmarks/advection.py` times them |
 
@@ -3697,4 +3698,247 @@ tested   loopy  taylor_reconstruction.py:184  reconstruct  the scheduled run of 
 3 facts: 2 decided, 1 tested
 
 WITHOUT LEAN: 2 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+```
+
+## gaussian_pairs.py
+
+Each element sums, over its neighbours and their nodes, a Gaussian of the
+distance between two nodes times a weight and the neighbour's value. The
+offset of a pair depends only on its class, so the factor `gaussian(...) *
+W[s]` depends on `(cls[e, k], q, s)` alone. `per_class` stores it in a table
+`G[c, q, s]` filled once, and the statement reads `G[cls[e, k], q, s]` where it
+computed the factor; `recomputed` is the converse step, the kernel as written
+again; `tabulated` reads `exp` from a piecewise polynomial on `[-30, 0]`;
+`per_pair` stores the irregular kernel's factor per pair and reuses it across
+the right-hand sides. The ledger has each precompute's equality over the reals,
+decided by a structural check, the tables' facts, and the tabulation's sampled
+bound. Which of them pays is a question for `loopty search` on the machine:
+[Precompute, recompute, tabulate](../docs/precompute-search.md).
+
+### python examples/gaussian_pairs.py
+
+```console
+$ uv run python examples/gaussian_pairs.py
+pairs: y[0, :, 0] = [0.5972 0.4552 0.2787 0.1709]
+per_class: G has 32 cells for 576 evaluations
+per_class:
+  y: difference 0 within 1e-06 of each value (approx) -> tested
+recomputed:
+  y: difference 0 within 1e-06 of each value (approx) -> tested
+tabulated:
+  y: difference at roundoff within 1e-06 of each value (approx) -> tested
+per_pair:
+  y: difference at roundoff within 1e-06 of each value (approx) -> tested
+```
+
+### lanky check examples/gaussian_pairs.py
+
+```console
+$ uv run lanky check examples/gaussian_pairs.py
+STATUS   BY               WHERE                  OWNER            STATEMENT
+-------  ---------------  ---------------------  ---------------  ----------------------------------------------------------------------------------------------------
+decided  isl              gaussian_pairs.py:92   pairs            y[e, q, m] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92)
+decided  type             gaussian_pairs.py:92   pairs            off[cls[e, k]] is in bounds by type (cls[e, k] : Fin(nc))
+decided  isl              gaussian_pairs.py:92   pairs            cls[e, k] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92)
+decided  isl              gaussian_pairs.py:92   pairs            R[q] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92)
+decided  isl              gaussian_pairs.py:92   pairs            R[s] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92)
+decided  isl              gaussian_pairs.py:92   pairs            W[s] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92)
+decided  isl              gaussian_pairs.py:92   pairs            u[nbr[e, k], s, m] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:92) (nbr[e, k] : Fin(ne), by type)
+decided  isl              gaussian_pairs.py:92   pairs            nbr[e, k] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92)
+decided  isl              gaussian_pairs.py:92   pairs            distinct instances of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:92) write distinct cells of y
+decided  isl              gaussian_pairs.py:77   pairs            the source order runs every dependence forward in time
+decided  type             gaussian_pairs.py:92   pairs            the accumulation into y[e, q, m] over k, s is approx
+tested   interpreter      gaussian_pairs.py:77   pairs            the traced term computes what the body computes
+decided  loopty           gaussian_pairs.py:164  pairs            precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G'):
+                                                                    G[c, q, s] holds exp(-(off[c] + R[q_0] - R[s_0])*(off[c] + R[q_0] - R[s_0]) / (4.0*t))...
+                                                                    at every c, q, s, and y reads G[cls[e, k], q, s] where it computed that:
+                                                                    what y stores is unchanged, over the reals
+decided  isl              gaussian_pairs.py:164  pairs            G[c, q_0, s_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            off[c] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            R[q_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            R[s_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            W[s_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:92   pairs            G[cls[e, k], q, s] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:92) (cls[e, k] : Fin(nc), by type)
+decided  loopty           gaussian_pairs.py:164  pairs            no cell of G is stored twice: its fill stores G[c, q, s] once at every c, q, s
+decided  loopty           gaussian_pairs.py:164  pairs            every cell of G a statement reads, its fill stored before:
+                                                                    the fill stores every cell of the table's box, in a block before the statements that read it
+decided  loopty           gaussian_pairs.py:164  pairs            nothing writes what the fill of G reads (R, W, off) between the fill and a read of it
+decided  isl              gaussian_pairs.py:164  pairs            no cell of G is stored twice, or read before its store
+decided  isl              gaussian_pairs.py:92   pairs            no cell of y is stored twice, or read before its store
+tested   loopty-compiled  gaussian_pairs.py:164  pairs            the compiled y computes what it computed before
+                                                                    precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G') to within roundoff on the
+                                                                    example inputs: at every cell the two differ by at most 1e-12 times the cell's magnitude plus 1,
+                                                                    the room another rounding of the same arithmetic needs
+                                                                    (contraction is allowed, so a multiply-add at an edge of G may round once where it rounded twice)
+tested   loopty-compiled  gaussian_pairs.py:164  pairs            the compiled y computes what it computed before
+                                                                    precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G') to within roundoff on the
+                                                                    example inputs: at every cell the two differ by at most 1e-12 times the cell's magnitude plus 1,
+                                                                    the room another rounding of the same arithmetic needs
+                                                                    (contraction is allowed, so a multiply-add at an edge of G may round once where it rounded twice)
+decided  loopty           gaussian_pairs.py:169  pairs            substitute(pairs.G): y computes G's value where it read G:
+                                                                    what y stores is unchanged, over the reals
+tested   loopty-sampled   gaussian_pairs.py:174  pairs            exp(x) is read from a degree-10 table on 64 panels of [-30, 0] within 1.4e-15, absolute,
+                                                                    at every x in [-30, 0], and computed directly elsewhere (1 call in y)
+decided  loopty           gaussian_pairs.py:174  pairs            the table of exp in y holds the binary64 roundings of its coefficients computed at 113 bits,
+                                                                    and the statement reads them
+decided  type             gaussian_pairs.py:174  pairs            after tabulate(pairs.y, 'exp', domain=(-30.0, 0.0), degree=10, panels=64),
+                                                                    y is compared at approx (it was approx)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  y[e, q, m] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:114)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  x[e, q] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:114)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  x[nbr[e, k], s] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:114) (nbr[e, k] : Fin(ne), by type)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  nbr[e, k] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:114)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  W[s] is in bounds for every instance of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:114)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  u[nbr[e, k], s, m] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:114) (nbr[e, k] : Fin(ne), by type)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  distinct instances of y[e, q, m] = reduce_sum(...) (gaussian_pairs.py:114) write distinct cells of y
+decided  isl              gaussian_pairs.py:101  pairs_irregular  the source order runs every dependence forward in time
+decided  type             gaussian_pairs.py:114  pairs_irregular  the accumulation into y[e, q, m] over k, s is approx
+tested   interpreter      gaussian_pairs.py:101  pairs_irregular  the traced term computes what the body computes
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  precompute(pairs_irregular.y,
+                                                                      over=(pairs_irregular.e, pairs_irregular.k, pairs_irregular.q, pairs_irregular.s), name='H'):
+                                                                    H[e, k, q, s] holds
+                                                                    exp(-(x[e_0, q_0] - x[nbr[e_0, k_0], s_0])*(x[e_0, q_0] -
+                                                                        x[nbr[e_0, ... at every e, k, q, s, and y reads H[e, k, q, s] where it computed that:
+                                                                            what y stores is unchanged, over the reals
+decided  isl              gaussian_pairs.py:181  pairs_irregular  H[e_0, k_0, q_0, s_0] is in bounds
+                                                                    for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  x[e_0, q_0] is in bounds for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  x[nbr[e_0, k_0], s_0] is in bounds
+                                                                    for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] -
+                                                                        x[nbr[e, ... (gaussian_pairs.py:181) (nbr[e_0, k_0] : Fin(ne), by type)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  nbr[e_0, k_0] is in bounds for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  W[s_0] is in bounds for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  H[e, k, q, s] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:114)
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  no cell of H is stored twice: its fill stores H[e, k, q, s] once at every e, k, q, s
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  every cell of H a statement reads, its fill stored before:
+                                                                    the fill stores every cell of the table's box, in a block before the statements that read it
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  nothing writes what the fill of H reads (W, nbr, x) between the fill and a read of it
+decided  isl              gaussian_pairs.py:181  pairs_irregular  no cell of H is stored twice, or read before its store
+decided  isl              gaussian_pairs.py:114  pairs_irregular  no cell of y is stored twice, or read before its store
+tested   loopty-compiled  gaussian_pairs.py:181  pairs_irregular  the compiled y computes what it computed before
+                                                                    precompute(pairs_irregular.y,
+                                                                      over=(pairs_irregular.e, pairs_irregular.k, pairs_irregular.q, pairs_irregular.s), name='H') to
+                                                                    within roundoff on the example inputs:
+                                                                    at every cell the two differ by at most 1e-12 times the cell's magnitude plus 1,
+                                                                    the room another rounding of the same arithmetic needs
+                                                                    (contraction is allowed, so a multiply-add at an edge of H may round once where it rounded twice)
+
+53 facts: 47 decided, 6 tested
+
+WITHOUT LEAN: 35 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: 2 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+```
+
+### loopty run examples/gaussian_pairs.py
+
+```console
+$ uv run loopty run examples/gaussian_pairs.py
+pairs: Schedule(pairs, target='c').precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G')
+  y: difference 0 within 1e-06 of each value (approx) -> tested
+pairs: Schedule(pairs, target='c').precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G').substitute(pairs.G)
+  y: difference 0 within 1e-06 of each value (approx) -> tested
+pairs: Schedule(pairs, target='c').tabulate(pairs.y, 'exp', domain=(-30.0, 0.0), degree=10, panels=64)
+  y: difference at roundoff within 1e-06 of each value (approx) -> tested
+pairs_irregular: Schedule(pairs_irregular, target='c').precompute(pairs_irregular.y, over=(pairs_irregular.e, pairs_irregular.k, pairs_irregular.q, pairs_irregular.s), name='H')
+  y: difference at roundoff within 1e-06 of each value (approx) -> tested
+
+STATUS   BY               WHERE                  OWNER            STATEMENT
+-------  ---------------  ---------------------  ---------------  ---------------------------------------------------------------------------------------------------
+decided  loopty           gaussian_pairs.py:164  pairs            precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G'):
+                                                                    G[c, q, s] holds exp(-(off[c] + R[q_0] - R[s_0])*(off[c] + R[q_0] - R[s_0]) / (4.0*t))...
+                                                                    at every c, q, s, and y reads G[cls[e, k], q, s] where it computed that:
+                                                                    what y stores is unchanged, over the reals
+decided  isl              gaussian_pairs.py:164  pairs            G[c, q_0, s_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            off[c] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            R[q_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            R[s_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:164  pairs            W[s_0] is in bounds for every instance of G[c, q, s] =
+                                                                    exp(-(off[cls[e, k]] + R[q] - R[s])*(off[cls[e, k]] + R[... (gaussian_pairs.py:164)
+decided  isl              gaussian_pairs.py:92   pairs            G[cls[e, k], q, s] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:92) (cls[e, k] : Fin(nc), by type)
+decided  loopty           gaussian_pairs.py:164  pairs            no cell of G is stored twice: its fill stores G[c, q, s] once at every c, q, s
+decided  loopty           gaussian_pairs.py:164  pairs            every cell of G a statement reads, its fill stored before:
+                                                                    the fill stores every cell of the table's box, in a block before the statements that read it
+decided  loopty           gaussian_pairs.py:164  pairs            nothing writes what the fill of G reads (R, W, off) between the fill and a read of it
+decided  isl              gaussian_pairs.py:164  pairs            no cell of G is stored twice, or read before its store
+decided  isl              gaussian_pairs.py:92   pairs            no cell of y is stored twice, or read before its store
+tested   loopty-compiled  gaussian_pairs.py:164  pairs            the compiled y computes what it computed before
+                                                                    precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G') to within roundoff on the
+                                                                    example inputs: at every cell the two differ by at most 1e-12 times the cell's magnitude plus 1,
+                                                                    the room another rounding of the same arithmetic needs
+                                                                    (contraction is allowed, so a multiply-add at an edge of G may round once where it rounded twice)
+tested   loopy            gaussian_pairs.py:164  pairs            the scheduled run of pairs agrees with the native run to the accuracy its types state
+tested   loopty-compiled  gaussian_pairs.py:164  pairs            the compiled y computes what it computed before
+                                                                    precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s), name='G') to within roundoff on the
+                                                                    example inputs: at every cell the two differ by at most 1e-12 times the cell's magnitude plus 1,
+                                                                    the room another rounding of the same arithmetic needs
+                                                                    (contraction is allowed, so a multiply-add at an edge of G may round once where it rounded twice)
+decided  loopty           gaussian_pairs.py:169  pairs            substitute(pairs.G): y computes G's value where it read G:
+                                                                    what y stores is unchanged, over the reals
+tested   loopy            gaussian_pairs.py:169  pairs            the scheduled run of pairs agrees with the native run to the accuracy its types state
+tested   loopty-sampled   gaussian_pairs.py:174  pairs            exp(x) is read from a degree-10 table on 64 panels of [-30, 0] within 1.4e-15, absolute,
+                                                                    at every x in [-30, 0], and computed directly elsewhere (1 call in y)
+decided  loopty           gaussian_pairs.py:174  pairs            the table of exp in y holds the binary64 roundings of its coefficients computed at 113 bits,
+                                                                    and the statement reads them
+decided  type             gaussian_pairs.py:174  pairs            after tabulate(pairs.y, 'exp', domain=(-30.0, 0.0), degree=10, panels=64),
+                                                                    y is compared at approx (it was approx)
+tested   loopy            gaussian_pairs.py:174  pairs            the scheduled run of pairs agrees with the native run to the accuracy its types state
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  precompute(pairs_irregular.y,
+                                                                      over=(pairs_irregular.e, pairs_irregular.k, pairs_irregular.q, pairs_irregular.s), name='H'):
+                                                                    H[e, k, q, s] holds
+                                                                    exp(-(x[e_0, q_0] - x[nbr[e_0, k_0], s_0])*(x[e_0, q_0] -
+                                                                        x[nbr[e_0, ... at every e, k, q, s, and y reads H[e, k, q, s] where it computed that:
+                                                                            what y stores is unchanged, over the reals
+decided  isl              gaussian_pairs.py:181  pairs_irregular  H[e_0, k_0, q_0, s_0] is in bounds
+                                                                    for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  x[e_0, q_0] is in bounds for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  x[nbr[e_0, k_0], s_0] is in bounds
+                                                                    for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] -
+                                                                        x[nbr[e, ... (gaussian_pairs.py:181) (nbr[e_0, k_0] : Fin(ne), by type)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  nbr[e_0, k_0] is in bounds for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:181  pairs_irregular  W[s_0] is in bounds for every instance of H[e, k, q, s] =
+                                                                    exp(-(x[e, q] - x[nbr[e, k], s])*(x[e, q] - x[nbr[e, ... (gaussian_pairs.py:181)
+decided  isl              gaussian_pairs.py:114  pairs_irregular  H[e, k, q, s] is in bounds for every instance of y[e, q, m] = reduce_sum(...)
+                                                                    (gaussian_pairs.py:114)
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  no cell of H is stored twice: its fill stores H[e, k, q, s] once at every e, k, q, s
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  every cell of H a statement reads, its fill stored before:
+                                                                    the fill stores every cell of the table's box, in a block before the statements that read it
+decided  loopty           gaussian_pairs.py:181  pairs_irregular  nothing writes what the fill of H reads (W, nbr, x) between the fill and a read of it
+decided  isl              gaussian_pairs.py:181  pairs_irregular  no cell of H is stored twice, or read before its store
+decided  isl              gaussian_pairs.py:114  pairs_irregular  no cell of y is stored twice, or read before its store
+tested   loopty-compiled  gaussian_pairs.py:181  pairs_irregular  the compiled y computes what it computed before
+                                                                    precompute(pairs_irregular.y,
+                                                                      over=(pairs_irregular.e, pairs_irregular.k, pairs_irregular.q, pairs_irregular.s), name='H') to
+                                                                    within roundoff on the example inputs:
+                                                                    at every cell the two differ by at most 1e-12 times the cell's magnitude plus 1,
+                                                                    the room another rounding of the same arithmetic needs
+                                                                    (contraction is allowed, so a multiply-add at an edge of H may round once where it rounded twice)
+tested   loopy            gaussian_pairs.py:181  pairs_irregular  the scheduled run of pairs_irregular agrees with the native run to the accuracy its types state
+
+35 facts: 27 decided, 8 tested
+
+WITHOUT LEAN: 18 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: 2 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
