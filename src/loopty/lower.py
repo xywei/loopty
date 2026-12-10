@@ -5699,29 +5699,17 @@ def heap_temporaries(
     takes none: loopy's C invoker cannot pass an empty array (note 3 in
     ``docs/loopy-notes.md``). Returns the kernel and, with ``sizes``, each
     argument added, with the shape and the dtype to allocate it in.
+
+    The kernel is made once for each set of arrays moved and kept, so that
+    calls at any sizes that move the same arrays share one translation unit,
+    whose code is the same at every size: its shapes stay symbolic.
     """
     from pymbolic import evaluate
 
-    flags = dict(term.checks)
-    entry = kernel.default_entrypoint
-    touched: set[str] = set()
-    for insn in entry.instructions:
-        touched |= insn.dependency_names()
-        touched |= set(insn.assignee_var_names())
-    moved: dict[str, Any] = {}
+    _kernel, _term, movable, made = _heap_entry(kernel, term)
+    moving: list[str] = []
     allocations: dict[str, tuple[tuple[int, ...], np.dtype]] = {}
-    for name, _typ in term.temporaries:
-        temporary = entry.temporary_variables.get(name)
-        if (
-            name in flags
-            or name not in touched
-            or temporary is None
-            or temporary.address_space != lp.AddressSpace.PRIVATE
-            or not temporary.shape
-            or getattr(temporary.dtype, "numpy_dtype", None) is None
-        ):
-            continue
-        dtype = temporary.dtype.numpy_dtype
+    for name, temporary in movable:
         if sizes is not None:
             try:
                 shape = tuple(
@@ -5731,17 +5719,79 @@ def heap_temporaries(
                 continue
             if not all(extent > 0 for extent in shape):
                 continue
-            allocations[name] = (shape, dtype)
-        moved[name] = lp.GlobalArg(
+            allocations[name] = (shape, temporary.dtype.numpy_dtype)
+        moving.append(name)
+    if not moving:
+        return kernel, allocations
+    key = tuple(moving)
+    heaped = made.get(key)
+    if heaped is None:
+        heaped = _moved_off_the_stack(kernel, dict(movable), key)
+        made[key] = heaped
+    return heaped, allocations
+
+
+#: For a kernel and a term, by their ids: both, kept so that the ids stay
+#: theirs, the temporaries :func:`heap_temporaries` may move, and the kernel
+#: with each set of them moved.
+_HEAP: dict[tuple[int, int], tuple[Any, Term, tuple[tuple[str, Any], ...], dict]] = {}
+
+
+def _heap_entry(
+    kernel: Any, term: Term
+) -> tuple[Any, Term, tuple[tuple[str, Any], ...], dict]:
+    """The kept :data:`_HEAP` entry of ``kernel`` and ``term``, made if need be."""
+    key = (id(kernel), id(term))
+    entry = _HEAP.get(key)
+    if entry is not None and entry[0] is kernel and entry[1] is term:
+        return entry
+    flags = dict(term.checks)
+    kernel_entry = kernel.default_entrypoint
+    touched: set[str] = set()
+    for insn in kernel_entry.instructions:
+        touched |= insn.dependency_names()
+        touched |= set(insn.assignee_var_names())
+    movable: list[tuple[str, Any]] = []
+    for name, _typ in term.temporaries:
+        temporary = kernel_entry.temporary_variables.get(name)
+        if (
+            name in flags
+            or name not in touched
+            or temporary is None
+            or temporary.address_space != lp.AddressSpace.PRIVATE
+            or not temporary.shape
+            or getattr(temporary.dtype, "numpy_dtype", None) is None
+        ):
+            continue
+        movable.append((name, temporary))
+    if len(_HEAP) >= 256:
+        _HEAP.clear()
+    entry = (kernel, term, tuple(movable), {})
+    _HEAP[key] = entry
+    return entry
+
+
+def movable_temporaries(kernel: Any, term: Term) -> tuple[str, ...]:
+    """The arrays :func:`heap_temporaries` moves off the stack where none is empty."""
+    return tuple(name for name, _temporary in _heap_entry(kernel, term)[2])
+
+
+def _moved_off_the_stack(
+    kernel: Any, temporaries: Mapping[str, Any], names: Sequence[str]
+) -> Any:
+    """``kernel`` with the private temporaries ``names`` made arguments."""
+    entry = kernel.default_entrypoint
+    moved = {
+        name: lp.GlobalArg(
             name,
-            dtype,
-            shape=temporary.shape,
-            dim_tags=temporary.dim_tags,
+            temporaries[name].dtype.numpy_dtype,
+            shape=temporaries[name].shape,
+            dim_tags=temporaries[name].dim_tags,
             is_input=True,
             is_output=False,
         )
-    if not moved:
-        return kernel, allocations
+        for name in names
+    }
     entry = entry.copy(
         args=[*entry.args, *moved.values()],
         temporary_variables={
@@ -5750,7 +5800,7 @@ def heap_temporaries(
             if name not in moved
         },
     )
-    return kernel.with_kernel(entry), allocations
+    return kernel.with_kernel(entry)
 
 
 def _names_in(expr: Any) -> set[str]:

@@ -188,6 +188,11 @@ class _Missing:
     pass
 
 
+#: How many sets of sizes a compiled call keeps what it made for; past them
+#: it starts again.
+_SIZED_KEPT = 1024
+
+
 _NEEDS_VALUES = _Missing()
 
 
@@ -221,7 +226,12 @@ class Compiled:
         self._target = target
         self._plan = ArgumentPlan(term, lowering)
         self._offsets_args = _entry_offsets(term, lowering)
+        #: What a call at a set of sizes needs beside its arrays, by the sizes
+        #: (:meth:`_sized_at`); at most :data:`_SIZED_KEPT` of them.
         self._sized: dict[tuple[Any, ...], dict[str, Any]] = {}
+        #: A C program's executor with its arrays on the heap, by the arrays
+        #: moved there, which is the same code at every size (:meth:`_heap`).
+        self._heaps: dict[frozenset[str], Any] = {}
         self._pads: dict[np.dtype, Any] = {}
         #: The key of the last host call whose checks read only their layout,
         #: with its sizes, as one tuple that a call reads and replaces whole,
@@ -257,7 +267,34 @@ class Compiled:
             if not term.temporaries:
                 self._executor = kernel.executor()
                 self._build(self._executor)
+            else:
+                # The arrays a call moves off the stack are all of them unless
+                # one is empty at its sizes: that build is made now, once.
+                from loopty.lower import movable_temporaries
+
+                self._heap(frozenset(movable_temporaries(kernel, term)), None)
         self._contract = CallContract(dict(term.params), self._queue)
+        self._prepare_sizes()
+
+    def _prepare_sizes(self) -> None:
+        """Find now what every call asks of its sizes, the same at every size.
+
+        The typing of the walk that refuses where the native run does
+        (:func:`loopty.refusal.walk_of`) and the accesses whose in-bounds
+        fact the sizes leave open (:attr:`loopty.term.Term.access_check_sizes`),
+        which the first call made otherwise. One that raises is left to the
+        call, which raises it where it did.
+        """
+        from loopty.isl_reading import declining
+        from loopty.refusal import walk_of
+
+        term = self._term
+        with declining():
+            walk_of(term).prepare()
+            try:
+                term.access_check_sizes  # noqa: B018 - a cached property, made now
+            except Exception:  # noqa: BLE001 - raised again where a call asks it
+                pass
 
     def _copy(self, **changes: Any) -> Compiled:
         """This call, sharing its build, with ``changes`` to its attributes."""
@@ -815,6 +852,10 @@ class Compiled:
         if kept is not None:
             return kept
         made = self._make_sized(sizes, supplied, aside)
+        if len(self._sized) >= _SIZED_KEPT:
+            # Made again at little cost: the build, the walk's typing and the
+            # executors are kept apart from the sizes.
+            self._sized.clear()
         self._sized[key] = made
         return made
 
@@ -826,14 +867,9 @@ class Compiled:
             _check_assumptions,
             _declared_layouts,
             _off_the_stack,
-            _quiet_parameter_finder,
         )
         from loopty.isl_reading import declining
-        from loopty.refusal import (
-            NeedsHostValues,
-            naming_the_fix,
-            refuse_where_native_does,
-        )
+        from loopty.refusal import NeedsHostValues, refuse_where_native_does
 
         term, lowering = self._term, self._lowering
         _check_assumptions(self._source, term, supplied)
@@ -877,12 +913,37 @@ class Compiled:
             lengths = {
                 arg: fixed[arg] for arg in lowering.temporary_sizes.values()
             }
-            kernel, heap = _off_the_stack(self._kernel, term, supplied, lengths)
+            _kernel, heap = _off_the_stack(self._kernel, term, supplied, lengths)
             made["heap"] = heap
-            with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
-                made["executor"] = kernel.executor()
-            self._build(made["executor"])
+            made["executor"] = self._heap(frozenset(heap), (supplied, lengths))
         return made
+
+    def _heap(
+        self,
+        moved: frozenset[str],
+        at: tuple[Mapping[str, Any], Mapping[str, int]] | None,
+    ) -> Any:
+        """The executor of the kernel with the arrays ``moved`` on the heap, built once.
+
+        Its code is the same at every size at which the same arrays are moved:
+        their shapes stay symbolic, and only an array with no cells at the
+        sizes stays on the stack (:func:`loopty.lower.heap_temporaries`).
+        ``at`` is a call's arguments and the lengths of its arrays, or
+        ``None`` for every array moved.
+        """
+        from loopty.executor import _off_the_stack, _quiet_parameter_finder
+        from loopty.isl_reading import declining
+        from loopty.refusal import naming_the_fix
+
+        executor = self._heaps.get(moved)
+        if executor is None:
+            supplied, lengths = at if at is not None else (None, None)
+            kernel, _heap = _off_the_stack(self._kernel, self._term, supplied, lengths)
+            with declining(), naming_the_fix(self._lowering), _quiet_parameter_finder():
+                executor = kernel.executor()
+            self._build(executor)
+            self._heaps[moved] = executor
+        return executor
 
     def _say_slow(self, sized: Mapping[str, Any], sizes: Mapping[str, int]) -> None:
         """Say once per compiled call that it replays the body (:class:`SlowCall`)."""

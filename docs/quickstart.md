@@ -376,6 +376,15 @@ the kernel again on the same arrays with no checks at all. The promise is
 `checking_once`'s, for every argument: the index arrays, counts and offsets
 keep their values.
 
+A compiled call takes any sizes, and a new size costs a call little more
+than a size it has seen. What the build can find for every size it finds
+when it is compiled: the types of every operation, the accesses whose
+bounds the sizes leave open, and the code. A call at new sizes asks only
+what those sizes decide, such as whether loop arithmetic beside an `int8`
+array leaves it, and a program with an array of its own reuses its build.
+A workload whose sizes change with its input (an active set that shrinks
+every step, rows whose lengths the data decides) pays the build once.
+
 A call whose kernel has an access the facts leave undecided at its sizes, an
 index read from an array whose element type is longer than the axis, say,
 checks it by running the body in Python on the arguments first, at every
