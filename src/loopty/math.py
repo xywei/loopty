@@ -49,6 +49,17 @@ are the target's ``erf`` and ``erfc`` (``erff`` of a ``float32``). They take
 a real operand: of a complex number there is no library function, and the
 trace refuses it.
 
+``exp2(x)`` is two to the power ``x``, numpy's ``exp2`` natively and the
+target's ``exp2`` compiled (``exp2f`` of a ``float32`` on the C target),
+which is how a GPU computes an exponential: ``exp(x)`` is ``exp2(x *
+log2(e))``, the identity :data:`loopty.known.exp_as_exp2` a schedule cites to
+rewrite one into the other. It takes a real operand; of a complex one there
+is no library function, and the trace refuses it. A theorem states it as
+``exp(x * log(2))`` and ``log2(x)`` as ``log(x) / log(2)``, which is what each
+is over the real numbers, so that Lean can read them (:func:`as_stated`),
+and a theorem's ``exp(y * log(2))`` and ``log(x) / log(2)`` are the two
+calls again in a kernel (:func:`as_traced`).
+
 ``where(c, a, b)`` is ``a`` where the condition ``c`` holds and ``b`` where it
 does not, numpy's ``where`` of one cell. It chooses a value and branches
 nothing: traced, it is a select the term keeps as it is, which C computes
@@ -97,7 +108,7 @@ from loopty.library import bessel_j, bessel_y, expm1, log1p
 __all__ = [
     "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
     "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
-    "expm1", "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log",
+    "exp2", "expm1", "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log",
     "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh",
     "where",
 ]
@@ -189,6 +200,7 @@ erfc_native = _real_library("erfc", python_math.erfc)
 FUNCTIONS: dict[str, Callable[..., Any]] = {
     "sqrt": np.sqrt,
     "exp": np.exp,
+    "exp2": np.exp2,
     "log": np.log,
     "sin": np.sin,
     "cos": np.cos,
@@ -242,6 +254,8 @@ def _applied(name: str, value: Any, *other: Any) -> Any:
             )
     if not other:
         stated = _statements_function(name, value)
+        if stated is None:
+            stated = _loopty_statement(name, value)
         if stated is not None:
             return stated(value)
     if any(isinstance(operand, prim.ExpressionNode) for operand in operands):
@@ -275,6 +289,95 @@ def _statements_function(name: str, value: Any) -> Any:
     if asked is None or not asked():
         return None
     return getattr(terms, name, None)
+
+
+#: The functions of this module a theorem states in lanky's: ``exp2`` and
+#: ``log2``, by what each is over the real numbers (:func:`_stated_call`).
+_STATED_HERE = ("exp2", "log2")
+
+
+def _loopty_statement(name: str, value: Any) -> Any:
+    """How a statement's annotation reads ``exp2`` or ``log2`` of a term, or ``None``.
+
+    As lanky's functions, by what each is over the real numbers:
+    ``exp(y * log(2))`` and ``log(x) / log(2)`` (:func:`_stated_call`). Where
+    lanky reruns the annotation at numbers, Python's. Anything else, or a
+    kernel's body, gets ``None``, and the call.
+    """
+    if name not in _STATED_HERE:
+        return None
+    try:
+        from lanky import terms
+    except ImportError:  # pragma: no cover - lanky is a dependency
+        return None
+    if isinstance(value, prim.ExpressionNode):
+        asked = getattr(terms, "reading_annotation", None)
+        if asked is None or not asked():
+            return None
+        return lambda operand: _stated_call(name, operand)
+    asked = getattr(terms, "rerunning", None)
+    value_of = getattr(terms, "elementary_value", None)
+    if asked is None or value_of is None or not asked():
+        return None
+    # As lanky evaluates the statement's term, so that the two readings of
+    # the annotation round alike (lanky.faithful).
+    if name == "exp2":
+        return lambda y: value_of("exp", y * value_of("log", 2))
+    return lambda x: value_of("log", x) / value_of("log", 2)
+
+
+def _log_of_two() -> Any:
+    from lanky.terms import Elementary
+
+    return Elementary("log", 2)
+
+
+def _stated_call(name: str, operand: Any) -> Any:
+    """``exp2(y)`` as ``exp(y * log(2))``, ``log2(x)`` as ``log(x) / log(2)``."""
+    from lanky.terms import Elementary, Product, Quotient
+
+    if name == "exp2":
+        return Elementary("exp", Product((operand, _log_of_two())))
+    return Quotient(Elementary("log", operand), _log_of_two())
+
+
+def _is_log_of_two(node: Any) -> bool:
+    from lanky.terms import Elementary
+
+    return (
+        isinstance(node, Elementary)
+        and node.function == "log"
+        and not isinstance(node.argument, bool)
+        and isinstance(node.argument, int | float)
+        and node.argument == 2
+    )
+
+
+def _stated_back(node: Any) -> tuple[str, Any] | None:
+    """``("exp2", y)`` of ``exp(y * log(2))``; ``("log2", x)`` of ``log(x) / log(2)``.
+
+    The converse of :func:`_stated_call`, by the shape alone.
+    """
+    from lanky.terms import Elementary
+
+    if (
+        isinstance(node, Elementary)
+        and node.function == "exp"
+        and isinstance(node.argument, prim.Product)
+        and len(node.argument.children) >= 2
+        and _is_log_of_two(node.argument.children[-1])
+    ):
+        factors = node.argument.children[:-1]
+        exponent = factors[0] if len(factors) == 1 else type(node.argument)(factors)
+        return "exp2", exponent
+    if (
+        isinstance(node, prim.Quotient)
+        and _is_log_of_two(node.denominator)
+        and isinstance(node.numerator, Elementary)
+        and node.numerator.function == "log"
+    ):
+        return "log2", node.numerator.argument
+    return None
 
 
 def _mapped(expr: Any, leaf: Callable[[Any], Any]) -> Any:
@@ -320,6 +423,10 @@ def as_traced(expr: Any) -> Any:
     from lanky.terms import Call, Elementary, Var
 
     def leaf(node: Any) -> Any:
+        back = _stated_back(node)
+        if back is not None:
+            name, operand = back
+            return Call(Var(name), (as_traced(operand),))
         if isinstance(node, Elementary) and node.function in FUNCTIONS:
             return Call(Var(node.function), (as_traced(node.argument),))
         return None
@@ -345,10 +452,13 @@ def as_stated(expr: Any) -> Any:
             isinstance(node, prim.Call)
             and isinstance(node.function, prim.Variable)
             and node.function.name in FUNCTIONS
-            and node.function.name in stated
             and len(node.parameters) == 1
         ):
-            return terms.Elementary(node.function.name, as_stated(node.parameters[0]))
+            name = node.function.name
+            if name in stated:
+                return terms.Elementary(name, as_stated(node.parameters[0]))
+            if name in _STATED_HERE:
+                return _stated_call(name, as_stated(node.parameters[0]))
         return None
 
     return _mapped(expr, leaf)
@@ -367,6 +477,15 @@ def exp(x: Any) -> Any:
 def log(x: Any) -> Any:
     """The natural logarithm, ``numpy.log``; of a complex number, the principal one."""
     return _applied("log", x)
+
+
+def exp2(x: Any) -> Any:
+    """Two to the power ``x``, ``numpy.exp2``; compiled, the target's ``exp2``.
+
+    ``exp(x)`` is ``exp2(x * log2(e))``, and a GPU computes the second: its
+    special-function unit has an ``exp2`` and no ``exp``. Of a real operand.
+    """
+    return _applied("exp2", x)
 
 
 def sin(x: Any) -> Any:

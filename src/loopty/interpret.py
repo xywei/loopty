@@ -80,6 +80,7 @@ from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.library import native_function
 from loopty.math import erf_native, erfc_native, integer_power
 from loopty.names import check_names, rename
+from loopty.promotion import closed_constant
 from loopty.term import (
     Access,
     ArrType,
@@ -126,6 +127,7 @@ TABLE_POINTS = 200_000
 _FUNCTIONS = {
     "sqrt": np.sqrt,
     "exp": np.exp,
+    "exp2": np.exp2,
     "log": np.log,
     "log2": np.log2,
     "log10": np.log10,
@@ -1273,7 +1275,12 @@ class _Run:
                 f"no numpy counterpart for the call {_text(node)}; the "
                 f"interpreter knows {', '.join(sorted(_FUNCTIONS))}"
             )
-        return numpy_function(*(self.value(arg, env) for arg in node.parameters))
+        value = numpy_function(*(self.value(arg, env) for arg in node.parameters))
+        if closed_constant(node) and isinstance(value, np.floating):
+            # A constant a math step wrote, log2(exp(1)): weak, as a Python
+            # float is (loopty.promotion.closed_constant).
+            return float(value)
+        return value
 
     def reduction(self, node: Reduction, env: Mapping[str, Any]) -> Any:
         """A reduction, summed in the order the native ``reduce_sum`` sums it.
@@ -1294,7 +1301,7 @@ class _Run:
         evaluated at the points where the clause's condition holds, the
         subset the native run adds, and only there.
         """
-        if node.op != "sum":
+        if node.op not in ("sum", "max", "min"):
             raise InterpretError(f"no meaning for a reduction of kind {node.op!r}")
         known = {**self._known(), **env}
         body = node.body
@@ -1311,6 +1318,16 @@ class _Run:
             if condition is not None and not self.truth(condition, at):
                 continue
             terms.append(self.value(summand, at))
+        if node.op != "sum":
+            from loopty.reduction import _folded
+
+            if not terms:
+                raise InterpretError(
+                    f"the {node.op} over {', '.join(node.inames)} has no term at "
+                    f"{dict(env)}: a {node.op} of nothing has no value"
+                )
+            # As the native reduce_max folds them: C's fmax from -inf.
+            return _folded(terms, node.op, f"reduce_{node.op}")
         return builtins.sum(terms)
 
     # }}}

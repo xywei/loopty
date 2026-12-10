@@ -6,6 +6,27 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Add `reduce_max` and `reduce_min`, the largest and the smallest of a
+  generator's terms: `m[i] = reduce_max(s[i, j] for j in s.dom[i])`, the row
+  maximum of a softmax. Compiled they are loopy's max and min reductions;
+  natively C's `fmax` folded from `-inf`, so the two runs agree to the bit, a
+  NaN term is skipped, and integers are Python's `max`. A maximum rounds
+  nothing, so its row reads `exact`. A maximum of nothing has no value: a
+  domain that may have no point is refused when the kernel is traced, naming
+  the domain and the instance (`has no term at i = 0, nq = 1, nk = 0`) and the
+  fix (`if s.dom[i].size > 0:`), and natively when the generator yields
+  nothing. Each maximum has a `nonempty` row, `decided` by isl.
+- Add `loopty.math.exp2`, two to a real power: numpy's natively, the target's
+  `exp2` compiled (`exp2f` of a `float32` on the C target).
+- Add `loopty.known.exp_as_exp2`, the identity `exp(x) == exp2(x *
+  log2(exp(1)))`, which a schedule cites to compute an exponential as a GPU
+  does: `Schedule(k).rewrite(k.p, by=exp_as_exp2)`. Lean proves the identity
+  and the rewrite's row with Mathlib. A theorem states `exp2(y)` as `exp(y *
+  log(2))` and `log2(x)` as `log(x) / log(2)`, and the rewritten kernel calls
+  `exp2` and `log2` again. A constant a step writes, `log2(exp(1))`, is
+  computed in the statement's precision, so a single precision statement
+  stays single precision.
+
 - The C target declares its loop counters as 64-bit integers (`for (int64_t i
   = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
   subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove

@@ -72,6 +72,7 @@ import pymbolic.primitives as prim
 from constantdict import constantdict
 from loopy.kernel.function_interface import CallableKernel, ScalarCallable
 from loopy.kernel.tools import CallablesIDCollector
+from loopy.library.reduction import MaxReductionOperation, MinReductionOperation
 from loopy.symbolic import IdentityMapper, TypeCast, set_to_cond_expr
 from loopy.symbolic import Reduction as LoopyReduction
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
@@ -383,12 +384,81 @@ class _CText(CExpressionToCodeMapper):
 class _RealLog2(CMathCallable):
     """The platform's log2, which has the argument and result types of log."""
 
+    #: The function loopy knows whose types this one has.
+    model = "log"
+
     def with_types(self, arg_id_to_dtype: Any, context: Any) -> Any:
-        typed, context = CMathCallable("log").with_types(arg_id_to_dtype, context)
+        typed, context = CMathCallable(self.model).with_types(arg_id_to_dtype, context)
         return self.copy(
             arg_id_to_dtype=typed.arg_id_to_dtype,
             name_in_target=self.name if typed.name_in_target is not None else None,
         ), context
+
+
+class _FiniteMax(MaxReductionOperation):
+    """loopy's max reduction, started from a value its type inference reads.
+
+    loopy 2025.2 starts a max from ``-HUGE_VAL`` (``-INFINITY`` for a
+    ``float``) and an integer one from ``LONG_MIN``, names its C target's
+    type inference does not know ("name not known in type inference:
+    HUGE_VAL"). These start from the same values as numbers of the type,
+    ``-inf`` and the smallest integer, which loopy writes as ``-INFINITY``
+    and as a literal.
+    """
+
+    def neutral_element(
+        self, *dtypes: Any, callables_table: Any, target: Any
+    ) -> tuple[Any, Any]:
+        (dtype,) = dtypes
+        return _extreme_start(dtype, -1), callables_table
+
+    def __str__(self) -> str:
+        return "max"
+
+
+class _FiniteMin(MinReductionOperation):
+    """loopy's min reduction, started from ``inf`` or the largest integer."""
+
+    def neutral_element(
+        self, *dtypes: Any, callables_table: Any, target: Any
+    ) -> tuple[Any, Any]:
+        (dtype,) = dtypes
+        return _extreme_start(dtype, 1), callables_table
+
+    def __str__(self) -> str:
+        return "min"
+
+
+def _extreme_start(dtype: Any, sign: int) -> Any:
+    """``sign * inf`` of a floating ``dtype``; the far end of an integer one.
+
+    The smallest ``int64`` is written as one more than it, less one: C reads
+    ``-9223372036854775808`` as the negation of a constant no signed type
+    holds.
+    """
+    kind = dtype.numpy_dtype
+    if kind.kind == "f":
+        return kind.type(sign * np.inf)
+    info = np.iinfo(kind)
+    if sign > 0:
+        return kind.type(info.max)
+    if kind.kind == "u":
+        return kind.type(0)
+    return prim.Sum((kind.type(info.min + 1), kind.type(-1)))
+
+
+#: The loopy reduction of each operation a term's reduction has.
+_OPERATIONS = {"max": _FiniteMax(), "min": _FiniteMin()}
+
+
+class _RealExp2(_RealLog2):
+    """The platform's exp2, which has the argument and result types of exp.
+
+    loopy 2025.2 knows neither ``log2`` nor ``exp2``. C has both, ``exp2f``
+    for a ``float``, and OpenCL C both, of either type.
+    """
+
+    model = "exp"
 
 
 @tag_dataclass
@@ -1597,14 +1667,15 @@ class ExpressionLowerer(Mapper):
         renaming = self.lowering.reduction_rename(expr)
         inames = tuple(renaming.get(name, name) for name in expr.inames)
         self.lowering.add_reduction_domain(expr, inames)
+        operation = _OPERATIONS.get(expr.op, expr.op)
         if not renaming:
-            return LoopyReduction(expr.op, inames, self._summed(expr))
+            return LoopyReduction(operation, inames, self._summed(expr))
         self.lowering.push_renaming(renaming)
         try:
             body = self._summed(expr)
         finally:
             self.lowering.pop_renaming()
-        return LoopyReduction(expr.op, inames, body)
+        return LoopyReduction(operation, inames, body)
 
     def map_lanky_sum(self, expr: Any) -> prim.Expression:
         """A lanky ``Sum`` the tracer left in place becomes a loopy reduction.
@@ -1984,8 +2055,12 @@ class ExpressionLowerer(Mapper):
             name in ("floor", "ceil") and target.kind in "biu"
         ):
             return lowered
-        if name == "log2" and self.lowering.target == "c" and target == np.float32:
-            name = "log2f"
+        if (
+            name in ("log2", "exp2")
+            and self.lowering.target == "c"
+            and target == np.float32
+        ):
+            name = f"{name}f"
         return prim.Call(prim.Variable(name), (lowered,))
 
     def _binary_math(self, expr: Any, name: str, left: Any, right: Any) -> Any:
@@ -4776,9 +4851,11 @@ def lower_generic(
     if target in ("c", None):
         flags = [WRAP_FLAG] if contraction else [WRAP_FLAG, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
-    if "log2" in _called_functions(term):
-        for name in ("log2", "log2f"):
-            kernel = lp.register_callable(kernel, name, _RealLog2(name))
+    called = _called_functions(term)
+    for function, callable_type in (("log2", _RealLog2), ("exp2", _RealExp2)):
+        if function in called:
+            for name in (function, f"{function}f"):
+                kernel = lp.register_callable(kernel, name, callable_type(name))
     kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:

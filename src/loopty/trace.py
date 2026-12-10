@@ -210,6 +210,7 @@ def _abandoned_message(inames: Sequence[str]) -> str:
 _NUMPY_NAMES = {
     "sqrt": "sqrt",
     "exp": "exp",
+    "exp2": "exp2",
     "log": "log",
     "sin": "sin",
     "cos": "cos",
@@ -243,9 +244,9 @@ _UFUNC_WITHOUT_OBJECTS = re.compile(r"ufunc '(\w+)' not supported for the input 
 
 #: What loopty.math has, for a message about a function it has not.
 _MATH_HAS = (
-    "sqrt, exp, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, "
-    "arctan, arctan2, erf, erfc, floor, ceil, fmin, fmax, pow, real, imag, conj, "
-    "expm1, log1p, bessel_j and bessel_y"
+    "sqrt, exp, exp2, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, "
+    "arccos, arctan, arctan2, erf, erfc, floor, ceil, fmin, fmax, pow, real, imag, "
+    "conj, expm1, log1p, bessel_j and bessel_y"
 )
 
 #: The C library's functions :mod:`loopty.math` has and numpy has not, which a
@@ -832,6 +833,10 @@ class Tracer:
         #: records, since its statements are joined across runs first, and
         #: the joined path condition while each is built (:meth:`joined`).
         self.building: Any = None
+        #: Whether the term is being built (:meth:`joined`), where a statement
+        #: has its path, rather than recorded by a run, where it has none yet:
+        #: a ``reduce_max`` asks isl for an empty domain only then.
+        self.finishing = False
         #: The names given to places in the source, by the place, so that
         #: every run names a loop, a sum's binder and a call alike.
         self._named: dict[Any, str] = {}
@@ -2039,7 +2044,8 @@ class Tracer:
     ) -> tuple[Stmt, ...]:
         """Rebuild each discarded test over the path *before* Python asked it."""
         stmts: list[Stmt] = []
-        saved = self.loops, self.building
+        saved = self.loops, self.building, self.finishing
+        self.finishing = True
         try:
             for key in sorted(events, key=orders.__getitem__):
                 event = events[key]
@@ -2064,7 +2070,7 @@ class Tracer:
                     text=f"if {_shown(condition)}",
                 ))
         finally:
-            self.loops, self.building = saved
+            self.loops, self.building, self.finishing = saved
         return tuple(stmts)
 
     def _merged(self, entries: Sequence[_Entry], select: bool = True) -> list[_Entry]:
@@ -2177,9 +2183,10 @@ class Tracer:
         whether it is an update and of what class, and where each condition
         of its path is asked (:meth:`path_sets`).
         """
-        saved = self.loops, self.building
+        saved = self.loops, self.building, self.finishing
         self.loops = list(record.loops)
         self.building = self.guard_of(path)
+        self.finishing = True
         try:
             stmt = record.stmt
             expr = lower_reductions(source, self, where=stmt.where)
@@ -2203,7 +2210,7 @@ class Tracer:
                 path=self.path_sets(path),
             )
         finally:
-            self.loops, self.building = saved
+            self.loops, self.building, self.finishing = saved
 
     def _refuse_closed_choices(self, finals: Sequence[tuple[_Record, _Entry]]) -> None:
         """Refuse a statement that a branch inside a closed loop decides.
@@ -5849,6 +5856,15 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
                     f"as the C library's does; write {name}(real({operand})) to "
                     "use its real part"
                 )
+    if function.name == "exp2":
+        for operand, dtype in zip(operands, operand_types, strict=True):
+            if dtype is not None and dtype.kind == "c":
+                raise TraceError(
+                    f"{shown} at {where}: loopty.math.exp2 takes a real operand, "
+                    "since neither C nor OpenCL has a complex exp2; write "
+                    f"exp({operand} * log(2.0)) for two to a complex power, or "
+                    f"exp2(real({operand})) for its real part"
+                )
     if function.name == "pow" and len(node.parameters) == 2:
         _refuse_negative_power(prim.Power(*node.parameters), promotion, where)
     result = _one_dtype(promotion.types(node)[0])
@@ -6881,6 +6897,37 @@ def lower_reductions(
                 ),
                 reflections=tracer.reflections,
             )
+        op = _reduction_op(expr)
+        if op != "sum":
+            outer = _extreme_checked(
+                expr,
+                op,
+                body,
+                unstated,
+                domain,
+                bounds,
+                tracer,
+                constraints=(
+                    *tracer.loop_constraints(),
+                    *constraints_of(tracer.guard(), tracer),
+                    *_binder_constraints(enclosing, tracer),
+                    *(
+                        piece
+                        for guard in outer_guards
+                        for piece in constraints_of(guard, tracer, bound)
+                    ),
+                ),
+                where=where,
+            )
+            return Reduction(
+                op,
+                tuple(inames),
+                domain,
+                body,
+                "exact",
+                loop_domain=loop_domain,
+                outer=outer,
+            )
         return Reduction(
             "sum",
             tuple(inames),
@@ -6903,6 +6950,159 @@ def lower_reductions(
             for item in expr
         )
     return expr
+
+
+def _reduction_op(expr: Any) -> str:
+    """The operation of a lanky ``Sum`` being lowered: ``"sum"``, or an extreme's."""
+    from loopty.reduction import Extreme
+
+    return expr.op if isinstance(expr, Extreme) else "sum"
+
+
+def _extreme_checked(
+    expr: Any,
+    op: str,
+    body: Any,
+    unstated: Sequence[tuple[Any, str]],
+    domain: isl.Set,
+    bounds: Sequence[Any],
+    tracer: Tracer,
+    constraints: Sequence[str],
+    where: str,
+) -> isl.Set:
+    """The instances a ``reduce_max`` or ``reduce_min`` is taken at, or a refusal.
+
+    Three things a sum has and a maximum has not are refused here, each with
+    the fix. Terms that are truth values or complex numbers: a maximum needs
+    an order. A generator clause isl cannot state, one that reads an array:
+    a sum keeps it in its term as ``t if c else 0``, and a maximum has no such
+    zero. And an instance of the statement at which the domain has no point,
+    which isl finds as the instances of the enclosing loops (``outer``, the
+    set returned) less the projection of the reduction's domain onto them;
+    the sizes are not negative there, as a call checks. A maximum of nothing
+    has no value, and loopy's would be the ``-inf`` it starts from.
+    """
+    word = "maximum" if op == "max" else "minimum"
+    name = f"reduce_{op}"
+    binders = [var.name for var, _ in expr.binders]
+    spelled = ", ".join(
+        f"{var.name} in {_extreme_domain(domain_of)}" for var, domain_of in expr.binders
+    )
+    if expr.guard is not None:
+        spelled += f" if {_shown(expr.guard)}"
+    at = f" at {where}" if where else ""
+    called = f"{name}({_shown(expr.body)} for {spelled}){at}"
+    kind = _extreme_kind(body, tracer)
+    if kind in ("b", "c"):
+        given = "truth values" if kind == "b" else "complex numbers"
+        raise TraceError(
+            f"{called} takes the {word} of {given}: complex numbers have no "
+            "order, and the largest of truth values is any(...). Take it of "
+            "integers or real numbers"
+        )
+    if unstated:
+        parts = " and ".join(_shown(part) for part, _why in unstated)
+        why = unstated[0][1]
+        raise TraceError(
+            f"{called} keeps only the terms where {parts}, which {why}, so its "
+            f"domain cannot say which terms it has; a sum adds 0 for the others, "
+            f"and a {word} has no such term. State the condition with loop "
+            "variables and sizes, or give the terms it leaves out a value no "
+            "other term passes, with where(...) from loopty.math"
+        )
+    outer = domain_set(
+        tuple(tracer.inames),
+        tuple(tracer.bounds),
+        constraints=tuple(constraints),
+        reflections=tracer.reflections,
+    )
+    if not tracer.finishing:
+        # A run records the statement before its path is known; it is asked
+        # when the term is built, under the path (Tracer.joined).
+        return outer
+    count = len(tracer.inames)
+    reached = domain.project_out(isl.dim_type.set, count, len(binders))
+    reached = reached.align_params(outer.get_space())
+    outer = outer.align_params(reached.get_space())
+    empty = _sizes_not_negative(outer.subtract(reached), tracer)
+    if not empty.is_empty():
+        point = _point_text(empty)
+        keep = "if ...:"
+        if len(expr.binders) == 1:
+            (_var, over), = expr.binders
+            if isinstance(over, SymDom):
+                keep = f"if {_domain_text(over)}.size > 0:"
+            elif isinstance(over, FinType):
+                keep = f"if {_shown(over.bound)} > 0:"
+        raise TraceError(
+            f"{called} has no term at {point}: the domain of the {word} is empty "
+            f"there, and a {word} of nothing has no value. Keep the statement "
+            f"where the domain has a point, under an if that says so ({keep}), "
+            f"or take the {word} over a domain that has a point at every instance"
+        )
+    return outer
+
+
+def _extreme_domain(domain: Any) -> str:
+    """A reduction binder's domain as a message writes it: ``Fin[n]``, ``x.dom``."""
+    if isinstance(domain, SymDom):
+        return _domain_text(domain)
+    if isinstance(domain, FinType):
+        return f"Fin[{_shown(domain.bound)}]"
+    return _shown(domain)
+
+
+def _extreme_kind(body: Any, tracer: Tracer) -> str | None:
+    """``"b"``, ``"c"``, or another dtype kind of what a maximum takes, if known."""
+    from loopty.promotion import Promotion
+
+    promotion = Promotion.of_sorts({**tracer.params, **tracer.array_types})
+    try:
+        native = promotion.types(body)[0]
+    except Exception:  # noqa: BLE001 - a term promotion cannot type is not refused
+        return None
+    if not native:
+        return None
+    kinds = {np.asarray(sample).dtype.kind for sample in native}
+    for kind in ("c", "b"):
+        if kind in kinds:
+            return kind
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def _sizes_not_negative(found: isl.Set, tracer: Tracer) -> isl.Set:
+    """``found`` where every size of the kernel's arrays is at least zero."""
+    sizes: set[str] = set()
+    for typ in tracer.array_types.values():
+        for term in getattr(typ, "shape_terms", ()):
+            sizes |= {
+                node.name
+                for node in _nodes(term)
+                if isinstance(node, prim.Variable)
+            }
+    for position in range(found.dim(isl.dim_type.param)):
+        if found.get_dim_name(isl.dim_type.param, position) in sizes:
+            found = found.lower_bound_val(isl.dim_type.param, position, 0)
+    return found
+
+
+def _point_text(found: isl.Set) -> str:
+    """A point of ``found`` as a message gives it: ``i = 0, n = 0``.
+
+    The point is sampled where every parameter is at least zero if there is
+    one, so that a message names a count of zero rather than of minus one.
+    """
+    nonnegative = found
+    for position in range(found.dim(isl.dim_type.param)):
+        nonnegative = nonnegative.lower_bound_val(isl.dim_type.param, position, 0)
+    point = (nonnegative if not nonnegative.is_empty() else found).sample_point()
+    parts = []
+    for kind in (isl.dim_type.set, isl.dim_type.param):
+        for position in range(found.dim(kind)):
+            name = found.get_dim_name(kind, position)
+            value = point.get_coordinate_val(kind, position).to_python()
+            parts.append(f"{name} = {value}")
+    return ", ".join(parts) if parts else "every instance"
 
 
 def _masked(body: Any, parts: Sequence[Any], tracer: Tracer) -> Any:

@@ -255,6 +255,14 @@ class Reduction:
     ``domain`` holds points that add nothing, and a fact about a read of the
     term over it says so (:func:`loopty.typing.in_bounds_facts`). Empty for
     a sum whose clause isl states whole, and for a term written by hand.
+
+    ``op`` is ``"sum"``, or ``"max"`` and ``"min"`` for ``reduce_max`` and
+    ``reduce_min``, whose ``outer`` is the set of instances of the enclosing
+    loops it is taken at, over the dimensions of ``domain`` before the
+    reduction's own: the tracer found ``domain`` to have a point at every one
+    of them, since a maximum of nothing has no value, and the ``nonempty``
+    fact asks isl again (:func:`loopty.typing.reduction_facts`). ``None`` for
+    a sum, and for a term written by hand.
     """
 
     op: str
@@ -264,6 +272,7 @@ class Reduction:
     exactness: str
     loop_domain: isl.Set | None = None
     unnarrowed: tuple[tuple[str, str], ...] = ()
+    outer: isl.Set | None = None
 
     def __post_init__(self) -> None:
         binders = ", ".join(self.inames)

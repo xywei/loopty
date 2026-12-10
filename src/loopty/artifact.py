@@ -447,6 +447,7 @@ def _library_calls(term: Any) -> list[str]:
                 names.add(node.function.name)
     known = {
         "exp",
+        "exp2",
         "log",
         "log2",
         "log10",

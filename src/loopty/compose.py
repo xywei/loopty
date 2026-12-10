@@ -244,6 +244,9 @@ def rename_expr(expr: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -
                 else rename_set(expr.loop_domain, names, exprs)
             ),
             unnarrowed=expr.unnarrowed,
+            outer=(
+                None if expr.outer is None else rename_set(expr.outer, names, exprs)
+            ),
         )
     if isinstance(expr, prim.Variable):
         if expr.name in exprs:

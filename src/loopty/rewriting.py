@@ -1292,13 +1292,19 @@ class MathRewrite(RewriteTerm):
                 position = guards.index(render(theorem_term))
             except ValueError:
                 return _declined("the claim is no hypothesis of its own part")
+            rewrites = (lanky.Rewrite(position),)
+            instances = _instances(step, stmt_id, theorem_term)
+            if instances:
+                rewrites = tuple(
+                    lanky.Rewrite(position, arguments) for arguments in instances
+                )
             parts.append(
                 lanky.Part(
                     f"rewrite_{stmt_id}",
                     f"{step.identity.name} rewrites what {self.owner}'s "
                     f"{old.assignee.array} stores, {old.text or stmt_id}",
                     closed,
-                    lanky.Hints(rewrites=(lanky.Rewrite(position),)),
+                    lanky.Hints(rewrites=rewrites),
                     mathlib=True,
                     **citations_of(guards, (step.identity.theorem,)),
                 )
@@ -1307,6 +1313,68 @@ class MathRewrite(RewriteTerm):
 
     def __str__(self) -> str:
         return self.label
+
+
+def _instances(step: Step, stmt_id: str, theorem: Any) -> list[tuple[Any, ...]]:
+    """The theorem at each place it matched, where its right side holds its left.
+
+    ``exp(x) == exp2(x * log2(exp(1)))`` states ``exp2`` as ``exp(... *
+    log(2))``, and Lean's ``simp only [h]`` rewrites the ``exp`` it puts
+    there again, and again: it never stops. Rewritten at each place it
+    matched instead, ``rw [h (s i)]``, it rewrites that place once. That
+    takes a theorem with no condition and places under no sum, where ``rw``
+    cannot reach; anywhere else, and for any other theorem, the list is
+    empty and the goal is rewritten by ``simp`` as before.
+    """
+    identity = step.identity
+    if not isinstance(theorem, Forall) or theorem.guard is not None:
+        return []
+    if not _reappears(identity.left, identity.right):
+        return []
+    order = [var.name for var, _domain in theorem.binders]
+    out: list[tuple[Any, ...]] = []
+    seen: set[str] = set()
+    for match in step.matches:
+        if match.stmt != stmt_id:
+            continue
+        sigma = dict(match.sigma)
+        if match.within or any(name not in sigma for name in order):
+            return []
+        arguments = tuple(sigma[name] for name in order)
+        key = " | ".join(render(argument) for argument in arguments)
+        if key not in seen:
+            seen.add(key)
+            out.append(arguments)
+    return out
+
+
+def _reappears(left: Any, right: Any) -> bool:
+    """Whether a node of ``right`` has ``left``'s head: ``exp`` in ``exp(y*log(2))``."""
+    from lanky.terms import Elementary
+
+    def head(node: Any) -> Any:
+        if isinstance(node, Elementary):
+            return ("elementary", node.function)
+        if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+            return ("call", node.function.name)
+        if isinstance(node, prim.ExpressionNode):
+            return (type(node).__name__,)
+        return None
+
+    wanted = head(left)
+    if wanted is None:
+        return False
+
+    def visit(node: Any) -> bool:
+        if head(node) == wanted:
+            return True
+        if isinstance(node, prim.ExpressionNode):
+            return any(visit(arg) for arg in init_args(node))
+        if isinstance(node, tuple):
+            return any(visit(item) for item in node)
+        return False
+
+    return visit(right)
 
 
 def _domain_conditions(stmt: Stmt) -> list[Any]:
@@ -1635,7 +1703,11 @@ def _equality_words(rewritten: Rewritten, step: Step) -> str:
         spelled = tuple(zip(stmt.inames, stmt.spelled or stmt.inames, strict=False))
         olds.append(_shortened(render(_respelled(match.stated, spelled)), 48))
     if len(olds) == 1:
-        new = render(first.replaced)
+        from loopty.math import as_traced
+
+        # As the kernel spells it: exp2(y), which a theorem states as
+        # exp(y * log(2)) (loopty.math.as_stated).
+        new = render(as_traced(first.replaced))
         becomes = f"becomes {new if len(new) <= 60 else f'its {phrase}'}"
         said = olds[0]
     else:
