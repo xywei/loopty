@@ -283,6 +283,37 @@ def _by_type_rests_on(
     )
 
 
+def _within(bound: Any, size: Any) -> bool:
+    """Whether every point of ``Fin[bound]`` is a point of ``Fin[size]``.
+
+    The same bound, or two whose difference ``size - bound`` is never
+    negative: two numbers, ``Fin[120]`` inside ``Fin[240]``, or two affine
+    bounds over the sizes, ``Fin[n]`` inside ``Fin[n + 1]``, which isl decides
+    for every size that is not negative. Anything else is not decided here.
+    """
+    if structurally_equal(bound, size):
+        return True
+    if isinstance(bound, int) and isinstance(size, int):
+        return not isinstance(bound, bool) and bound <= size
+    try:
+        small = flow.expr_text(bound, None, None)
+        large = flow.expr_text(size, None, None)
+        names = sorted(
+            set(re.findall(r"[A-Za-z_]\w*", f"{small} {large}")) - {"floor", "mod"}
+        )
+        outside = isl.Set(f"[{', '.join(names)}] -> {{ : {small} > {large} }}")
+        return bool(flow.assume_sizes(outside, names).is_empty())
+    except Exception:  # noqa: BLE001 - not decided here, then
+        return False
+
+
+def _sort_reason(index: Any, declared: FinType, size: Any) -> str:
+    """Why ``index`` of sort ``declared`` indexes an axis of ``size``, in words."""
+    if structurally_equal(declared.bound, size):
+        return f"{render(index)} : {declared}"
+    return f"{render(index)} : {declared}, inside Fin({render(size)})"
+
+
 def _justified_by_type(
     indices: Sequence[Any], arrtype: ArrType, types: dict[str, Any]
 ) -> str | None:
@@ -290,9 +321,11 @@ def _justified_by_type(
 
     The rule is the index-type homomorphism doing its job: a value of type
     ``Fin[m]`` is a point of ``Fin[m]``, so indexing an axis of size ``m`` with
-    it needs no proof. Every axis has to be justified this way for the access to
-    skip the oracle, and a ragged axis never is, because its bound depends on the
-    row and no element type can state that.
+    it needs no proof, and nor does indexing a longer axis, whose points
+    include every point of ``Fin[m]`` (:func:`_within`: ``Fin[120]`` into an
+    axis of 240). Every axis has to be justified this way for the access to
+    skip the oracle, and a ragged axis never is, because its bound depends on
+    the row and no element type can state that.
     """
     reasons = []
     for axis, index in enumerate(indices):
@@ -301,9 +334,9 @@ def _justified_by_type(
         declared = _index_type(index, types)
         if not isinstance(declared, FinType):
             return None
-        if not structurally_equal(declared.bound, arrtype.axes[axis]):
+        if not _within(declared.bound, arrtype.axes[axis]):
             return None
-        reasons.append(f"{render(index)} : {declared}")
+        reasons.append(_sort_reason(index, declared, arrtype.axes[axis]))
     return ", ".join(reasons) if reasons else None
 
 
@@ -753,7 +786,8 @@ def _mixed_axes(
     """The axes of an access in bounds by type, and the affine others; ``None`` else.
 
     ``X[cell[c, i], d]``: the first axis is indexed by an element of ``cell``,
-    whose sort ``Fin[nv]`` is the axis's, and the second by an affine
+    whose sort ``Fin[nv]`` is the axis's (or lies inside it, :func:`_within`),
+    and the second by an affine
     expression isl reads. Each typed axis comes as
     ``(axis, the index's sort bound, the reason)``. An array with a ragged
     axis, whose bound is the row's, is left to the rules that read rows, and
@@ -767,10 +801,11 @@ def _mixed_axes(
     affine: list[int] = []
     for axis, index in enumerate(indices):
         declared = _index_type(index, types)
-        if isinstance(declared, FinType) and structurally_equal(
+        if isinstance(declared, FinType) and _within(
             declared.bound, arrtype.axes[axis]
         ):
-            typed.append((axis, declared.bound, f"{render(index)} : {declared}"))
+            reason = _sort_reason(index, declared, arrtype.axes[axis])
+            typed.append((axis, declared.bound, reason))
             continue
         try:
             flow.expr_text(index, None, None)

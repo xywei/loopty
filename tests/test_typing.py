@@ -597,8 +597,29 @@ def indirect_rows(
         y[i] = val[p[i], 0]
 
 
+def indirect_rows_anywhere(
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    off: Arr[Fin[n + 1], Nat],  # noqa: F821
+    p: Arr[Fin[k], Fin[m]],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[k], Real],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = val[p[i], 0]
+
+
+def test_an_offsets_fact_through_a_shorter_sort_is_decided_by_type() -> None:
+    # p[i] is a point of Fin(n), and off has n + 1 cells.
+    fact = in_bounds_of(indirect_rows)["off[p[i]]"]
+    assert fact.status is Status.DECIDED and fact.decided_by == "type"
+    assert fact.statement == (
+        "off[p[i]], the start of row p[i] that val[p[i], 0] is flattened "
+        "through, is in bounds by type (p[i] : Fin(n), inside Fin(n + 1))"
+    )
+
+
 def test_an_assumed_offsets_fact_names_its_access_too() -> None:
-    facts = in_bounds_of(indirect_rows)
+    facts = in_bounds_of(indirect_rows_anywhere)
     fact = facts["off[p[i]]"]
     assert fact.status is Status.ASSUMED
     assert fact.statement == (

@@ -175,7 +175,10 @@ Read the `BY` column.
   it, so it is stated as the length of row `r` and checked like any read.
 - `type` decided two. `x[col[r, j]] is in bounds by type` is the indirection:
   the typing rule never called the oracle, because the element type of `col` is
-  the index type of `x`. `the accumulation into y[r] over j is approx` is the
+  the index type of `x`. (In another kernel, an index array whose element type
+  is shorter than the axis is decided by type too: `fs: Arr[Fin[nf],
+  Fin[120]]` read into an axis 240 long gives the reason `fs[f] : Fin(120),
+  inside Fin(240)`.) `the accumulation into y[r] over j is approx` is the
   exactness class of the reduction, read off what it sums; `realize` is what
   lowers it to `reassoc`, and that lowering is the fact that later licenses the
   tolerance in the differential run.
@@ -361,6 +364,13 @@ array built once and applied many times can be checked once per buffer:
 `col: ..., checked on first use of this buffer, assumed unchanged since
 (assumed)`. [device-runs.md](device-runs.md#compiled-calls-on-device-arrays)
 has the rest.
+
+A call whose kernel has an access the facts leave undecided at its sizes, an
+index read from an array whose element type is longer than the axis, say,
+checks it by running the body in Python on the arguments first, at every
+call. That can cost thousands of times the kernel, so the call says it once,
+with a `loopty.compiled.SlowCall` warning naming the access and the fix:
+declare the index array's element type as the axis's, or a shorter one.
 
 ## The stencil, and a transformation that is refused
 

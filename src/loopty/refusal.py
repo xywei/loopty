@@ -422,6 +422,41 @@ def _check_access_values(term: Term, sizes: Mapping[str, int]) -> bool:
     return False
 
 
+def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
+    """The accesses a call at ``sizes`` checks on its values, as the ledger says them.
+
+    Those whose in-bounds fact is not decided and may reach outside the array
+    at these sizes (:func:`access_check_sizes`), and those whose fact rests on
+    what the term writes, which no size decides.
+    """
+    from lanky.ledger import Status
+
+    from loopty.oracle import Empty, Subset
+    from loopty.typing import in_bounds_facts
+
+    found: list[str] = []
+    for fact in in_bounds_facts(term, term.name, include_temporaries=True):
+        if fact.status is Status.DECIDED:
+            continue
+        if fact.rests_on:
+            found.append(fact.statement)
+            continue
+        if isinstance(fact.term, Subset):
+            outside = fact.term.small.subtract(fact.term.large).params()
+        elif isinstance(fact.term, Empty):
+            outside = fact.term.obj.params()
+        else:
+            found.append(fact.statement)
+            continue
+        for position, name in enumerate(outside.get_var_names(isl.dim_type.param)):
+            if name in sizes:
+                value = isl.Val.read_from_str(outside.get_ctx(), str(sizes[name]))
+                outside = outside.fix_val(isl.dim_type.param, position, value)
+        if not outside.is_empty():
+            found.append(fact.statement)
+    return found
+
+
 def _rounded_address(term: Term, promotion: Any) -> bool:
     """Whether target-dependent rounding can select a different access at execution.
 
