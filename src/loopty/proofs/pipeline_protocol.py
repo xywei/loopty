@@ -5,10 +5,9 @@ producer's copies complete and an *empty* barrier the consumers' releases
 complete. Each barrier counts its completed phases, and a wait names a phase
 by one bit, its parity: it passes once the barrier's count of completed
 phases has the other parity. One bit tells two phases apart, not three, so a
-wait means "the copy I want has landed" only if the producer is never more
-than one round ahead on the slot, ``S`` tiles ahead of the slowest consumer
-over the whole pipeline. That is the claim below, by induction over the steps
-of any interleaving.
+wait means "the copy I want has landed" only if, on the slot, the producer is
+never more than one round ahead of the slowest consumer warpgroup. That is the
+claim below, per slot, by induction over the steps of any interleaving.
 
 The model is one slot, as its barriers see it. Six counters, each a function
 of the step: ``loads``, the copies the producer has started into the slot;
@@ -95,12 +94,11 @@ with one_slot as (loads, landed, seen0, seen1, done0, done1,
         & (done1[t] <= (done0[t] + done1[t]) // 2 + 1)
         for t in Nat
     ):
-        """The producer is never more than one round ahead on a slot.
+        """On a slot, the producer is never more than one round ahead.
 
-        Over the whole pipeline that is ``S`` tiles ahead of the slowest
-        warpgroup: no copy starts into a slot before both warpgroups have
-        released the tile before it there, no warpgroup is past a copy that
-        has not landed, and the two warpgroups are never a round apart.
+        No copy starts into the slot before both warpgroups have released the
+        tile before it there, no warpgroup is past a copy that has not landed,
+        and the two warpgroups are never a round apart on the slot.
         """
         for t in bounded_lead.conclusion.domain:
             if t == 0:

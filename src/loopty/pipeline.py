@@ -42,19 +42,27 @@ On that order, for each slot of each staged array, isl decides:
 5. every read sees the tile its wait named: the window question of
    :func:`loopty.window.clobbers`, asked with happens-before as its order.
 
-Beside them, the arithmetic the hand-offs rest on, decided for the protocol
-as emitted: each wait's phase bit names its tile's round, each fill expects
-the bytes its copies bring, each round of releases brings the arrivals the
-empty barrier counts, every warpgroup waits for and releases every tile once,
-and no warpgroup waits for a tile before releasing the slot that tile needs.
-A failed one withdraws the edges it licensed, and the race it allows is the
-refusal's witness: two instances, named in the loop's own variable.
+Beside them, the arithmetic the hand-offs rest on: each barrier call names
+its tile's stage and each wait its tile's round (decided for the stage and
+phase expressions a protocol gives, and assumed by construction for the
+canonical ones it leaves out), each fill expects the bytes its copies bring,
+each round of releases brings the arrivals the empty barrier counts, every
+warpgroup waits for and releases every tile once, and no warpgroup waits for
+a tile before releasing the slot that tile needs. A failed one withdraws the
+edges it licensed, and the race it allows is the refusal's witness: two
+instances, named in the loop's own variable.
+
+Each row is decided for every trip count at once: isl decides that the set of
+bad instances is empty as a set over the trip count ``N``, and a refusal's
+witness is its least point with ``N`` taken first, so the smallest case is
+found however late a defect first shows.
 
 That a one-bit wait names the right phase at all is not a question about one
-schedule but about every interleaving: the producer is never more than ``S``
-tiles ahead of the slowest consumer. It is proved once, by induction over
-steps, in :mod:`loopty.proofs.pipeline_protocol`, and every pipelined
-schedule cites it. Liveness, that no wait blocks forever, is not claimed.
+schedule but about every interleaving: on each slot, the producer is never
+more than one round ahead of the slowest consumer warpgroup. It is proved
+once, by induction over steps, in :mod:`loopty.proofs.pipeline_protocol`, the
+theorem a pipelined schedule cites. Liveness, that no wait blocks forever, is
+not claimed.
 
 A protocol is written as two short programs, what the producer and what each
 consumer warpgroup does in one iteration of the pipelined loop, with the
@@ -134,10 +142,12 @@ class Step:
 
     ``stage`` and ``phase`` are what the emitted code computes for the
     barrier, as functions of the loop's variable (``lambda p: (p // 4) %
-    2``); left out, they are the canonical ones, which is what loopty
-    emits. ``skip`` is an isl condition on the tile, in the loop's own
-    names (``"p = n - 1"``), where the step is not run. ``where`` is the
-    statement's ``file:line`` for messages.
+    2``), and isl decides them against the tile's stage and round. Left out,
+    they are the canonical ones, those of CuTe's ``PipelineState``, and the
+    row that would compare them is assumed by construction: no emitted code
+    is compared until it is given. ``skip`` is an isl condition on the tile,
+    in the loop's own names (``"p = n - 1"``), where the step is not run.
+    ``where`` is the statement's ``file:line`` for messages.
     """
 
     action: str
@@ -435,8 +445,6 @@ _E = "E[g, x, a, c, t]"
 _E2 = "E[g2, x2, a2, c2, t2]"
 #: The largest number of hand-offs the check composes.
 MAX_HANDOFFS = 4
-#: The trip counts a witness is looked for at, smallest first.
-_WITNESS_COUNTS = 64
 
 
 def _set(constraints: str) -> isl.Set:
@@ -690,6 +698,16 @@ class _Model:
                 )
         return out.coalesce()
 
+    def given_bits(self, g: int) -> bool:
+        """Whether a staged call of buffer ``g`` gives its own stage or phase: only
+        then is there emitted arithmetic to compare."""
+        return any(
+            placed.step.stage is not None
+            or (placed.step.phase is not None and placed.step.kind in _PHASED)
+            for placed in self.placed
+            if placed.g == g and placed.step.kind in _STAGED
+        )
+
     def byte_shortfall(self, g: int) -> tuple[int, ...]:
         """The arrays whose bytes the expected count leaves out, in the order they
         are copied."""
@@ -884,24 +902,58 @@ _PRIORITY = (
 )
 
 
-def _lexmin_at_smallest(obj: isl.Set | isl.Map) -> tuple[int, Any] | None:
-    """The smallest trip count where ``obj`` is not empty, and its lexicographic
-    minimum there."""
+#: A non-empty set of bad instances whose least point isl does not find: the row
+#: is refused, without a witness.
+_NO_CASE: tuple[None, tuple[int, ...]] = (None, ())
+
+
+def _smallest_case(
+    obj: isl.Set | isl.Map,
+) -> tuple[int | None, tuple[int, ...]] | None:
+    """``None`` when ``obj`` is empty at every trip count; otherwise the smallest
+    trip count where it is not, and its lexicographic minimum there.
+
+    Emptiness is decided on the set over the parameter ``N``, for every trip
+    count at once. The witness is the least point of the set with ``N`` moved
+    in as its first coordinate, so no trip count bounds the search. Should isl
+    find no least point of a non-empty set, the answer is :data:`_NO_CASE`:
+    the row is still refused.
+    """
     if obj.is_empty():
         return None
     wrapped = obj.wrap() if isinstance(obj, isl.Map) else obj
-    for n in range(1, _WITNESS_COUNTS + 1):
-        fixed = wrapped.intersect_params(isl.Set(f"[N] -> {{ : N = {n} }}"))
-        if fixed.is_empty():
-            continue
-        point = fixed.lexmin().sample_point()
-        dims = point.get_space().dim(isl.dim_type.set)
-        values = tuple(
-            point.get_coordinate_val(isl.dim_type.set, k).to_python()
-            for k in range(dims)
-        )
-        return n, values
-    return None
+    at = wrapped.find_dim_by_name(isl.dim_type.param, "N")
+    if at < 0:
+        return _NO_CASE
+    try:
+        flat = wrapped.move_dims(isl.dim_type.set, 0, isl.dim_type.param, at, 1)
+        least = flat.lexmin()
+        if least.is_empty():
+            return _NO_CASE
+        point = least.sample_point()
+    except isl.Error:
+        return _NO_CASE
+    dims = point.get_space().dim(isl.dim_type.set)
+    values = tuple(
+        int(point.get_coordinate_val(isl.dim_type.set, k).to_python())
+        for k in range(dims)
+    )
+    return values[0], values[1:]
+
+
+def _unwitnessed(name: str, g: int, sentence: str, by: str = "isl") -> _Row:
+    """A row refuted for some trip count, with no smallest case to name."""
+    return _Row(
+        name,
+        g,
+        sentence,
+        by,
+        Status.REFUTED,
+        reason=(
+            "isl finds instances that break it for some trip count, but no least "
+            "one to name."
+        ),
+    )
 
 
 def _event(values: Sequence[int]) -> tuple[int, int, int, int, int]:
@@ -1134,8 +1186,13 @@ def _sentences(protocol: Protocol, buf: Buffer) -> dict[str, str]:
             "(the window question under the pipeline's order)"
         ),
         "phase-bits": (
-            f"each wait on {buf.name}'s barriers names its tile's stage and round "
-            f"({buf.stages} stages)"
+            f"every barrier call on {buf.name} names its tile's stage, and every "
+            f"wait its tile's round ({buf.stages} stages)"
+        ),
+        "phase-bits by construction": (
+            f"every barrier call on {buf.name} names its tile's stage, and every "
+            f"wait its tile's round ({buf.stages} stages; by construction, the "
+            "canonical PipelineState: no emitted code compared)"
         ),
         "bytes": (
             f"each fill of a slot of {buf.name} expects exactly the bytes its copies "
@@ -1206,11 +1263,26 @@ def _arithmetic_rows(
     buf = protocol.buffers[g]
     rows = []
 
-    # phase bits: every staged call of this buffer emits the canonical stage and phase
+    # phase bits: every staged call of this buffer emits the canonical stage and
+    # phase. With no expressions given there is nothing to compare: the canonical
+    # bits are the ones the check uses, so the row is assumed by construction.
+    given = model.given_bits(g)
     wrong = model.wrong_bits.intersect(_set(f"g = {g}"))
-    found = _lexmin_at_smallest(wrong)
-    if found is None:
+    found = _smallest_case(wrong) if given else None
+    if not given:
+        rows.append(
+            _Row(
+                "phase-bits",
+                g,
+                said["phase-bits by construction"],
+                "loopty",
+                Status.ASSUMED,
+            )
+        )
+    elif found is None:
         rows.append(_decided("phase-bits", g, said["phase-bits"]))
+    elif found[0] is None:
+        rows.append(_unwitnessed("phase-bits", g, said["phase-bits"]))
     else:
         n, values = found
         event = _event(values)
@@ -1388,14 +1460,20 @@ def _covering_row(model: _Model, render: _Renderer, g: int, sentence: str) -> _R
                 )
             )
     best: tuple[int, int, str] | None = None
+    unnamed = False
     for missing, words in problems:
-        found = _lexmin_at_smallest(missing.coalesce())
+        found = _smallest_case(missing.coalesce())
         if found is None:
             continue
         n, values = found
+        if n is None:
+            unnamed = True
+            continue
         if best is None or (n, values[0]) < best[:2]:
             best = (n, values[0], words)
     if best is None:
+        if unnamed:
+            return _unwitnessed("covering", g, sentence)
         return _decided("covering", g, sentence)
     n, t, words = best
     buf = model.protocol.buffers[g]
@@ -1479,11 +1557,14 @@ def _order_rows(
         sentence = said[name]
         if name == "race":
             sentence += f" ({exactness})"
-        found = _lexmin_at_smallest(bad)
+        found = _smallest_case(bad)
         if found is None:
             rows.append(_decided(name, g, sentence, handoffs=handoffs, exact=exact))
             continue
         n, values = found
+        if n is None:
+            rows.append(_unwitnessed(name, g, sentence))
+            continue
         first, second = _event(values[:5]), _event(values[5:10])
         rows.append(
             _Row(
@@ -1507,9 +1588,11 @@ def _order_rows(
     clobbered = window.clobbers(
         reads_cells, write_cells, model.placement, order
     ).coalesce()
-    found = _lexmin_at_smallest(clobbered)
+    found = _smallest_case(clobbered)
     if found is None:
         rows.append(_decided("no-clobber", g, said["no-clobber"]))
+    elif found[0] is None:
+        rows.append(_unwitnessed("no-clobber", g, said["no-clobber"]))
     else:
         n, values = found
         r, w, w2 = _event(values[:5]), _event(values[5:10]), _event(values[10:15])
@@ -1540,9 +1623,11 @@ def _order_rows(
         .intersect_range(model.of(RELEASE, g))
     )
     stuck = stall.intersect(model.program_order).coalesce()
-    found = _lexmin_at_smallest(stuck)
+    found = _smallest_case(stuck)
     if found is None:
         rows.append(_decided("no-stall", g, said["no-stall"]))
+    elif found[0] is None:
+        rows.append(_unwitnessed("no-stall", g, said["no-stall"]))
     else:
         n, values = found
         w, r = _event(values[:5]), _event(values[5:10])
@@ -1619,7 +1704,11 @@ def _why(
 def _first_order_witness(rows: list[_Row]) -> _Row | None:
     for name in ("fill-before-read", "read-before-refill", "copy-after-copy", "race"):
         for row in rows:
-            if row.name == name and row.status is Status.REFUTED:
+            if (
+                row.name == name
+                and row.status is Status.REFUTED
+                and row.witness is not None
+            ):
                 return row
     return None
 
@@ -1639,6 +1728,8 @@ def _with_consequence(row: _Row, first: _Row | None, render: _Renderer) -> _Row:
         pair = first
     else:
         pair = row
+    if "instances" not in pair.extra:
+        return row
     one, two = pair.extra["instances"]
     lines = [row.reason] if row.reason else []
     lead = "So " if row.reason else ""
@@ -1712,8 +1803,10 @@ def proved_by_lean() -> dict[str, str]:
 
 
 def _cited_rows(protocol: Protocol, prove: bool) -> list[_Row]:
-    stages = sorted({b.stages for b in protocol.buffers})
-    ahead = _joined([str(s) for s in stages], "or")
+    lead = (
+        "on each slot, the producer is never more than one round ahead of the "
+        "slowest warpgroup"
+    )
     shape = {1: "one consumer warpgroup", 2: "two consumer warpgroups"}.get(
         protocol.warpgroups
     )
@@ -1724,20 +1817,16 @@ def _cited_rows(protocol: Protocol, prove: bool) -> list[_Row]:
             _Row(
                 "bounded-lead",
                 None,
-                f"the producer is never more than {ahead} tiles ahead of the slowest "
-                f"warpgroup "
-                f"({protocol.warpgroups} consumer warpgroups: not yet proved for this "
-                f"count)",
+                f"{lead} ({protocol.warpgroups} consumer warpgroups: not yet proved "
+                f"for this count)",
                 "-",
                 Status.ASSUMED,
             )
         )
     else:
         sentence = (
-            f"the producer is never more than {ahead} tiles ahead of the slowest "
-            f"warpgroup, so "
-            f"every parity wait tests the phase it means ({shape}; induction over "
-            f"steps)"
+            f"{lead}, so every parity wait tests the phase it means ({shape}; "
+            f"induction over steps)"
         )
         status = proved_by_lean().get(theorem, "") if prove else ""
         proved = status in ("proved", "certified")

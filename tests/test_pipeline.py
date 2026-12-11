@@ -2,12 +2,13 @@
 
 The controls are the protocols loopty lowers to, CUTLASS's sm90 GEMM mainloop
 and FlashAttention-3's K and V pipelines, at a range of stages, warpgroups and
-MMAs in flight; each is accepted, every row decided, and the order found is
-exact (one more hand-off adds nothing). Each seeded bug is a one-line edit of a
-control, and is refused with the row it breaks and the two instances it leaves
+MMAs in flight; each is accepted, every row decided (the phase bits, left
+canonical, are assumed by construction), and the order found is exact (one
+more hand-off adds nothing). Each seeded bug is a one-line edit of a control,
+and is refused with the row it breaks and the two instances it leaves
 unordered, named in the loop's own variable, at the smallest trip count that
-shows it. The last test runs ``lanky check`` on the theorem every pipelined
-schedule cites, where Lean is installed.
+shows it, however late that is. The last test runs ``lanky check`` on the
+theorem a pipelined schedule cites, where Lean is installed.
 """
 
 from __future__ import annotations
@@ -51,12 +52,14 @@ def refused(protocol):
 @pytest.mark.parametrize("warpgroups", [1, 2])
 def test_cutlass_mainloop_is_accepted_exactly(stages, in_flight, warpgroups) -> None:
     """CUTLASS's own mainloop pattern: every row decided, the order exact at two
-    hand-offs."""
+    hand-offs; the canonical phase bits are assumed by construction."""
     report = pl.check(gemm(stages=stages, in_flight=in_flight, warpgroups=warpgroups))
     assert report.ok, report.refusal()
     assert report.exact and report.handoffs == 2
     decided = [row for row in report.rows if row.status.value == "decided"]
-    assert len(decided) == 10
+    assert len(decided) == 9
+    (bits,) = [row for row in report.rows if row.name == "phase-bits"]
+    assert (bits.status.value, bits.decided_by) == ("assumed", "loopty")
 
 
 def test_the_gemm_ledger_reads_as_sentences() -> None:
@@ -64,8 +67,9 @@ def test_the_gemm_ledger_reads_as_sentences() -> None:
     report = pl.check(gemm())
     assert report.ledger() == "\n".join(
         [
-            "decided   isl     each wait on a and b's barriers names its tile's stage "
-            "and round (4 stages)",
+            "assumed   loopty  every barrier call on a and b names its tile's stage, "
+            "and every wait its tile's round (4 stages; by construction, the "
+            "canonical PipelineState: no emitted code compared)",
             "decided   loopty  each fill of a slot of a and b expects exactly the "
             "bytes its copies bring (32768: a 16384, b 16384)",
             "decided   loopty  each round of releases of a and b brings the 256 "
@@ -84,9 +88,9 @@ def test_the_gemm_ledger_reads_as_sentences() -> None:
             "window question under the pipeline's order)",
             "decided   isl     no warpgroup waits for a tile of a or b before "
             "releasing the slot that tile needs (no stall of this kind)",
-            "assumed   -       the producer is never more than 4 tiles ahead of the "
-            "slowest warpgroup, so every parity wait tests the phase it means (two "
-            "consumer warpgroups; induction over steps)",
+            "assumed   -       on each slot, the producer is never more than one "
+            "round ahead of the slowest warpgroup, so every parity wait tests the "
+            "phase it means (two consumer warpgroups; induction over steps)",
             "assumed   cute    an mbarrier phase completes when its arrivals and bytes "
             "are in; a parity wait returns once the phase of the other parity has "
             "completed (CUTLASS 4.9.0 PipelineTmaAsync; PTX ISA 9.5)",
@@ -125,7 +129,7 @@ def test_more_slots_than_stages_is_wasteful_and_safe() -> None:
 def test_rows_are_lanky_facts() -> None:
     """Each row is a fact of lanky's ledger, keyed by the owner and the buffer."""
     facts = pl.check(gemm(), owner="gemm").facts
-    assert [f.status.value for f in facts].count("decided") == 10
+    assert [f.status.value for f in facts].count("decided") == 9
     assert facts[0].id == "pipeline:gemm:phase-bits:0"
     assert facts[-1].statement.startswith("the pipeline never stalls")
 
@@ -142,7 +146,7 @@ def test_bug_wrong_parity() -> None:
     protocol = gemm()
     wrong = replace(protocol.consumer[0], phase=lambda p: ((p // 4) + 1) % 2)
     error = refused(replace(protocol, consumer=(wrong, *protocol.consumer[1:])))
-    assert error.fact.statement.startswith("each wait on a and b's barriers names")
+    assert error.fact.statement.startswith("every barrier call on a and b names")
     assert error.witness == (
         ("copy of a", {"p": 0, "slot": 0}),
         ("read of a", {"warpgroup": 0, "p": 0, "slot": 0}),
@@ -156,13 +160,71 @@ def test_bug_wrong_parity() -> None:
     assert "Smallest case: 1 tile of p (n = 1)." in str(error)
 
 
+def test_given_bits_are_decided_by_isl() -> None:
+    """Stage and phase written out, even the canonical ones, are compared by isl."""
+    protocol = gemm()
+    given = replace(
+        protocol.consumer[0], stage=lambda p: p % 4, phase=lambda p: (p // 4) % 2
+    )
+    report = pl.check(replace(protocol, consumer=(given, *protocol.consumer[1:])))
+    assert report.ok, report.refusal()
+    assert report.ledger().splitlines()[0] == (
+        "decided   isl     every barrier call on a and b names its tile's stage, "
+        "and every wait its tile's round (4 stages)"
+    )
+
+
+def test_bug_wrong_parity_only_from_a_late_tile() -> None:
+    """A phase bit first wrong at p = 256: refused at n = 257, past any small window."""
+    protocol = gemm()
+    wrong = replace(protocol.consumer[0], phase=lambda p: (p // 4 + p // 256) % 2)
+    error = refused(replace(protocol, consumer=(wrong, *protocol.consumer[1:])))
+    assert error.fact.statement.startswith("every barrier call on a and b names")
+    assert error.witness == (
+        ("copy of a", {"p": 256, "slot": 0}),
+        ("read of a", {"warpgroup": 0, "p": 256, "slot": 0}),
+        {"n": 257},
+    )
+
+
+def test_bug_one_late_release_skipped() -> None:
+    """Warpgroup 1 skips the release at p = 100: refused at n = 101."""
+    protocol = gemm(in_flight=0)
+    body = (*protocol.consumer[:-1], replace(protocol.consumer[-1], skip="p = 100"))
+    error = refused(replace(protocol, override={1: (body, ())}))
+    assert (
+        error.fact.statement
+        == "every warpgroup waits for every a or b tile once and releases it once"
+    )
+    assert (
+        "consumer warpgroup 1 waits for a and b at p = 100 and never releases it"
+        in str(error)
+    )
+    assert error.witness == (("tile", {"p": 100}), {"n": 101})
+
+
+def test_bug_copy_on_the_wrong_stage_from_a_late_tile() -> None:
+    """The copy of b on the next stage from p = 80 on: refused at n = 81."""
+    protocol = gemm()
+    producer = list(protocol.producer)
+    producer[2] = replace(producer[2], stage=lambda p: (p + p // 80) % 4)
+    error = refused(replace(protocol, producer=tuple(producer)))
+    assert error.fact.statement.startswith("every barrier call on a and b names")
+    assert "names stage 1, but tile 80 is in stage 0" in str(error)
+    assert error.witness == (
+        ("copy of b", {"p": 80, "slot": 0}),
+        ("read of b", {"warpgroup": 0, "p": 80, "slot": 0}),
+        {"n": 81},
+    )
+
+
 def test_bug_wrong_parity_in_attention() -> None:
     """The wait for v[j - 1] computing its bit from j's round: first wrong at j = 2."""
     protocol = pl.attention("j", "n")
     consumer = list(protocol.consumer)
     consumer[2] = replace(consumer[2], phase=lambda j: (j // 2) % 2)
     error = refused(replace(protocol, consumer=tuple(consumer)))
-    assert error.fact.statement.startswith("each wait on v's barriers names")
+    assert error.fact.statement.startswith("every barrier call on v names")
     assert error.witness == (
         ("copy of v", {"j": 1, "slot": 1}),
         ("read of v", {"warpgroup": 0, "j": 1, "slot": 1}),
@@ -360,9 +422,9 @@ def test_the_bounded_lead_is_proved_by_lean() -> None:
         assert statuses.get(name) == "proved", (name, statuses)
     ledger = pl.check(gemm(), prove=True).ledger()
     assert (
-        "proved    lean    the producer is never more than 4 tiles ahead of the "
-        "slowest "
-        "warpgroup, so every parity wait tests the phase it means" in ledger
+        "proved    lean    on each slot, the producer is never more than one round "
+        "ahead of the slowest warpgroup, so every parity wait tests the phase it "
+        "means" in ledger
     )
 
 

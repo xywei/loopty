@@ -18,18 +18,23 @@ All notable changes to loopty are recorded here. The format follows
   decides that every read waits for the copy that filled it, that no tile is
   overwritten before every warpgroup has read it, that copies into a slot do
   not overlap, that no two accesses to a slot race, and the window question
-  of `window.clobbers` under that order. Beside them it decides each wait's
-  phase bit and stage, the bytes each fill expects, the arrivals each round
-  of releases brings, that every warpgroup waits for and releases every
-  tile once, and one kind of certain stall. A protocol is written in a few
-  lines (`mainloop(...)` and `attention(...)` write CUTLASS's GEMM mainloop
-  and FlashAttention-3's K and V pipelines), the rows read as sentences,
-  and a refusal is an `IllegalCast` naming the two instances it leaves
-  unordered in the loop's own variable, at the smallest trip count that
-  shows it: "consumer warpgroup 1's read of a at p = 0 from slot 0 and the
-  copy of a at p = 4 into slot 0 are not ordered". Liveness is not claimed.
+  of `window.clobbers` under that order, each for every trip count at once
+  (the smallest case of a refusal is the least point of the bad set over
+  the trip count, so a defect that first shows at a late tile is found).
+  Beside them it decides the stage and phase bit of each barrier call a
+  protocol writes out (left out, they are CuTe's canonical `PipelineState`,
+  and the row is assumed by construction), the bytes each fill expects, the
+  arrivals each round of releases brings, that every warpgroup waits for and
+  releases every tile once, and one kind of certain stall. A protocol is
+  written in a few lines (`mainloop(...)` and `attention(...)` write
+  CUTLASS's GEMM mainloop and FlashAttention-3's K and V pipelines), the
+  rows read as sentences, and a refusal is an `IllegalCast` naming the two
+  instances it leaves unordered in the loop's own variable, at the smallest
+  trip count that shows it: "consumer warpgroup 1's read of a at p = 0 from
+  slot 0 and the copy of a at p = 4 into slot 0 are not ordered". Liveness
+  is not claimed.
 
-- `loopty.proofs.pipeline_protocol` is a lanky file of the theorem every
+- `loopty.proofs.pipeline_protocol` is a lanky file of the theorem a
   pipelined schedule cites: on each slot, the producer is never more than one
   round ahead of the slowest consumer warpgroup, so a wait on one phase bit
   means "the copy I want has landed", proved by induction over the steps of
