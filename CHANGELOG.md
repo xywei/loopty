@@ -58,6 +58,20 @@ All notable changes to loopty are recorded here. The format follows
   test suite runs against a directory of its own. `docs/setup.md` has the
   details.
 
+- A checkout's `uv sync` compiles the bytecode of what it installs
+  (`[tool.uv] compile-bytecode = true`), as pip does and uv does not by
+  default. Without it every process compiled numpy, islpy, pymbolic, loopy
+  and lanky from source on import wherever it could not write the bytecode
+  beside them: under `PYTHONDONTWRITEBYTECODE=1`, or in an environment it
+  cannot write. There, the imports of a kernel file (numpy, `lanky.prelude`,
+  loopty with the names a kernel uses) took 1.56 s and take 1.02 s, and
+  0.46 s once the editable sources of loopty and lanky are compiled too (one
+  pinned thread of a 2014 server CPU, medians of seven fresh processes, all
+  with `PYTHONDONTWRITEBYTECODE=1`). Where Python may write the bytecode, the
+  first process after `uv sync` writes it and later ones start as fast with
+  or without this setting: the gain is that first process's. `docs/setup.md`
+  has a section on start-up time.
+
 - `loopty.pipeline` checks the barrier protocol of an asynchronous copy
   pipeline, the one CuTe's TMA pipeline runs: a producer acquires a stage and
   copies a tile into its slot, each consumer warpgroup waits for the copy,

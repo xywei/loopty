@@ -72,6 +72,29 @@ the source files above starts new entries beside the old: clear it now and
 then. Five kernels, one of them of a few hundred operations, took 764 kB
 together.
 
+## Start-up time
+
+A process that builds or runs a kernel imports numpy, islpy, pymbolic, loopy
+and lanky before anything else. Python reads each module from its bytecode,
+compiled once and kept beside the source in `__pycache__`; without it, every
+module is compiled again in every process that may not write it. On one
+core of a 2014 server CPU, the imports of a kernel file took 1.56 s from
+source and 0.46 s from bytecode.
+
+- pip compiles the bytecode of what it installs. uv does not by default;
+  a checkout's `uv sync` does here (`[tool.uv] compile-bytecode = true` in
+  `pyproject.toml`), and `uv sync --compile-bytecode`, or
+  `UV_COMPILE_BYTECODE=1`, does so for any environment uv makes.
+- `PYTHONDONTWRITEBYTECODE=1` in a launcher stops Python writing the
+  bytecode of a module it compiles, such as the sources of an editable
+  install (loopty and lanky in a checkout), so those are compiled again in
+  every process. Leave it unset, or compile them once with
+  `python -m compileall -q src ../lanky/src`, or point `PYTHONPYCACHEPREFIX`
+  at a directory the processes can write.
+
+`python -X importtime -c "from loopty import Schedule"` lists what an
+import reads and what each module costs.
+
 ## OpenCL
 
 Install `loopty[opencl]` in the environment that runs the examples, and
