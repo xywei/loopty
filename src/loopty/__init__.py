@@ -41,10 +41,16 @@ from __future__ import annotations
 
 import importlib
 import sys
+import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 __version__ = "0.6.0"
+
+#: When this process imported loopty, on the clock file times are kept in.
+#: A source file changed after it may not be the code the process runs,
+#: which the build cache asks (:mod:`loopty.build_cache`).
+_IMPORTED_NS = time.time_ns()
 
 #: The module each top-level name is defined in, imported on first use.
 _EXPORTS = {

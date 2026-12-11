@@ -45,3 +45,28 @@ and the median, minimum and maximum of the timed calls after the untimed ones.
 the direct sum. `example` and `record` write what `examples/l2p.py`'s
 `upstream` row compares with: sumpy's own potential on the example's inputs,
 `examples/l2p_sumpy.json`. The module docstring has the details.
+
+## size_generic_calls.py
+
+What a compiled C call costs at a set of argument sizes it has not seen,
+beside a call at sizes it has. A workload whose sizes depend on its input (an
+iteration on an active set that shrinks every step, rows whose lengths the
+data decides) calls each kernel at many sizes, most of them once. Five small
+kernels stand for it: a Newton step on an active set, a larger step of the
+same kind with twelve sums through two levels of index arrays, a gathered row
+sum through ragged columns, a program of two kernels joined by an array it
+makes, and an elementwise kernel with nothing checked by value.
+
+```console
+$ python benchmarks/size_generic_calls.py build
+$ python benchmarks/size_generic_calls.py calls --sizes 60 --repeat 50 --breakdown
+$ python benchmarks/size_generic_calls.py calls --sizes 60 --profile prof/
+```
+
+`build` times the imports and each kernel's schedule and `compiled()` in one
+process. `calls` builds each kernel and times four stages: `steady` (one
+size, the same arrays), `fresh` (the same size, new arrays), `sweep` (new
+sizes, each called once) and `revisit` (the same sizes again); `sweep`
+against `revisit` is what a new size costs. `--breakdown` sums the time
+inside each phase of a call by stage, and `--profile` writes a cProfile file
+per kernel and stage. Each run prints one JSON record.
