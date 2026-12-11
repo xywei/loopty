@@ -53,14 +53,16 @@ __all__ = ["Compiled", "Prepared", "Rows", "SlowCall", "compiled_only", "on_a_de
 class SlowCall(UserWarning):
     """A compiled call that runs the kernel's body in Python before the kernel.
 
-    Issued once per compiled call, the first time it does so. Three causes
+    Issued once per compiled call, the first time it does so. Four causes
     make a call replay the body on its arguments, which can cost thousands of
     times the kernel: an access whose in-bounds fact is not decided at the
     call's sizes; index arithmetic computed in a numpy integer that may wrap
     at the call's sizes and scalars, so that the facts, which count exactly,
-    may not hold natively; and a conversion or a store whose safety the
-    argument values decide. The message names the cause it found and how to
-    have it decided instead.
+    may not hold natively; an access that reads its index from an array the
+    kernel writes, whose element sort the contract checked only when the call
+    started; and a conversion or a store whose safety the argument values
+    decide. The message names the cause it found and how to have it decided
+    instead.
     """
 
 
@@ -958,7 +960,13 @@ class Compiled:
         self._said_slow[0] = True
         import warnings
 
-        from loopty.refusal import _said, undecided_accesses, wrapping_spans
+        from loopty.refusal import (
+            _listed,
+            _said,
+            resting_accesses,
+            undecided_accesses,
+            wrapping_spans,
+        )
 
         term = self._term
         stmt = sized.get("replayed_for", term.name)
@@ -991,6 +999,24 @@ class Compiled:
                     "type is the axis's, or a shorter one (Arr[..., Fin[m]]), or "
                     "guard the access, and it is checked once, when the kernel "
                     "is built"
+                )
+            resting, written = resting_accesses(term)
+            if resting:
+                what = "; ".join(resting[:3]) + ("; ..." if len(resting) > 3 else "")
+                fix = ""
+                if written:
+                    names = _listed(written)
+                    it = "it" if len(written) == 1 else "them"
+                    fix = (
+                        f". The contract checks {names} when the call starts, "
+                        f"and the body can change {it} before the access reads "
+                        f"{it}. Compute {names} in another kernel and pass "
+                        f"{it} in, and the access is checked once, when the "
+                        "kernel is built"
+                    )
+                causes.append(
+                    "an access that reads its index through what the kernel "
+                    f"writes: {what}{fix}"
                 )
             if not causes:
                 causes.append(

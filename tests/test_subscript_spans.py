@@ -14,9 +14,11 @@ says which and why (:class:`loopty.compiled.SlowCall`).
 
 from __future__ import annotations
 
+import re
 import warnings
 
 import numpy as np
+import pymbolic.primitives as prim
 import pytest
 from lanky.prelude import Int, Nat, Real
 from lanky.terms import Abs
@@ -25,6 +27,7 @@ from loopty import Arr, Fin, Schedule, kernel
 from loopty import refusal as refusal_module
 from loopty.compiled import SlowCall
 from loopty.executor import LoopyExecutor
+from loopty.math import where
 
 pytest.importorskip("loopy")
 
@@ -132,6 +135,22 @@ def rewritten_index(
 
 
 @kernel
+def written_gather(
+    idx: Arr[Fin[n], Fin[m]], x: Arr[Fin[m], Real], y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in y.dom:
+        idx[i] = 0
+    for i in y.dom:
+        y[i] = x[idx[i]]
+
+
+@kernel
+def chosen_narrow(s: np.int8, x: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = x[where(s + 1 > 0, i, i + 1000)]
+
+
+@kernel
 def masked_narrow(
     a: Arr[Fin[n], Real], b: Arr[Fin[n], np.int8], y: Arr[Fin[n], np.int8],  # noqa: F821
 ):
@@ -221,8 +240,6 @@ def test_an_inner_narrow_node_in_a_subscript_replays():
     # b[i] + 1 is an int8 addition natively, inside a sum computed in int64:
     # checking only the outer sum would pass, and the native run would read
     # x[k - 128] where the facts count x[k + 128].
-    spans = inner_narrow.term.subscript_spans
-    assert any(str(span.dtypes[0]) == "int8" for span in spans), spans
     call = Schedule(inner_narrow).compiled()
     arrays = {
         "b": np.array([127, 0], np.int8), "k": 200,
@@ -235,6 +252,8 @@ def test_an_inner_narrow_node_in_a_subscript_replays():
     assert "declare b's elements fin[m] or int" in said.lower(), said
     assert "conversion" not in said, said
     assert "np.int64(" not in said, said
+    spans = inner_narrow.term.subscript_spans
+    assert any(str(span.dtypes[0]) == "int8" for span in spans), spans
 
 
 def test_one_node_beside_an_int64_is_bounded_by_the_cells_dtype():
@@ -351,15 +370,36 @@ def test_a_body_int64_conversion_does_not_trace_and_no_message_names_it():
 def test_abs_in_a_subscript_is_bounded_in_its_dtype():
     # abs of an int8 -128 is -128 natively: the span of abs(b[i]) is 0 .. 128,
     # which int8 does not hold, so the call replays and stops where natively.
-    assert any(isinstance(span.expr, Abs) for span in absolute.term.subscript_spans)
     call = Schedule(absolute).compiled()
     bad = {"b": np.array([-128, 3], np.int8), "x": np.arange(200.0), "y": np.zeros(2)}
     assert isinstance(_native(absolute, bad), IndexError)
-    with pytest.raises(IndexError, match="-128 is negative"):
-        call(**bad)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(IndexError, match="-128 is negative"):
+            call(**bad)
+    (said,) = [str(w.message) for w in caught if w.category is SlowCall]
+    assert "b[i]" in said and "int8" in said and "may wrap" in said, said
     good = {"b": np.array([5, -3], np.int8), "x": np.arange(200.0), "y": np.zeros(2)}
     replays, _slow = _calls(call, absolute, good, times=2)
     assert replays == 2
+    assert any(isinstance(span.expr, Abs) for span in absolute.term.subscript_spans)
+
+
+def test_a_call_to_abs_reads_its_argument_not_its_name():
+    # The trace writes abs as lanky's Abs; a term built by hand may write the
+    # call, whose function is not a value the arithmetic reads.
+    from loopty.contract import resolve_sizes
+    from loopty.refusal import Span, _span_fault
+
+    term = absolute.term
+    span = next(span for span in term.subscript_spans if isinstance(span.expr, Abs))
+    called = prim.Call(prim.Variable("abs"), (span.expr.operand,))
+    by_hand = Span(called, span.dtypes, span.points, span.stmt)
+    given = {"b": np.array([-128, 3], np.int8), "x": np.arange(200.0), "y": np.zeros(2)}
+    said = _span_fault(term, by_hand, resolve_sizes(dict(term.params), given))
+    assert said is not None, said
+    assert "nothing bounds abs" not in said, said
+    assert "b[i]" in said and "int8" in said, said
 
 
 def test_an_index_array_the_kernel_writes_is_not_bounded_by_its_sort():
@@ -371,7 +411,49 @@ def test_an_index_array_the_kernel_writes_is_not_bounded_by_its_sort():
         with pytest.raises(IndexError, match="out of bounds"):
             call(**arrays)
     (said,) = [str(w.message) for w in caught if w.category is SlowCall]
-    assert "this kernel writes idx" in said or "in-bounds fact" in said, said
+    # The second loop's variable is i_0 in the term.
+    assert re.search(
+        r"x\[idx\[i(_0)?\] \+ 1\] rests on the element sort of idx, which "
+        r"rewritten_index writes",
+        said,
+    ), said
+    assert "Compute idx in another kernel" in said, said
+    assert "element type is the axis's" not in said, said
+
+
+def test_a_gather_through_an_index_array_the_kernel_writes_names_the_write():
+    # x[idx[i]] is decided by idx's element sort, which the contract checks
+    # when the call starts; the kernel writes idx first, so the call checks
+    # the access on its values, and says that this is why.
+    call = Schedule(written_gather).compiled()
+    arrays = {"idx": np.array([1, 2], np.int32), "x": np.arange(4.0), "y": np.zeros(2)}
+    replays, slow = _calls(call, written_gather, arrays, times=2)
+    assert replays == 2
+    (said,) = slow
+    assert re.search(
+        r"x\[idx\[i(_0)?\]\] rests on the element sort of idx, which "
+        r"written_gather writes",
+        said,
+    ), said
+    assert "The contract checks idx when the call starts" in said, said
+    assert "Compute idx in another kernel and pass it in" in said, said
+    assert "could not decide" not in said, said
+    assert "conversion" not in said, said
+
+
+def test_the_condition_of_a_select_in_a_subscript_is_bounded():
+    # where(s + 1 > 0, ...) picks the index: s + 1 is an int8 addition, which
+    # is index arithmetic like any other in the subscript.
+    spans = chosen_narrow.term.subscript_spans
+    assert any(np.dtype(np.int8) in span.dtypes for span in spans), spans
+    call = Schedule(chosen_narrow).compiled()
+    fits = {"s": np.int8(5), "x": np.arange(8.0), "y": np.zeros(4)}
+    replays, _slow = _calls(call, chosen_narrow, fits, times=2)
+    assert replays == 2  # the select's access is not decided at these sizes
+    wrapped = {"s": np.int8(127), "x": np.arange(8.0), "y": np.zeros(4)}
+    assert isinstance(_native(chosen_narrow, wrapped), IndexError)
+    with np.errstate(all="ignore"), pytest.raises(IndexError, match="1000"):
+        call(**wrapped)
 
 
 def test_a_store_whose_safety_the_values_decide_names_the_store():

@@ -426,8 +426,9 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
     """The accesses a call at ``sizes`` checks on its values, as the ledger says them.
 
     Those whose in-bounds fact is not decided and may reach outside the array
-    at these sizes (:func:`access_check_sizes`), and those whose fact rests on
-    what the term writes, which no size decides.
+    at these sizes (:func:`access_check_sizes`). Those whose fact rests on
+    what the term writes, decided or not, are said by
+    :func:`resting_accesses`, with what they rest on.
     """
     from lanky.ledger import Status
 
@@ -436,10 +437,7 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
 
     found: list[str] = []
     for fact in in_bounds_facts(term, term.name, include_temporaries=True):
-        if fact.status is Status.DECIDED:
-            continue
-        if fact.rests_on:
-            found.append(fact.statement)
+        if fact.rests_on or fact.status is Status.DECIDED:
             continue
         if isinstance(fact.term, Subset):
             outside = fact.term.small.subtract(fact.term.large).params()
@@ -455,6 +453,72 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
         if not outside.is_empty():
             found.append(fact.statement)
     return found
+
+
+def resting_accesses(term: Term) -> tuple[list[str], list[str]]:
+    """The accesses whose in-bounds fact rests on what ``term`` writes, said in words.
+
+    Such a fact is decided by the element sort of the index array an access
+    reads its index from, or by the layout of a ragged array's rows, both of
+    which the contract checks when the call starts. A term that writes that
+    array or that layout can change it before the access reads it, so no size
+    decides the access, and the call checks it on its values whatever the
+    fact's status (:func:`access_check_sizes`). Each access is said with what
+    its fact rests on: ``x[idx[i]] rests on the element sort of idx, which K
+    writes``. The second list is the arrays the term writes that those facts
+    rest on, which the fix names.
+    """
+    from lanky.ledger import fact_id
+
+    from loopty.term import ArrType
+    from loopty.typing import _element_sort_ids, _rewritten_layouts, in_bounds_facts
+
+    owner = term.name
+    meaning: dict[str, tuple[str, tuple[str, ...]]] = {}
+    sorts = _element_sort_ids(term, owner, module=None, line=None, naturals=True)
+    for array, identifiers in sorts.items():
+        for identifier in identifiers:
+            meaning[identifier] = (
+                f"the element sort of {array}, which {owner} writes",
+                (array,),
+            )
+    for counts, family in _rewritten_layouts(term).items():
+        identifier = fact_id("layout", owner, module=None, line=None, detail=counts)
+        written = tuple(family["written"])
+        meaning[identifier] = (
+            f"the layout of the rows counted by {counts}, which {owner} rewrites "
+            f"by writing {_listed(written)}",
+            written,
+        )
+    for name, typ in (*term.params, *term.temporaries):
+        if isinstance(typ, ArrType) and typ.layout is not None:
+            for fact in typ.layout.facts():
+                meaning.setdefault(fact.id, (f"the declared layout of {name}", ()))
+    found: list[str] = []
+    names: list[str] = []
+    for fact in in_bounds_facts(term, owner, include_temporaries=True):
+        if not fact.rests_on:
+            continue
+        subject, cut, _rest = fact.statement.partition(" is in bounds")
+        if not cut:
+            subject = fact.statement
+        reasons: list[str] = []
+        for identifier in fact.rests_on:
+            reason, written = meaning.get(identifier, (f"the fact {identifier}", ()))
+            if reason not in reasons:
+                reasons.append(reason)
+            names.extend(name for name in written if name not in names)
+        said = f"{subject} rests on {' and on '.join(reasons)}"
+        if said not in found:
+            found.append(said)
+    return found, names
+
+
+def _listed(names: Sequence[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 # {{{ index arithmetic in a numpy integer, bounded at the sizes
@@ -558,7 +622,8 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
                     None, (), None, stmt,
                     why="the if clause of a sum in it reads an integer scalar, "
                     "and the term does not keep the clause's arithmetic to "
-                    "bound it",
+                    "bound it. No spelling of such a sum avoids this yet, so "
+                    "the call checks it on its values at every size",
                 ))
             visit(expr.body, expr.domain, stmt, into)
             return
@@ -569,7 +634,10 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
             visit(expr.index, points, stmt, in_subscripts)
             return
         if isinstance(expr, prim.If):
-            visit(expr.condition, points, stmt, into or in_conditions)
+            visit(
+                expr.condition, points, stmt,
+                in_conditions if into is None else into,
+            )
             visit(expr.then, points, stmt, into)
             visit(expr.else_, points, stmt, into)
             return
@@ -665,6 +733,10 @@ def _span_fault(term: Term, span: Span, sizes: Mapping[str, int]) -> str | None:
             return
         if isinstance(node, prim.Variable):
             variables.add(node.name)
+            return
+        if isinstance(node, prim.Call):
+            # A call's function, ``abs``, is not a value it reads.
+            collect(node.parameters)
             return
         if isinstance(node, Access):
             cells.append((node, node.array))

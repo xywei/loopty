@@ -21,8 +21,9 @@ All notable changes to loopty are recorded here. The format follows
   adds to a cell of an index array, `x[idx[i] + 1]`, is now decided by isl with
   the cell over its sort's range, where it was left to the values. The
   `SlowCall` warning names the cause it found (an access left open at these
-  sizes, index arithmetic that may wrap, or a conversion or store the values
-  decide) and the fix, where it named "a conversion" for every replay.
+  sizes, index arithmetic that may wrap, an access that reads its index from an
+  array the kernel writes, or a conversion or store the values decide) and the
+  fix, where it named "a conversion" for every replay.
 - A compiled call is built once and called at any sizes. A call at sizes it had
   not seen walked the whole kernel again to find where the native run is
   refused, typing every operation with numpy's promotion: tens of milliseconds
