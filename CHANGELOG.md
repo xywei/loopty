@@ -33,6 +33,31 @@ All notable changes to loopty are recorded here. The format follows
 - Add `benchmarks/size_generic_calls.py`: what a compiled call costs at a new
   set of sizes beside one it has seen, and what a process pays to build.
 
+- Builds are kept across processes. After the trace, `Schedule(k)` lowers
+  the term to a loopy kernel, finds its dependences and cross-checks them
+  with `loopty.flow`: a function of the term, the target and the layouts,
+  paid again in every process, and most of the build of a larger kernel. The
+  build cache (`loopty.build_cache`) keeps it on disk under a digest of the
+  term's content, the target and the loopy target it makes here (`"opencl"`
+  is checked and not run where pyopencl is not installed), the layouts, the
+  `@library` functions, and the code a build runs: the source files of
+  loopty, lanky, loopy, pymbolic and pytools (a checkout installs lanky from
+  its sources, at one version across every change), numpy and islpy by
+  version where they came from a package index, Python's version, the
+  platform and the machine. A schedule of the same term in another process
+  reads it back, and `schedule.cached` says so. The trace and every step are
+  made and checked again. Five kernels, among them a Newton-type step with
+  twelve sums through two levels of index arrays, took 18.7 s to build in a
+  process and take 7.4 s in the next, 6.2 s of it the trace; the process
+  that writes the cache pays 0.4 s more (one pinned thread of a 2014 server
+  CPU). The cache is kept in `$XDG_CACHE_HOME/loopty/builds`, or in the
+  directory `LOOPTY_BUILD_CACHE` names; `LOOPTY_BUILD_CACHE=off` turns it
+  off, and `loopty.build_cache.clear()` empties it. An entry is a pickle, so
+  loopty uses only a directory that is its user's alone, and warns once
+  (`UnsafeBuildCache`) where it is not. A user's processes may share it. The
+  test suite runs against a directory of its own. `docs/setup.md` has the
+  details.
+
 - Exact loop arithmetic that the compiled run's integer range check could not
   bound is refused, not accepted. It took a loop whose bound no size fixes, the
   length of a ragged row, and a value it found no bound of, `abs` of loop
