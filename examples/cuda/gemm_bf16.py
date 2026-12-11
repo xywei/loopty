@@ -37,7 +37,8 @@ kernel is refused with what to change, instead of hanging on the device.
 *The barriers are the kernel's.* The fence that makes the threads' stores
 visible to the tensor cores and the two block barriers around the call are
 written here, and loopy places them. Nothing checks yet that they are
-enough: that is the protocol checker's job, still to come.
+enough: ``loopty.pipeline`` decides the protocol of the pipelined path's
+barriers, and this synchronous loop is not one it reads.
 
 *The tolerance is a model of the tensor core.* The tensor core adds the 64
 products of each step in blocks of 16; the check allows ``(K / 16) 2^-22``
@@ -227,19 +228,24 @@ def run(size: int, record: dict) -> int:
             print(f"uniform inputs at {size}: largest error is {ratio:.3g} of "
                   "the bound")
             ok &= ratio <= 1.0
+    # Twenty calls queued back to back between two events, three times: the
+    # mean time a call takes on the device, with the calls' Python overhead
+    # hidden behind the kernels where the kernels are the longer.
     start, stop = cupy.cuda.Event(), cupy.cuda.Event()
     for _ in range(3):
         gemm(A4=a, B4=b, C=c)
-    times = []
-    for _ in range(20):
+    rounds = []
+    for _ in range(3):
         start.record()
-        gemm(A4=a, B4=b, C=c)
+        for _ in range(20):
+            gemm(A4=a, B4=b, C=c)
         stop.record()
         stop.synchronize()
-        times.append(cupy.cuda.get_elapsed_time(start, stop))
-    median = float(np.median(times))
-    record["median_ms"] = median
-    print(f"{size}: {median:.3f} ms a call, {2 * m * n * k / median / 1e9:.1f} TFLOP/s")
+        rounds.append(cupy.cuda.get_elapsed_time(start, stop) / 20)
+    best = float(min(rounds))
+    record["ms_per_call"] = rounds
+    print(f"{size}: {best:.3f} ms a call (best of three rounds of 20), "
+          f"{2 * m * n * k / best / 1e9:.1f} TFLOP/s")
     return 0 if ok else 1
 
 

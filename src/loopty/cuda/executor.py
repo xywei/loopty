@@ -104,7 +104,10 @@ def _view(value: Any, stream_handle: int) -> ArrayView:
     _cuda_core()
     from cuda.core.utils import StridedMemoryView
 
-    view = StridedMemoryView(value, stream_ptr=stream_handle)
+    # cuda.core 1.3.1 reads either protocol through from_any_interface and
+    # deprecates the constructor that did it before.
+    read = getattr(StridedMemoryView, "from_any_interface", StridedMemoryView)
+    view = read(value, stream_ptr=stream_handle)
     try:
         dtype = np.dtype(view.dtype)
     except Exception as error:  # noqa: BLE001 - an element type numpy cannot name
