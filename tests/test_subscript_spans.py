@@ -444,8 +444,6 @@ def test_a_gather_through_an_index_array_the_kernel_writes_names_the_write():
 def test_the_condition_of_a_select_in_a_subscript_is_bounded():
     # where(s + 1 > 0, ...) picks the index: s + 1 is an int8 addition, which
     # is index arithmetic like any other in the subscript.
-    spans = chosen_narrow.term.subscript_spans
-    assert any(np.dtype(np.int8) in span.dtypes for span in spans), spans
     call = Schedule(chosen_narrow).compiled()
     fits = {"s": np.int8(5), "x": np.arange(8.0), "y": np.zeros(4)}
     replays, _slow = _calls(call, chosen_narrow, fits, times=2)
@@ -454,6 +452,8 @@ def test_the_condition_of_a_select_in_a_subscript_is_bounded():
     assert isinstance(_native(chosen_narrow, wrapped), IndexError)
     with np.errstate(all="ignore"), pytest.raises(IndexError, match="1000"):
         call(**wrapped)
+    spans = chosen_narrow.term.subscript_spans
+    assert any(np.dtype(np.int8) in span.dtypes for span in spans), spans
 
 
 def test_a_store_whose_safety_the_values_decide_names_the_store():
