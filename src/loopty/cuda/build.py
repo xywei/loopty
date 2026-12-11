@@ -128,6 +128,26 @@ def build_cubin(source: str, *, arch: str = "sm_90a", nvcc: str = "nvcc",
                  log, sass, cached=False)
 
 
+def build_kernel(t_unit: object, **kwargs: object) -> Build:
+    """The code loopy writes for ``t_unit``, built for its target's architecture.
+
+    The target must name one (a :class:`~loopty.cuda.target.CuteCudaTarget`);
+    loopy's plain ``CudaTarget`` does not, and is refused in words.
+    """
+    import loopy as lp
+
+    arch = getattr(t_unit.target, "arch", None)  # type: ignore[attr-defined]
+    if arch is None:
+        raise ValueError(
+            "this kernel's target names no architecture to build for; make it "
+            "with loopty.cuda.target.CuteCudaTarget('sm_90a')"
+        )
+    if "arch" in kwargs:
+        raise TypeError("build_kernel takes the architecture from the target")
+    source = lp.generate_code_v2(t_unit).device_code()
+    return build_cubin(source, arch=arch, **kwargs)  # type: ignore[arg-type]
+
+
 #: ptxas's words for a warpgroup MMA it could not keep asynchronous.
 _SERIALIZED = re.compile(r"wgmma\.mma_async instructions are serialized|C75(04|09|10|14|20)")
 

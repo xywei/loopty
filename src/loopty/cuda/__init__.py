@@ -10,8 +10,9 @@ This package is a pilot. It is what a first kernel needs, and no more:
   registers, which loopy emits as one call per thread with the address of
   each tile. The call is a function of loopty's own header
   (``include/loopty/cuda/sm90.cuh``) that calls CuTe.
-* :mod:`loopty.cuda.build`: nvcc to a cubin, with a cache keyed by the
-  source, the flags and the compiler, and the ptxas log and the SASS kept
+* :mod:`loopty.cuda.build`: nvcc to a cubin, for the architecture the
+  kernel's target names, with a cache keyed by the source, the flags and the
+  compiler, and the ptxas log and the SASS kept
   beside each cubin, so that a test can read what ptxas said.
 * :mod:`loopty.cuda.launch`: loading a cubin and launching a kernel with
   CuPy, and the grid and block sizes loopy computed.

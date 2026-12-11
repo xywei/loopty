@@ -5,9 +5,11 @@ no build, no launch (:mod:`loopty.cuda.build` and :mod:`loopty.cuda.launch`
 do those). Two things are added here, by subclassing, and nothing in loopy
 is changed:
 
-* **An architecture.** ``arch`` (``"sm_90a"`` by default) is what nvcc
-  builds for and what a collective checks it may run on. It is part of the
-  target's hash, so two kernels for two architectures are two kernels.
+* **An architecture.** ``arch`` (``"sm_90a"`` by default) is what
+  :func:`loopty.cuda.build.build_kernel` asks nvcc to build for, and a
+  collective refuses, when loopy writes the kernel, a target whose ``arch``
+  its header is not written for. It is part of the target's hash, so two
+  kernels for two architectures are two kernels.
 * **The half types**, as storage types: ``__nv_bfloat16`` for
   ``ml_dtypes.bfloat16`` (when ml_dtypes is installed) and ``__half`` for
   ``numpy.float16``, with ``cuda_bf16.h`` and ``cuda_fp16.h`` included. A
