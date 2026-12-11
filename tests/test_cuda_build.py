@@ -1,0 +1,167 @@
+"""The CUDA build's key, its kept builds and the CUTLASS it finds, without nvcc.
+
+The key must change with everything that changes the cubin and that loopty
+can read: here nvcc and the host compiler are stand-ins that print a
+version, and CUTLASS is a directory of two headers. A build kept in a
+directory another user may write is not read. The pinned CUTLASS is fetched
+and checked only where ``LOOPTY_CUTLASS_ARCHIVE`` names a copy of its
+archive, since CI does not download 49 MB.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import warnings
+from pathlib import Path
+
+import pytest
+
+from loopty.cuda import build, cutlass
+
+
+def _program(path: Path, says: str) -> str:
+    path.write_text(f"#!/bin/sh\necho '{says}'\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _cutlass(root: Path, text: str = "// tensor\n") -> Path:
+    (root / "include" / "cute").mkdir(parents=True)
+    (root / "include" / "cute" / "tensor.hpp").write_text(text)
+    (root / "include" / "cutlass").mkdir()
+    (root / "include" / "cutlass" / "cutlass.h").write_text("// cutlass\n")
+    return root
+
+
+@pytest.fixture
+def parts(tmp_path: Path) -> dict:
+    return {
+        "nvcc": _program(tmp_path / "nvcc", "Cuda compilation tools, release 13.1"),
+        "ccbin": _program(tmp_path / "g++-15", "g++ (GCC) 15.3.0"),
+        "cutlass": cutlass.checkout(_cutlass(tmp_path / "cutlass")),
+    }
+
+
+def test_the_key_changes_with_the_host_compiler(tmp_path: Path, parts: dict) -> None:
+    first = build.key("src", ("-O3",), **parts)
+    assert build.key("src", ("-O3",), **parts) == first
+    other = _program(tmp_path / "g++-14", "g++ (GCC) 14.2.0")
+    assert build.key("src", ("-O3",), **{**parts, "ccbin": other}) != first
+
+
+def test_the_key_changes_with_nvcc_and_its_environment(
+        tmp_path: Path, parts: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = build.key("src", ("-O3",), **parts)
+    other = _program(tmp_path / "nvcc-12", "Cuda compilation tools, release 12.8")
+    assert build.key("src", ("-O3",), **{**parts, "nvcc": other}) != first
+    monkeypatch.setenv("NVCC_APPEND_FLAGS", "-G")
+    assert build.key("src", ("-O3",), **parts) != first
+
+
+def test_the_key_reads_the_cutlass_headers_not_a_name(
+        tmp_path: Path, parts: dict) -> None:
+    first = build.key("src", ("-O3",), **parts)
+    changed = cutlass.checkout(_cutlass(tmp_path / "other", "// another tensor\n"))
+    assert changed.commit is None and changed.shown_by is None
+    assert build.key("src", ("-O3",), **{**parts, "cutlass": changed}) != first
+    # A commit named in the environment is not taken on trust: it changes nothing.
+    os.environ["LOOPTY_CUTLASS_COMMIT"] = cutlass.COMMIT
+    try:
+        assert build.key("src", ("-O3",), **parts) == first
+    finally:
+        del os.environ["LOOPTY_CUTLASS_COMMIT"]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_git_checkouts_commit_is_read_from_git(tmp_path: Path) -> None:
+    root = _cutlass(tmp_path / "repo")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+             *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "headers")
+    head = git("rev-parse", "HEAD")
+    found = cutlass.checkout(root)
+    assert (found.commit, found.shown_by, found.changed) == (head, "git", False)
+    (root / "include" / "cute" / "tensor.hpp").write_text("// edited\n")
+    edited = cutlass.checkout(root)
+    assert edited.changed and edited.include_sha256 != found.include_sha256
+    assert "with changes under include/" in edited.describe()
+
+
+def test_no_cutlass_is_refused_with_the_way_to_get_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LOOPTY_CUTLASS_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    with pytest.raises(FileNotFoundError, match=r"loopty.cuda.cutlass.fetch\(\)"):
+        cutlass.find()
+    monkeypatch.setenv("LOOPTY_CUTLASS_DIR", str(tmp_path))
+    with pytest.raises(FileNotFoundError, match="no include/cute/tensor.hpp"):
+        cutlass.find()
+
+
+def test_another_cutlass_is_used_and_said_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOOPTY_CUTLASS_DIR", str(_cutlass(tmp_path / "c")))
+    with pytest.warns(cutlass.OtherCutlass, match="not the v4.9.0 release"):
+        found = cutlass.find()
+    assert not found.pinned
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cutlass.find()
+
+
+def test_an_archive_that_is_not_the_pinned_one_is_not_unpacked(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    fake = tmp_path / "cutlass.tar.gz"
+    fake.write_bytes(b"not CUTLASS")
+    with pytest.raises(ValueError, match="SHA-256 .* not the pinned"):
+        cutlass.fetch(fake)
+    kept = tmp_path / "cache" / "loopty" / "cutlass"
+    assert list(kept.iterdir()) == []
+
+
+@pytest.mark.skipif(not os.environ.get("LOOPTY_CUTLASS_ARCHIVE"),
+                    reason="LOOPTY_CUTLASS_ARCHIVE names no copy of the pinned archive")
+def test_the_pinned_archive_unpacks_to_the_pinned_headers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    found = cutlass.fetch(os.environ["LOOPTY_CUTLASS_ARCHIVE"])
+    assert found.pinned and found.commit == cutlass.COMMIT
+    assert found.shown_by == "the pinned headers"
+    assert (found.root / "LICENSE.txt").is_file()
+    assert oct(found.root.stat().st_mode & 0o777) == oct(0o700)
+    assert sorted(p.name for p in found.root.iterdir()) == [
+        "LICENSE.txt", "include", "loopty-cutlass.json"]
+
+
+def test_a_kept_build_others_may_write_is_not_read(tmp_path: Path) -> None:
+    kept = tmp_path / "key"
+    kept.mkdir(mode=0o700)
+    for name in ("kernel.cubin", "command.txt", "ptxas.log", "kernel.sass"):
+        (kept / name).write_bytes(b"x")
+        (kept / name).chmod(0o600)
+    assert build._kept(kept) is not None
+    (kept / "kernel.cubin").chmod(0o666)
+    assert build._kept(kept) is None
+    (kept / "kernel.cubin").chmod(0o600)
+    kept.chmod(0o777)
+    assert build._kept(kept) is None
+    kept.chmod(0o700)
+
+
+def test_the_host_compiler_is_the_one_named(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    named = _program(tmp_path / "g++-15", "g++ (GCC) 15.3.0")
+    monkeypatch.setenv("LOOPTY_NVCC_CCBIN", named)
+    assert build.host_compiler() == str(Path(named).resolve())
+    monkeypatch.setenv("LOOPTY_NVCC_CCBIN", str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError, match="host C\\+\\+ compiler"):
+        build.host_compiler()

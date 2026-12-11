@@ -1,51 +1,72 @@
-"""CUDA through loopy, with the tile steps of a kernel done by CuTe.
+"""CUDA through loopy, with the tile steps of a kernel done by CuTe (experimental).
 
-This package is a pilot. It is what a first kernel needs, and no more:
+This package is experimental: what it builds is correct and checked, and it
+is not fast yet. Its first kernel, a BF16 matrix product whose tile step is a
+Hopper warpgroup MMA, runs at about a fifth of cuBLAS's speed, because each
+step loads its tiles and waits for them before multiplying; overlapping the
+loads with the tensor cores (TMA and a pipeline of stages) is the next step.
+``docs/cuda.md`` has the whole story. Its parts:
 
-* :mod:`loopty.cuda.target`: :class:`~loopty.cuda.target.CuteCudaTarget`,
-  loopy's CUDA target with the architecture it builds for and the half
-  types (``__nv_bfloat16``, ``__half``) in its registry of types.
-* :mod:`loopty.cuda.collective`: :class:`~loopty.cuda.collective.CollectiveCallable`,
-  a step a whole warpgroup takes together on tiles in shared memory and in
-  registers, which loopy emits as one call per thread with the address of
-  each tile. The call is a function of loopty's own header
+* :class:`~loopty.cuda.target.CudaTarget`: loopy's CUDA target with the
+  architecture it builds for (``"sm_90a"``) and the half types.
+* :func:`~loopty.cuda.collectives.collective`: a step a whole group of threads
+  takes together on tiles (a warpgroup MMA), which loopy writes as one call
+  per thread with the address of each tile, declared with its contract and
+  a reference body in numpy. The call is a function of loopty's own header
   (``include/loopty/cuda/sm90.cuh``) that calls CuTe.
-* :mod:`loopty.cuda.build`: nvcc to a cubin, for the architecture the
-  kernel's target names, with a cache keyed by the source, the flags and the
-  compiler, and the ptxas log and the SASS kept
-  beside each cubin, so that a test can read what ptxas said.
-* :mod:`loopty.cuda.launch`: loading a cubin and launching a kernel with
-  CuPy, and the grid and block sizes loopy computed.
+  :data:`~loopty.cuda.collectives.mma_bf16_64x128` is the first.
+* :mod:`loopty.cuda.cutlass`: the CUTLASS commit loopty is tested with, and
+  where its headers are found (``LOOPTY_CUTLASS_DIR``) or fetched to
+  (:func:`~loopty.cuda.cutlass.fetch`, which checks the archive's SHA-256).
+  CUTLASS is never shipped with loopty.
+* :mod:`loopty.cuda.build`: nvcc to a cubin, kept by a key over the source,
+  the flags, nvcc, the host compiler and the CUTLASS headers, with ptxas's
+  log and the SASS beside it.
+* :func:`~loopty.cuda.executor.compiled`: a kernel built and loaded, called
+  with device arrays (anything with ``__cuda_array_interface__`` or DLPack)
+  and launched through ``cuda.core``: the ``cuda`` extra,
+  ``pip install "loopty[cuda]"``.
 
-The loops, tiles, shared-memory loads and the epilogue of a kernel are
-loopy's; only the tile step is CuTe's. CUTLASS is not vendored: its headers
-are found from ``LOOPTY_CUTLASS_DIR`` (a checkout or an unpacked archive).
+The loops, the tiles, the loads into shared memory and the epilogue of a
+kernel are loopy's; only the tile step is CuTe's.
 
-``import loopty.cuda`` imports nothing but this module.
+``import loopty.cuda`` imports nothing but this module; each name below is
+imported where it is first used.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
+from typing import Any
 
 #: The directory holding ``loopty/cuda/sm90.cuh``, passed to nvcc with ``-I``.
 INCLUDE_DIR = Path(__file__).parent / "include"
 
+#: Where each public name lives.
+_NAMES = {
+    "CudaTarget": "loopty.cuda.target",
+    "Collective": "loopty.cuda.collectives",
+    "Operand": "loopty.cuda.collectives",
+    "collective": "loopty.cuda.collectives",
+    "registers": "loopty.cuda.collectives",
+    "shared": "loopty.cuda.collectives",
+    "value": "loopty.cuda.collectives",
+    "group_index": "loopty.cuda.collectives",
+    "mma_bf16_64x128": "loopty.cuda.collectives",
+    "accumulation_error_bound": "loopty.cuda.collectives",
+    "bfloat16_bits": "loopty.cuda.collectives",
+    "bfloat16_values": "loopty.cuda.collectives",
+    "CudaKernel": "loopty.cuda.executor",
+    "compiled": "loopty.cuda.executor",
+}
 
-def cutlass_include_dir() -> Path:
-    """CUTLASS's ``include/``, from ``LOOPTY_CUTLASS_DIR``, refused in words if unset."""
-    root = os.environ.get("LOOPTY_CUTLASS_DIR")
-    if not root:
-        raise FileNotFoundError(
-            "the CUDA target calls CuTe, which is part of CUTLASS and is not "
-            "shipped with loopty; set LOOPTY_CUTLASS_DIR to a CUTLASS checkout "
-            "or unpacked archive (the directory that holds include/cute)"
-        )
-    include = Path(root) / "include"
-    if not (include / "cute" / "tensor.hpp").is_file():
-        raise FileNotFoundError(
-            f"LOOPTY_CUTLASS_DIR={root} has no include/cute/tensor.hpp; point "
-            "it at the top of a CUTLASS checkout"
-        )
-    return include
+__all__ = ["INCLUDE_DIR", *_NAMES]
+
+
+def __getattr__(name: str) -> Any:
+    module = _NAMES.get(name)
+    if module is None:
+        raise AttributeError(f"module 'loopty.cuda' has no attribute {name!r}")
+    import importlib
+
+    return getattr(importlib.import_module(module), name)

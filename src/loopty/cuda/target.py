@@ -1,9 +1,9 @@
-"""loopy's CUDA target, with an architecture and the half types.
+"""loopy's CUDA target, with an architecture and the half types (experimental).
 
 loopy's ``CudaTarget`` writes CUDA C source and nothing else: no host code,
-no build, no launch (:mod:`loopty.cuda.build` and :mod:`loopty.cuda.launch`
-do those). Two things are added here, by subclassing, and nothing in loopy
-is changed:
+no build, no launch (:mod:`loopty.cuda.build` builds and
+:mod:`loopty.cuda.executor` launches). Two things are added here, by
+subclassing, and nothing in loopy is changed:
 
 * **An architecture.** ``arch`` (``"sm_90a"`` by default) is what
   :func:`loopty.cuda.build.build_kernel` asks nvcc to build for, and a
@@ -45,15 +45,18 @@ def _half_type_headers(preamble_info: Any) -> Any:
         yield ("00_loopty_cuda_bf16", "#include <cuda_bf16.h>")
 
 
-class _CuteCudaCode(CUDACASTBuilder):
+class _CudaCode(CUDACASTBuilder):
     """loopy's CUDA kernel code, with the half types' headers."""
 
     def preamble_generators(self) -> Any:
         return [*super().preamble_generators(), _half_type_headers]
 
 
-class CuteCudaTarget(lp.CudaTarget):
+class CudaTarget(lp.CudaTarget):
     """loopy's ``CudaTarget`` for one architecture, with the half types.
+
+    ``loopty.cuda.CudaTarget("sm_90a")`` where loopy's own would be
+    ``lp.CudaTarget()``.
 
     Kernels are declared ``extern "C" __global__`` (so a loader finds them
     by name) with ``__launch_bounds__`` when the block size is a number, as
@@ -73,14 +76,14 @@ class CuteCudaTarget(lp.CudaTarget):
         super().__init__(extern_c=True)
 
     def get_device_ast_builder(self) -> Any:
-        return _CuteCudaCode(self)
+        return _CudaCode(self)
 
     def get_dtype_registry(self) -> Any:
-        return _cute_cuda_types()
+        return _cuda_types()
 
 
 @functools.cache
-def _cute_cuda_types() -> Any:
+def _cuda_types() -> Any:
     """loopy's CUDA types (C types and vector types) and the half types."""
     from loopy.target.c.compyte.dtypes import DTypeRegistry, fill_registry_with_c_types
     from loopy.target.cuda import _register_vector_types
