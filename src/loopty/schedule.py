@@ -292,7 +292,7 @@ import pymbolic.primitives as prim
 from lanky.ledger import fact_id
 from pymbolic.mapper.substitutor import substitute
 
-from loopty import idx
+from loopty import build_cache, idx
 from loopty import oracle as isl_oracle
 from loopty.description import MapText, Unstatable, describe, map_text, map_text_of
 from loopty.flow import bounds_dimension, independent_fibers
@@ -3740,7 +3740,19 @@ class Schedule:
         #: The layout of each array over a domain that is not boxed; only
         #: :meth:`pack` sets it, so that the steps say how every array is kept.
         self._layouts = dict(_layouts or {})
-        self._lowering: Lowering = lower_generic(self._term, target, self._layouts)
+        # The lowering, the dependences and their cross-check are a function
+        # of the term, the target and the layouts: read back from the build
+        # cache where a process built them before (loopty.build_cache).
+        entry = build_cache.key(self._term, target, self._layouts)
+        kept = build_cache.read(entry, self._term) if entry is not None else None
+        #: Whether the lowering, dependences and cross-check were read back
+        #: from the build cache (:attr:`cached`).
+        self._cached = kept is not None
+        self._lowering: Lowering = (
+            kept["lowering"]
+            if kept is not None
+            else lower_generic(self._term, target, self._layouts)
+        )
         self._kernel = self._lowering.kernel
         #: The kernel code is generated from: :attr:`_kernel`, which the steps
         #: transform, with its loops over a lattice counted (see
@@ -3849,13 +3861,17 @@ class Schedule:
         self._gone: frozenset[str] = frozenset()
         #: The arrays :meth:`contract` keeps in a window, and each window.
         self._windows: dict[str, Window] = {}
-        self._deps = _dependences(
-            self._term, self._layout, self._instances, before, params
+        self._deps = (
+            kept["deps"]
+            if kept is not None
+            else _dependences(self._term, self._layout, self._instances, before, params)
         )
         #: The pairs of updates of one cell, which need no order but may not
         #: run at the same time unless atomic (see :func:`_updates`).
-        self._updates = _updates(
-            self._term, self._layout, self._instances, before, params
+        self._updates = (
+            kept["updates"]
+            if kept is not None
+            else _updates(self._term, self._layout, self._instances, before, params)
         )
         #: The arrays whose updates :meth:`atomic` made atomic.
         self._atomic: frozenset[str] = frozenset()
@@ -3864,12 +3880,29 @@ class Schedule:
         #: :meth:`_example_logs`).
         self._logged: dict[str, Any] = {}
         #: Pairs that only work items can separate (see :func:`_work_items`).
-        self._within = _within_instances(
-            self._term, self._layout, self._instances, params
+        self._within = (
+            kept["within"]
+            if kept is not None
+            else _within_instances(self._term, self._layout, self._instances, params)
         )
-        self._deps_total, self._flow_note = _cross_check(
-            self._term, _union(dep.relation for dep in self._deps)
-        )
+        if kept is not None:
+            self._deps_total, self._flow_note = kept["checked"]
+        else:
+            self._deps_total, self._flow_note = _cross_check(
+                self._term, _union(dep.relation for dep in self._deps)
+            )
+            if entry is not None:
+                build_cache.write(
+                    entry,
+                    self._term,
+                    {
+                        "lowering": self._lowering,
+                        "deps": self._deps,
+                        "updates": self._updates,
+                        "within": self._within,
+                        "checked": (self._deps_total, self._flow_note),
+                    },
+                )
         self._reindex = isl.Map.identity(
             self._instances.get_space().map_from_set()
         ).intersect_domain(self._instances)
@@ -4062,6 +4095,18 @@ class Schedule:
         from loopty.compiled import Compiled
 
         return Compiled(self, queue)
+
+    @property
+    def cached(self) -> bool:
+        """Whether the schedule's start was read back from the build cache.
+
+        The lowering of the term, its dependences and their cross-check with
+        :mod:`loopty.flow`, which a process that built a schedule of the same
+        term, target and layouts wrote to the cache (:mod:`loopty.build_cache`):
+        checked then, and read back now. The trace and every step are made
+        and checked again; ``False`` where they were all computed here.
+        """
+        return self.__dict__.get("_cached", False)
 
     @property
     def strides(self) -> dict[str, str]:
