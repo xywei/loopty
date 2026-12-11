@@ -6,6 +6,33 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A compiled call is built once and called at any sizes. A call at sizes it had
+  not seen walked the whole kernel again to find where the native run is
+  refused, typing every operation with numpy's promotion: tens of milliseconds
+  for a kernel of a few hundred operations, at every new size, and a workload
+  whose sizes change with its input paid it at nearly every call. The typing is
+  done once per term now, when the call is compiled (`loopty.refusal.walk_of`),
+  and a new size asks only what the sizes decide: loop arithmetic beside a
+  narrow or unsigned integer, loop arithmetic that may leave its compiled
+  integer, a store, a scalar a call converts or a row it is passed. The answers
+  are the walk's, and a refusal is never kept. On a Newton-type kernel with
+  twelve sums through two levels of index arrays, a call at a new size took 140
+  ms and takes 1.6 ms, against 1.0 ms at a size seen before. The first call in a
+  process took 1.6 s and takes 2 ms, since the in-bounds facts the sizes leave
+  open are found when the call is compiled too: `compiled()` takes 2.1 s where
+  it took 0.5 s, once (one pinned thread of a 2014 server CPU;
+  `benchmarks/size_generic_calls.py`).
+- A C program with an array of its own builds its kernel with that array on the
+  heap once, not once per size, and keeps it while the kernel lives: the code is
+  the same at every size at which the same arrays are moved. A call at a new
+  size cost 4.2 ms more than one at a size seen before, in loopy cache lookups
+  and a compiler version query, and costs 0.5 ms more. A run through
+  `LoopyExecutor.run` reuses it too, where it made a new executor at every call.
+- A compiled call keeps what it made for at most 1024 sets of sizes, where it
+  kept every one, each with its own executor.
+- Add `benchmarks/size_generic_calls.py`: what a compiled call costs at a new
+  set of sizes beside one it has seen, and what a process pays to build.
+
 - Builds are kept across processes. After the trace, `Schedule(k)` lowers
   the term to a loopy kernel, finds its dependences and cross-checks them
   with `loopty.flow`: a function of the term, the target and the layouts,
