@@ -112,3 +112,14 @@ def test_the_library_functions_of_loopty_math_are_computed_by_mpmath() -> None:
     with mpmath.workprec(256):
         want = mpmath.expm1(mpmath.mpf(0.75)) + mpmath.besselj(1, mpmath.mpf(0.75))
     assert abs(found.values["y"][1] - want) < mpmath.mpf(2) ** -200
+
+
+@pytest.mark.parametrize(("size", "expected"), [(1, np.inf), (2, np.inf), (101, 0)])
+def test_overflow_in_the_error_percentile(size, expected):
+    ref = reference(total.term, {"x": np.ones(1), "y": np.zeros(size)})
+    values = np.ones(size)
+    values[-1] = np.inf
+    with np.errstate(invalid="raise"):
+        errors = relative_errors(values, ref, "y")
+    assert errors["max"] == np.inf
+    assert errors["p99"] == expected
