@@ -368,29 +368,19 @@ class NeedsHostValues(Exception):
 def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
     """Project the ledger's possible out-of-bounds accesses onto call parameters.
 
-    An isl witness under an omitted guard may be masked at run time. An
-    index read from an array or computed in a wrapping dtype may also
-    depend on the data. Those need a check of the actual source execution.
+    An isl witness under an omitted guard may be masked at run time, and an
+    access whose fact rests on what the term writes is decided by the data:
+    ``None``, which a check of the actual source execution answers. isl
+    counts exactly, so the facts hold natively only where no index
+    arithmetic in a numpy integer wraps, which the sizes decide
+    (:attr:`loopty.term.Term.subscript_spans`, asked with these sets by
+    :func:`_check_access_values`).
     """
     from lanky.ledger import Status
 
-    from loopty.flow import statement_accesses
     from loopty.oracle import Empty, Subset
-    from loopty.promotion import Promotion
     from loopty.typing import in_bounds_facts
 
-    promotion = Promotion(term)
-    for stmt in term.stmts:
-        for _array, indices, _kind, _inames, _domain in statement_accesses(stmt, term):
-            for node in walk(indices):
-                if isinstance(node, _CONVERTING):
-                    native = promotion.types(node)[0]
-                    if native and any(
-                        isinstance(sample, np.integer) for sample in native
-                    ):
-                        # isl reasons about mathematical integers. Even an
-                        # affine expression such as s+i may wrap in int8.
-                        return None
     doubtful = []
     for fact in in_bounds_facts(term, term.name, include_temporaries=True):
         if fact.rests_on:
@@ -410,8 +400,17 @@ def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
 
 
 def _check_access_values(term: Term, sizes: Mapping[str, int]) -> bool:
+    """Whether a call at ``sizes`` checks its accesses on the argument values.
+
+    It does where an access may leave its array at these sizes, or where the
+    data decide its fact (:func:`access_check_sizes`), and where index
+    arithmetic computed in a numpy integer may wrap there, so that the facts,
+    which count exactly, do not hold natively (:func:`wrapping_spans`).
+    """
     possible = term.access_check_sizes
     if possible is None:
+        return True
+    if wrapping_spans(term, sizes, first=True):
         return True
     for outside in possible:
         for position, name in enumerate(outside.get_var_names(isl.dim_type.param)):
@@ -456,6 +455,441 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
         if not outside.is_empty():
             found.append(fact.statement)
     return found
+
+
+# {{{ index arithmetic in a numpy integer, bounded at the sizes
+
+
+class Span(NamedTuple):
+    """Index arithmetic computed natively in a numpy integer, to bound at each size.
+
+    ``expr`` is the arithmetic, a prefix of a sum or a product of several
+    where numpy computes that prefix first; ``dtypes`` the numpy integers
+    the native run may compute it in, each of which has to hold it;
+    ``points`` the loop points it is computed at; ``stmt`` the statement.
+    ``why`` is set, and the rest may be ``None``, for arithmetic no size can
+    bound, such as a sum's ``if`` clause the term no longer holds.
+    """
+
+    expr: Any
+    dtypes: tuple[np.dtype, ...]
+    points: isl.Set | None
+    stmt: Stmt
+    why: str | None = None
+
+
+def subscript_spans(term: Term) -> tuple[Span, ...]:
+    """The index arithmetic of ``term`` whose wrap-around isl's facts do not see.
+
+    isl counts in mathematical integers, so an in-bounds fact about
+    ``x[idx[i] + 1]`` holds natively only where ``idx[i] + 1`` does not wrap
+    in the dtype numpy computes it in. numpy computes each operation in its
+    operands' dtype (NEP 50): ``b[i] + 1`` of an ``np.int8`` ``b`` is an
+    int8 addition, even inside ``b[i] + 1 + k`` with ``k: Int``. So every
+    operation in a subscript whose native type is a numpy integer is a
+    :class:`Span`, nested ones and each prefix of a sum of several included,
+    each against its own dtypes; and, in a term that has one, every such
+    operation in a condition that narrows the points (a statement's guard,
+    its path, a conditional expression), since the facts are stated over
+    those points. A sum's ``if`` clause narrows its points and is not kept
+    in the term: where it can read an integer scalar computed in a numpy
+    integer, no size bounds it. Asked at each size by :func:`wrapping_spans`.
+    """
+    from lanky.terms import init_args
+
+    from loopty.promotion import Promotion
+
+    promotion = Promotion(term)
+    numpy_scalars = {
+        name
+        for name in promotion.scalars
+        if any(
+            isinstance(sample, np.integer)
+            for sample in promotion.types(prim.Variable(name))[0] or ()
+        )
+    }
+    in_subscripts: list[Span] = []
+    in_conditions: list[Span] = []
+
+    def add(node: Any, points: isl.Set, stmt: Stmt, into: list[Span]) -> None:
+        if isinstance(node, _CONVERTING):
+            operands = _operands(node)
+            steps = promotion.steps(node)
+            prefixes = []
+            for position in range(1, len(operands)):
+                prefix = node
+                if position < len(operands) - 1:
+                    prefix = type(node)(operands[: position + 1])
+                native = (
+                    steps[position - 1].native
+                    if position - 1 < len(steps)
+                    else promotion.types(node)[0]
+                )
+                prefixes.append((prefix, native))
+        else:
+            prefixes = [(node, promotion.types(node)[0])]
+        for prefix, native in prefixes:
+            dtypes = tuple(
+                dict.fromkeys(
+                    sample.dtype
+                    for sample in native or ()
+                    if isinstance(sample, np.integer)
+                )
+            )
+            if dtypes:
+                into.append(Span(prefix, dtypes, points, stmt))
+
+    def visit(
+        expr: Any, points: isl.Set, stmt: Stmt, into: list[Span] | None
+    ) -> None:
+        # ``into`` is where an operation here goes: the subscripts' list,
+        # the conditions', or nowhere for a value the access does not read.
+        if expr is None:
+            return
+        if isinstance(expr, Reduction):
+            if (
+                expr.loop_domain is not None
+                and _clause_possible(expr, stmt)
+                and numpy_scalars.intersection(
+                    expr.domain.get_var_names(isl.dim_type.param)
+                )
+            ):
+                in_conditions.append(Span(
+                    None, (), None, stmt,
+                    why="the if clause of a sum in it reads an integer scalar, "
+                    "and the term does not keep the clause's arithmetic to "
+                    "bound it",
+                ))
+            visit(expr.body, expr.domain, stmt, into)
+            return
+        if isinstance(expr, Access):
+            visit(expr.indices, points, stmt, in_subscripts)
+            return
+        if isinstance(expr, prim.Subscript):
+            visit(expr.index, points, stmt, in_subscripts)
+            return
+        if isinstance(expr, prim.If):
+            visit(expr.condition, points, stmt, into or in_conditions)
+            visit(expr.then, points, stmt, into)
+            visit(expr.else_, points, stmt, into)
+            return
+        if isinstance(expr, tuple | list):
+            for item in expr:
+                visit(item, points, stmt, into)
+            return
+        if not isinstance(expr, prim.ExpressionNode):
+            return
+        if into is not None and (
+            isinstance(expr, (*_CONVERTING, Abs)) or _abs_call(expr)
+        ):
+            add(expr, points, stmt, into)
+        for arg in init_args(expr):
+            visit(arg, points, stmt, into)
+
+    for stmt in term.stmts:
+        loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
+        visit(stmt.assignee.indices, stmt.domain, stmt, in_subscripts)
+        visit(stmt.expr, stmt.domain, stmt, None)
+        if stmt.path:
+            for condition, points in stmt.path:
+                visit(condition, points, stmt, in_conditions)
+        else:
+            visit(stmt.guard, loops, stmt, in_conditions)
+    if not in_subscripts:
+        # No index arithmetic is computed in a numpy integer: the term's
+        # conditions are asked as before this check existed.
+        return ()
+    return (*in_subscripts, *in_conditions)
+
+
+def _abs_call(expr: Any) -> bool:
+    """Whether ``expr`` is Python's ``abs`` of one value, as the trace keeps it."""
+    return (
+        isinstance(expr, prim.Call)
+        and isinstance(expr.function, prim.Variable)
+        and expr.function.name == "abs"
+        and len(expr.parameters) == 1
+    )
+
+
+def _clause_possible(reduction: Reduction, stmt: Stmt) -> bool:
+    """Whether a sum's own ``if`` clause may have narrowed its points.
+
+    Not where the statement's guard alone narrowed them
+    (:func:`_summed_points`), whose arithmetic the term keeps.
+    """
+    if stmt.guard is None or stmt.path:
+        return True
+    return _summed_points(reduction, stmt) is not reduction.loop_domain
+
+
+def wrapping_spans(
+    term: Term, sizes: Mapping[str, int], *, first: bool = False
+) -> list[str]:
+    """Why each span of ``term`` may wrap at ``sizes``; empty where none can.
+
+    Each :class:`Span` is bounded with the interval routine of the integer
+    range check (:func:`_integer_span`): a loop variable over its loop at the
+    sizes, a size or an integer scalar at its value (so a span reading a
+    scalar is asked at each call's value), and an array's cell over what the
+    call knows of it (:func:`_cell_range`). A span that fits every dtype
+    numpy may compute it in is computed exactly natively; one that may not,
+    or that nothing bounds, is said, with the fix. ``first`` stops at the
+    first one.
+    """
+    found: list[str] = []
+    for span in term.subscript_spans:
+        why = _span_fault(term, span, sizes)
+        if why is not None and why not in found:
+            # A guard and the subscript it protects often spell one sum.
+            found.append(why)
+            if first:
+                break
+    return found
+
+
+def _span_fault(term: Term, span: Span, sizes: Mapping[str, int]) -> str | None:
+    """Why ``span`` may leave a dtype it is computed in at ``sizes``, or ``None``."""
+    stmt = span.stmt
+    if span.why is not None:
+        return f"{_said(term, stmt.id)}: {span.why}"
+    expr = span.expr
+    leaves: dict[int, tuple[int, int]] = {}
+    variables: set[str] = set()
+    cells: list[tuple[Any, str]] = []
+
+    def collect(node: Any) -> None:
+        if isinstance(node, np.integer | bool) or type(node) is int:
+            if not isinstance(node, int):
+                leaves[id(node)] = int(node), int(node)
+            return
+        if isinstance(node, prim.Variable):
+            variables.add(node.name)
+            return
+        if isinstance(node, Access):
+            cells.append((node, node.array))
+            return
+        if isinstance(node, prim.Subscript):
+            name = (
+                node.aggregate.name
+                if isinstance(node.aggregate, prim.Variable)
+                else None
+            )
+            cells.append((node, name))
+            return
+        if isinstance(node, tuple | list):
+            for item in node:
+                collect(item)
+            return
+        if isinstance(node, prim.ExpressionNode):
+            from lanky.terms import init_args
+
+            for arg in init_args(node):
+                collect(arg)
+
+    collect(expr)
+    written = f"{_written(expr)} at {stmt.where}"
+    ranges: dict[str, tuple[int, int]] = {}
+    loops = _loop_ranges(span.points, sizes, variables)
+    if loops is None:
+        return None  # the arithmetic is computed at no point at these sizes
+    for name in sorted(variables):
+        if name in loops:
+            ranges[name] = loops[name]
+        elif name in sizes:
+            ranges[name] = int(sizes[name]), int(sizes[name])
+        else:
+            return (
+                f"{written} is computed in {_dtypes(span.dtypes)}, and nothing "
+                f"bounds {name} at these sizes"
+            )
+    blame: list[tuple[str, str]] = []
+    for node, name in cells:
+        found = _cell_range(term, name, sizes)
+        if found is None:
+            return (
+                f"{written} is computed in {_dtypes(span.dtypes)}, and nothing "
+                f"bounds {_shown(node)}"
+            )
+        (low, high), described, fix = found
+        leaves[id(node)] = low, high
+        blame.append((f"{_shown(node)} ranges over {described}", fix))
+    value = _integer_span(expr, ranges, leaves=leaves)
+    if value is None:
+        return (
+            f"{written} is computed in {_dtypes(span.dtypes)}, and loopty "
+            "cannot bound its value"
+        )
+    for dtype in span.dtypes:
+        info = np.iinfo(dtype)
+        if int(info.min) <= value[0] and value[1] <= int(info.max):
+            continue
+        reasons = [said for said, _fix in blame]
+        fixes = [fix for _said_, fix in blame if fix]
+        for name in sorted(variables):
+            if name in sizes and name not in loops and name in _numpy_scalars(term):
+                reasons.append(f"{name} is {sizes[name]}")
+                sort = dict(term.params).get(name)
+                if _narrow(sort):
+                    fixes.append(
+                        f"declare {name} as Int, which a call passes as an int64"
+                    )
+        because = f" ({'; '.join(reasons)})" if reasons else ""
+        fix = (
+            ". " + _capital("; or ".join(dict.fromkeys(fixes)))
+            if fixes
+            else ""
+        )
+        return (
+            f"{written} is computed in {dtype} and may reach {value[0]} to "
+            f"{value[1]} at these sizes{because}, past what {dtype} holds: "
+            f"numpy would wrap it there, and the facts would not hold{fix}"
+        )
+    return None
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _dtypes(dtypes: Sequence[np.dtype]) -> str:
+    return " or ".join(str(dtype) for dtype in dtypes)
+
+
+def _narrow(sort: Any) -> bool:
+    """Whether ``sort`` is a numpy integer narrower than 64 bits, or unsigned."""
+    from loopty.contract import native_storage
+
+    try:
+        stored = native_storage(sort)
+    except Exception:  # noqa: BLE001 - not a sort this check knows
+        return False
+    return stored is not None and stored.kind in "iu" and (
+        stored.itemsize < 8 or stored.kind == "u"
+    )
+
+
+def _numpy_scalars(term: Term) -> set[str]:
+    """The integer scalars a call passes natively as numpy integers."""
+    from loopty.contract import native_storage
+
+    out = set()
+    for name, sort in term.params:
+        if isinstance(sort, ArrType):
+            continue
+        try:
+            stored = native_storage(sort)
+        except Exception:  # noqa: BLE001 - not a sort this check knows
+            continue
+        if stored is not None and stored.kind in "iu":
+            out.add(name)
+    return out
+
+
+def _loop_ranges(
+    points: isl.Set | None, sizes: Mapping[str, int], names: Collection[str]
+) -> dict[str, tuple[int, int]] | None:
+    """The range of each loop variable of ``points`` named in ``names``, at ``sizes``.
+
+    ``None`` where ``points`` is empty at the sizes. A parameter no size fixes,
+    the length of a ragged row, ranges over the compiled index type, as in
+    :func:`_integer_overflow`; a variable with no finite bound is left out,
+    for the caller to say that nothing bounds it.
+    """
+    if points is None:
+        return {}
+    index_limits = -(2**31), 2**31 - 1
+    for k, name in reversed(
+        list(enumerate(points.get_var_names(isl.dim_type.param)))
+    ):
+        if name in sizes:
+            value = isl.Val.read_from_str(points.get_ctx(), str(int(sizes[name])))
+            points = points.fix_val(isl.dim_type.param, k, value)
+            continue
+        points = points.lower_bound_val(isl.dim_type.param, k, index_limits[0])
+        points = points.upper_bound_val(isl.dim_type.param, k, index_limits[1])
+        last = points.dim(isl.dim_type.set)
+        points = points.move_dims(isl.dim_type.set, last, isl.dim_type.param, k, 1)
+        points = points.set_dim_name(isl.dim_type.set, last, name)
+    if points.is_empty():
+        return None
+    out: dict[str, tuple[int, int]] = {}
+    for k, name in enumerate(points.get_var_names(isl.dim_type.set)):
+        if name not in names:
+            continue
+        low, high = points.dim_min_val(k), points.dim_max_val(k)
+        if not (low.is_int() and high.is_int()):
+            continue
+        out[name] = low.to_python(), high.to_python()
+    return out
+
+
+def _cell_range(
+    term: Term, name: str | None, sizes: Mapping[str, int]
+) -> tuple[tuple[int, int], str, str] | None:
+    """What a call knows bounds a cell of array ``name``: the range, said, and a fix.
+
+    A cell of an array the term does not write ranges over its element sort,
+    which the call's contract checks before the sizes are asked: ``Fin[m]``
+    over ``0 .. m - 1``, ``Nat`` and ``Int`` over int64, read natively in
+    int64 whatever the array's dtype, and a numpy integer sort over its
+    dtype. The sort of an array the term writes is not trusted, since the
+    term may store a value outside it before it reads one: its cell ranges
+    over the dtype it is held in natively. ``None`` where nothing bounds it.
+    """
+    from lanky.prelude import FinType
+    from lanky.terms import evaluate
+
+    from loopty.contract import _base_sort, native_storage
+
+    if name is None:
+        return None
+    typ = term.array_types.get(name)
+    if typ is None:
+        return None
+    sort = typ.dtype
+    try:
+        stored = native_storage(sort)
+    except Exception:  # noqa: BLE001 - not a sort this check knows
+        stored = None
+    if stored is not None and stored.kind == "b":
+        return (0, 1), "a truth value", ""
+    whole = None
+    if stored is not None and stored.kind in "iu":
+        info = np.iinfo(stored)
+        whole = int(info.min), int(info.max)
+    if name in {stmt.assignee.array for stmt in term.stmts}:
+        if whole is None:
+            return None
+        return (
+            whole,
+            f"{stored}, since this kernel writes {name} and so its declared sort "
+            "is not used",
+            f"do not write {name} in this kernel, so that its declared sort "
+            "bounds it",
+        )
+    base = _base_sort(sort)
+    if isinstance(base, FinType):
+        try:
+            bound = int(evaluate(base.bound, dict(sizes)))
+        except Exception:  # noqa: BLE001 - a bound the sizes do not fix
+            bound = None
+        if bound is not None:
+            return (0, bound - 1), f"its element sort, 0 to {bound - 1}", ""
+    if getattr(base, "name", None) == "Nat" and whole is not None:
+        return (0, whole[1]), "Nat, in int64", ""
+    if whole is None:
+        return None
+    if _narrow(sort):
+        return (
+            whole,
+            f"{stored}, {name}'s element sort",
+            f"declare {name}'s elements Fin[m] or Int, which a call reads in int64",
+        )
+    return whole, f"{stored}", ""
+
+
+# }}}
 
 
 def _rounded_address(term: Term, promotion: Any) -> bool:
@@ -1296,8 +1730,16 @@ def _integer_span(
     variables: Mapping[str, tuple[int, int]],
     affines: Mapping[int, isl.PwAff] | None = None,
     region: isl.Set | None = None,
+    leaves: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[int, int] | None:
-    """Enclose a Python integer expression using the ranges of its variables."""
+    """Enclose a Python integer expression using the ranges of its variables.
+
+    ``leaves`` gives the range of a node by its ``id``, for the leaves no name
+    stands for: an array's cell and a numpy integer literal
+    (:func:`_span_fault`).
+    """
+    if leaves is not None and id(expr) in leaves:
+        return leaves[id(expr)]
     if isinstance(expr, int):
         return expr, expr
     if isinstance(expr, prim.Variable):
@@ -1322,7 +1764,7 @@ def _integer_span(
         absolute = expr.parameters[0]
     if absolute is not None:
         # Python's abs keeps a Python int one (loopty.promotion).
-        inner = _integer_span(absolute, variables, affines, region)
+        inner = _integer_span(absolute, variables, affines, region, leaves)
         if inner is None:
             return None
         low, high = inner
@@ -1346,7 +1788,9 @@ def _integer_span(
             parts = tuple(expr.arguments)
         else:
             parts = tuple(expr.children)
-        spans = [_integer_span(part, variables, affines, region) for part in parts]
+        spans = [
+            _integer_span(part, variables, affines, region, leaves) for part in parts
+        ]
         if not spans or any(span is None for span in spans):
             return None
         if smallest:
@@ -1357,9 +1801,9 @@ def _integer_span(
     if not isinstance(expr, _CONVERTING):
         return None
     operands = _operands(expr)
-    current = _integer_span(operands[0], variables, affines, region)
+    current = _integer_span(operands[0], variables, affines, region, leaves)
     for operand in operands[1:]:
-        right = _integer_span(operand, variables, affines, region)
+        right = _integer_span(operand, variables, affines, region, leaves)
         if current is None or right is None:
             return None
         low, high = current

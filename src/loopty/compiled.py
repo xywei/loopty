@@ -53,11 +53,14 @@ __all__ = ["Compiled", "Prepared", "Rows", "SlowCall", "compiled_only", "on_a_de
 class SlowCall(UserWarning):
     """A compiled call that runs the kernel's body in Python before the kernel.
 
-    Issued once per compiled call, the first time it does so: an access whose
-    in-bounds fact is not decided at the call's sizes, or a conversion whose
-    safety the argument values decide, is checked by replaying the body on the
-    arguments at every call, which can cost thousands of times the kernel.
-    The message names what is checked and how to have it decided instead.
+    Issued once per compiled call, the first time it does so. Three causes
+    make a call replay the body on its arguments, which can cost thousands of
+    times the kernel: an access whose in-bounds fact is not decided at the
+    call's sizes; index arithmetic computed in a numpy integer that may wrap
+    at the call's sizes and scalars, so that the facts, which count exactly,
+    may not hold natively; and a conversion or a store whose safety the
+    argument values decide. The message names the cause it found and how to
+    have it decided instead.
     """
 
 
@@ -282,7 +285,9 @@ class Compiled:
         The typing of the walk that refuses where the native run does
         (:func:`loopty.refusal.walk_of`) and the accesses whose in-bounds
         fact the sizes leave open (:attr:`loopty.term.Term.access_check_sizes`),
-        which the first call made otherwise. One that raises is left to the
+        with the index arithmetic each size bounds
+        (:attr:`loopty.term.Term.subscript_spans`), which the first call made
+        otherwise. One that raises is left to the
         call, which raises it where it did.
         """
         from loopty.isl_reading import declining
@@ -293,6 +298,7 @@ class Compiled:
             walk_of(term).find_probes()
             try:
                 term.access_check_sizes  # noqa: B018 - a cached property, made now
+                term.subscript_spans  # noqa: B018 - a cached property, made now
             except Exception:  # noqa: BLE001 - raised again where a call asks it
                 pass
 
@@ -952,29 +958,50 @@ class Compiled:
         self._said_slow[0] = True
         import warnings
 
-        from loopty.refusal import _said, undecided_accesses
+        from loopty.refusal import _said, undecided_accesses, wrapping_spans
 
         term = self._term
-        accesses = undecided_accesses(term, sizes)
-        if accesses:
-            what = "; ".join(accesses[:3]) + ("; ..." if len(accesses) > 3 else "")
-            why = (
-                "an access whose in-bounds fact is not decided at these sizes: "
-                f"{what}. Index the axis with an array whose element type is "
-                "the axis's, or a shorter one (Arr[..., Fin[m]]), or guard the "
-                "access, and it is checked once, when the kernel is built"
+        stmt = sized.get("replayed_for", term.name)
+        causes = []
+        if any(s.id == stmt for s in term.stmts):
+            # The walk needed the values for a statement's own conversion or
+            # store, before any access was asked.
+            causes.append(
+                f"a conversion or a store in {_said(term, stmt)} whose safety "
+                "the argument values decide. State the bound that decides it "
+                "(lanky check names it)"
             )
         else:
-            stmt = sized.get("replayed_for", term.name)
-            said = _said(term, stmt) if any(s.id == stmt for s in term.stmts) else stmt
-            why = (
-                f"a conversion in {said} whose safety the argument values "
-                "decide. State the bound that decides it (lanky check names it)"
-            )
+            wraps = wrapping_spans(term, sizes)
+            if wraps:
+                what = "; ".join(wraps[:2]) + ("; ..." if len(wraps) > 2 else "")
+                causes.append(
+                    "index arithmetic that may wrap: isl counts exactly, and an "
+                    "in-bounds fact holds natively only where numpy computes the "
+                    f"index exactly. {what}"
+                )
+            accesses = undecided_accesses(term, sizes)
+            if accesses:
+                what = "; ".join(accesses[:3]) + (
+                    "; ..." if len(accesses) > 3 else ""
+                )
+                causes.append(
+                    "an access whose in-bounds fact is not decided at these "
+                    f"sizes: {what}. Index the axis with an array whose element "
+                    "type is the axis's, or a shorter one (Arr[..., Fin[m]]), or "
+                    "guard the access, and it is checked once, when the kernel "
+                    "is built"
+                )
+            if not causes:
+                causes.append(
+                    f"what {term.name} reads at these sizes, which the walk "
+                    "could not decide from the sizes alone"
+                )
+        why = ". It also checks ".join(causes)
         warnings.warn(
             SlowCall(
-                f"{self._display()}: every call runs the body in Python on its "
-                f"arguments before the kernel, to check {why}"
+                f"{self._display()}: a call at these sizes runs the body in "
+                f"Python on its arguments before the kernel, to check {why}"
             ),
             stacklevel=3,
         )

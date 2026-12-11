@@ -143,6 +143,7 @@ from loopty.obligations import (
     element_sort_obligation,
     in_bounds_obligation,
     mixed_in_bounds_obligation,
+    offset_in_bounds_obligation,
     ordering_obligation,
 )
 from loopty.oracle import Empty, Monotone, Subset
@@ -557,6 +558,24 @@ def in_bounds_facts(
             if mixed is not None:
                 facts.append(mixed)
                 continue
+            offset = _offset_fact(
+                term,
+                stmt,
+                places,
+                arrtype,
+                types,
+                identifier=identifier,
+                subject=subject,
+                text=text,
+                array=array,
+                owner=owner,
+                layout=layout,
+                sorts=sorts,
+                layouts=layouts,
+            )
+            if offset is not None:
+                facts.append(offset)
+                continue
             try:
                 widened = False
                 reached = None
@@ -890,6 +909,202 @@ def _mixed_fact(
                     places[0],
                     tuple((axis, bound) for axis, bound, _said in typed),
                     flow.cell_set(arrtype, place_indices, reflections=term.reflections),
+                    text,
+                )
+            ),
+        ),
+        status=Status.ASSUMED,
+        provenance={
+            "access": text,
+            "statement": stmt.id,
+            "rule": "index type and isl",
+            "by_type": reason,
+            **layout,
+        },
+        where=stmt.where,
+        owner=owner,
+        rests_on=rests_on,
+    )
+
+
+def _cell_bounds(
+    cell: Any, types: dict[str, Any]
+) -> tuple[Any, Any, str, str | None] | None:
+    """What a cell of an index array holds by its sort: ``(low, high, said, name)``.
+
+    ``high`` is excluded. ``Fin[m]`` holds ``0 .. m - 1``, which the contract
+    checks when the call starts and the element-sort facts of the writes keep
+    (``name`` is the array, whose facts the fact rests on). A numpy integer
+    sort holds its dtype's range, which a native array of that dtype cannot
+    leave, written or not (``name`` is ``None``). Anything else, ``None``.
+    """
+    import numpy as np
+
+    from loopty.contract import _base_sort
+
+    if not (
+        isinstance(cell, prim.Subscript) and isinstance(cell.aggregate, prim.Variable)
+    ):
+        return None
+    name = cell.aggregate.name
+    declared = types.get(name)
+    if not isinstance(declared, ArrType):
+        return None
+    sort = _base_sort(declared.dtype)
+    if isinstance(sort, FinType):
+        return 0, sort.bound, f"{render(cell)} : {sort}", name
+    try:
+        dtype = np.dtype(sort)
+    except TypeError:
+        return None
+    if dtype.kind not in "iu":
+        return None
+    info = np.iinfo(dtype)
+    return int(info.min), int(info.max) + 1, f"{render(cell)} : {dtype}", None
+
+
+def _offset_fact(
+    term: Term,
+    stmt: Any,
+    places: Sequence[tuple[tuple[Any, ...], tuple[str, ...], Any]],
+    arrtype: ArrType,
+    types: dict[str, Any],
+    *,
+    identifier: str,
+    subject: str,
+    text: str,
+    array: str,
+    owner: str,
+    layout: dict[str, Any],
+    sorts: Mapping[str, tuple[str, ...]],
+    layouts: Mapping[str, tuple[str, ...]],
+) -> Fact | None:
+    """The in-bounds fact of an access that does arithmetic on index cells, or ``None``.
+
+    ``x[idx[i] + 1]`` with ``idx`` of ``Fin[m]`` elements reaches the cells
+    ``1 .. m``: each cell an index reads becomes a dimension of the points,
+    over the range its sort gives it (:func:`_cell_bounds`), and isl decides
+    the access over those points, as it does an affine one. That holds
+    natively only where the index arithmetic does not wrap in the numpy
+    integer it is computed in, which a call checks at its sizes
+    (:func:`loopty.refusal.subscript_spans`). The fact rests on the
+    element-sort facts of the ``Fin`` arrays read, as a fact decided by type
+    does. An array with a ragged axis or a domain, an access over several
+    domains, and an index with arithmetic isl does not read even then, are
+    left to the rules after this one.
+    """
+    from loopty.idx import Reflections
+
+    if any(arrtype.ragged) or arrtype.domain is not None or layout:
+        return None
+    places = _distinct_places(places)
+    if len(places) != 1:
+        return None
+    (place_indices, inames, domain) = places[0]
+    if len(place_indices) != len(arrtype.axes):
+        return None
+    sizes = flow.size_names(term)
+    try:
+        taken = {
+            *inames,
+            *domain.get_var_names(isl.dim_type.param),
+            *sizes,
+            *(name for name, _ in term.params),
+        }
+        table = Reflections(reserved=taken)
+        reflected: dict[str, Any] = {}
+        texts = [
+            flow.expr_text(index, None, reflected, table) for index in place_indices
+        ]
+        if not reflected or any(
+            structurally_equal(index, cell)
+            for index in place_indices
+            for cell in reflected.values()
+        ):
+            # No arithmetic on a cell, or an index that is a cell alone, which
+            # the rules by type state as they always have.
+            return None
+        bounds = []
+        for name, cell in reflected.items():
+            found = _cell_bounds(cell, types)
+            if found is None:
+                return None
+            low, high, said, written_name = found
+            bounds.append((name, cell, low, high, said, written_name))
+        constraints = []
+        for name, _cell, low, high, _said, _written in bounds:
+            low_text = flow.expr_text(low, None, None)
+            high_text = flow.expr_text(high, None, None)
+            constraints.append(f"{low_text} <= {name} < {high_text}")
+        dims = [*inames, *(name for name, *_ in bounds)]
+        free: set[str] = set()
+        for piece in (*texts, *constraints):
+            free |= flow.free_names(piece)
+        params = sorted(free - set(dims))
+        head = f"[{', '.join(params)}] -> " if params else ""
+        relation = isl.Map(
+            f"{head}{{ [{', '.join(dims)}] -> [{', '.join(texts)}] : "
+            f"{' and '.join(constraints)} }}"
+        )
+        extended = domain.add_dims(isl.dim_type.set, len(bounds))
+        for k, (name, *_rest) in enumerate(bounds):
+            extended = extended.set_dim_name(
+                isl.dim_type.set, len(inames) + k, name
+            )
+        relation = relation.intersect_domain(
+            flow._align(extended, relation.get_space())
+        )
+        described = flow.cell_set(arrtype, place_indices, reflections=term.reflections)
+        reached, cells = _align_both(relation.range(), described)
+        reached = flow.assume_sizes(reached, sizes)
+        cells = flow.assume_sizes(cells, sizes)
+        if not reached.is_bounded():
+            return None
+        known = {
+            *sizes,
+            *(name for name, typ in term.params if not isinstance(typ, ArrType)),
+        } - {name for name, _expr in term.reflected}
+        if any(
+            name not in known
+            for found in (reached, cells)
+            for name in found.get_var_names(isl.dim_type.param)
+        ):
+            # A row's length or another value read from the data: the
+            # obligation is left to the rules that read rows.
+            return None
+    except Exception:  # noqa: BLE001 - left to the rules after this one
+        return None
+    reason = ", ".join(said for *_rest, said, _written in bounds)
+    rested = [written for *_rest, written in bounds if written is not None]
+    rests_on = tuple(
+        dict.fromkeys(
+            [
+                *(sort_id for name in rested for sort_id in sorts.get(name, ())),
+                *(layout_id for name in rested for layout_id in layouts.get(name, ())),
+                *layouts.get(array, ()),
+            ]
+        )
+    )
+    return Fact(
+        id=identifier,
+        kind="in-bounds",
+        statement=(
+            f"{subject} is in bounds for every instance of "
+            f"{_names(term)(stmt.id)} ({reason}, by type and isl)"
+        ),
+        term=Subset(
+            reached,
+            cells,
+            description=f"cells {text} reaches, its cells in their sorts, are "
+            f"cells {array} has",
+            labels=tuple(f"a{k}" for k in range(len(place_indices))),
+            lean=Stated(
+                partial(
+                    offset_in_bounds_obligation,
+                    term,
+                    places[0],
+                    tuple((cell, low, high) for _n, cell, low, high, *_ in bounds),
+                    described,
                     text,
                 )
             ),
