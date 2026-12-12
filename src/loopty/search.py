@@ -374,6 +374,40 @@ class Candidate:
     prepared: Any = None
 
 
+def _rank_alternatives(alternatives: Sequence[Candidate]) -> list[Candidate]:
+    """Rank candidates after the source, which already has a reserved slot.
+
+    When a rewrite was built, retain its unmodified recipe even if the model
+    prefers several schedules of one table (#513). Then take the cheapest
+    representative of each family in model order before filling spare slots.
+    Stable sorting breaks ties by enumeration order, also used without a model.
+    """
+    ranked = sorted(
+        alternatives, key=lambda c: (c.predicted_ns is None, c.predicted_ns or 0.0)
+    )
+    plain = next((c for c in ranked if c.kind == "rewrite+baseline"), None)
+    if plain is None:
+        return ranked
+
+    representatives = [plain]
+    seen = set()
+    rest = []
+    for candidate in ranked:
+        if candidate is plain:
+            continue
+        # Casts alone can schedule either expression. Variants of the same
+        # storage strategy compete for a single slot, including their casts.
+        family = candidate.kind
+        if family not in ("baseline+cast", "rewrite+baseline+cast"):
+            family = family.removeprefix("rewrite+").removesuffix("+cast")
+        if family in seen:
+            rest.append(candidate)
+        else:
+            seen.add(family)
+            representatives.append(candidate)
+    return representatives + rest
+
+
 def recipe_of(schedule: Any) -> str:
     """The Python that rebuilds ``schedule``: ``Schedule(k).precompute(...)``."""
     from loopty.schedule import _call_text
@@ -1174,15 +1208,17 @@ def search(
     ``rewrite`` asks for a replayable alternative before storage and cast
     enumeration. ``minimum_rewrite`` filters effective rewrite evidence
     (tested, decided, proved, certified). It defaults to tested with a
-    rewrite request. Accuracy and artifact checks remain separate.
+    rewrite request. Accuracy and artifact checks remain separate. With
+    a rewrite, the source and plain rewrite get the first two budget slots,
+    then one candidate per family before further variants of those families.
 
     ``source`` is a kernel or a schedule whose steps so far are term steps.
     ``inputs`` are the arguments the wall is measured on (production
     sizes), and ``accuracy_inputs`` those the error is measured on, the
     schedule's example inputs (or its file's) by default, and ``inputs``
     where there are none. ``platform`` is a :class:`loopty.platform.Platform`
-    or a path to one; without one the model ranks nothing and the first
-    ``budget`` candidates are measured. ``within`` is the relative error the
+    or a path to one. Without one, enumeration order replaces model ranking
+    within the budget. ``within`` is the relative error the
     application needs. ``tabulate`` maps functions to the argument range a
     table may cover; ``schedules`` names functions of a schedule, applied
     after the term steps. ``timing`` overrides the protocol, ``{"warmup": 3,
@@ -1251,10 +1287,7 @@ def search(
         raise ValueError("the kernel as written could not be scheduled")
     baseline = built[0]
     if len(built) > budget:
-        ranked = sorted(
-            built[1:],
-            key=lambda c: (c.predicted_ns is None, c.predicted_ns or 0.0),
-        )
+        ranked = _rank_alternatives(built[1:])
         keep = ranked[: max(budget - 1, 0)]
         for candidate in ranked[max(budget - 1, 0) :]:
             frontier.unmeasured.append(
