@@ -305,9 +305,16 @@ def test_a_narrow_scalar_is_bounded_at_each_call():
 
 
 def test_an_integer_scalar_is_read_at_each_call():
-    call = Schedule(shift_k_int).compiled()
+    schedule = Schedule(shift_k_int)
+    # On an empty shifted domain loopy could start at -k and end at n-1.
+    # Check this before trying the huge shift so a regression fails promptly.
+    from loopty.named import param_names
+
+    (domain,) = schedule.kernel.default_entrypoint.domains
+    assert "k" not in param_names(domain)
+    call = schedule.compiled()
     x, y = np.arange(9.0), np.zeros(4)
-    for k in (0, 5, 0, -3):
+    for k in (0, 5, 0, -3, -(2**63)):
         replays, slow = _calls(call, shift_k_int, {"k": k, "x": x, "y": y}, times=2)
         assert (replays, slow) == (0, []), k
     replays, _slow = _calls(
