@@ -70,3 +70,36 @@ def test_accumulator_lifetime():
 def test_unsupported_shapes(m, n, k, warps, message):
     with pytest.raises(ValueError, match=message):
         gemm(m, n, k, warps=warps)
+
+
+@pytest.mark.parametrize(
+    "warps, k, transpose_a", [(1, 4, False), (2, 12, False), (3, 8, True)]
+)
+def test_shared_a_barriers_surround_uniform_use(warps, k, transpose_a):
+    unit = gemm(16, 16 * warps, k, warps=warps, stage_a=True, transpose_a=transpose_a)
+    entry = unit.default_entrypoint
+    panel = entry.temporary_variables["panel"]
+    assert panel.address_space == lp.AddressSpace.LOCAL
+    assert panel.shape == (32,) and panel.dtype.numpy_dtype == np.float64
+    insns = entry.id_to_insn
+    assert insns["fill_a"].predicates
+    for name in ("ready_a", "load_a", "mma", "release_a"):
+        assert insns[name].within_inames == {"step", "block", "tid"}
+        assert not insns[name].predicates
+    code = lp.generate_code_v2(unit).device_code()
+    assert "__shared__ double panel[32]" in code
+    before, use, after = code.split("__syncthreads()")
+    assert "= A[" in before
+    assert use.index("a = panel[") < use.index("mma.sync")
+    assert "panel[" not in after
+    if k > 4:
+        # Both barriers must execute on every iteration of the reduction.
+        assert before.index("for (") < before.index("= A[")
+        assert after.index("}") < after.index("C[")
+
+
+def test_staging_is_opt_in():
+    with pytest.raises(ValueError, match="stage_a"):
+        gemm(16, 32, 12, warps=2, stage_a=1)
+    code = lp.generate_code_v2(gemm(16, 32, 12, warps=2)).device_code()
+    assert "__syncthreads" not in code and "__shared__" not in code

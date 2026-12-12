@@ -73,3 +73,79 @@ def test_divergent_mma():
     bad = _replace(unit, mma, predicates=frozenset([partial]))
     with pytest.raises(ValueError, match="mma must run unconditionally"):
         check_cuda(16, 32, 12, warps=2, unit=bad)
+
+
+@pytest.mark.parametrize("block_k", [1, 4, 20])
+def test_blocked_panel(block_k):
+    facts = check_cpu(
+        3,
+        7,
+        9,
+        rows=2,
+        width=4,
+        pack=True,
+        block_k=block_k,
+        transpose_b=True,
+        contract=True,
+    )
+    assert "per K block" in facts[0]
+
+
+def test_lost_k_tail_guard():
+    opts = dict(rows=2, width=4, pack=True, block_k=4)
+    unit = cpu.gemm(3, 7, 9, **opts)
+    fill = unit.default_entrypoint.id_to_insn["fill"]
+    src = fill.expression.then
+    _, j = src.index_tuple
+    bad = _replace(unit, fill, expression=p.If(p.Comparison(j, "<", 7), src, 0.0))
+    with pytest.raises(ValueError, match="B panel source"):
+        check_cpu(3, 7, 9, **opts, unit=bad)
+
+
+def test_partial_sum_missing_last_update():
+    opts = dict(rows=2, width=4, pack=True, block_k=4)
+    unit = cpu.gemm(3, 7, 9, **opts)
+    store = next(
+        i for i in unit.default_entrypoint.instructions if "C" in i.assignee_var_names()
+    )
+    bad = _replace(
+        unit,
+        store,
+        predicates=store.predicates | {p.Comparison(p.Variable("tile_k"), "<", 2)},
+    )
+    with pytest.raises(ValueError, match="C slot .* missing"):
+        check_cpu(3, 7, 9, **opts, unit=bad)
+
+
+def test_warp_zero_stages_transposed_a():
+    facts = check_cuda(16, 48, 12, warps=3, stage_a=True, transpose_a=True)
+    assert "barrier" in facts[-1]
+
+
+def test_every_warp_writes_panel():
+    unit = cuda.gemm(16, 32, 12, warps=2, stage_a=True)
+    fill = unit.default_entrypoint.id_to_insn["fill_a"]
+    bad = _replace(unit, fill, predicates=frozenset())
+    with pytest.raises(ValueError, match="A panel source"):
+        check_cuda(16, 32, 12, warps=2, stage_a=True, unit=bad)
+
+
+def test_wrong_panel_slot():
+    unit = cuda.gemm(16, 32, 12, warps=2, stage_a=True)
+    load = unit.default_entrypoint.id_to_insn["load_a"]
+    bad = _replace(
+        unit, load, expression=p.Variable("panel")[31 - p.Variable("tid") % 32]
+    )
+    with pytest.raises(ValueError, match="A panel read"):
+        check_cuda(16, 32, 12, warps=2, stage_a=True, unit=bad)
+
+
+@pytest.mark.parametrize("missing", ["ready_a", "release_a"])
+def test_missing_barrier(missing):
+    unit = cuda.gemm(16, 32, 12, warps=2, stage_a=True)
+    entry = unit.default_entrypoint
+    bad = unit.with_kernel(
+        entry.copy(instructions=[i for i in entry.instructions if i.id != missing])
+    )
+    with pytest.raises(ValueError, match=f"barrier {missing}"):
+        check_cuda(16, 32, 12, warps=2, stage_a=True, unit=bad)

@@ -9,7 +9,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
     import loopy as lp
-    import numpy as np
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -19,6 +18,9 @@ class Simd:
     rows: int = 4
     width: int = 4
     pack: bool = False
+    block_k: int | None = None
+    contract: bool = False
+    native: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,6 +29,7 @@ class Mma:
 
     sm: int
     warps: int = 1
+    stage_a: bool = False
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class Gemm:
     k: int
     transpose_a: bool = field(default=False, kw_only=True)
     transpose_b: bool = field(default=False, kw_only=True)
+    allow_fma: bool = field(default=False, kw_only=True)
     allow_mma: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
@@ -49,6 +53,8 @@ class Gemm:
             raise ValueError("m, n and k must be positive integers")
         if type(self.transpose_a) is not bool or type(self.transpose_b) is not bool:
             raise ValueError("transpose_a and transpose_b must be boolean")
+        if type(self.allow_fma) is not bool:
+            raise ValueError("allow_fma must be a boolean")
         if type(self.allow_mma) is not bool:
             raise ValueError("allow_mma must be a boolean")
 
@@ -61,10 +67,20 @@ class Gemm:
         if isinstance(schedule, Simd):
             from . import cpu
 
+            if schedule.contract and not self.allow_fma:
+                raise ValueError(
+                    "FMA may change rounding. Use Simd(contract=False) or "
+                    "permit contraction with Gemm(..., allow_fma=True)"
+                )
             opts = dict(
-                rows=schedule.rows, width=schedule.width, pack=schedule.pack, **layout
+                block_k=schedule.block_k,
+                contract=schedule.contract,
+                rows=schedule.rows,
+                width=schedule.width,
+                pack=schedule.pack,
+                **layout,
             )
-            unit = cpu.gemm(*shape, **opts)
+            unit = cpu.gemm(*shape, native=schedule.native, **opts)
             facts = coverage.check_cpu(*shape, **opts, unit=unit)
             return Kernel(self, schedule, unit, facts, None)
         if isinstance(schedule, Mma):
@@ -77,10 +93,9 @@ class Gemm:
                     "MMA changes rounding. Use Simd or explicitly permit "
                     "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
                 )
-            unit = cuda.gemm(*shape, warps=schedule.warps, **layout)
-            facts = coverage.check_cuda(
-                *shape, warps=schedule.warps, unit=unit, **layout
-            )
+            gpu_opts = dict(warps=schedule.warps, stage_a=schedule.stage_a, **layout)
+            unit = cuda.gemm(*shape, **gpu_opts)
+            facts = coverage.check_cuda(*shape, unit=unit, **gpu_opts)
             launch = cuda.launch(self.m, self.n, warps=schedule.warps)
             return Kernel(self, schedule, unit, facts, launch)
         raise TypeError("expected Simd(...) or Mma(...)")
@@ -122,29 +137,23 @@ class Kernel:
     def compiler_flags(self) -> tuple[str, ...]:
         if isinstance(self.schedule, Mma):
             return (f"-arch=sm_{self.schedule.sm}",)
-        return ("-fno-fast-math", "-ffp-contract=off")
+        from .cpu import compiler_flags
 
-    def run(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        """Execute the CPU kernel, refusing silent layout or dtype conversions."""
-        import numpy as np
+        return compiler_flags(
+            contract=self.schedule.contract, native=self.schedule.native
+        )
 
-        if self.launch is not None:
-            raise ValueError(
-                "CUDA requires an external launch using source() and launch"
-            )
-        m, n, k = self.problem.m, self.problem.n, self.problem.k
-        left = (k, m) if self.problem.transpose_a else (m, k)
-        right = (n, k) if self.problem.transpose_b else (k, n)
-        for name, x, shape in (("A", a, left), ("B", b, right)):
-            if not (
-                isinstance(x, np.ndarray)
-                and x.shape == shape
-                and x.dtype == np.float64
-                and x.flags.c_contiguous
-                and x.flags.aligned
-            ):
-                raise ValueError(f"{name} must be aligned C-contiguous float64 {shape}")
-        if np.shares_memory(a, b):
-            raise ValueError("A and B must use disjoint buffers")
-        _, (result,) = self.unit.executor()(A=a, B=b)
-        return result
+    def prepare(self, a, b, *, out=None):
+        """Bind contiguous arrays once. Each call reuses the same output buffer.
+
+        CPU accepts NumPy arrays. CUDA accepts CuPy arrays on the active
+        device and enqueues work on the current stream. Keep the arrays'
+        storage and metadata unchanged while using the returned callable.
+        """
+        from .runtime import prepare
+
+        return prepare(self, a, b, out=out)
+
+    def run(self, a, b, *, out=None):
+        """Compute the product on the arrays' device without implicit transfers."""
+        return self.prepare(a, b, out=out)()
