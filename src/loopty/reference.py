@@ -392,9 +392,21 @@ def relative_errors(got: Any, ref: Reference, name: str) -> dict[str, Any]:
         )
         bits.append(float(np.log2(1.0 + float(difference) / ulp)))
     errors_array = np.array(errors)
+    # Linear interpolation involving infinity can subtract inf from inf
+    # and turn an overflow into a NaN (ignored by search.accuracy).
+    if np.isposinf(errors_array).any():
+        ordered = np.sort(errors_array)
+        lo, remainder = divmod(99 * (len(ordered) - 1), 100)
+        hi = lo + bool(remainder)
+        if np.isposinf(ordered[hi]):
+            p99 = float("inf")
+        else:
+            p99 = ordered[lo] + (ordered[hi] - ordered[lo]) * (remainder / 100)
+    else:
+        p99 = np.percentile(errors_array, 99)
     return {
         "max": float(np.max(errors_array)),
-        "p99": float(np.percentile(errors_array, 99)),
+        "p99": float(p99),
         "bits": float(np.mean(bits)),
         "compared": len(cells),
         "excluded": int((~mask).sum()),
