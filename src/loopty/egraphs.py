@@ -17,9 +17,17 @@ _MAX_ROWS = 10_000
 
 @dataclass(frozen=True)
 class ContractionSearch:
-    """Request a two-pass alternative for one dense contraction."""
+    """Retain two passes and optionally split both reductions by each width."""
 
     where: Any
+    blocks: tuple[int, ...] = ()
+
+    def __post_init__(self):
+        if not isinstance(self.blocks, (tuple, list)) or any(
+            type(width) is not int or width <= 0 for width in self.blocks
+        ):
+            raise ValueError("blocks must be a sequence of positive integers")
+        object.__setattr__(self, "blocks", tuple(dict.fromkeys(self.blocks)))
 
 
 @dataclass(frozen=True)
@@ -63,7 +71,20 @@ def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=
         from loopty.contractions import propose_contraction
 
         result = propose_contraction(base, request.where)
-        return () if result is None else (result,)
+        if result is None:
+            return ()
+        if not request.blocks:
+            return (result,)
+        from loopty.search import _handles
+
+        loops, _ = _handles(result)
+        producer, consumer = result.term.stmts
+        inner = loops[producer.expr.inames[0]]
+        outer = loops[consumer.expr.inames[0]]
+        blocked = tuple(
+            result.split(inner, width).split(outer, width) for width in request.blocks
+        )
+        return (result, *blocked)
 
     try:
         from egglog import EGraph, Expr, String, expr_parts, rewrite, var

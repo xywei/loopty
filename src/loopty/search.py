@@ -417,8 +417,23 @@ def recipe_of(schedule: Any) -> str:
     source = schedule.source
     name = getattr(source, "__name__", None) or schedule.term.name
     target = "" if schedule.target == "c" else f", target={schedule.target!r}"
-    steps = "".join(f".{_call_text(step)}" for step in schedule._steps)
-    return f"Schedule({name}{target}){steps}"
+    recipe = f"Schedule({name}{target})"
+    kept = {item.name for change in schedule.rewrites for item in change.kept}
+    for step in schedule._steps:
+        method, args, _ = step
+        if method == "split" and kept:
+            # A retained loop lives on the rewritten schedule. Its printed
+            # path starts with the kernel, which has no such temporary.
+            loop, factor = args
+            scope = loop.binder.scope if loop.binder is not None else ()
+            if scope and scope[0] in kept:
+                path = loop.path.split(".", 1)[1]
+                recipe = (
+                    f"(lambda plan: plan.split(plan.{path}, {factor}))({recipe})"
+                )
+                continue
+        recipe += f".{_call_text(step)}"
+    return recipe
 
 
 def _floating(term: Any, stmt: Any) -> bool:
