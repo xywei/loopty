@@ -6,6 +6,129 @@ unchanged while we validate the new paths. Use a direct, minimal upstream
 proposal only after a reproducer shows that a local solution cannot preserve
 the required semantics. We will maintain no fork.
 
+## Start with an ordinary Loopty schedule
+
+Use `register_tile` for two independent output loops. It composes the
+existing tiling and ILP steps. Both appear in the history, undergo normal
+dependence checks and can be replayed separately. An existing search can
+use the same function in its `schedules=` mapping.
+
+```python
+from loopty import Schedule
+
+def tile(s):
+    return s.register_tile(mm.i, mm.j, rows=4, cols=8)
+
+plan = tile(Schedule(mm, target="c"))
+print(plan.history)
+```
+
+Here `mm` is the [decorated matrix product in the integration test](../tests/test_ext_schedule.py).
+This works with symbolic sizes. Physical register placement depends on the
+compiler. The explicit SIMD and CUDA builders below specialize fixed
+shapes separately and leave the normal compiler unchanged.
+
+## Try the specialized builders
+
+```python
+import numpy as np
+from loopty.loopy_ext import Gemm, Mma, Refusal, Simd
+
+problem = Gemm(5, 7, 3)  # m, n, k
+schedule = Simd(rows=2, width=4, pack=True)
+kernel = problem.build(schedule)
+a = np.arange(15, dtype=float).reshape(5, 3)
+b = np.arange(21, dtype=float).reshape(3, 7)
+np.testing.assert_array_equal(kernel.run(a, b), a @ b)
+print(kernel.checks, kernel.compiler_flags)
+
+for item in problem.explore([schedule, Simd(width=8), Mma(sm=90)]):
+    print(item.schedule, item.reason if isinstance(item, Refusal) else item.checks)
+```
+
+`explore` consumes proposals lazily in input order. It retains refusals and
+does no timing or automatic selection. Invalid requests to `build` raise
+directly. To export an accepted candidate, use `kernel.source()`. The
+underlying Loopy translation unit is available as `kernel.unit`. Recheck
+the index maps after any transformation.
+
+* **CPU** uses separate contiguous FP64 matrices. Choose 1–16 rows and
+  2, 4 or 8 lanes. Each output vector stays live across K. Odd edge tiles
+  use guarded stores. Packing reads B once per column panel and reserves
+  up to 512 KiB on the stack. `Gemm(..., transpose_b=True)` expects
+  B shaped (n,k) and requires packing on CPU. `transpose_a=True` expects
+  A shaped (k,m). No whole-array transpose is needed. Compile exported C
+  with the reported flags to preserve separate multiply and add rounding.
+* **CUDA** requires explicit permission for Tensor Core arithmetic, a
+  caller-supplied SM target of at least 80, and full tiles. M must be a
+  multiple of 8, N of 8 times the warp count and K of 4. Both transpose
+  options are supported. Compile for the actual device and launch
+  `mma_gemm(A, B, C)` with the returned grid and block dimensions.
+
+```python
+gpu = Gemm(16, 32, 12, allow_mma=True).build(Mma(sm=90, warps=2))
+assert gpu.launch == (4, 64)
+print(gpu.compiler_flags, gpu.checks)
+```
+
+### Compose after e-graph extraction
+
+The [two-pass test](../tests/test_ext_schedule.py) takes a replayed
+`ContractionSearch` result for A U Bᵀ. The regular compiler can tile both
+passes with `register_tile`. To try the specialized kernels instead, match
+the term after replay and before fusion. Run from the repository root with the [e-graph dependencies](egraphs.md).
+
+```python
+import numpy as np
+from lanky.check import import_path
+from loopty import Schedule
+from loopty.egraphs import ContractionSearch, propose
+from loopty.loopy_ext import Simd, match_gemms
+
+demo = import_path("benchmarks/sum_factorization.py")
+staged = propose(Schedule(demo.dense, target="c"), ContractionSearch(demo.dense.Y))
+assert staged is not None
+buffers = demo.fixture(m=3, n=5)
+expected = buffers["A"] @ buffers["U"] @ buffers["B"].T
+for op in match_gemms(staged.term, m=3, n=5):
+    kernel = op.problem.build(Simd(rows=2, pack=True))
+    buffers[op.output] = kernel.run(buffers[op.left], buffers[op.right])
+np.testing.assert_allclose(buffers["Y"], expected)
+```
+
+The matcher checks named matrix shapes and full rectangular statement and
+reduction domains at the supplied sizes. It describes products in term
+order. It rejects a narrowed sum or an unfactored double reduction. It
+does not certify the rewrite, authorize reassociation or schedule an arbitrary
+graph. Keep the original rewrite checks and compare the assembled result.
+The example materializes the retained intermediate between passes.
+
+### What the checks establish
+
+The builders replay isl access comparisons on the actual Loopy unit.
+On CPU they check guarded output ownership and packed panel sources,
+destinations and zero padding. On CUDA they check both operand fragment
+maps across all K slices, unconditional participation and output registers.
+A failed map comparison includes a witness when available. The checks
+exclude scheduling, opaque C and PTX, machine overflow and floating-point
+equivalence. In particular, the CPU microkernel's inner loads occur in C.
+
+The [mutation tests](../tests/test_ext_coverage.py) exercise missing
+guards, reversed panel rows, wrong K coordinates, duplicate output slots
+and divergent MMA. To repeat the complete CUDA smoke test on SM90:
+
+```sh
+python -m loopty.loopy_ext.cuda --smoke > grid.cu
+nvcc -arch=sm_90 grid.cu -o grid
+./grid
+cuobjdump --dump-sass grid | grep DMMA
+```
+
+The smoke run matched 512 outputs and the compiled reduction contained
+three chained FP64 DMMA instructions. This checks execution on exact integer
+data. Performance against BLAS and rounding error on general inputs remain
+separate measurements.
+
 ## Priorities
 
 Earlier [BLAS comparisons](https://github.com/xywei/loopty/pull/520) and
@@ -20,8 +143,8 @@ can emit the same instruction family, then measure utilization and data reuse.
 |---|---|---|
 | P0 CPU | Register tiling | `registers.register_tile(unit, rows, cols)` splits the output of a single rectangular GEMM and tags both inner loops for ILP. Tests check private accumulators, transposes and tails. Inspect spills and reuse through the entire reduction. |
 | P0 CPU | Pack once per reused panel | [Executable example](../tests/test_ext_packing.py) uses substitution and precompute to copy B[j,s] into panel[s,j_inner] with unit inner stride. It checks the exact fill domain for 7 and 8 columns. Integrate with fused kernels as described below. |
-| P0 CPU | Explicit vector arithmetic | `simd.outer_update(rows, width)` builds one FP64 rank-one update with 2, 4 or 8 lanes. Compose successive updates with live accumulators. Compare compiler vectorization and explicit vectors with identical packing and FP flags. |
-| P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. Next map a longer K loop to that warp and retain two accumulators per lane. Check fragment maps, full participation and edge handling before composing warps. |
+| P0 CPU | Explicit vector arithmetic | `simd.outer_update(rows, width)` builds one FP64 rank-one update with 2, 4 or 8 lanes. The SIMD GEMM keeps vectors live through K. Compare compiler vectorization and explicit vectors with identical packing and FP flags. |
+| P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Next measure reuse and stage data in shared memory. |
 | P0 both | Numerical contracts and dispatch | Require the permitted rounding, contraction and reduction order, layout, alias and ISA conditions. Retain the existing path on rejection. Compare with BLAS under the same contract. |
 | P1 GPU | Cooperative staging and subgroup reductions | Start with synchronous shared-memory tiles. Check one owner per fill, active lanes, neutral elements, unique writers and barriers. Test non-power-of-two widths and tails. |
 | P1 GPU | Overlap copies with compute | Validate two buffers synchronously before adding target-specific async intrinsics. Track issue, completion, wait, read, release and reuse by phase. Reject stale waits, divergent collectives and early reuse. |
@@ -34,19 +157,18 @@ the output and reduction inames can belong to separate leaf domains. Direct
 precompute over both hits Loopy's domain-tree restriction. Combining the
 entire tree also risks changing which statements execute on empty reductions.
 
-Try packing before fusion or isolating the affected producer and consumer
+The specialized path packs before fusion. For the general scheduler, try isolating the affected producer and consumer
 in a local rectangular domain. Check that projection recovers both original
 iteration sets, including zero extents. Verify the fill map, its scope across
 reused rows, the consumer indices and the last read before overwrite. Measure
-packing cost both included and amortized. This is the first CPU milestone.
+packing cost both included and amortized. The fused path remains open.
 
 ### What a tag should mean
 
 A Loopty schedule request should carry width or tile shape, target capabilities
 and a numerical contract. Match it to a supported operation and discharge its
 conditions before selecting a lowering. Record refusals. These prototypes
-do not enable a general `c_vec` or tensorization tag. Loopy sees the memory
-operations. The vector expression and inline PTX in `CInstruction` remain
+do not enable a general `c_vec` or tensorization tag. Loopy sees the outer stores and panel fill. The vector expression and inline PTX in `CInstruction` remain
 opaque to its analysis. Neither instruction is certified by Lanky.
 
 Keep algebraic identities and index coverage separate from floating-point
@@ -55,7 +177,7 @@ a multiply and add. Require a separate license for contraction or a compatible
 reference semantics. Mutation tests should reject swapped fragment coordinates,
 missing lane predicates and changed accumulation order.
 
-## Reproduce the probes
+## Reproduce the original single-tile probes
 
 Run the focused tests in a Loopty development environment with a C compiler.
 Inspect a four-lane tile with GCC on x86. The assembly example permits FMA.

@@ -5512,6 +5512,21 @@ class Schedule:
                         f"where {show(outer)} does; name {show(outer)} first"
                     )
 
+    def register_tile(
+        self, first: Any, second: Any, rows: int = 4, cols: int = 4
+    ) -> Schedule:
+        """Tile two independent output loops and tag their inner loops for ILP.
+
+        For example, ``s.register_tile(mm.i, mm.j, rows=4, cols=8)`` keeps
+        the reduction axis intact. The ordinary tile and tag steps appear
+        separately in recipes and undergo their usual dependence checks.
+        The compiler chooses whether the private values fit in registers.
+        """
+        if any(type(n) is not int or n < 1 for n in (rows, cols)):
+            raise ValueError("register_tile expects positive integer rows and cols")
+        tiled = self.tile(first, second, rows, cols)
+        return tiled.tag({first.inner: "ilp", second.inner: "ilp"})
+
     def tile(
         self,
         first: Any,
