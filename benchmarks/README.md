@@ -115,3 +115,24 @@ and precomputed versions are also checked against a NumPy matrix-vector
 product in [the workload test](../tests/test_egraph_workload.py). When a
 rewrite is available, search reserves its plain form after the baseline,
 then tries different storage and scheduling families before repeats.
+
+Add `--gaussian` for a repeated exponential with a permuted column index.
+For a matched comparison of either reduction at different widths, run
+each command again with `--reverse`.
+
+```sh
+for kernel in weighted_rows gaussian; do
+  for width in 4 16 64; do
+    python benchmarks/egraph_search.py --only "$kernel" --columns "$width" --budget 4 --platform profile.json
+  done
+done
+```
+
+## Two-pass tensor contraction
+
+Run `python benchmarks/sum_factorization.py` to compare two compiled
+implementations of A U Bᵀ against NumPy. The explicit `two_passes` claim
+and `keep=("V",)` instruct Loopty to store U Bᵀ. For A of shape (m, n)
+and U and B of shape (n, m), this changes m²n² summands to 2mn² and
+requires n² temporary cells. The script checks the resulting obligations.
+Scalar equality saturation does not discover this algorithm automatically.

@@ -49,10 +49,16 @@ existing search. A cheaper expression can still lose on a particular machine.
 
 1. [Loopty](../src/loopty/egraphs.py) builds a fresh graph for one
    assignment or one summand. It accepts binary sums and products of read-only
-   `Real` array elements indexed directly by loop variables. A leaf identifies
-   a read within the active scope described below. Rules are unconditional Lanky
-   equalities over `Real` using the same two operations. Nested reductions, calls,
-   conversions and conditional identities are outside this subset.
+   `Real` array elements. An index can be a loop variable or one lookup
+   through an immutable dense `Fin` array. For a lookup, search checks the
+   table access domain and requires the declared bound to match the dense
+   destination axis. Callers must supply valid `Fin` values.
+   A unary `exp`, `sin` or `cos` of a supported arithmetic expression is
+   one opaque leaf. Two such leaves share a value only if the whole call
+   matches, including grouping and indices. No rule rewrites inside a call.
+   Rules are unconditional Lanky equalities over `Real` using addition and
+   multiplication. Nested reductions, conversions and conditional identities
+   are outside this subset.
 2. Egglog runs up to `rounds=4` rounds and extracts one expression by tree
    cost. Check the 10,000-row limit between rounds. A single round may
    temporarily exceed it, in which case the proposal is discarded.
@@ -94,7 +100,10 @@ maps on the active domain. If the guard changes to `i <= j`, the difference
 contains off-diagonal instances and the checker can return a witness.
 Replay checks the indices again, records their equality as an isl condition
 and makes the rewrite depend on that condition. The permission never applies
-inside a reduction. Guards that depend on array values are outside search.
+inside a reduction. When the checked condition equates two variables,
+the Lean script simplifies with that equality and the cited identity together.
+This proves the step conditional on those premises. The read check and
+the cited theorem retain their own evidence. Guards that depend on array values are outside search.
 
 For a single top-level `approx` sum, search can instead factor inside its
 body. For example, the [weighted rows benchmark](../benchmarks/egraph_search.py)
@@ -149,8 +158,9 @@ question open. Include adverse inputs in validation.
 
 ## Next experiments
 
-Extending the search to `gaussian_pairs` requires representing calls,
-indirect reads and multiple nested operations safely. Compare
+The [Gaussian benchmark](../benchmarks/egraph_search.py) deliberately
+repeats a factor across two products. The existing `gaussian_pairs`
+kernels lack that opportunity with `collect`. Compare
 against hand precomputation and existing search at equal budgets. Track
 proof failures, planning time, compile time, error and warm execution time
 separately. [Loopty #509](https://github.com/xywei/loopty/issues/509) tracks

@@ -7,6 +7,7 @@ syntax serves solely as a target for independent directed reconstruction.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 # A soft limit checked between saturation rounds. Even a few rounds of
@@ -44,11 +45,20 @@ def propose(base, request: RewriteSearch):
             "rewrite search needs egglog 14 and Lanky with lanky.derivation"
         ) from exc
 
-    from lanky.prelude import Real
-    from lanky.terms import Add, Product, Subscript, Var
+    from lanky.prelude import FinType, Real
+    from lanky.terms import (
+        Add,
+        Call,
+        Product,
+        Quotient,
+        Subscript,
+        Var,
+        structurally_equal,
+    )
 
+    from loopty.flow import access_relation, cell_set
     from loopty.rewriting import IllegalRewrite, identity_of
-    from loopty.term import Reduction
+    from loopty.term import ArrType, Difference, ExplicitProduct, Reduction
 
     class Scalar(Expr):
         def __init__(self, name: String) -> None: ...
@@ -91,6 +101,76 @@ def propose(base, request: RewriteSearch):
     class Unsupported(Exception):
         pass
 
+    inputs = dict(term.params)
+    domain = stmt.domain if reduction is None else reduction.domain
+    checked = set()
+
+    def read_key(e):
+        """One immutable Real read, possibly through a Fin-valued input."""
+        if type(e) is not Subscript or type(e.aggregate) is not Var:
+            raise Unsupported
+        name = e.aggregate.name
+        array = inputs.get(name)
+        if (
+            name in written
+            or not isinstance(array, ArrType)
+            or array.dtype != Real
+            or len(e.index_tuple) != array.ndim
+        ):
+            raise Unsupported
+        indices = []
+        for axis, index in enumerate(e.index_tuple):
+            if type(index) is Var and index.name in scope:
+                indices.append(index.name)
+                continue
+            if (
+                type(index) is not Subscript
+                or type(index.aggregate) is not Var
+                or array.domain is not None
+                or any(array.ragged)
+            ):
+                raise Unsupported
+            table = index.aggregate.name
+            typ = inputs.get(table)
+            if (
+                table in written
+                or not isinstance(typ, ArrType)
+                or typ.domain is not None
+                or any(typ.ragged)
+                or not isinstance(typ.dtype, FinType)
+                or not structurally_equal(typ.dtype.bound, array.axes[axis])
+                or len(index.index_tuple) != typ.ndim
+                or not all(
+                    type(i) is Var and i.name in scope for i in index.index_tuple
+                )
+            ):
+                raise Unsupported
+            lookup = (table, tuple(i.name for i in index.index_tuple))
+            if lookup not in checked:
+                reached = access_relation(scope, domain, index.index_tuple).range()
+                if not reached.is_subset(cell_set(typ, reflections=term.reflections)):
+                    raise Unsupported
+                checked.add(lookup)
+            indices.append(lookup)
+        return name, tuple(indices)
+
+    def argument(e):
+        # Preserve operation types, signed zero, grouping and the full read
+        # tuple. Avoid repr, which abbreviates deep subtrees identically.
+        if type(e) is Var and e.name not in scope and inputs.get(e.name) == Real:
+            return Var, e.name
+        if type(e) is Subscript:
+            return Subscript, read_key(e)
+        if type(e) is int:
+            return int, e
+        if type(e) is float and isfinite(e):
+            return float, e.hex()
+        if type(e) in (Add, Product, Difference, ExplicitProduct):
+            return type(e), tuple(argument(child) for child in e.children)
+        if type(e) is Quotient:
+            return Quotient, argument(e.numerator), argument(e.denominator)
+        raise Unsupported
+
     def encode(e, variables=None):
         if type(e) in (Add, Product) and len(e.children) == 2:
             a, b = (encode(child, variables) for child in e.children)
@@ -98,27 +178,27 @@ def propose(base, request: RewriteSearch):
         if variables is not None:
             if type(e) is Var and e.name in variables:
                 return variables[e.name]
-        elif type(e) is Subscript and type(e.aggregate) is Var:
-            name = e.aggregate.name
-            if name not in written and term.array_types[name].dtype == Real:
-                # Intern the whole read, including its index, in this scope.
-                indices = e.index_tuple
-                if all(type(i) is Var and i.name in scope for i in indices):
-                    read = (name, tuple(i.name for i in indices))
-                    if guarded and read not in leaves:
-                        from loopty.read_equivalence import compare_reads
+            raise Unsupported
+        if (
+            type(e) is Call
+            and type(e.function) is Var
+            and e.function.name in {"exp", "sin", "cos"}
+            and len(e.parameters) == 1
+        ):
+            # The graph can reuse a whole function value, never rewrite its argument.
+            key = (Call, e.function.name, argument(e.parameters[0]))
+            return Scalar(str(leaves.setdefault(key, len(leaves))))
+        read = read_key(e)
+        if guarded and read not in leaves:
+            from loopty.read_equivalence import compare_reads
 
-                        for previous, cell in representatives.items():
-                            if (
-                                previous[0] == name
-                                and compare_reads(term, stmt, cell, e).equal
-                            ):
-                                leaves[read] = leaves[previous]
-                                break
-                        else:
-                            representatives[read] = e
-                    return Scalar(str(leaves.setdefault(read, len(leaves))))
-        raise Unsupported
+            for previous, cell in representatives.items():
+                if previous[0] == read[0] and compare_reads(term, stmt, cell, e).equal:
+                    leaves[read] = leaves[previous]
+                    break
+            else:
+                representatives[read] = e
+        return Scalar(str(leaves.setdefault(read, len(leaves))))
 
     try:
         source = encode(stmt.expr if reduction is None else reduction.body)

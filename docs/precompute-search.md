@@ -116,13 +116,12 @@ Before anything is rewritten, and with the reason in the user's terms:
 ### When it pays
 
 A table pays when its cells are far fewer than the part's evaluations and
-reading it is cheaper than computing the part. Roughly, per evaluation saved:
+reading it is cheaper than computing the part. The platform measures the
+cost of a special function, the cost of streaming through contiguous arrays
+and the cost of gathering cells through an index array. A small table scanned
+in order can beat repeated calls to `exp` or `erf`. A large table read at
+random may cost more than recomputing its entries.
 
-    special-function cost   vs   gather cost at the table's footprint
-
-The platform file (below) measures both. A table of a few kilobytes read from L1
-nearly always beats a call of `exp` or `erf`; a table of tens of megabytes read
-at random through an index array often does not, and recomputing is faster.
 Between the two lies the middle: a table per outer iteration (per element),
 filled and reused across the inner loops, then dropped. That is `precompute`
 followed by the existing `fuse` of the table's fill into the statement's outer
@@ -362,12 +361,33 @@ ranges of a few calls are tight enough to part at one or two percent, which
 another run of the same build does not reproduce. Where the kernel as written
 varies by more than 10 %, the run is marked noisy.
 
-**The model** ranks no measured candidate. Where there are more candidates than
-`budget`, it decides which are measured: the larger of the operations' predicted
-time (counts times the platform's nanoseconds) and the memory's (bytes over the
-platform's stream or gather rate at the footprint). The ones it leaves out are
-listed by recipe with their predictions, so a biased model shows. It is
-reported beside every measured wall, with the rank correlation of the two.
+**The model** helps choose which candidates to measure when there are more
+than `budget`. It predicts the larger of operation time (counts times the
+platform's nanoseconds) and memory time (bytes read divided by the measured
+rate). A rewrite search reserves slots for the source and plain rewrite,
+then tries one representative per family before additional variants.
+Predictions appear next to measured times and for each recipe left out.
+Search reports the rank correlation and selects winners by measurement.
+
+Ordinary reads use the stream rate at the full kernel footprint. Temporary
+tables use the gather rate at the table footprint when available. One
+exception on the C target is a small precomputed table scanned repeatedly in
+order. For example, the [weighted row sum](../benchmarks/egraph_search.py)
+can read `T[j] = a[j] + b[j]` from start to finish for each row `i`. With
+`n` rows and `m` columns, the model charges the first `8*m` bytes at the
+full-footprint stream rate and the remaining `8*m*(n-1)` bytes at the stream
+rate for an `8*m`-byte footprint. This counts every read. For footprints
+below the smallest resolved measurement, it uses that measurement.
+
+This estimate requires all precomputed tables together to fit in half
+the reported L1 data or unified cache, leaving room for other streams.
+All must store `Real` values with known positive sizes. The table axes must
+be the innermost source loops in order, with at least one outer loop
+repeating the scan. A single unguarded reduction can supply inner loops.
+Indirect reads such as `T[cls[i]]`, broadcasts such as `T[i]` across
+`j`, guarded loops, one-pass reads and unknown cache sizes keep the
+usual gather estimate. Actual cache residency and the loop order after
+scheduling can differ from this source-level prediction.
 
 **The result** is a `Frontier`: every measured point, the Pareto set (a point is
 dominated when another is no worse in error, no slower under the tie rule, and

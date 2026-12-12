@@ -910,8 +910,7 @@ def _condition_kind(claim: Any, term: Term, over: Sequence[Any] = ()) -> str:
     if not arrays:
         named = _names(claim)
         if any(
-            name in named and _number_sort(typ) is not None
-            for name, typ in term.params
+            name in named and _number_sort(typ) is not None for name, typ in term.params
         ):
             return "data"
         return "index"
@@ -1307,8 +1306,21 @@ class MathRewrite(RewriteTerm):
                     from loopty.math import as_stated
 
                     claim.hypotheses.append(as_stated(old.guard))
+                read_indices = set()
                 for condition in _stmt_conditions(step, stmt_id):
-                    claim.hypotheses.append(_quantified(condition, old))
+                    premise = _quantified(condition, old)
+                    claim.hypotheses.append(premise)
+                    if condition.read_equality:
+                        # Normalize variable aliases before applying the identity.
+                        # Leave affine equations and quantified guards to other tactics.
+                        for eq in conjuncts(premise):
+                            if (
+                                isinstance(eq, Comparison)
+                                and eq.operator == "=="
+                                and isinstance(eq.left, Var)
+                                and isinstance(eq.right, Var)
+                            ):
+                                read_indices.add(render(eq))
                 goal = Comparison(
                     _stated_statement(old, step.before),
                     "==",
@@ -1322,13 +1334,18 @@ class MathRewrite(RewriteTerm):
                 position = guards.index(render(theorem_term))
             except ValueError:
                 return _declined("the claim is no hypothesis of its own part")
+            aliases = tuple(
+                lanky.Rewrite(i)
+                for i, guard in enumerate(guards)
+                if guard in read_indices
+            )
             parts.append(
                 lanky.Part(
                     f"rewrite_{stmt_id}",
                     f"{step.identity.name} rewrites what {self.owner}'s "
                     f"{old.assignee.array} stores, {old.text or stmt_id}",
                     closed,
-                    lanky.Hints(rewrites=(lanky.Rewrite(position),)),
+                    lanky.Hints(rewrites=(*aliases, lanky.Rewrite(position))),
                     mathlib=True,
                     **citations_of(guards, (step.identity.theorem,)),
                 )
@@ -1502,9 +1519,7 @@ def _drawn_terms(
     outside = 0
     for draw in range(3):
         try:
-            arguments, _sizes = sample_arguments(
-                before, seed=seed + draw, given=tables
-            )
+            arguments, _sizes = sample_arguments(before, seed=seed + draw, given=tables)
         except _NoSample as exc:
             return None, f"no input could be drawn: {exc}"
         if conditions and not _meets(conditions, before, arguments):
@@ -2110,14 +2125,17 @@ def condition_fact(
 def _decided_by_isl(condition: Condition, term: Term) -> tuple[bool | None, str]:
     """Whether isl shows a condition of indices on every point it is over."""
     from loopty.description import description_of
-    from loopty.flow import NonAffine, _assemble, expr_text, free_names
+    from loopty.flow import NonAffine, _assemble, expr_text, free_names, size_names
 
     stmt = term.stmt(condition.stmt)
     described = description_of(stmt.domain)
     if described is None or len(described.disjuncts) != 1:
         return None, "the statement runs over a set isl computed"
     pieces = list(described.disjuncts[0].constraints)
-    nonneg = set(described.disjuncts[0].nonneg)
+    # A theorem can mention a reduction extent absent from the output
+    # domain. Use the same size premises as Claim.close for those names.
+    # A signed scalar from a guard is not a size.
+    nonneg = set(described.disjuncts[0].nonneg) | size_names(term)
     dims = list(described.dims)
     loops = set(stmt.inames)
     try:
