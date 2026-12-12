@@ -15,7 +15,7 @@ from .async_program import AsyncProgram
 
 
 def source(program: AsyncProgram) -> str:
-    """Emit a checked 128×64 GEMM tile for a flat grid of 128-thread blocks.
+    """Emit a checked FP64 GEMM tile for a flat grid of 128-thread blocks.
 
     Supply disjoint dense row-major FP64 matrices A, B and C with 16-byte
     aligned inputs. If requested, pass a disjoint FP64 bias vector of
@@ -25,14 +25,21 @@ def source(program: AsyncProgram) -> str:
     check(program)
     body = "\n".join(_action(program, name) for name in program.actions)
     if program.group_rows == 1:
-        block_i, block_j = "(blockIdx.x / (N / 64))", "(blockIdx.x % (N / 64))"
+        block_i = f"(blockIdx.x / (N / {program.block_n}))"
+        block_j = f"(blockIdx.x % (N / {program.block_n}))"
     else:
         block_i, block_j = program.traversal.cuda_coords()
     return _KERNEL.substitute(
         block_i=block_i,
         block_j=block_j,
+        block_m=program.block_m,
+        block_n=program.block_n,
+        warp_m=program.warp_m,
+        warp_n=program.warp_n,
+        tiles_m=program.tiles_m,
+        tiles_n=program.tiles_n,
         bias_arg="const double *bias, " if program.epilogue.bias else "",
-        store=_store(program.epilogue),
+        store=_store(program),
         n=program.n,
         k=program.k,
         depth=program.depth,
@@ -43,9 +50,10 @@ def source(program: AsyncProgram) -> str:
     )
 
 
-def _store(epilogue):
+def _store(program):
+    epilogue = program.epilogue
     row = "i0 + i + 16 * x + 8 * (r / 2)"
-    col = "j0 + 32 * ((t / 32) % 2) +"
+    col = f"j0 + {program.warp_n} * ((t / 32) % 2) +"
     tail = "8 * y + 2 * (lane % 4) + r % 2"
     if epilogue.identity:
         return f"\n        C[({row}) * N + {col}\n          {tail}] = c[x][y][r];"
@@ -94,7 +102,18 @@ def _action(program, name):
     if name == "compute":
         a_row = "i + x * 16 + 8 * (r % 2)"
         b_row = "k0 + lane % 4 + 4 * r"
+        # Square register grids can share the A and B load loop. A
+        # rectangular grid needs independent bounds for each operand.
+        next_loop = ""
+        if program.tiles_m != program.tiles_n:
+            next_loop = (
+                "\n  }\n#pragma unroll\n"
+                f"  for (int x = 0; x < {program.tiles_n}; x++) {{"
+            )
         return _COMPUTE.substitute(
+            tiles_m=program.tiles_m,
+            tiles_n=program.tiles_n,
+            next_loop=next_loop,
             slot_offset=program.slot_offset,
             a_row=a_row,
             a_col=program.cuda_col("A", a_row, "k0 + lane % 4 + 4 * (r / 2)"),
@@ -115,20 +134,20 @@ _COPY = Template(r"""if (q < steps) {
 _COMPUTE = Template(r"""int slot = (q + $slot_offset) % S;
 #pragma unroll
 for (int k0 = 0; k0 < DEPTH; k0 += 8) {
-  double a[4][4], b[4][2];
+  double a[$tiles_m][4], b[$tiles_n][2];
 #pragma unroll
-  for (int x = 0; x < 4; x++) {
+  for (int x = 0; x < $tiles_m; x++) {
 #pragma unroll
     for (int r = 0; r < 4; r++)
-      a[x][r] = sa[slot][$a_row][$a_col];
+      a[x][r] = sa[slot][$a_row][$a_col];$next_loop
 #pragma unroll
     for (int r = 0; r < 2; r++)
       b[x][r] = sb[slot][$b_row][$b_col];
   }
 #pragma unroll
-  for (int x = 0; x < 4; x++) {
+  for (int x = 0; x < $tiles_m; x++) {
 #pragma unroll
-    for (int y = 0; y < 4; y++) {
+    for (int y = 0; y < $tiles_n; y++) {
       double *d = c[x][y];
       asm volatile("mma.sync.aligned.m16n8k8.row.col.f64.f64.f64.f64.rn "
                    "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
@@ -152,22 +171,22 @@ extern "C" __global__ void __launch_bounds__(128) mma_gemm(
   constexpr int steps = K / DEPTH;
   constexpr int saPitch = $pitch_a, sbPitch = $pitch_b;
   extern __shared__ __align__(16) double pool[];
-  auto sa = reinterpret_cast<double (*)[128][saPitch]>(pool);
+  auto sa = reinterpret_cast<double (*)[$block_m][saPitch]>(pool);
   auto sb =
-      reinterpret_cast<double (*)[DEPTH][sbPitch]>(pool + S * 128 * saPitch);
+      reinterpret_cast<double (*)[DEPTH][sbPitch]>(pool + S * $block_m * saPitch);
   int t = threadIdx.x, lane = t % 32;
-  int i0 = $block_i * 128;
-  int j0 = $block_j * 64;
-  int i = (t / 64) * 64 + lane / 4, j = ((t / 32) % 2) * 32 + lane / 4;
-  double c[4][4][4] = {};
+  int i0 = $block_i * $block_m;
+  int j0 = $block_j * $block_n;
+  int i = (t / 64) * $warp_m + lane / 4, j = ((t / 32) % 2) * $warp_n + lane / 4;
+  double c[$tiles_m][$tiles_n][4] = {};
 #pragma unroll 1
   for (int q = 0; q < steps + S - 1; q++) {
 $body
   }
 #pragma unroll
-  for (int x = 0; x < 4; x++) {
+  for (int x = 0; x < $tiles_m; x++) {
 #pragma unroll
-    for (int y = 0; y < 4; y++) {
+    for (int y = 0; y < $tiles_n; y++) {
 #pragma unroll
       for (int r = 0; r < 4; r++)$store
     }

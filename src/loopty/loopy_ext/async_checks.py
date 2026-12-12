@@ -105,8 +105,34 @@ def _protocol(program: AsyncProgram):
             raise ValueError(f"wrong read slot for tile {tile} at iteration {q}")
 
 
+def _geometry(p: AsyncProgram) -> tuple[str, ...]:
+    for name in ("tiles_m", "tiles_n"):
+        count = getattr(p, name)
+        if type(count) is not int or count not in (2, 4):
+            raise ValueError(f"{name} must be 2 or 4")
+    # The 16×8 outputs of each m16n8k8 fragment partition a warp tile.
+    # Four warps, two along each dimension, must partition the CTA.
+    if (p.warp_m, p.warp_n) != (16 * p.tiles_m, 8 * p.tiles_n):
+        raise ValueError("warp dimensions disagree with the fragment grid")
+    if (p.block_m, p.block_n) != (2 * p.warp_m, 2 * p.warp_n):
+        raise ValueError("block dimensions disagree with the 2×2 warp grid")
+    if min(p.m, p.n, p.k) <= 0 or p.m % p.block_m or p.n % p.block_n or p.k % p.depth:
+        raise ValueError(
+            f"need positive full tiles of {p.block_m} rows, {p.block_n} columns "
+            f"and K depth {p.depth}"
+        )
+    # All panels are full, so the final possible global addresses are the
+    # last elements of the row-major arrays. Check before code generation.
+    if max(p.m * p.k, p.k * p.n, p.m * p.n) >= 2**31:
+        raise ValueError("each matrix must fit in signed 32-bit indexing")
+    traversal = p.traversal
+    if (traversal.rows, traversal.cols) != (p.m // p.block_m, p.n // p.block_n):
+        raise ValueError("block traversal does not cover the matrix")
+    return traversal.check()
+
+
 def check(program: AsyncProgram) -> tuple[str, ...]:
-    """Validate one dense 128×64 CTA with 1–3 cooperative copy slots."""
+    """Validate one dense 2×2 warp CTA with 1–3 cooperative copy slots."""
     p = program
     if any(
         type(x) is not int
@@ -125,10 +151,6 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
         raise ValueError("panel dimensions and protocol parameters must be integers")
     if p.depth not in (8, 16) or p.stages not in (1, 2, 3):
         raise ValueError("depth must be 8 or 16 and stages must be 1, 2 or 3")
-    if min(p.m, p.n, p.k) <= 0 or p.m % 128 or p.n % 64 or p.k % p.depth:
-        raise ValueError("need positive full tiles of 128 rows, 64 columns and K depth")
-    if max(p.m * p.k, p.k * p.n, p.m * p.n) >= 2**31:
-        raise ValueError("each matrix must fit in signed 32-bit indexing")
 
     if (
         type(p.swizzle) is not tuple
@@ -139,11 +161,11 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
 
     if type(p.epilogue) is not Epilogue:
         raise ValueError("expected Epilogue(...)")
-    traversal_checks = p.traversal.check()
+    traversal_checks = _geometry(p)
     _protocol(p)
-    _copies(p, "A", 128, p.depth, p.pitch_a)
-    _copies(p, "B", p.depth, 64, p.pitch_b)
-    required = p.stages * (128 * p.pitch_a + p.depth * p.pitch_b) * 8
+    _copies(p, "A", p.block_m, p.depth, p.pitch_a)
+    _copies(p, "B", p.depth, p.block_n, p.pitch_b)
+    required = p.stages * (p.block_m * p.pitch_a + p.depth * p.pitch_b) * 8
     if p.shared_bytes != required or required > 96 * 1024:
         raise ValueError("shared allocation must match all panels and fit in 96 KiB")
     return (

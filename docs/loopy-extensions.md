@@ -194,20 +194,25 @@ policy = Evolution([tile, double, copies.pipeline(stages=3)])
 
 Use `kernel.prepare(a, b)` to bind once, or pass `policy` to `p.tune`
 with CuPy arrays and a reference on the same device. Evolution varies panel depth,
-padding and stage count and can return to direct or synchronous loads.
+register tile dimensions, padding and stage count and can return to direct or synchronous loads.
 Replaying a JSON report rebuilds the copy recipe and runs the checks again.
 
+* On a 2×2 warp grid with m16n8k8, choose 2 or 4 fragments per axis
+  independently. Block height H is `32 * tiles_m` and width W is
+  `16 * tiles_n`. For example, `tiles_m=2, tiles_n=4` gives 64×64.
+  Smaller blocks increase the number of independent blocks for a fixed
+  output shape and reduce the number of accumulators per thread.
 * A panel spans `depth` elements of K (8 by default, or 16). Each thread
   issues 16-byte transfers. The two padding values add FP64 elements to
   each shared A and B row, respectively. Use nonnegative even counts.
 * `stages` counts live panel pairs (1, 2 or 3, default 2). A single slot
   measures the cost without overlap. Shared memory per block is
-  `8 * stages * (128 * (depth + pad_a) + depth * (64 + pad_b))` bytes.
+  `8 * stages * (H * (depth + pad_a) + depth * (W + pad_b))` bytes.
   The builder caps this at 96 KiB. CuPy opts in above 48 KiB after
   checking the active device limit.
 * This path requires the geometry above on SM90 or newer, both operands
   staged, no physical transposes, and positive M, N and K divisible by
-  128, 64 and the panel depth respectively. Each matrix must contain
+  H, W and the panel depth respectively. Each matrix must contain
   fewer than 2³¹ elements. Inputs need 16-byte base alignment in addition
   to the usual dense, disjoint FP64 binding rules.
 
@@ -291,7 +296,7 @@ The checker verifies a bijection even when the final band is shorter.
 This mapping leaves the GPU free to execute blocks in any order.
 
 Both fusion and grouping currently require the SM90 asynchronous path
-with complete 128 by 64 tiles and K divisible by the panel depth.
+with complete block tiles and K divisible by the panel depth.
 Unsupported schedules are refused. When replaying schedules from a tuning
 report, supply the original problem and runtime inputs again. Pass
 `bias=z` and a reference for the entire operation to `problem.tune`.

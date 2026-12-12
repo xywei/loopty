@@ -50,32 +50,103 @@ def _eval(expr, env):
     return pm.evaluate(pm.parse(expr.replace("/", "//")), env)
 
 
-def test_every_lane_stores_once_and_reads_its_bias_column():
-    p = _program(group_rows=2, epilogue=Epilogue(scale=0.125, bias=True, relu=True))
+@pytest.mark.parametrize("tiles_m", [2, 4])
+@pytest.mark.parametrize("tiles_n", [2, 4])
+def test_every_lane_stores_once_and_reads_its_bias_column(tiles_m, tiles_n):
+    p = _program(
+        group_rows=2,
+        tiles_m=tiles_m,
+        tiles_n=tiles_n,
+        epilogue=Epilogue(scale=0.125, bias=True, relu=True),
+    )
     code = source(p)
     row_tile, col_tile = p.traversal.cuda_coords()
-    assert f"int i0 = {row_tile} * 128;" in code
-    assert f"int j0 = {col_tile} * 64;" in code
+    bm, bn = 32 * tiles_m, 16 * tiles_n
+    assert f"int i0 = {row_tile} * {bm};" in code
+    assert f"int j0 = {col_tile} * {bn};" in code
+    assert f"double c[{tiles_m}][{tiles_n}][4]" in code
     _, store = code.rsplit("__syncthreads();", 1)
     assert "bias[col]" in store
     col_expr = re.search(r"int col = ([^;]+);", store)[1]
     out_expr = re.search(r"C\[([^\]]+)\] = value;", store)[1]
 
-    # Each warp owns a 64x32 rectangle. Mark all 128 lanes' register
-    # destinations across every output tile, including the last short group.
-    t, x, y, r = np.indices((128, 4, 4, 4))
+    # Mark all 128 lanes' register destinations across every output tile,
+    # including the last short group when present.
+    assert f"for (int x = 0; x < {tiles_m}; x++)" in store
+    assert f"for (int y = 0; y < {tiles_n}; y++)" in store
+    t, x, y, r = np.indices((128, tiles_m, tiles_n, 4))
     lane = t % 32
-    i = 64 * (t // 64) + lane // 4
+    i_expr = re.search(r"int i = ([^,]+), j =", code)[1]
+    i = _eval(i_expr, dict(t=t, lane=lane))
+    np.testing.assert_array_equal(i, 16 * tiles_m * (t // 64) + lane // 4)
     seen = np.zeros((p.m, p.n), dtype=np.int8)
-    for block in range(p.m // 128 * (p.n // 64)):
+    for block in range(p.m // bm * (p.n // bn)):
         bi, bj = p.traversal.coords(block)
-        i0, j0 = bi * 128, bj * 64
+        i0, j0 = bi * bm, bj * bn
         env = dict(t=t, lane=lane, i=i, i0=i0, j0=j0, x=x, y=y, r=r, N=p.n)
         col = _eval(col_expr, env)
         dest = _eval(out_expr, dict(env, col=col))
         rows = i0 + i + 16 * x + 8 * (r // 2)
-        cols = j0 + 32 * ((t // 32) % 2) + 8 * y + 2 * (lane % 4) + r % 2
+        cols = j0 + 8 * tiles_n * ((t // 32) % 2) + 8 * y + 2 * (lane % 4) + r % 2
         np.testing.assert_array_equal(col, cols)
         np.testing.assert_array_equal(dest, rows * p.n + cols)
         np.add.at(seen.ravel(), dest, 1)
     np.testing.assert_array_equal(seen, 1)
+
+
+@pytest.mark.parametrize("tiles_m", [2, 4])
+@pytest.mark.parametrize("tiles_n", [2, 4])
+@pytest.mark.parametrize("depth", [8, 16])
+def test_fragment_load_bounds_and_shared_addresses(tiles_m, tiles_n, depth):
+    bm, bn = 32 * tiles_m, 16 * tiles_n
+    p = AsyncProgram(
+        384,
+        192,
+        32,
+        depth,
+        2,
+        depth + 2,
+        bn + 2,
+        1,
+        tiles_m=tiles_m,
+        tiles_n=tiles_n,
+        swizzle=("A", "B"),
+    )
+    code = source(p)
+    assert f"(blockIdx.x / (N / {bn})) * {bm}" in code
+    assert f"(blockIdx.x % (N / {bn})) * {bn}" in code
+    assert f"pool + S * {bm} * saPitch" in code
+    assert f"double (*)[{bm}][saPitch]" in code
+    before, compute, _ = code.split("__syncthreads();")
+    assert f"double a[{tiles_m}][4], b[{tiles_n}][2]" in compute
+    x_loops = re.findall(r"for \(int x = 0; x < (\d+);", compute)
+    bounds = [tiles_m] if tiles_m == tiles_n else [tiles_m, tiles_n]
+    assert list(map(int, x_loops)) == [*bounds, tiles_m]
+    assert f"for (int y = 0; y < {tiles_n}; y++)" in compute
+    i_expr, j_expr = re.search(r"int i = ([^,]+), j = ([^;]+);", code).groups()
+    copies = re.findall(r"int row = ([^,]+), col = ([^;]+);", before)
+    operands = [("A", tiles_m, 4, bm, depth), ("B", tiles_n, 2, depth, bn)]
+    for (operand, group, count, rows, cols), copy in zip(operands, copies, strict=True):
+        rounds = rows * cols // 256
+        assert f"r < {rounds};" in before
+        iteration, thread = np.indices((rounds, 128))
+        coords = dict(t=thread, r=iteration)
+        pair = 128 * iteration + thread
+        np.testing.assert_array_equal(_eval(copy[0], coords), 2 * pair // cols)
+        np.testing.assert_array_equal(_eval(copy[1], coords), 2 * pair % cols)
+        panel = "s" + operand.lower()
+        read = re.search(rf"= {panel}\[slot\]\[([^\]]+)\]\[([^\]]+)\]", compute)
+        t, step, x, r = np.indices((128, depth // 8, group, count))
+        lane = t % 32
+        env = dict(t=t, lane=lane, x=x, r=r, k0=8 * step)
+        env.update(i=_eval(i_expr, env), j=_eval(j_expr, env))
+        if operand == "A":
+            row = 16 * (tiles_m * (t // 64) + x) + lane // 4 + 8 * (r % 2)
+            col = 8 * step + lane % 4 + 4 * (r // 2)
+        else:
+            row = 8 * step + lane % 4 + 4 * r
+            col = 8 * (tiles_n * ((t // 32) % 2) + x) + lane // 4
+        np.testing.assert_array_equal(_eval(read[1], env), row)
+        np.testing.assert_array_equal(
+            _eval(read[2], env), p.shared_col(operand, row, col)
+        )
