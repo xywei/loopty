@@ -549,7 +549,9 @@ class _Walk:
         if self.equal_reads and not within and not identity.functions:
             from loopty.read_equivalence import ScopedSections
 
-            matcher = ScopedSections(self.term, self.stmt, identity.scalars, equations)
+            matcher = ScopedSections(
+                self.term, self.stmt, identity.scalars, equations, self.refused
+            )
         else:
             matcher = _Sections(set(identity.functions), set(identity.scalars), outside)
         sigma: dict[str, Any] = {}
@@ -587,6 +589,9 @@ class _Walk:
                 kind="index",
                 over=tuple((i, None) for i in self.stmt.inames),
                 stmt=self.stmt.id,
+                runs_where=(
+                    render(self.stmt.guard) if self.stmt.guard is not None else ""
+                ),
             )
             if _decided_by_isl(condition, self.term)[0] is not True:
                 return None

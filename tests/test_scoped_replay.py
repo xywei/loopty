@@ -51,7 +51,7 @@ def test_explicit_replay():
     base = Schedule(diagonal, target="c")
     with pytest.raises(IllegalRewrite):
         base.rewrite(diagonal.y, by=collect)
-    with pytest.raises(IllegalRewrite):
+    with pytest.raises(IllegalRewrite, match=r"read different cells at .*i="):
         Schedule(triangular).rewrite(triangular.y, by=collect, equal_reads=True)
     result = base.rewrite(diagonal.y, by=collect, equal_reads=True)
     a, b, x = np.random.default_rng(17).normal(size=(3, 4))
@@ -61,6 +61,7 @@ def test_explicit_replay():
     )
     assert reason is None, reason
     (condition,) = [f for f in facts if f.kind == "rewrite-condition"]
+    assert "where i == j" in condition.statement
     assert condition.decided_by == "isl"
     assert condition.status.value == "decided"
     (equality,) = [f for f in facts if f.kind == "rewrite"]
@@ -79,3 +80,20 @@ def test_search_respects_the_guard():
     result = propose(Schedule(diagonal), RewriteSearch(diagonal.y, (collect,)))
     assert result is not None
     assert result.history == ("rewrite(diagonal.y, by=collect, equal_reads=True)",)
+
+def test_replay_cannot_drop_the_source_guard(monkeypatch):
+    from dataclasses import replace
+
+    pytest.importorskip("egglog")
+    pytest.importorskip("lanky.derivation")
+    base = Schedule(diagonal)
+    original = base.rewrite
+
+    def unguard(*args, **kwargs):
+        replay = original(*args, **kwargs)
+        (stmt,) = replay.term.stmts
+        changed = replace(replay.term, stmts=(replace(stmt, guard=None),))
+        return Schedule(diagonal, _term=changed)
+
+    monkeypatch.setattr(base, "rewrite", unguard)
+    assert propose(base, RewriteSearch(diagonal.y, (collect,))) is None

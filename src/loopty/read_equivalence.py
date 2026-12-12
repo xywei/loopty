@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import Comparison
+from lanky.terms import Comparison, render
 
 from loopty import flow
 from loopty.domain import linear
@@ -97,11 +97,12 @@ def compare_reads(
 class ScopedSections(_Sections):
     """Record source index equations for repeated scalar bindings."""
 
-    def __init__(self, term, stmt, scalars, equations):
+    def __init__(self, term, stmt, scalars, equations, refused):
         super().__init__(set(), set(scalars), frozenset())
         self.term = term
         self.stmt = stmt
         self.equations = equations
+        self.refused = refused
 
     def match(self, pattern, target, sigma, bound):
         if super().match(pattern, target, sigma, bound):
@@ -116,7 +117,14 @@ class ScopedSections(_Sections):
         previous = sigma.get(pattern.name)
         if not isinstance(previous, prim.Subscript):
             return False
-        if not compare_reads(self.term, self.stmt, previous, target).equal:
+        result = compare_reads(self.term, self.stmt, previous, target)
+        if not result.equal:
+            if result.witness is not None and not self.refused:
+                point = ", ".join(f"{k}={v}" for k, v in result.witness.items())
+                self.refused.append(
+                    f"{render(previous)} and {render(target)} read different cells "
+                    f"at {point}"
+                )
             return False
         self.equations.extend(
             Comparison(a, "==", b)
