@@ -32,6 +32,7 @@ class RewriteSearch:
     depth: int = 3
     attempts: int = 64
     extractor: str = "tree"
+    variants: int = 1
 
     def __post_init__(self):
         if not isinstance(self.using, (tuple, list)) or not self.using:
@@ -39,7 +40,7 @@ class RewriteSearch:
         object.__setattr__(self, "using", tuple(self.using))
         if self.extractor not in ("tree", "greedy-dag"):
             raise ValueError("extractor must be tree or greedy-dag")
-        for field in ("rounds", "depth", "attempts"):
+        for field in ("rounds", "depth", "attempts", "variants"):
             value = getattr(self, field)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{field} must be a positive integer")
@@ -47,10 +48,22 @@ class RewriteSearch:
 
 def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
     """Return a replayed schedule or None for unsupported or unchanged input."""
+    return next(iter(proposals(base, request, cache=cache)), None)
+
+
+def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=None):
+    """Replay up to variants distinct alternatives, preferred extraction first.
+
+    A single attempt budget covers all targets, including rejected steps.
+    The source schedule is never an alternative.
+    """
+    if request is None:
+        return ()
     if isinstance(request, ContractionSearch):
         from loopty.contractions import propose_contraction
 
-        return propose_contraction(base, request.where)
+        result = propose_contraction(base, request.where)
+        return () if result is None else (result,)
 
     try:
         from egglog import EGraph, Expr, String, expr_parts, rewrite, var
@@ -84,14 +97,14 @@ def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
     term = base.term
     matches = [s for s in term.stmts if s.assignee.array == array]
     if len(matches) != 1:
-        return None
+        return ()
     stmt = matches[0]
     if (
         stmt.unnarrowed
         or stmt.kind != "assign"
         or term.array_types[array].dtype != Real
     ):
-        return None
+        return ()
     # Bind one graph to one scalar context. Keep the reduction outside it,
     # so a scalar equality can never reorder, split or remove the sum.
     reduction = stmt.expr if isinstance(stmt.expr, Reduction) else None
@@ -103,7 +116,7 @@ def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
             or reduction.unnarrowed
             or set(scope).intersection(reduction.inames)
         ):
-            return None
+            return ()
         scope = (*scope, *reduction.inames)
 
     written = {s.assignee.array for s in term.stmts}
@@ -111,7 +124,7 @@ def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
     representatives = {}
     guarded = stmt.guard is not None
     if guarded and reduction is not None:
-        return None
+        return ()
 
     class Unsupported(Exception):
         pass
@@ -218,7 +231,7 @@ def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
     try:
         source = encode(stmt.expr if reduction is None else reduction.body)
     except Unsupported:
-        return None
+        return ()
 
     rules = []
     for claim in request.using:
@@ -239,7 +252,11 @@ def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
         value = schedule.term.stmt(stmt.id).expr
         return expr_parts(encode(value if reduction is None else value.body))
 
+    remaining = request.attempts
+
     def apply(schedule, claim):
+        nonlocal remaining
+        remaining -= 1
         try:
             result = schedule.rewrite(request.where, by=claim, equal_reads=guarded)
         except IllegalRewrite:
@@ -276,39 +293,67 @@ def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
             request.depth,
             request.attempts,
             request.extractor,
+            request.variants,
             guarded,
             reduction is not None,
         )
         if token in cache:
-            expected, indices = cache[token]
-            replay = base
-            for index in indices:
-                replay = apply(replay, request.using[index])
-                if replay is None:
+            results = []
+            for expected, indices in cache[token]:
+                replay = base
+                for index in indices:
+                    replay = apply(replay, request.using[index])
+                    if replay is None:
+                        break
+                if replay is None or key(replay) != expected:
                     break
-            if replay is not None and key(replay) == expected:
-                return replay
+                results.append(replay)
+            else:
+                return tuple(results)
 
     graph = EGraph()
     graph.register(source, *rules)
     for step in range(request.rounds + 1):
         if sum(size for _, size in graph.all_function_sizes()) > _MAX_ROWS:
-            return None
+            return ()
         if step == request.rounds or not graph.run(1).updated:
             break
-    target = expr_parts(graph.extract(source, extractor=request.extractor))
+    best = graph.extract(source, extractor=request.extractor)
+    targets = [best]
+    if request.variants > 1:
+        # Allow room for the source, which may itself be the cheapest.
+        targets.extend(
+            graph.extract_multiple(
+                source,
+                min(request.variants, request.attempts) + 1,
+                extractor=request.extractor,
+            )
+        )
 
-    path = derive(
-        base,
-        target,
-        request.using,
-        key=key,
-        apply=apply,
-        depth=request.depth,
-        attempts=request.attempts,
-    )
-    if not path or not path.steps:
-        return None
-    if cache is not None:
-        cache[token] = target, tuple(request.using.index(step) for step in path.steps)
-    return path.result
+    seen = {expr_parts(source)}
+    results = []
+    paths = []
+    for expression in targets:
+        if not remaining or len(results) == request.variants:
+            break
+        target = expr_parts(expression)
+        if target in seen:
+            continue
+        seen.add(target)
+        path = derive(
+            base,
+            target,
+            request.using,
+            key=key,
+            apply=apply,
+            depth=request.depth,
+            attempts=remaining,
+        )
+        if path and path.steps:
+            results.append(path.result)
+            if cache is not None:
+                indices = tuple(request.using.index(step) for step in path.steps)
+                paths.append((target, indices))
+    if cache is not None and paths:
+        cache[token] = tuple(paths)
+    return tuple(results)

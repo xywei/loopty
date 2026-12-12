@@ -179,3 +179,19 @@ whether a scalar proposal exists and compares the source with four explicit
 alternatives under the same evidence gate. The accuracy fixture has three
 targets and three sources. Timing uses the full starfish at the requested
 panel count.
+
+## Automatic Gaussian pair placement
+
+```sh
+python benchmarks/gaussian_pair_search.py --budgets 4 6 --platform profile.json
+```
+
+This compares automatic storage choices on the same two-density pair
+kernel. Existing search uses the profile with no scalar rewrite. Tree
+adds factoring and takes choices in enumeration order. Work adds factoring
+and ranks choices by relative computation and memory accesses without a
+profile. Ranked uses factoring and the measured profile. Omit the profile
+to skip ranked and run existing search in enumeration order. Search order
+reverses on alternate budgets. Each JSON line records one search including
+elapsed time, measured recipes, errors, evidence and budget exclusions.
+The reported error uses a separate five-element fixture.
