@@ -16,12 +16,12 @@ def _cupy():
     return cupy
 
 
-def prepare(kernel, a, b, *, out):
-    call, _ = _bind(kernel, a, b, out=out)
+def prepare(kernel, a, b, *, out, bias=None):
+    call, _ = _bind(kernel, a, b, out=out, bias=bias)
     return call
 
 
-def _bind(kernel, a, b, *, out):
+def _bind(kernel, a, b, *, out, bias=None):
     """Expose the destination to downstream passes before the first call."""
     problem = kernel.problem
     gpu = kernel.launch is not None
@@ -31,7 +31,7 @@ def _bind(kernel, a, b, *, out):
         sm = int(device.compute_capability)
         if sm < kernel.schedule.sm:
             raise ValueError(f"device SM{sm} is below requested SM{kernel.schedule.sm}")
-    out = _buffers(problem, a, b, out, xp)
+    out = _buffers(problem, a, b, out, xp, bias)
     if gpu and kernel.shared_bytes:
         for name, array in (("A", a), ("B", b)):
             if array.data.ptr % 16:
@@ -40,7 +40,8 @@ def _bind(kernel, a, b, *, out):
                 )
 
     if gpu:
-        return _cuda_call(xp, kernel, (a, b, out)), out
+        args = (a, b, out) if bias is None else (a, b, bias, out)
+        return _cuda_call(xp, kernel, args), out
 
     if not out.flags.writeable:
         raise ValueError("C must be writable")
@@ -79,11 +80,18 @@ def _cuda_call(xp, kernel, args):
     return submit
 
 
-def _buffers(problem, a, b, out, xp):
+def _buffers(problem, a, b, out, xp, bias=None):
     m, n, k = problem.m, problem.n, problem.k
     left = (k, m) if problem.transpose_a else (m, k)
     right = (n, k) if problem.transpose_b else (k, n)
-    return _destination(xp, (("A", a, left), ("B", b, right)), ("C", out, (m, n)))
+    inputs = [("A", a, left), ("B", b, right)]
+    if problem.epilogue.bias:
+        if bias is None:
+            raise ValueError(f"epilogue requires bias of length {n}")
+        inputs.append(("bias", bias, (n,)))
+    elif bias is not None:
+        raise ValueError("unexpected bias. Specify Epilogue(bias=True)")
+    return _destination(xp, inputs, ("C", out, (m, n)))
 
 
 def _destination(xp, inputs, output):

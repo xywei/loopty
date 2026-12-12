@@ -1,0 +1,132 @@
+"""Compare full resident FP64 GEMM + bias workloads, including all output work."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from statistics import median
+from time import perf_counter
+
+import numpy as np
+
+from loopty.loopy_ext import Epilogue, Gemm, Mma
+from loopty.loopy_ext.tuning import warm_samples
+
+
+def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
+    import cupy as cp
+
+    m, n, k = shape
+    op = Epilogue(scale=scale, bias=True, relu=relu)
+    problem = Gemm(m, n, k, allow_mma=True, epilogue=op)
+    tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8").stage(
+        "A", "B"
+    )
+    plans = {}
+    for depth, pad, swizzle in ((8, (4, 4), ()), (16, (0, 4), ("A",))):
+        if k % depth:
+            continue
+        for g in (1, 4, 8):
+            if g > m // 128 and g > 1:
+                continue
+            s = tile.copy_async(depth=depth, padding=pad, swizzle=swizzle).group_blocks(
+                rows=g
+            )
+            plans[f"k{depth}_rows{g}"] = problem.build(s)
+    if not plans:
+        raise ValueError("expected complete 128x64x8 tiles")
+    rng = np.random.default_rng(seed)
+    x, y, z = rng.normal(size=(m, k)), rng.normal(size=(k, n)), rng.normal(size=n)
+    ref = op.apply(np, x @ y, z)
+    a, b, bias = map(cp.asarray, (x, y, z))
+    out = cp.empty((m, n), dtype=cp.float64)
+    sync = cp.cuda.get_current_stream().synchronize
+    # A single elementwise kernel reads the completed matmul from the output.
+    post = cp.ElementwiseKernel(
+        "float64 x, raw float64 bias, int64 n, float64 scale",
+        "float64 y",
+        "double v = __dadd_rn(__dmul_rn(scale, x), bias[i%n]);"
+        + ("y = v < 0.0 ? 0.0 : v;" if relu else "y = v;"),
+        "bias_relu" if relu else "bias_only",
+    )
+
+    def separate():
+        cp.matmul(a, b, out=out)
+        post(out, bias, n, op.scale, out)
+        return out
+
+    calls = {"cupy_matmul_plus_one_kernel": separate}
+    for name, kernel in plans.items():
+        calls[name] = kernel.prepare(a, b, bias=bias, out=out)
+
+    vendor = None
+    reason = None
+    if lt:
+        from lt_epilogue import LtUnsupported, prepare_lt
+
+        try:
+            vendor = prepare_lt(a, b, bias, out, relu=relu, scale=scale)
+        except LtUnsupported as exc:
+            reason = str(exc)
+        else:
+            calls["cuBLASLt_" + vendor.mode] = vendor
+    try:
+        first, errors = {}, {}
+        for name, call in calls.items():
+            out.fill(cp.nan)
+            sync()
+            start = perf_counter()
+            call()
+            sync()
+            first[name] = perf_counter() - start
+            host = cp.asnumpy(out)
+            np.testing.assert_allclose(host, ref, rtol=1e-12, atol=1e-10)
+            errors[name] = float(np.max(np.abs(host - ref)))
+        batch = max(1, min(32, 2**30 // (m * n * k)))
+        samples = warm_samples(
+            calls, sync, rounds=rounds, batch=batch, seed=seed, clock=perf_counter
+        )
+        return dict(
+            shape=shape,
+            seed=seed,
+            scale=scale,
+            relu=relu,
+            batch=batch,
+            lt_requested=lt,
+            lt_unavailable=reason,
+            lt_candidates=vendor.candidates if vendor else 0,
+            lt_algo_index=vendor.algo_index if vendor else None,
+            first_bound_call_s=first,
+            max_abs_errors=errors,
+            median_s={k: median(v) for k, v in samples.items()},
+            samples_s=samples,
+        )
+    finally:
+        if vendor is not None:
+            vendor.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("shapes", nargs="+", help="MxNxK")
+    parser.add_argument("--relu", action="store_true")
+    parser.add_argument("--scale", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=117)
+    parser.add_argument("--no-lt", action="store_true")
+    args = parser.parse_args()
+    for arg in args.shapes:
+        shape = tuple(map(int, arg.split("x")))
+        if len(shape) != 3 or min(shape) < 1:
+            parser.error("expected positive MxNxK")
+        print(
+            json.dumps(
+                compare(
+                    shape,
+                    relu=args.relu,
+                    seed=args.seed,
+                    scale=args.scale,
+                    lt=not args.no_lt,
+                )
+            ),
+            flush=True,
+        )

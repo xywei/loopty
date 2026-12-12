@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from .async_program import AsyncProgram
+from .epilogue import Epilogue
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -58,7 +59,7 @@ class AsyncCopy:
     bytes: int = 16
     swizzle: tuple[str, ...] = ()
 
-    def program(self, problem: Gemm) -> AsyncProgram:
+    def program(self, problem: Gemm, *, group_rows: int = 1) -> AsyncProgram:
         if type(self.bytes) is not int or self.bytes != 16:
             raise ValueError("asynchronous copies require 16 bytes per transfer")
         if type(self.depth) is not int or type(self.stages) is not int:
@@ -79,6 +80,8 @@ class AsyncCopy:
             64 + self.padding[1],
             self.stages - 1,
             swizzle=self.swizzle,
+            group_rows=group_rows,
+            epilogue=problem.epilogue,
         )
 
 
@@ -94,6 +97,11 @@ class Mma:
     tiles_n: int = 1
     instruction: str = "m8n8k4"
     movement: AsyncCopy | None = None
+    group_rows: int = 1
+
+    def group_blocks(self, *, rows: int) -> Mma:
+        """Visit this many block rows in one column before advancing."""
+        return replace(self, group_rows=rows)
 
     @property
     def supports_async(self) -> bool:
@@ -167,6 +175,10 @@ class Mma:
                 "MMA changes rounding. Use Simd or explicitly permit "
                 "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
             )
+        if type(self.group_rows) is not int or self.group_rows < 1:
+            raise ValueError("group_rows must be a positive integer")
+        if self.group_rows != 1 and self.movement is None:
+            raise ValueError("group_blocks currently requires copy_async()")
         if self.movement is not None:
             from .async_checks import check
 
@@ -179,7 +191,7 @@ class Mma:
                 )
             if self.stage_a is not True or self.stage_b is not True:
                 raise ValueError('asynchronous copies require .stage("A", "B")')
-            program = self.movement.program(problem)
+            program = self.movement.program(problem, group_rows=self.group_rows)
             facts = check(program)
             launch = (problem.m // 128 * (problem.n // 64), 128)
             return Kernel(problem, self, program, facts, launch)
@@ -202,7 +214,7 @@ class Mma:
 
 @dataclass(frozen=True)
 class Gemm:
-    """C[m,n] = A[m,k] @ B[k,n] in dense row-major FP64.
+    """Dense row-major FP64 product with an optional output epilogue.
 
     Set allow_mma only when the application permits Tensor Core arithmetic.
     This permission is independent of the candidates proposed by search.
@@ -215,12 +227,15 @@ class Gemm:
     transpose_b: bool = field(default=False, kw_only=True)
     allow_fma: bool = field(default=False, kw_only=True)
     allow_mma: bool = field(default=False, kw_only=True)
+    epilogue: Epilogue = field(default=Epilogue(), kw_only=True)
 
     def __post_init__(self):
         if any(type(x) is not int or x < 1 for x in (self.m, self.n, self.k)):
             raise ValueError("m, n and k must be positive integers")
         if type(self.transpose_a) is not bool or type(self.transpose_b) is not bool:
             raise ValueError("transpose_a and transpose_b must be boolean")
+        if type(self.epilogue) is not Epilogue:
+            raise ValueError("expected Epilogue(...)")
         if type(self.allow_fma) is not bool:
             raise ValueError("allow_fma must be a boolean")
         if type(self.allow_mma) is not bool:
@@ -239,6 +254,12 @@ class Gemm:
         """Lower one proposal and replay logical index checks before returning it."""
         if not isinstance(schedule, (Simd, Mma)):
             raise TypeError("expected Simd(...) or Mma(...)")
+        if not self.epilogue.identity and (
+            not isinstance(schedule, Mma) or schedule.movement is None
+        ):
+            raise ValueError(
+                "a fused epilogue currently requires an async MMA schedule"
+            )
         return schedule._lower(self)
 
     def tune(
@@ -248,6 +269,7 @@ class Gemm:
         b,
         *,
         reference,
+        bias=None,
         budget=8,
         rounds=5,
         batch=1,
@@ -271,6 +293,7 @@ class Gemm:
             a,
             b,
             reference=reference,
+            bias=bias,
             budget=budget,
             rounds=rounds,
             batch=batch,
@@ -350,6 +373,10 @@ class Kernel:
                     f"{p.stages} stages ({p.shared_bytes} dynamic shared bytes, "
                     f"pitches {p.pitch_a}/{p.pitch_b}, 2 barriers per panel)"
                 )
+                if p.group_rows > 1:
+                    lines.append(f"Visit up to {p.group_rows} block rows per column")
+                if not p.epilogue.identity:
+                    lines.append(f"Fused store: {p.epilogue}")
                 if p.swizzle:
                     lines.append("XOR shared columns of " + " and ".join(p.swizzle))
             else:
@@ -392,7 +419,7 @@ class Kernel:
             contract=self.schedule.contract, native=self.schedule.native
         )
 
-    def prepare(self, a, b, *, out=None):
+    def prepare(self, a, b, *, bias=None, out=None):
         """Bind contiguous arrays once. Each call reuses the same output buffer.
 
         CPU accepts NumPy arrays. CUDA accepts CuPy arrays on the active
@@ -401,8 +428,8 @@ class Kernel:
         """
         from .runtime import prepare
 
-        return prepare(self, a, b, out=out)
+        return prepare(self, a, b, bias=bias, out=out)
 
-    def run(self, a, b, *, out=None):
+    def run(self, a, b, *, bias=None, out=None):
         """Compute the product on the arrays' device without implicit transfers."""
-        return self.prepare(a, b, out=out)()
+        return self.prepare(a, b, bias=bias, out=out)()
