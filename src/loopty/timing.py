@@ -86,7 +86,13 @@ class Prepared:
         return {name: np.array(named[name], copy=True) for name in self.outputs}
 
 
-def prepare(schedule: Any, arguments: Mapping[str, Any]) -> Prepared:
+def prepare(
+    schedule: Any,
+    arguments: Mapping[str, Any],
+    *,
+    cache: dict[Any, Any] | None = None,
+    platform_key: str | None = None,
+) -> Prepared:
     """``schedule`` compiled for the C target, called once on copies of ``arguments``.
 
     The arguments are checked as the executor checks them, by running the
@@ -127,7 +133,28 @@ def prepare(schedule: Any, arguments: Mapping[str, Any]) -> Prepared:
             for name in outputs
             if isinstance(call[name], np.ndarray)
         }
-        executor = kernel.executor()
+        if cache is None:
+            executor = kernel.executor()
+        else:
+            # Cache only the executor of the final translation unit. The call,
+            # temporary buffers, outputs and contract checks are always fresh.
+            from loopty.contract import resolve_sizes
+
+            sizes = resolve_sizes(dict(term.params), arguments)
+            token = (
+                "loopty.timing-executor",
+                platform_key,
+                schedule.target,
+                schedule.key,
+                tuple(sorted(sizes.items())),
+            )
+            # A cold lowering and its deserialized translation unit can
+            # compare equal yet have different hashes. Use the recipe only
+            # to locate a candidate and require full equality before reuse.
+            entry = cache.get(token)
+            if entry is None or entry[0] != kernel:
+                entry = cache[token] = (kernel, kernel.executor())
+            executor = entry[1]
         with ExitStack() as stack:
             stack.enter_context(ex._quiet_parameter_finder())
             last = executor(**call)

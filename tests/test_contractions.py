@@ -1,0 +1,136 @@
+"""The graph proposes a contraction, the ordinary claim must replay it."""
+
+from __future__ import annotations
+
+import itertools
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from lanky.check import import_path
+from lanky.prelude import Real
+
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.contractions import propose_contraction
+from loopty.search import proof_gate
+
+pytest.importorskip("egglog")
+known = pytest.importorskip("lanky.known")
+if not hasattr(known, "two_passes"):
+    pytest.skip("requires lanky.known.two_passes", allow_module_level=True)
+
+
+@kernel
+def rectangular(
+    L: Arr[Fin[m], Fin[p], Real],  # noqa: F821
+    R: Arr[Fin[n], Fin[q], Real],  # noqa: F821
+    V: Arr[Fin[p], Fin[q], Real],  # noqa: F821
+    Y: Arr[Fin[m], Fin[n], Real],  # noqa: F821
+):
+    for row, col in Y.dom:
+        Y[row, col] = reduce_sum(
+            L[row, a] * R[col, b] * V[a, b] for a in L.dom[row] for b in R.dom[col]
+        )
+
+
+def test_renamed_rectangular_axes_and_fresh_intermediate():
+    base = Schedule(rectangular)
+    result = propose_contraction(base, rectangular.Y)
+    assert result is not None
+    (change,) = result.rewrites
+    (kept,) = change.kept
+    assert kept.name != "V"
+    assert kept.spelled == ("r", "col")
+    assert [len(stmt.expr.inames) for stmt in result.term.stmts] == [1, 1]
+    rng = np.random.default_rng(42)
+    args = dict(
+        L=rng.normal(size=(3, 5)),
+        R=rng.normal(size=(4, 2)),
+        V=rng.normal(size=(5, 2)),
+        Y=np.zeros((3, 4)),
+    )
+    reason, _, facts = proof_gate(
+        result.example(**args), base.facts(), minimum="tested"
+    )
+    assert reason is None, reason
+    (row,) = [f for f in facts if f.kind == "rewrite"]
+    goal = row.term.lean_obligation()
+    assert not goal.declined
+    assert known.two_passes.fact_id in goal.rests_on
+    result.compiled()(**args)
+    np.testing.assert_allclose(args["Y"], args["L"] @ args["V"] @ args["R"].T)
+
+
+@kernel
+def transposed(
+    A: Arr[Fin[n], Fin[n], Real],  # noqa: F821
+    B: Arr[Fin[n], Fin[n], Real],  # noqa: F821
+    U: Arr[Fin[n], Fin[n], Real],  # noqa: F821
+    Y: Arr[Fin[n], Fin[n], Real],  # noqa: F821
+):
+    for i, j in Y.dom:
+        Y[i, j] = reduce_sum(
+            A[i, r] * B[j, s] * U[s, r] for r in A.dom[i] for s in B.dom[j]
+        )
+
+
+def test_equal_extents_dont_hide_a_transposed_read():
+    assert propose_contraction(Schedule(transposed), transposed.Y) is None
+
+
+def test_exact_reduction_is_outside_search():
+    term = rectangular.term
+    (stmt,) = term.stmts
+    exact = replace(stmt, expr=replace(stmt.expr, exactness="exact"))
+    base = Schedule(rectangular, _term=replace(term, stmts=(exact,)))
+    assert propose_contraction(base, rectangular.Y) is None
+
+
+def test_replay_must_produce_the_extracted_expression(monkeypatch):
+    base = Schedule(rectangular)
+    step = SimpleNamespace(after=base.term)
+    stale = SimpleNamespace(rewrites=(SimpleNamespace(steps=(step,)),))
+    monkeypatch.setattr(base, "rewrite", lambda *args, **kwargs: stale)
+    assert propose_contraction(base, rectangular.Y) is None
+
+
+@kernel
+def triangular(
+    A: Arr[Fin[m], Fin[p], Real],  # noqa: F821
+    B: Arr[Fin[n], Fin[q], Real],  # noqa: F821
+    U: Arr[Fin[p], Fin[q], Real],  # noqa: F821
+    Y: Arr[Fin[m], Fin[n], Real],  # noqa: F821
+):
+    for i, j in Y.dom:
+        Y[i, j] = reduce_sum(
+            A[i, r] * B[j, s] * U[r, s] for r in A.dom[i] for s in B.dom[j] if s >= r
+        )
+
+
+def test_guarded_reduction_is_outside_search():
+    assert propose_contraction(Schedule(triangular), triangular.Y) is None
+
+
+def test_search_measures_baseline_and_automatic_contraction():
+    demo = import_path(
+        Path(__file__).resolve().parents[1] / "benchmarks/sum_factorization.py"
+    )
+    report = demo.search_report(
+        2,
+        timing={"rounds": 1, "repeat": 1, "warmup": 0},
+        clock=itertools.count(step=100).__next__,
+    )
+    data = json.loads(json.dumps(report, allow_nan=False))
+    assert data["sizes"] == {"m": 2, "n": 2}
+    assert data["accuracy_shape"] == [3, 4]
+    assert not data["dropped"]
+    baseline, staged = data["points"]
+    assert baseline["baseline"] and not staged["baseline"]
+    assert "by=two_passes" in staged["recipe"] and "keep=" in staged["recipe"]
+    assert staged["weakest"] in {"tested", "decided", "proved", "certified"}
+    for point in data["points"]:
+        assert point["wall"]["median_ns"] == 100
+        assert point["error"]["max"] <= data["within"]

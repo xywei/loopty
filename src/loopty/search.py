@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from loopty.egraphs import RewriteSearch
+    from loopty.egraphs import ContractionSearch, RewriteSearch
 
 import numpy as np
 
@@ -687,7 +687,8 @@ def candidates(
     schedules: Mapping[str, Callable[[Any], Any]] | None,
     precompute: bool = True,
     middle: bool = True,
-    rewrite: RewriteSearch | None = None,
+    rewrite: RewriteSearch | ContractionSearch | None = None,
+    cache: dict[Any, Any] | None = None,
 ) -> list[Candidate]:
     """The candidates of the space the module describes, the kernel as written first."""
     found: list[Candidate] = []
@@ -792,7 +793,7 @@ def candidates(
     if rewrite is not None:
         from loopty.egraphs import propose
 
-        alternative = propose(base, rewrite)
+        alternative = propose(base, rewrite, cache=cache)
         if alternative is not None:
             # Discover storage choices on the new expression, before casts.
             extra = candidates(
@@ -1142,17 +1143,38 @@ def proof_gate(
         own = fact.kind in ("rewrite", "tabulation-bound", "tabulation-table")
         if not own:
             continue
-        effective = ledger.support(fact).effective
+        support = ledger.support(fact)
+        effective = support.effective
         if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
             weakest = effective
         if minimum is not None and fact.kind == "rewrite":
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
-                return (
+                reason = (
                     f"rewrite evidence {effective.value} below {minimum}: "
-                    f"{fact.statement}",
-                    effective.value,
-                    facts,
+                    f"{fact.statement}"
                 )
+                if fact.status is not effective:
+                    # Explain the ledger's verdict without changing it. A Lean
+                    # proof may still rest on a tested Python annotation reading.
+                    via = f" by {fact.decided_by}" if fact.decided_by else ""
+                    reason += f" (rewrite {fact.status.value}{via}"
+                    if support.under:
+                        reason += f", unresolved prerequisite {support.under[0]}"
+                    else:
+                        pending = list(fact.rests_on)
+                        seen = set()
+                        while pending:
+                            key = pending.pop()
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            prerequisite = ledger[key]
+                            if prerequisite.status is effective:
+                                reason += f", prerequisite {key} is {effective.value}"
+                                break
+                            pending.extend(prerequisite.rests_on)
+                    reason += ")"
+                return reason, effective.value, facts
         if fact.kind == "rewrite" and fact.id.startswith(("precompute:", "recompute:")):
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status.DECIDED]:
                 return (
@@ -1248,7 +1270,7 @@ def search(
     within: float = 1e-12,
     tabulate: Mapping[Any, tuple[float, float]] | None = None,
     schedules: Mapping[str, Callable[[Any], Any]] | None = None,
-    rewrite: RewriteSearch | None = None,
+    rewrite: RewriteSearch | ContractionSearch | None = None,
     minimum_rewrite: str | None = None,
     budget: int = 32,
     seed: int = 0,
@@ -1280,8 +1302,9 @@ def search(
     table may cover; ``schedules`` names functions of a schedule, applied
     after the term steps. ``timing`` overrides the protocol, ``{"warmup": 3,
     "rounds": 3, "repeat": 7}``; ``clock`` is injectable for tests.
-    ``cache`` is accepted for compatibility and left untouched. Numerical
-    errors are shared only among identical schedules in this call.
+    Pass a process-local ``cache`` dictionary to reuse scalar derivation paths
+    and C executors. Clear it to release them. Every search replays steps and
+    checks evidence, artifacts and accuracy again on its own inputs.
     """
     from loopty.reference import reference
     from loopty.timing import examples_of, machine_state, prepare, timed
@@ -1327,6 +1350,7 @@ def search(
         precompute=precompute,
         middle=middle,
         rewrite=rewrite,
+        cache=cache,
     )
     built: list[Candidate] = []
     for candidate in listed:
@@ -1448,7 +1472,12 @@ def search(
     resets = {}
     for position, candidate in enumerate(measured):
         try:
-            candidate.prepared = prepare(candidate.schedule, inputs)
+            candidate.prepared = prepare(
+                candidate.schedule,
+                inputs,
+                cache=cache,
+                platform_key=frontier.platform["key"],
+            )
         except Exception as exc:  # noqa: BLE001 - a build that fails drops
             frontier.dropped.append(
                 Dropped(candidate.recipe, "wall", f"{type(exc).__name__}: {exc}")
