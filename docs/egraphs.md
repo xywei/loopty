@@ -138,6 +138,21 @@ frontier = search(
 )
 ```
 
+To try blocked reductions too, pass
+`rewrite=ContractionSearch(dense.Y, blocks=(8, 16, 32))` and use a budget
+of at least five with precomputation disabled. The retained proposal
+comes first. Each distinct positive width adds an ordinary schedule
+that splits both reduction loops. The loops may have different extents
+and partial final blocks. The e-graph still proposes only the algebraic
+identity. Loopty constructs the splits after replay and checks them
+through its usual schedule machinery. Call `proposals` to enumerate them
+directly. The singular `propose` returns only the first alternative.
+
+These schedule splits preserve loop order. The separate Lanky
+[`blocked_sum` theorem](https://github.com/xywei/lanky/pull/245)
+covers regrouping terms over the reals. It does not certify floating-point
+partial sums or any particular generated binary.
+
 Use the development version of Lanky with
 [`two_passes` and `collect`](https://github.com/xywei/lanky/pull/244).
 Import the former from `lanky.known` to replay the printed recipe.

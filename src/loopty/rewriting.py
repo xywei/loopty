@@ -3040,6 +3040,23 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
         callsites.append(Callsite((name,), name, where))
         cell = prim.Subscript(Var(name), tuple(Var(index) for index in indices))
         outer = _replaced_node(outer, inner, cell)
+    # A theorem can spell the surviving reduction differently from its
+    # source. For a whole two-axis reduction, keep its first loop handle
+    # usable by alpha-renaming the outer sum when capture is impossible.
+    if (
+        len(names) == len(matches) == 1
+        and matches[0].old is original.expr
+        and isinstance(original.expr, Reduction)
+        and len(original.expr.inames) == 2
+        and isinstance(outer, LankySum)
+        and len(outer.binders) == 1
+        and outer.guard is None
+    ):
+        ((axis, sort),) = outer.binders
+        name = original.expr.inames[0]
+        if name not in _names(outer):
+            body = substitute(outer.body, {axis.name: Var(name)})
+            outer = LankySum(((Var(name), sort),), body, None)
     # the rewritten statement reads the outermost kept array where it summed
     expr = stmt.expr
     for position, match in enumerate(matches):

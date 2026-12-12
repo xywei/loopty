@@ -134,3 +134,69 @@ def test_search_measures_baseline_and_automatic_contraction():
     for point in data["points"]:
         assert point["wall"]["median_ns"] == 100
         assert point["error"]["max"] <= data["within"]
+
+
+@pytest.mark.parametrize("blocks", [(0,), (-2,), (True,), (1.5,), 4])
+def test_invalid_blocks(blocks):
+    from loopty.egraphs import ContractionSearch
+
+    with pytest.raises(ValueError, match="blocks"):
+        ContractionSearch(rectangular.Y, blocks=blocks)
+
+
+def test_optional_blocks_preserve_unblocked_and_rename_axes():
+    from loopty.egraphs import ContractionSearch, proposals
+
+    base = Schedule(rectangular)
+    (plain,) = proposals(base, ContractionSearch(rectangular.Y))
+    options = proposals(base, ContractionSearch(rectangular.Y, blocks=(2, 3, 2)))
+    assert len(options) == 3
+    assert plain.history == options[0].history
+    for width, plan in zip((2, 3), options[1:], strict=True):
+        assert plan.history[-2:] == (
+            f"split(rectangular.V_0.s, {width})",
+            f"split(rectangular.a, {width})",
+        )
+        assert not plan.assumptions
+    assert proposals(Schedule(transposed), ContractionSearch(transposed.Y, (2,))) == ()
+
+
+def test_blocked_rectangular_search_replays_both_tail_splits():
+    from loopty.egraphs import ContractionSearch
+    from loopty.search import search
+
+    rng = np.random.default_rng(17)
+    args = dict(
+        L=rng.normal(size=(3, 5)),
+        R=rng.normal(size=(4, 7)),
+        V=rng.normal(size=(5, 7)),
+        Y=np.zeros((3, 4)),
+    )
+    frontier = search(
+        rectangular,
+        inputs=args,
+        accuracy_inputs=args,
+        rewrite=ContractionSearch(rectangular.Y, blocks=(3,)),
+        minimum_rewrite="tested",
+        precompute=False,
+        middle=False,
+        budget=3,
+        timing={"rounds": 1, "repeat": 1, "warmup": 0},
+        clock=itertools.count(step=100).__next__,
+    )
+    assert not frontier.dropped, frontier.dropped
+    assert len(frontier.points) == 3
+    (blocked,) = [point for point in frontier.points if "split(" in point.recipe]
+    scope = dict(
+        Schedule=Schedule, rectangular=rectangular, two_passes=known.two_passes
+    )
+    replay = eval(blocked.recipe, scope)
+    assert replay.history == blocked.steps
+    assert blocked.recipe.count("split(") == 2
+    reason, _, facts = proof_gate(
+        replay.example(**args), Schedule(rectangular).facts(), minimum="tested"
+    )
+    assert reason is None
+    assert any(f.kind == "rewrite" for f in facts)
+    replay.compiled()(**args)
+    np.testing.assert_allclose(args["Y"], args["L"] @ args["V"] @ args["R"].T)
