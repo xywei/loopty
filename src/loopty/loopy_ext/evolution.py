@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from typing import TYPE_CHECKING
 
-from .plan import Mma, Simd
+from .plan import AsyncCopy, Mma, Simd
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -27,7 +27,33 @@ def _neighbors(s):
             yield replace(s, width=width)
         if s.vectors == 1:
             yield replace(s, pack=False, block_k=None)
+    elif s.movement is not None:
+        # The async path fixes its warp and register geometry. Compare both
+        # synchronous staging and direct loads before changing that geometry.
+        yield replace(s, movement=None)
+        yield replace(s, movement=None, stage_a=False, stage_b=False)
+        for stages in (1, 2, 3):
+            yield s.pipeline(stages=stages)
+        for depth in (8, 16):
+            yield replace(s, movement=replace(s.movement, depth=depth))
+        # Keep plain layouts as controls for each swizzled variant.
+        for padding, swizzle in (
+            ((0, 0), ()),
+            ((2, 0), ()),
+            ((0, 8), ()),
+            ((2, 8), ()),
+            ((0, 4), ()),
+            ((2, 4), ()),
+            ((4, 4), ()),
+            ((0, 4), ("A",)),
+            ((0, 0), ("B",)),
+            ((0, 0), ("A", "B")),
+        ):
+            movement = replace(s.movement, padding=padding, swizzle=swizzle)
+            yield replace(s, movement=movement)
     else:
+        if s.supports_async:
+            yield s.stage("A", "B").copy_async()
         if s.sm >= 90:
             yield replace(
                 s, instruction="m16n8k8" if s.instruction == "m8n8k4" else "m8n8k4"
@@ -46,9 +72,30 @@ def _cross(left, right):
         return replace(
             left, pack=right.pack, block_k=right.block_k, vectors=right.vectors
         )
-    return replace(
-        left, warps=right.warps, stage_a=right.stage_a, stage_b=right.stage_b
+    if left.movement is not None and right.movement is not None:
+        movement = replace(
+            left.movement,
+            stages=right.movement.stages,
+            padding=(left.movement.padding[0], right.movement.padding[1]),
+            swizzle=tuple(
+                operand
+                for operand, parent in (("A", left), ("B", right))
+                if operand in parent.movement.swizzle
+            ),
+        )
+        return replace(left, movement=movement)
+    # Transfer the warp grid and staging together. A different instruction
+    # or register tile may require falling back to synchronous staging.
+    child = replace(
+        left,
+        warps=right.warps,
+        stage_a=right.stage_a,
+        stage_b=right.stage_b,
+        movement=None,
     )
+    if right.movement is not None and child.supports_async:
+        return replace(child, movement=right.movement)
+    return child
 
 
 @dataclass(frozen=True)
@@ -82,6 +129,14 @@ class Evolution:
             if row["kind"] == "Mma":
                 if isinstance(params.get("warps"), list):
                     params["warps"] = tuple(params["warps"])
+                if params.get("movement") is not None:
+                    if not isinstance(params["movement"], dict):
+                        raise ValueError("expected an async copy recipe in report")
+                    movement = dict(params["movement"])
+                    for field in ("padding", "swizzle"):
+                        if isinstance(movement.get(field), list):
+                            movement[field] = tuple(movement[field])
+                    params["movement"] = AsyncCopy(**movement)
                 seeds.append(Mma(**params))
             elif row["kind"] == "Simd":
                 seeds.append(Simd(**params))
@@ -101,7 +156,7 @@ class Evolution:
         for trial in parents:
             s = trial.schedule
             for other in parents:
-                if other is not trial:
+                if other is not trial and type(s) is type(other.schedule):
                     options[_cross(s, other.schedule)] = None
             options.update(dict.fromkeys(_neighbors(s)))
         new = [s for s in options if s not in seen]

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from .async_program import AsyncProgram
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
@@ -47,6 +49,40 @@ class Simd:
 
 
 @dataclass(frozen=True, kw_only=True)
+class AsyncCopy:
+    """Cooperative FP64 transfers. Depth and padding count elements."""
+
+    stages: int = 2
+    depth: int = 8
+    padding: tuple[int, int] = (2, 8)
+    bytes: int = 16
+    swizzle: tuple[str, ...] = ()
+
+    def program(self, problem: Gemm) -> AsyncProgram:
+        if type(self.bytes) is not int or self.bytes != 16:
+            raise ValueError("asynchronous copies require 16 bytes per transfer")
+        if type(self.depth) is not int or type(self.stages) is not int:
+            raise ValueError("depth and stages must be integers")
+        if (
+            type(self.padding) is not tuple
+            or len(self.padding) != 2
+            or any(type(x) is not int or x < 0 or x % 2 for x in self.padding)
+        ):
+            raise ValueError("padding must be two nonnegative even element counts")
+        if problem.transpose_a or problem.transpose_b:
+            raise ValueError("asynchronous copies require non-transposed A and B")
+        return AsyncProgram(
+            *problem.shape,
+            self.depth,
+            self.stages,
+            self.depth + self.padding[0],
+            64 + self.padding[1],
+            self.stages - 1,
+            swizzle=self.swizzle,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class Mma:
     """FP64 warp instructions, register tiles and shared operand panels."""
 
@@ -57,6 +93,43 @@ class Mma:
     tiles_m: int = 1
     tiles_n: int = 1
     instruction: str = "m8n8k4"
+    movement: AsyncCopy | None = None
+
+    @property
+    def supports_async(self) -> bool:
+        """Whether this warp and instruction geometry admits paired copies."""
+        return (
+            type(self.sm) is int
+            and self.sm >= 90
+            and self.instruction == "m16n8k8"
+            and self.grid == (2, 2)
+            and type(self.tiles_m) is type(self.tiles_n) is int
+            and self.tiles_m == self.tiles_n == 4
+        )
+
+    def copy_async(
+        self,
+        *,
+        bytes: int = 16,
+        depth: int = 8,
+        padding: tuple[int, int] = (2, 8),
+        swizzle: tuple[str, ...] = (),
+    ) -> Mma:
+        """Configure transfers for staged panels, double buffered by default."""
+        movement = replace(
+            self.movement or AsyncCopy(),
+            bytes=bytes,
+            depth=depth,
+            padding=padding,
+            swizzle=swizzle,
+        )
+        return replace(self, movement=movement)
+
+    def pipeline(self, *, stages: int) -> Mma:
+        """Choose the number of live panel pairs for asynchronous transfers."""
+        if self.movement is None:
+            raise ValueError("call copy_async() before pipeline()")
+        return replace(self, movement=replace(self.movement, stages=stages))
 
     @property
     def grid(self) -> tuple[int, int]:
@@ -94,6 +167,22 @@ class Mma:
                 "MMA changes rounding. Use Simd or explicitly permit "
                 "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
             )
+        if self.movement is not None:
+            from .async_checks import check
+
+            if not isinstance(self.movement, AsyncCopy):
+                raise ValueError("movement must be an AsyncCopy")
+            if not self.supports_async:
+                raise ValueError(
+                    "asynchronous copies need SM90+, m16n8k8, warps=(2, 2), "
+                    "tiles_m=4 and tiles_n=4"
+                )
+            if self.stage_a is not True or self.stage_b is not True:
+                raise ValueError('asynchronous copies require .stage("A", "B")')
+            program = self.movement.program(problem)
+            facts = check(program)
+            launch = (problem.m // 128 * (problem.n // 64), 128)
+            return Kernel(problem, self, program, facts, launch)
         rows, cols = self.grid
         tile = dict(
             warps=rows * cols,
@@ -214,9 +303,20 @@ class Kernel:
 
     problem: Gemm
     schedule: Simd | Mma
-    unit: lp.TranslationUnit = field(repr=False)
+    unit: lp.TranslationUnit | AsyncProgram = field(repr=False)
     checks: tuple[str, ...]
     launch: tuple[int, int] | None
+
+    @property
+    def shared_bytes(self) -> int:
+        """Dynamic shared memory requested on each CUDA launch."""
+        return self.unit.shared_bytes if isinstance(self.unit, AsyncProgram) else 0
+
+    @property
+    def entrypoint(self) -> str:
+        if isinstance(self.unit, AsyncProgram):
+            return "mma_gemm"
+        return self.unit.default_entrypoint.name
 
     def explain(self) -> str:
         """Summarize data movement and checked properties before compilation."""
@@ -243,22 +343,32 @@ class Kernel:
                 f"{rows} × {cols} warps, "
                 f"{mi * s.tiles_m} × {ni * s.tiles_n} output per warp ({s.instruction})"
             )
-            size = (
-                8
-                * ki
-                * (
-                    mi * rows * s.tiles_m * s.stage_a
-                    + ni * cols * s.tiles_n * s.stage_b
+            if isinstance(self.unit, AsyncProgram):
+                p = self.unit
+                lines.append(
+                    f"Async A and B, 16-byte copies, K depth {p.depth}, "
+                    f"{p.stages} stages ({p.shared_bytes} dynamic shared bytes, "
+                    f"pitches {p.pitch_a}/{p.pitch_b}, 2 barriers per panel)"
                 )
-            )
-            panels = " and ".join(
-                x for x, on in (("A", s.stage_a), ("B", s.stage_b)) if on
-            )
-            lines.append(
-                f"Stage {panels} ({size} shared bytes, 2 barriers per K step)"
-                if panels
-                else "Read both inputs directly"
-            )
+                if p.swizzle:
+                    lines.append("XOR shared columns of " + " and ".join(p.swizzle))
+            else:
+                size = (
+                    8
+                    * ki
+                    * (
+                        mi * rows * s.tiles_m * s.stage_a
+                        + ni * cols * s.tiles_n * s.stage_b
+                    )
+                )
+                panels = " and ".join(
+                    x for x, on in (("A", s.stage_a), ("B", s.stage_b)) if on
+                )
+                lines.append(
+                    f"Stage {panels} ({size} shared bytes, 2 barriers per K step)"
+                    if panels
+                    else "Read both inputs directly"
+                )
         lines.extend(f"Checked {fact}" for fact in self.checks)
         return "\n".join(lines)
 
@@ -266,6 +376,10 @@ class Kernel:
         """Export C or CUDA. See compiler_flags for the matching FP contract."""
         import loopy as lp
 
+        if isinstance(self.unit, AsyncProgram):
+            from .async_cuda import source
+
+            return source(self.unit)
         return lp.generate_code_v2(self.unit).device_code()
 
     @property

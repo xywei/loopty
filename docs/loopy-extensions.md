@@ -64,7 +64,7 @@ for item in problem.explore([schedule, Simd(width=8), Mma(sm=90)]):
 `explore` consumes proposals lazily in input order. It retains refusals and
 does no timing or automatic selection. Invalid requests to `build` raise
 directly. To export an accepted candidate, use `kernel.source()`. The
-underlying Loopy translation unit is available as `kernel.unit`. Recheck
+underlying Loopy translation unit or async copy program is available as `kernel.unit`. Recheck
 the index maps after any transformation.
 
 * **CPU** uses separate contiguous FP64 matrices. Choose 1–16 rows and
@@ -173,6 +173,92 @@ corresponding fills. Two block barriers protect reads and reuse in each
 reduction step. Static panels are limited to 48 KiB. Staging can save
 loads and still cost time, so compare both versions on the target device.
 `explain()` shows storage, tile geometry and the checks performed.
+
+### Overlap copies with FP64 matrix instructions
+
+Try the same register tile with direct loads, cooperative staging, and
+pipelined staging. Keep the original schedule to compare the costs.
+
+```python
+from loopty.loopy_ext import Evolution, Gemm, Mma
+
+p = Gemm(4096, 4096, 4096, allow_mma=True)
+tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
+staged = tile.stage("A", "B")
+copies = staged.copy_async(depth=16, padding=(2, 8))
+double = copies.pipeline(stages=2)
+kernel = p.build(double)
+print(kernel.explain())
+policy = Evolution([tile, double, copies.pipeline(stages=3)])
+```
+
+Use `kernel.prepare(a, b)` to bind once, or pass `policy` to `p.tune`
+with CuPy arrays and a reference on the same device. Evolution varies panel depth,
+padding and stage count and can return to direct or synchronous loads.
+Replaying a JSON report rebuilds the copy recipe and runs the checks again.
+
+* A panel spans `depth` elements of K (8 by default, or 16). Each thread
+  issues 16-byte transfers. The two padding values add FP64 elements to
+  each shared A and B row, respectively. Use nonnegative even counts.
+* `stages` counts live panel pairs (1, 2 or 3, default 2). A single slot
+  measures the cost without overlap. Shared memory per block is
+  `8 * stages * (128 * (depth + pad_a) + depth * (64 + pad_b))` bytes.
+  The builder caps this at 96 KiB. CuPy opts in above 48 KiB after
+  checking the active device limit.
+* This path requires the geometry above on SM90 or newer, both operands
+  staged, no physical transposes, and positive M, N and K divisible by
+  128, 64 and the panel depth respectively. Each matrix must contain
+  fewer than 2³¹ elements. Inputs need 16-byte base alignment in addition
+  to the usual dense, disjoint FP64 binding rules.
+
+The async path uses a small CUDA emitter inside Loopty. The kernel's
+`unit` is an `AsyncProgram` here. The regular SIMD and MMA paths keep
+Loopy translation units. All three expose `source()`, `prepare()` and
+`run()`. External CUDA callers must supply the reported `kernel.launch`
+(grid x, block x) and `kernel.shared_bytes` dynamic allocation.
+
+The checker enumerates each thread's copy pairs within one tile and
+checks coverage, disjointness, pitch and alignment. All threads commit
+one group per iteration, including empty groups while draining. When
+consuming tile t, each thread has committed through t + stages − 1.
+Waiting until at most stages − 1 groups remain completes its copies of
+tile t. A block barrier publishes those copies. Another block barrier
+after the reads protects the slot before reuse. The checker validates
+this sequence and the periodic slot relation. It relies on the emitted
+uniform guards and the [PTX copy-group semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-wait-group).
+It does not prove the inline assembly, compiler output or numerical equality.
+
+Use `python benchmarks/blas_layouts.py gpu 128x64x8 1024x1024x1024 4096x4096x4096 --async-panels`
+to measure one to three stages against direct loads and resident matmul.
+The driver skips incompatible panel depths. Warm times include dispatch
+and synchronization per batch. Always compare on the intended shapes,
+especially when K is short.
+
+### Tune the shared layout without changing the input arrays
+
+```python
+padded = staged.copy_async(depth=8, padding=(4, 4))
+mixed = staged.copy_async(depth=16, padding=(0, 4), swizzle=("A",))
+compact = staged.copy_async(depth=16, padding=(0, 0), swizzle=("A", "B"))
+print(p.build(mixed).explain())
+policy = Evolution([tile, padded, mixed, compact])
+```
+
+Padding changes the stride between shared rows. A swizzle instead uses
+row bits to permute groups of four columns within a shared row. They
+can be combined independently for each operand. Both the copy writer and
+the fragment reader use the same physical column. Global input order
+and the order of the K reduction stay fixed.
+
+For 16-wide A panels and 64-wide B panels, the physical column is
+`col ^ ((row & 3) << 2)`. For 8-wide A it is `col ^ ((row & 2) << 1)`.
+The checker compares each mapping with an independent permutation table
+and verifies complete 16-byte pairs. The generated-source tests trace
+individual elements from transfers to every fragment register.
+
+Run `python benchmarks/blas_layouts.py gpu 1024x1024x1024 4096x4096x4096 --shared-layouts`
+to compare both depths at two stages. Padding may improve one shape
+while swizzling improves another. The default has no swizzle.
 
 ### Exchange partial sums within a warp
 
@@ -386,7 +472,7 @@ can emit the same instruction family, then measure utilization and data reuse.
 | P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Optional shared A panels reuse loads across warps. |
 | P0 both | Numerical contracts and dispatch | Require the permitted rounding, contraction and reduction order, layout, alias and ISA conditions. Retain the existing path on rejection. Compare with BLAS under the same contract. |
 | P1 GPU | Cooperative staging and subgroup reductions | Start with synchronous shared-memory tiles. Check one owner per fill, active lanes, neutral elements, unique writers and barriers. Test non-power-of-two widths and tails. |
-| P1 GPU | Overlap copies with compute | Validate two buffers synchronously before adding target-specific async intrinsics. Track issue, completion, wait, read, release and reuse by phase. Reject stale waits, divergent collectives and early reuse. |
+| P1 GPU | Overlap copies with compute | The FP64 copy-group path checks up to three slots. Extend the checked layouts to additional warp grids and tails after measuring them. |
 | P1 both | Search and measured selection | Use [e-graphs](egraphs.md) for equivalent contractions, then search tile sizes, packing, vector width and pipeline depth separately. Replay legality checks and compare generated assembly, traffic, spills and wall time. Keep a vendor option for shapes where it wins. |
 
 ### First integration problem
