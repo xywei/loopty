@@ -5,6 +5,90 @@ and check that the two compute the same thing. They are not tests: their
 numbers describe the machine that ran them, which is why no transcript of one
 is kept in the repository, and CI runs none of them.
 
+## blas_compare.py
+
+Compare the square FP64 contraction from [sum_factorization.py](sum_factorization.py)
+with two vendor DGEMMs. All candidates evaluate `Y = A @ U @ B.T`. The
+two-pass rewrite changes the number of products from quartic to cubic.
+Every BLAS baseline already uses the cubic algorithm. The benchmark measures
+how efficiently each implementation executes it.
+
+Use the development environment with Lanky's `known.two_passes`, egglog
+14.0.0, GCC and G++. The CPU comparison needs LP64 OpenBLAS
+(`libopenblas.so.0`) and oneMKL (`libmkl_rt.so.2`) on the library search
+path. To measure one library, add `--blas openblas` or `--blas mkl`. Use
+a single core and single-threaded libraries. The manual emitter selects
+AVX-512 or AVX2 with FMA at compile time and falls back to scalar C elsewhere.
+
+The GPU comparison needs PyOpenCL, OpenCL headers and loader, and an NVIDIA
+device with double precision, 512 work-items per group and 34 KiB of local
+memory. Set `CUDA_HOME` to the toolkit with cuBLAS and CUDA Graph support.
+Expose the same single device as CUDA 0 and OpenCL 0:0. CUDA visibility
+alone does not select the OpenCL device. Check the ICD and device order first.
+
+From the repository root in a configured shell, choose one device per run.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
+export MKL_THREADING_LAYER=SEQUENTIAL MKL_INTERFACE_LAYER=LP64
+device=cpu
+# For GPU instead, set device=gpu and export CUDA_VISIBLE_DEVICES=0 PYOPENCL_CTX=0:0
+taskset -c 0 python benchmarks/blas_compare.py "$device" --seed 29 --rounds 7 --batch-ms 6 > tune.jsonl
+taskset -c 0 python benchmarks/blas_compare.py "$device" --seed 2026 --rounds 13 --batch-ms 10 > hold.jsonl
+python benchmarks/blas_report.py tune.jsonl hold.jsonl > comparison.csv
+```
+
+Use a core in your affinity mask. Keep the machine, environment, candidate
+set and sizes identical across runs. The default sweep covers squares of
+side 8, 16, 32, 64, 128 and 256. Both processes benchmark every candidate.
+The CSV marks the lowest tuning median in each family with `selected=1`.
+Use those rows for comparison. Speedup divides the **fastest held-out BLAS
+median** across both orders and all enabled library modes by that row's
+held-out median. Above one means faster. The first and third quartiles
+describe variation between batches in a single process.
+
+### What the comparison measures
+
+* Inputs and outputs are resident and reused. Time includes packing inside
+  the kernel and all stages of the contraction. The C ABI calls precompiled
+  code in a native loop. GPU wall time includes submitting a batch and
+  waiting for completion. The event column uses CUDA stream events or the
+  first OpenCL kernel start through the final kernel end. Compare wall
+  medians across runtimes. Batch throughput does not measure isolated call
+  latency, cold starts, Python dispatch or host transfers.
+* Both `(A @ U) @ B.T` and `A @ (U @ B.T)` use transpose flags and
+  preallocated scratch. GPU modes include eager cuBLAS and replay of one
+  captured pair per invocation. Graph construction, compilation, proof
+  checks and tuning are outside the timed region. The CPU compiler can
+  propagate constant shapes into Loopty C and the manual microkernels.
+  The libraries use general DGEMM interfaces.
+* Before timing, two independent random inputs per size exercise the actual
+  executable with NaN-filled scratch and output. The maximum absolute
+  output error divided by the peak absolute reference must be at most
+  `1e-12`. NumPy computes the reference in long double before rounding to
+  FP64. Use a platform with extended precision. Batches run on the second
+  input in shuffled candidate order after warmup.
+* `egraph` is the retained CPU rewrite. Further CPU schedules apply Loopty
+  tiling, ILP, fusion, scratch contraction and reduction unrolling. The GPU
+  `loopty` family uses two separately scheduled OpenCL stages. `local16`,
+  `reg32` and `reg64` also use manual Loopy transformations. The `manual`
+  family is standalone C (`micro-*`) or single-launch OpenCL (`fused-*`).
+  In `micro-HxW-hxw-uK`, the first tile is for AVX-512 and the second for
+  AVX2. In `fused-wW-sS`, W counts columns per group and S lanes per dot.
+
+### Evidence and limits
+
+The e-graph proposes retaining `V = U @ B.T` via Lanky's `two_passes`
+identity over reals. The CPU schedule check requires at least tested evidence
+and checks an example artifact. GPU stage mapping facts are checked
+separately. See the JSON evidence for the actual status and scope.
+Manual emitters, composition, compiler output and floating-point rounding
+remain outside that theorem. Tests check CPU index partitions and use isl
+to check the fused GPU index model for each shape. Every group owns whole
+columns of V, so all producers and consumers of a column share a local
+barrier. Splitting a dot by residue class changes the reduction order.
+Neither the real identity nor the numerical checks imply bitwise agreement.
+
 ## l2p.py
 
 sumpy's L2P for the 2-D Laplace kernel, `examples/l2p.py`, three ways on one
