@@ -395,11 +395,9 @@ def _rank_alternatives(alternatives: Sequence[Candidate]) -> list[Candidate]:
     for candidate in ranked:
         if candidate is plain:
             continue
-        # Casts alone can schedule either expression. Variants of the same
-        # storage strategy compete for a single slot, including their casts.
-        family = candidate.kind
-        if family not in ("baseline+cast", "rewrite+baseline+cast"):
-            family = family.removeprefix("rewrite+").removesuffix("+cast")
+        # Both expressions already have a slot. Let their loop-only casts
+        # compete together so the first table can still fit in a small budget.
+        family = candidate.kind.removeprefix("rewrite+").removesuffix("+cast")
         if family in seen:
             rest.append(candidate)
         else:
