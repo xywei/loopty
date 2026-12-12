@@ -2,10 +2,11 @@
 
 from .evolution import Evolution
 from .match import GemmChain, Product, match_gemms
-from .plan import Gemm, Kernel, Mma, Refusal, Simd
+from .plan import AsyncCopy, Gemm, Kernel, Mma, Refusal, Simd
 from .warp import WarpSum
 
 __all__ = [
+    "AsyncCopy",
     "Evolution",
     "Gemm",
     "GemmChain",

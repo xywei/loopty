@@ -46,8 +46,22 @@ def _dgemm(path, a, b, out):
     return call
 
 
-def layouts(sm, wide=False):
-    if wide:
+def layouts(sm, wide=False, *, async_panels=False, k=None):
+    if async_panels:
+        if sm is None or sm < 90:
+            raise ValueError("async panels require SM90 or newer")
+        direct = Mma(sm=sm, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
+        yield direct
+        for depth in (8, 16):
+            if k is not None and k % depth:
+                continue
+            for stages in (1, 2, 3):
+                yield (
+                    direct.stage("A", "B")
+                    .copy_async(depth=depth)
+                    .pipeline(stages=stages)
+                )
+    elif wide:
         if sm is None or sm < 90:
             raise ValueError("wide MMA requires SM90 or newer")
         for grid in [(1, 4), (2, 2)]:
@@ -70,7 +84,7 @@ def layouts(sm, wide=False):
                 yield tile.stage("A", "B")
 
 
-def compare(xp, shape, libs, seed=17, rounds=7, wide=False):
+def compare(xp, shape, libs, seed=17, rounds=7, wide=False, async_panels=False):
     m, n, k = shape
     gpu = xp is not np
     sm = int(xp.cuda.Device().compute_capability) if gpu else None
@@ -88,7 +102,7 @@ def compare(xp, shape, libs, seed=17, rounds=7, wide=False):
     for path in libs:
         calls[path.split("/")[-1]] = _dgemm(path, a, b, out)
     problem = Gemm(m, n, k, allow_mma=gpu, allow_fma=not gpu)
-    for plan in layouts(sm, wide):
+    for plan in layouts(sm, wide, async_panels=async_panels, k=k):
         calls[str(plan)] = problem.build(plan).prepare(a, b, out=out)
     first, errors = {}, {}
     for name, call in calls.items():
@@ -124,7 +138,9 @@ if __name__ == "__main__":
         "--cblas", action="append", default=[], help="LP64 library path"
     )
     parser.add_argument("--seed", type=int, default=17)
-    parser.add_argument("--wide", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--wide", action="store_true")
+    mode.add_argument("--async-panels", action="store_true")
     args = parser.parse_args()
     if args.target == "gpu":
         import cupy as xp
@@ -135,6 +151,15 @@ if __name__ == "__main__":
         if len(shape) != 3 or not all(0 < x < 2**31 for x in shape):
             parser.error("expected MxNxK with positive LP64 sizes")
         print(
-            json.dumps(compare(xp, shape, args.cblas, seed=args.seed, wide=args.wide)),
+            json.dumps(
+                compare(
+                    xp,
+                    shape,
+                    args.cblas,
+                    seed=args.seed,
+                    wide=args.wide,
+                    async_panels=args.async_panels,
+                )
+            ),
             flush=True,
         )
