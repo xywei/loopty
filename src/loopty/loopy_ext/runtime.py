@@ -32,6 +32,12 @@ def _bind(kernel, a, b, *, out):
         if sm < kernel.schedule.sm:
             raise ValueError(f"device SM{sm} is below requested SM{kernel.schedule.sm}")
     out = _buffers(problem, a, b, out, xp)
+    if gpu and kernel.shared_bytes:
+        for name, array in (("A", a), ("B", b)):
+            if array.data.ptr % 16:
+                raise ValueError(
+                    f"asynchronous copies need 16-byte alignment for {name}"
+                )
 
     if gpu:
         return _cuda_call(xp, kernel, (a, b, out)), out
@@ -50,12 +56,24 @@ def _bind(kernel, a, b, *, out):
 def _cuda_call(xp, kernel, args):
     device = xp.cuda.Device().id
     grid, block = kernel.launch
-    raw = xp.RawKernel(kernel.source(), kernel.unit.default_entrypoint.name)
+    raw = xp.RawKernel(kernel.source(), kernel.entrypoint)
+    shared = kernel.shared_bytes
+    needs_opt_in = shared > 48 * 1024
+    if needs_opt_in:
+        limit = xp.cuda.Device().attributes["MaxSharedMemoryPerBlockOptin"]
+        if shared > limit:
+            raise ValueError(f"need {shared} shared bytes, device allows {limit}")
 
     def submit():
+        nonlocal needs_opt_in
         if xp.cuda.runtime.getDevice() != device:
             raise ValueError(f"switch back to CUDA device {device} before launch")
-        raw((grid,), (block,), args)
+        # Setting the function attribute can trigger JIT compilation. Keep it
+        # inside the first timed invocation and its compiler-error boundary.
+        if needs_opt_in:
+            raw.max_dynamic_shared_size_bytes = shared
+            needs_opt_in = False
+        raw((grid,), (block,), args, shared_mem=shared)
         return args[-1]
 
     return submit
