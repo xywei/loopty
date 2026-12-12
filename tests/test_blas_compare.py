@@ -68,7 +68,7 @@ def test_native_call_loop(tmp_path, monkeypatch):
     schedule = next(plans.schedules(8))
     monkeypatch.setattr(plans, "schedules", lambda n: [schedule])
     lib = compare.library(tmp_path, "native", root / "blas_native.cpp")
-    args = SimpleNamespace(blas=[], no_manual=True)
+    args = SimpleNamespace(blas=[], no_manual=True, blocked=False)
     cases = []
     for n in (8, 16):
         data, ref = compare.fixture(n, 23)
