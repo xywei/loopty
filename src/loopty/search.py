@@ -372,6 +372,7 @@ class Candidate:
     artifact: str = ""
     error: dict[str, Any] | None = None
     prepared: Any = None
+    work: float | None = None
 
 
 def _rank_alternatives(alternatives: Sequence[Candidate]) -> list[Candidate]:
@@ -382,9 +383,12 @@ def _rank_alternatives(alternatives: Sequence[Candidate]) -> list[Candidate]:
     representative of each family in model order before filling spare slots.
     Stable sorting breaks ties by enumeration order, also used without a model.
     """
-    ranked = sorted(
-        alternatives, key=lambda c: (c.predicted_ns is None, c.predicted_ns or 0.0)
-    )
+
+    def rank(c: Candidate) -> tuple[bool, float]:
+        score = c.predicted_ns if c.predicted_ns is not None else c.work
+        return score is None, score or 0.0
+
+    ranked = sorted(alternatives, key=rank)
     plain = next((c for c in ranked if c.kind == "rewrite+baseline"), None)
     if plain is None:
         return ranked
@@ -464,7 +468,9 @@ def _extent_value(extent: Any, sizes: Mapping[str, int]) -> int | None:
         return None
 
 
-def _evaluations(term: Any, stmt: Any, sizes: Mapping[str, int]) -> int | None:
+def _evaluations(
+    term: Any, stmt: Any, sizes: Mapping[str, int], *, include_sums: bool = True
+) -> int | None:
     """About how many times ``stmt``'s summand is evaluated: its box times its sums'."""
     from loopty.rewriting import _bound_of, _extent
     from loopty.trace import reductions_in
@@ -476,6 +482,8 @@ def _evaluations(term: Any, stmt: Any, sizes: Mapping[str, int]) -> int | None:
         if value is None:
             return None
         total *= value
+    if not include_sums:
+        return total
     for reduction in reductions_in(stmt.expr):
         for iname in reduction.inames:
             bound = _bound_of(reduction, iname)
@@ -791,10 +799,10 @@ def candidates(
                 )
             )
     if rewrite is not None:
-        from loopty.egraphs import propose
+        from loopty.egraphs import proposals
 
-        alternative = propose(base, rewrite, cache=cache)
-        if alternative is not None:
+        variants = []
+        for alternative in proposals(base, rewrite, cache=cache):
             # Discover storage choices on the new expression, before casts.
             extra = candidates(
                 alternative,
@@ -808,9 +816,11 @@ def candidates(
             for candidate in extra:
                 candidate.kind = "rewrite+" + candidate.kind
                 candidate.label = "rewrite, then " + candidate.label
-            # Try storage variants before casts without a platform model.
-            found[1:1] = [c for c in extra if "+cast" not in c.kind]
-            found.extend(c for c in extra if "+cast" in c.kind)
+            variants.extend(extra)
+        # Preserve extraction order before any ranking. Storage choices
+        # from all replayed expressions compete under the same budget.
+        found[1:1] = [c for c in variants if "+cast" not in c.kind]
+        found.extend(c for c in variants if "+cast" in c.kind)
     return found
 
 
@@ -925,6 +935,37 @@ def _reads(node: Any) -> list[str]:
 
     visit(node)
     return out
+
+
+def _work(schedule: Any, sizes: Mapping[str, int]) -> float | None:
+    """Relative work for comparing storage placements without a profile.
+
+    Use the operation model's default weights in units of one addition.
+    Count each distinct input load at that same weight and one store per
+    statement instance. A table pays for its fill and every consumer read.
+    Decline sums with ambiguous multiplicities instead of treating an
+    entire expression as though it ran inside its innermost loop.
+    """
+    from loopty.term import Reduction
+    from loopty.trace import reductions_in
+
+    term = schedule.term
+    total = 0.0
+    for stmt in term.stmts:
+        expr = stmt.expr
+        sums = reductions_in(expr)
+        if sums and (len(sums) != 1 or not isinstance(expr, Reduction)):
+            return None
+        count = _evaluations(term, stmt, sizes)
+        if count is None:
+            return None
+        stores = count
+        if sums:
+            stores = _evaluations(term, stmt, sizes, include_sums=False)
+            if stores is None:
+                return None
+        total += stores + count * (_op_cost(expr, None) / 0.3 + len(_reads(expr)))
+    return total
 
 
 def _resident_tables(
@@ -1272,6 +1313,7 @@ def search(
     schedules: Mapping[str, Callable[[Any], Any]] | None = None,
     rewrite: RewriteSearch | ContractionSearch | None = None,
     minimum_rewrite: str | None = None,
+    rank_by_work: bool = False,
     budget: int = 32,
     seed: int = 0,
     precompute: bool = True,
@@ -1297,7 +1339,9 @@ def search(
     schedule's example inputs (or its file's) by default, and ``inputs``
     where there are none. ``platform`` is a :class:`loopty.platform.Platform`
     or a path to one. Without one, enumeration order replaces model ranking
-    within the budget. ``within`` is the relative error the
+    within the budget unless ``rank_by_work=True`` requests an estimate of
+    relative operations and loads. A supplied profile takes precedence.
+    ``within`` is the relative error the
     application needs. ``tabulate`` maps functions to the argument range a
     table may cover; ``schedules`` names functions of a schedule, applied
     after the term steps. ``timing`` overrides the protocol, ``{"warmup": 3,
@@ -1364,6 +1408,8 @@ def search(
         candidate.schedule = schedule.example(**accuracy_inputs)
         candidate.recipe = recipe_of(schedule)
         candidate.predicted_ns = predict(schedule, found_platform, sizes)
+        if rank_by_work and found_platform is None:
+            candidate.work = _work(schedule, sizes)
         built.append(candidate)
     if not built or built[0].kind != "baseline":
         raise ValueError("the kernel as written could not be scheduled")

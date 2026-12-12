@@ -145,6 +145,25 @@ Lean can prove both the library identity and the generated rewrite. A
 tested reading of a Python annotation still limits the effective evidence
 to `tested`. A stricter threshold reports the limiting prerequisite.
 
+## Compare placements across expressions
+
+Set `variants=2` on `RewriteSearch` to request up to two different
+rewritten expressions. The preferred extraction is tried first. The graph
+can return fewer alternatives, and a variant that cannot be replayed is
+discarded. All targets share one rule-application budget. The default
+`variants=1` preserves the original behavior.
+
+Each replayed expression exposes its own precomputation and loop choices.
+Search ranks the combined list under one timing budget. The original and
+a plain rewrite keep their reserved slots. With a platform file the
+measured cost model takes precedence. Without one, `rank_by_work=True`
+uses the default relative arithmetic costs and charges one addition's
+worth of work for each distinct load and store. This counts filling a
+table as well as consuming it. It omits cache effects and loop scheduling.
+Unknown sizes and ambiguous reduction multiplicities have no score.
+This is only a ranking heuristic, so `predicted_ns` stays empty.
+Without either option, search retains enumeration order within families.
+
 ## Repeated searches
 
 Pass the same process-local `cache={}` dictionary to repeated calls of
