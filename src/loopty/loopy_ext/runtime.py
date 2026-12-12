@@ -21,7 +21,7 @@ def prepare(kernel, a, b, *, out, bias=None):
     return call
 
 
-def _bind(kernel, a, b, *, out, bias=None):
+def _bind(kernel, a, b, *, out, bias=None, compiled=None):
     """Expose the destination to downstream passes before the first call."""
     problem = kernel.problem
     gpu = kernel.launch is not None
@@ -42,7 +42,12 @@ def _bind(kernel, a, b, *, out, bias=None):
     if gpu:
         bindings = {"A": a, "B": b, "bias": bias, "C": out}
         launches = tuple(
-            _cuda_call(xp, stage, tuple(bindings[key] for key in stage.arguments))
+            _cuda_call(
+                xp,
+                stage,
+                tuple(bindings[key] for key in stage.arguments),
+                compiled=compiled,
+            )
             for stage in kernel.cuda_stages()
         )
         if len(launches) == 1:
@@ -66,10 +71,12 @@ def _bind(kernel, a, b, *, out, bias=None):
     return call, out
 
 
-def _cuda_call(xp, kernel, args):
+def _cuda_call(xp, kernel, args, *, compiled=None):
     device = xp.cuda.Device().id
     grid, block = kernel.launch
     raw = xp.RawKernel(kernel.source(), kernel.entrypoint)
+    if compiled is not None:
+        compiled.append((kernel, raw))
     shared = kernel.shared_bytes
     needs_opt_in = shared > 48 * 1024
     if needs_opt_in:

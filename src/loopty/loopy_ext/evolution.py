@@ -173,4 +173,19 @@ class Evolution:
             options.update(dict.fromkeys(_neighbors(s)))
         new = [s for s in options if s not in seen]
         rng.shuffle(new)
+        # If the grid cannot fill one resident wave, spend one proposal on
+        # the smallest compatible tile. Measurement still decides the winner.
+        for trial in parents:
+            s = trial.schedule
+            if (
+                isinstance(s, Mma)
+                and s.movement is not None
+                and trial.resources
+                and trial.resources[0].grid_waves < 1
+            ):
+                smaller = replace(s, tiles_m=2, tiles_n=2)
+                if smaller in new:
+                    new.remove(smaller)
+                    new.insert(0, smaller)
+                    break
         return tuple(new[:limit])
