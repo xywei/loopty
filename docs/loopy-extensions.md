@@ -61,7 +61,7 @@ the index maps after any transformation.
   with the reported flags to honor the selected rounding policy.
 * **CUDA** requires explicit permission for Tensor Core arithmetic, a
   caller-supplied SM target of at least 80, and full tiles. M must be a
-  multiple of 8, N of 8 times the warp count and K of 4. Both transpose
+  multiple of 8 × tiles_m, N of 8 × tiles_n × warps and K of 4. Both transpose
   options are supported. Compile for the actual device and launch
   `mma_gemm(A, B, C)` with the returned grid and block dimensions.
 
@@ -125,6 +125,29 @@ barriers per K step protect reads and reuse. The checker inspects writer
 ownership, slot mapping, barrier scope and dependence edges. Sharing is
 optional because the cost of synchronization may exceed the saved traffic.
 
+### Reuse each load across several output vectors or fragments
+
+```python
+from loopty.loopy_ext import Gemm, Mma, Simd
+
+p = Gemm(1024, 1024, 1024, allow_fma=True, allow_mma=True)
+cpu = p.build(Simd(rows=4, width=8, vectors=4, pack=True,
+                   native=True, contract=True))
+gpu = p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=4))
+```
+
+On CPU the tile covers rows × (width × vectors) cells. With four vectors,
+each scalar A load feeds four vector updates. Choose 1, 2 or 4 vectors.
+Multiple vectors require packing. Use block_k if the resulting panel would
+exceed the 512 KiB limit.
+
+On GPU each warp owns tiles_m × tiles_n output fragments. At 4 × 4 each
+lane loads four A and four B values for sixteen matrix instructions per
+K step. It keeps 32 doubles of accumulator state. Larger tiles can reduce
+parallelism and cause register spills. Choose 1, 2 or 4 per axis. Multiple
+fragments currently require stage_a=False. The checker compares fragment
+coordinates, initialization, declared dependencies and output ownership.
+
 ### Compare with BLAS
 
 The [resident benchmark](../benchmarks/blas_extension.py) compares prepared
@@ -136,6 +159,7 @@ OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 python benchmarks/bla
 OPENBLAS_NUM_THREADS=1 python benchmarks/blas_extension.py gpu 128 512 1024
 ```
 
+Append `--holdout` to compare one frozen schedule per size with fresh data.
 Each JSON line includes the first call, warm samples, errors, batch size
 and rejected candidates. Warm rounds shuffle the order and include Python
 dispatch, packing and one synchronization per GPU batch. Allocation, initial

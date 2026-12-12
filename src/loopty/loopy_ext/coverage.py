@@ -126,6 +126,7 @@ def check_cpu(
     *,
     rows: int,
     width: int,
+    vectors: int = 1,
     pack: bool = False,
     block_k: int | None = None,
     contract: bool = False,
@@ -143,6 +144,7 @@ def check_cpu(
             k,
             rows=rows,
             width=width,
+            vectors=vectors,
             pack=pack,
             block_k=block_k,
             contract=contract,
@@ -157,6 +159,11 @@ def check_cpu(
         or width not in (2, 4, 8)
     ):
         raise ValueError("expected 1 to 16 rows and width of 2, 4 or 8")
+    if type(vectors) is not int or vectors not in (1, 2, 4):
+        raise ValueError("vectors must be 1, 2 or 4")
+    if vectors > 1 and not pack:
+        raise ValueError("multiple vectors require pack=True")
+    cols = width * vectors
     if type(pack) is not bool or pack != ("panel" in entry.temporary_variables):
         raise ValueError("packing request disagrees with the kernel")
     axes = ("tile_c", "tile_r")
@@ -173,7 +180,7 @@ def check_cpu(
     _unconditional(entry, "accumulate", set(axes))
     # Each valid (i,j) has unique quotients (r,c) and residues (x,y).
     # Match the actual guard and destination for each accumulator residue.
-    slots = {f"out_{x}_{y}": (x, y) for x in range(rows) for y in range(width)}
+    slots = {f"out_{x}_{y}": (x, y) for x in range(rows) for y in range(cols)}
     for insn in _stores(entry):
         slot = slots.pop(str(insn.expression), None)
         if slot is None:
@@ -182,7 +189,7 @@ def check_cpu(
         _expect(
             _access(entry, insn, "C", insn.assignee, axes),
             isl.Map(
-                f"{{[{coords}] -> [i,j] : i={rows}r+{x} and j={width}c+{y} "
+                f"{{[{coords}] -> [i,j] : i={rows}r+{x} and j={cols}c+{y} "
                 f"and 0<=i<{m} and 0<=j<{n}{bounds}}}"
             ),
             f"C slot {insn.expression}",
@@ -193,7 +200,7 @@ def check_cpu(
     if block_k is not None:
         facts = ("guarded CPU stores cover each C cell once per K block",)
     if pack:
-        _panel(entry, n, k, width, transpose_b, block_k)
+        _panel(entry, n, k, cols, transpose_b, block_k)
         facts += ("panel fill matches B and zero-pads the tail",)
     return facts
 
