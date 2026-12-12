@@ -926,15 +926,54 @@ def _reads(node: Any) -> list[str]:
     return out
 
 
+def _resident_tables(
+    schedule: Any, platform: Any, sizes: Mapping[str, int]
+) -> dict[str, tuple[str, tuple[str, ...], int]]:
+    """Precomputed tables whose combined footprint fits half the L1 data cache.
+
+    Reserve the other half for competing streams, using the same half-cache
+    point as the platform balance estimate. This is a source-order estimate.
+    """
+    from lanky.prelude import Real
+
+    from loopty.precompute import table_cells
+
+    tables = getattr(schedule, "precomputed", ())
+    if not tables or schedule.target != "c":
+        return {}
+    caches = getattr(platform, "measured", {}).get("memory", {}).get("caches", ())
+    capacity = min(
+        (
+            c["bytes"] // 2
+            for c in caches
+            if c.get("level") == 1
+            and c.get("type") in ("Data", "Unified")
+            and isinstance(c.get("bytes"), int)
+        ),
+        default=0,
+    )
+    remaining = capacity
+    scans = {}
+    for table in tables:
+        cells = table_cells(table, sizes)
+        if table.dtype != Real or cells is None or not 0 < 8 * cells <= remaining:
+            return {}
+        remaining -= 8 * cells
+        if all(axis.kind != "index" for axis in table.axes):
+            scans[table.name] = (table.reader, tuple(a.name for a in table.axes), cells)
+    return scans
+
+
 def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | None:
     """The predicted wall of ``schedule`` at ``sizes`` in nanoseconds, or ``None``.
 
     The larger of the operations' time and the memory's: each statement's
     instances (its box at ``sizes``) times one evaluation of its value, its
     sums' terms counted by their binders' extents; and the bytes it reads,
-    a table the term holds through the platform's gather rate at the
-    table's footprint, any other array at the stream's rate at the whole
-    footprint.
+    a table at the gather rate for its footprint, ordinary arrays at the
+    stream rate for the whole footprint. For small contiguous precomputes
+    charge the first scan at the whole-footprint stream rate and subsequent
+    scans at the table's stream rate, still charging every load.
     """
     from loopty.rewriting import _bound_of, _extent
     from loopty.trace import reductions_in
@@ -954,6 +993,8 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
             cells *= value
         footprint += 8.0 * cells
     temporaries = {name for name, _typ in term.temporaries}
+    resident = _resident_tables(schedule, platform, sizes) if temporaries else {}
+    stream = platform.stream_gbps(footprint)
     compute = 0.0
     memory = 0.0
     for stmt in term.stmts:
@@ -990,17 +1031,35 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
         else:
             evaluations = instances
             compute += evaluations * _op_cost(stmt.expr, platform)
+        # A proper suffix in storage order scans the entire table once
+        # per outer instance. Skip guards and ambiguous reduction nests.
+        loops = stmt.inames
+        if len(sums) == 1 and sums[0].loop_domain is None and not sums[0].unnarrowed:
+            loops = (*loops, *sums[0].inames)
+        elif sums:
+            loops = ()
         for name in _reads(stmt.expr):
+            if name in resident and stream and stmt.guard is None:
+                reader, axes, cells = resident[name]
+                if (
+                    stmt.id == reader
+                    and len(axes) < len(loops)
+                    and axes == loops[-len(axes) :]
+                    and evaluations > cells
+                ):
+                    cached = platform.stream_gbps(8.0 * cells)
+                    if cached:
+                        memory += 8.0 * cells / stream
+                        memory += 8.0 * (evaluations - cells) / cached
+                        continue
             if name in temporaries:
                 typ = types.get(name)
                 cells = 1
                 for axis in getattr(typ, "axes", ()):
                     cells *= _extent_value(axis, sizes) or 1
-                rate = platform.gather_gbps(8.0 * cells) or platform.stream_gbps(
-                    footprint
-                )
+                rate = platform.gather_gbps(8.0 * cells) or stream
             else:
-                rate = platform.stream_gbps(footprint)
+                rate = stream
             if rate:
                 memory += 8.0 * evaluations / rate
     return max(compute, memory)

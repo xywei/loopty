@@ -12,6 +12,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel, reduce_sum
 from loopty.egraphs import RewriteSearch
+from loopty.math import exp
 from loopty.search import search
 
 
@@ -59,16 +60,38 @@ def weighted_rows(
         y[i] = reduce_sum(a[j] * x[i, j] + b[j] * x[i, j] for j in x.dom[i])
 
 
-def fixture(fn, n):
+def _bell(z):
+    return exp(-z * z)
+
+
+@kernel
+def gaussian(
+    a: Arr[Fin[m], Real],  # noqa: F821
+    b: Arr[Fin[m], Real],  # noqa: F821
+    idx: Arr[Fin[m], Fin[m]],  # noqa: F821
+    x: Arr[Fin[n], Fin[m], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    """Each row reuses the same Gaussian factor for two weights per lookup."""
+    for i in y.dom:
+        y[i] = reduce_sum(
+            a[j] * _bell(x[i, idx[j]]) + b[j] * _bell(x[i, idx[j]]) for j in idx.dom
+        )
+
+
+def fixture(fn, n, columns=16):
     rng = np.random.default_rng(17)
-    m = n if fn is polynomial else 16
-    if fn is weighted_rows:
-        return dict(
+    m = n if fn is polynomial else columns
+    if fn is weighted_rows or fn is gaussian:
+        inputs = dict(
             a=rng.normal(size=m),
             b=rng.normal(size=m),
             x=rng.normal(size=(n, m)),
             y=np.zeros(n),
         )
+        if fn is gaussian:
+            inputs["idx"] = rng.permutation(m).astype(np.int32)
+        return inputs
     return dict(
         a=rng.normal(size=n),
         b=rng.normal(size=n),
@@ -79,8 +102,8 @@ def fixture(fn, n):
 
 def run(fn, mode, args):
     transforms = {f"split{k}": lambda s, k=k: s.split(fn.i, k) for k in (4, 8, 16)}
-    inputs = fixture(fn, args.rows)
-    check = fixture(fn, 8)
+    inputs = fixture(fn, args.rows, args.columns)
+    check = fixture(fn, 8, args.columns)
     start = time.perf_counter()
     frontier = search(
         fn,
@@ -100,6 +123,7 @@ def run(fn, mode, args):
                 kernel=fn.__name__,
                 mode=mode,
                 rows=args.rows,
+                columns=None if fn is polynomial else args.columns,
                 seconds=elapsed,
                 budget=args.budget,
                 best=frontier.best().recipe if frontier.best() else None,
@@ -117,21 +141,43 @@ def run(fn, mode, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=32768)
+    parser.add_argument(
+        "--columns",
+        type=int,
+        default=16,
+        help="Column count for outer and row reductions",
+    )
+    parser.add_argument(
+        "--gaussian",
+        action="store_true",
+        help="Also compare a Gaussian reduction with indirect reads",
+    )
+    parser.add_argument(
+        "--only",
+        choices=("weighted_rows", "gaussian"),
+        help="Run only this reduction, overriding workload flags",
+    )
     parser.add_argument("--budget", type=int, default=8)
     parser.add_argument("--platform", help="Measured Loopty platform file")
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument(
         "--reduction",
         action="store_true",
-        help="Also compare the sum of 16 weighted entries per row",
+        help="Also compare the sum of weighted entries per row",
     )
     args = parser.parse_args()
+    if min(args.rows, args.columns, args.budget) <= 0:
+        parser.error("rows, columns and budget must be positive")
     modes = ["source", "existing", "tree"]
     if args.platform:
         modes.append("ranked")
     workloads = [outer, polynomial]
     if args.reduction:
         workloads.append(weighted_rows)
+    if args.gaussian:
+        workloads.append(gaussian)
+    if args.only:
+        workloads = [gaussian if args.only == "gaussian" else weighted_rows]
     for fn in workloads:
         for mode in reversed(modes) if args.reverse else modes:
             run(fn, mode, args)

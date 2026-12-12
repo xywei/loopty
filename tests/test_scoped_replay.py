@@ -71,6 +71,22 @@ def test_explicit_replay():
     np.testing.assert_allclose(args["y"], np.diag((a + b) * x))
 
 
+def test_lean_rewrites_with_the_checked_alias():
+    from lanky.obligations import attempts, part_statement
+
+    result = Schedule(diagonal).rewrite(diagonal.y, by=collect, equal_reads=True)
+    equality = next(f for f in result.facts() if f.kind == "rewrite")
+    (part,) = equality.term.lean_obligation().parts
+    statement = part_statement(part, "diag")
+    alias, identity = (statement.hypotheses[r.hypothesis] for r in part.hints.rewrites)
+    assert alias[1] == "i = j"
+    assert "a * x + b * x" in identity[1]
+    assert any(
+        f"only [{alias[0]}, {identity[0]}]" in script
+        for _, script in attempts(part, statement)
+    )
+
+
 def test_search_respects_the_guard():
     pytest.importorskip("egglog")
     pytest.importorskip("lanky.derivation")
@@ -80,6 +96,7 @@ def test_search_respects_the_guard():
     result = propose(Schedule(diagonal), RewriteSearch(diagonal.y, (collect,)))
     assert result is not None
     assert result.history == ("rewrite(diagonal.y, by=collect, equal_reads=True)",)
+
 
 def test_replay_cannot_drop_the_source_guard(monkeypatch):
     from dataclasses import replace
