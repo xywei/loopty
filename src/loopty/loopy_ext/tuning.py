@@ -15,7 +15,8 @@ import numpy as np
 
 from .evolution import Evolution
 from .plan import Mma, Refusal, Simd
-from .runtime import _buffers, _cupy
+from .resources import LaunchResources, inspect_launch
+from .runtime import _bind, _buffers, _cupy
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class Trial:
     max_error: float
     checks: tuple[str, ...]
     generation: int = 0
+    resources: tuple[LaunchResources, ...] = ()
 
     @property
     def median_s(self) -> float:
@@ -112,6 +114,7 @@ def tune(
     include_blas,
     seed,
     execution="eager",
+    resources=False,
 ):
     for name, value in (("budget", budget), ("rounds", rounds), ("batch", batch)):
         if type(value) is not int or value < 1:
@@ -130,6 +133,8 @@ def tune(
         raise ValueError("execution must be eager or cuda_graph")
     if execution == "cuda_graph" and not gpu:
         raise ValueError("cuda_graph requires CUDA arrays")
+    if type(resources) is not bool or (resources and not gpu):
+        raise ValueError("resources must be boolean and require CUDA when enabled")
     xp = _cupy() if gpu else np
     out = _buffers(problem, a, b, None, xp, bias)
     if not (
@@ -150,7 +155,7 @@ def tune(
     else:
         from codepy import CompileError
 
-    def accept(schedule, call, checks, generation=0):
+    def accept(schedule, call, checks, generation=0, compiled=()):
         # Poison the shared output to expose missing stores even when a
         # preceding candidate computed exactly the expected values.
         out.fill(xp.nan)
@@ -182,7 +187,10 @@ def tune(
             )
             return
         calls[schedule] = call
-        records[schedule] = (elapsed, error, checks, generation)
+        # Inspect the actual bound kernels after compilation and verification,
+        # outside all timing intervals. No duplicate code generation.
+        observations = tuple(inspect_launch(xp, stage, raw) for stage, raw in compiled)
+        records[schedule] = (elapsed, error, checks, generation, observations)
         call()
         sync()
 
@@ -216,8 +224,8 @@ def tune(
             clock=perf_counter,
         )
         trials = [
-            Trial(key, first, tuple(samples[key]), error, checks, born)
-            for key, (first, error, checks, born) in records.items()
+            Trial(key, first, tuple(samples[key]), error, checks, born, observations)
+            for key, (first, error, checks, born, observations) in records.items()
         ]
         trials.sort(key=lambda item: item.median_s)
         return tuple(trials)
@@ -243,11 +251,15 @@ def tune(
                 kernel = problem.build(schedule)
                 if schedule in calls:
                     continue
-                call = kernel.prepare(a, b, bias=bias, out=out)
+                compiled = []
+                if resources:
+                    call, _ = _bind(kernel, a, b, bias=bias, out=out, compiled=compiled)
+                else:
+                    call = kernel.prepare(a, b, bias=bias, out=out)
             except ValueError as exc:
                 refused.append(Refusal(schedule, str(exc)))
                 continue
-            accept(schedule, call, kernel.checks, generation)
+            accept(schedule, call, kernel.checks, generation, compiled)
         trials = measure(generation)
         if not policy or not remaining:
             break

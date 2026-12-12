@@ -422,6 +422,31 @@ but must keep their layouts. It does not validate new data. If all options
 are rejected, `best` is None. CodePy and CuPy compilation failures
 during the first call become refusals. Execution failures propagate.
 
+### Inspect CUDA launch resources
+
+Pass `resources=True` to `problem.tune` on CUDA to collect compiler
+attributes and driver occupancy limits for each accepted generated stage.
+This opt-in inspection uses the compiled kernels after validation and
+outside the timing intervals. The array-library candidate has no stage
+observations.
+
+```python
+for stage in selection.best.resources:
+    print(stage.entrypoint, stage.registers_per_thread,
+          stage.dynamic_shared_bytes, stage.active_blocks_per_sm,
+          stage.grid_waves)
+```
+
+`grid_waves` divides the grid size by the number of blocks the device
+could hold simultaneously for this kernel in isolation. A value below one
+indicates unused block capacity even if all work launches together.
+These limits do not measure achieved occupancy or predict execution time.
+When an asynchronous parent has less than a full wave, the default
+evolution policy prioritizes one untried 64×32 tile with the same panel
+layout. It still validates and times that proposal. Custom policies can
+use `trial.resources` to test other ideas. Reports retain the raw attributes,
+and replay collects fresh observations only when requested again.
+
 ### Search from measured parents and replay a report
 
 Continue with the arrays and reference above.

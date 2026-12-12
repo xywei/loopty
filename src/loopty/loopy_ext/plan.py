@@ -306,6 +306,7 @@ class Gemm:
         atol=0.0,
         include_blas=False,
         execution="eager",
+        resources=False,
         seed=0,
     ) -> Selection:
         """Check and time a bounded stream of proposals on one example.
@@ -331,6 +332,7 @@ class Gemm:
             atol=atol,
             include_blas=include_blas,
             execution=execution,
+            resources=resources,
             seed=seed,
         )
 
