@@ -1221,6 +1221,8 @@ def search(
     table may cover; ``schedules`` names functions of a schedule, applied
     after the term steps. ``timing`` overrides the protocol, ``{"warmup": 3,
     "rounds": 3, "repeat": 7}``; ``clock`` is injectable for tests.
+    ``cache`` is accepted for compatibility and left untouched. Numerical
+    errors are shared only among identical schedules in this call.
     """
     from loopty.reference import reference
     from loopty.timing import examples_of, machine_state, prepare, timed
@@ -1245,7 +1247,6 @@ def search(
     from loopty.contract import resolve_sizes
 
     sizes = resolve_sizes(dict(base.term.params), inputs)
-    cache = {} if cache is None else cache
     frontier = Frontier(
         kernel=base.term.name,
         platform=(
@@ -1346,21 +1347,15 @@ def search(
         "unstable": ref.unstable,
         "binary64": list(ref.binary64),
     }
+    # Only this call shares the accuracy inputs and their reference.
+    errors: dict[Any, dict[str, Any]] = {}
     measured: list[Candidate] = []
     for candidate in passed:
-        key = (
-            candidate.schedule.key,
-            frontier.platform.get("key"),
-            tuple(sorted(sizes.items())),
-            seed,
-        )
-        cached = cache.get(("error", key))
+        key = candidate.schedule.key
         try:
-            error = (
-                cached
-                if cached is not None
-                else accuracy(candidate.schedule, accuracy_inputs, ref)
-            )
+            if key not in errors:
+                errors[key] = accuracy(candidate.schedule, accuracy_inputs, ref)
+            error = errors[key]
         except Exception as exc:  # noqa: BLE001 - a run that fails drops
             frontier.dropped.append(
                 Dropped(
@@ -1370,7 +1365,6 @@ def search(
                 )
             )
             continue
-        cache[("error", key)] = error
         candidate.error = error
         if not (error["max"] <= within) and candidate is not baseline:
             frontier.dropped.append(
