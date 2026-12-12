@@ -28,6 +28,21 @@ This works with symbolic sizes. Physical register placement depends on the
 compiler. The explicit SIMD and CUDA builders below specialize fixed
 shapes separately and leave the normal compiler unchanged.
 
+### Request full SIMD groups on C
+
+```python
+s = Schedule(copy_n, target="c").assume(copy_n.n % 4 == 0)
+s = s.split(copy_n.i, 4).tag(copy_n.i.inner, "omp_simd")
+```
+
+Here `copy_n` is the [symbolic copy](../tests/test_buildable.py).
+Loopty checks that every active split group has four lanes and emits
+`#pragma omp simd` on the inner loop using its own C target. The host
+compiler selects the actual instructions. To allow partial groups, use
+`.simd(copy_n.i.inner)` instead. Both paths check for unordered
+dependencies and refuse serial-only atomic updates. The separate
+`c_vec` tag still requires backend support for explicit vectors.
+
 ## Try the specialized builders
 
 ```python
