@@ -131,9 +131,12 @@ optional because the cost of synchronization may exceed the saved traffic.
 from loopty.loopy_ext import Gemm, Mma, Simd
 
 p = Gemm(1024, 1024, 1024, allow_fma=True, allow_mma=True)
-cpu = p.build(Simd(rows=4, width=8, vectors=4, pack=True,
-                   native=True, contract=True))
-gpu = p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=4))
+tile = Simd(rows=4, width=8, vectors=4, native=True, contract=True)
+cpu = p.build(tile.packed(block_k=2048))
+layout = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
+direct = p.build(layout)
+shared = p.build(layout.stage("A", "B"))
+print(shared.explain())
 ```
 
 On CPU the tile covers rows × (width × vectors) cells. With four vectors,
@@ -141,12 +144,20 @@ each scalar A load feeds four vector updates. Choose 1, 2 or 4 vectors.
 Multiple vectors require packing. Use block_k if the resulting panel would
 exceed the 512 KiB limit.
 
-On GPU each warp owns tiles_m × tiles_n output fragments. At 4 × 4 each
-lane loads four A and four B values for sixteen matrix instructions per
-K step. It keeps 32 doubles of accumulator state. Larger tiles can reduce
-parallelism and cause register spills. Choose 1, 2 or 4 per axis. Multiple
-fragments currently require stage_a=False. The checker compares fragment
-coordinates, initialization, declared dependencies and output ownership.
+On GPU, choose the instruction, the register tile per warp and the warp
+grid per block independently. The default FP64 instruction covers 8×8×4
+on SM80 or newer. The [larger FP64 instruction](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-1688)
+requires SM90 or newer. Each warp in this example owns a 32×32 output
+tile (2×4 fragments). The 2×2 warp grid covers 64×64. An integer
+`warps=4` means a 1×4 grid. Choose 1, 2 or 4 fragments on each axis.
+GPU shapes must fit complete tiles and reduction steps.
+
+Use `.stage("A")` to share A across warp columns, `.stage("B")` to share
+B across warp rows, or chain them. The first column or row owns the
+corresponding fills. Two block barriers protect reads and reuse in each
+reduction step. Static panels are limited to 48 KiB. Staging can save
+loads and still cost time, so compare both versions on the target device.
+`explain()` shows storage, tile geometry and the checks performed.
 
 ### Select a schedule on real inputs
 
@@ -187,7 +198,38 @@ with one synchronization at the end on CUDA. Selection sorts by median
 warm time. It keeps the winning binding live and reuses its output.
 `selection.run()` executes on the original arrays, which can change values
 but must keep their layouts. It does not validate new data. If all options
-are rejected, `best` is None. Compiler and execution errors propagate.
+are rejected, `best` is None. CodePy and CuPy compilation failures
+during the first call become refusals. Execution failures propagate.
+
+### Search from measured parents and replay a report
+
+Continue with the arrays and reference above.
+
+```python
+import json
+from loopty.loopy_ext import Evolution
+
+seeds = [Simd(rows=r, width=8, native=True, contract=True).packed()
+         for r in (4, 8)]
+policy = Evolution(seeds, population=2)
+selection = p.tune(policy, a, b, reference=reference, budget=8,
+                   seed=17, rtol=1e-12, atol=1e-12, include_blas=True)
+saved = json.dumps(selection.to_json(), allow_nan=False)
+restart = Evolution.from_report(json.loads(saved), population=2)
+```
+
+Each generation remeasures all survivors in shuffled order. The fastest
+accepted nonvendor schedules supply parents. The default strategy varies
+tile geometry and data movement. To plug in an agent, supply
+`Evolution(seeds, propose=fn)` where `fn(parents, rng)` yields schedules
+from ranked `Trial` records. The tuner consumes at most one population
+per generation within the total proposal budget. If no seed passes, it
+tries later batches while seeds and budget remain.
+
+Pass `restart` to another `tune` call to recheck and retime the leading
+recipes. Supply the problem, buffers, permissions and reference again.
+Reports record schedules, generations, timings, checks and refusals.
+Keep the shape, device and test data alongside the report for reproduction.
 
 ### Compare with BLAS
 
@@ -208,6 +250,17 @@ compilation and host transfers are outside warm samples. These are API
 measurements. A small-matrix win can reflect dispatch overhead. Inspect
 the BLAS implementation linked into the installed NumPy before comparing.
 
+To isolate data movement and instruction choice, run these comparisons
+with BLAS threads limited to one and resident FP64 buffers. Repeat
+`--cblas PATH` on CPU to include other LP64 CBLAS libraries configured
+for serial execution.
+
+```sh
+python benchmarks/blas_layouts.py cpu 512x512x512 513x769x257
+python benchmarks/blas_layouts.py gpu 4096x4096x4096
+python benchmarks/blas_layouts.py gpu 1024x1024x1024 4096x4096x4096 --wide
+```
+
 ### Compose after e-graph extraction
 
 The [two-pass test](../tests/test_ext_schedule.py) takes a replayed
@@ -220,18 +273,26 @@ import numpy as np
 from lanky.check import import_path
 from loopty import Schedule
 from loopty.egraphs import ContractionSearch, propose
-from loopty.loopy_ext import Simd, match_gemms
+from loopty.loopy_ext import Simd
 
 demo = import_path("benchmarks/sum_factorization.py")
 staged = propose(Schedule(demo.dense, target="c"), ContractionSearch(demo.dense.Y))
 assert staged is not None
 buffers = demo.fixture(m=3, n=5)
 expected = buffers["A"] @ buffers["U"] @ buffers["B"].T
-for op in match_gemms(staged.term, m=3, n=5):
-    kernel = op.problem.build(Simd(rows=2, pack=True))
-    buffers[op.output] = kernel.run(buffers[op.left], buffers[op.right])
-np.testing.assert_allclose(buffers["Y"], expected)
+chain = staged.example(**buffers).gemms(m=3, n=5)
+run = chain.prepare(buffers, Simd(rows=2).packed())
+np.testing.assert_allclose(run()["Y"], expected)
 ```
+
+`gemms` applies the rewrite proof gate and rejects schedule steps it
+cannot preserve. Supply all example arrays including outputs for replay.
+`prepare` binds the arrays once, allocating missing intermediates. Each
+call reuses the same buffers. To specialize by output, pass a mapping
+such as `dict(V=Simd().packed(), Y=Simd(rows=2))`. All passes must use
+the same backend and distinct names must occupy disjoint storage. For
+per-pass measurements use `chain[0].tune(buffers, proposals, reference=...)`
+with a reference for that pass.
 
 The matcher checks named matrix shapes and full rectangular statement and
 reduction domains at the supplied sizes. It describes products in term

@@ -74,7 +74,7 @@ def test_transposes_use_original_buffers(ta, tb):
         call.run(a.T.copy() if ta else a, b.T.copy() if tb else b), a @ b
     )
     gpu = Gemm(16, 32, 12, allow_mma=True, **layout).build(Mma(sm=90, warps=2))
-    assert len(gpu.checks) == 2
+    assert len(gpu.checks) == 3
     assert "mma.sync" in gpu.source()
 
 
@@ -121,5 +121,28 @@ def test_multiple_fragment_launch():
     k = p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=2))
     assert k.launch == (4, 128)
     assert k.source().count("mma.sync") == 8
-    with pytest.raises(ValueError, match="stage_a"):
-        p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=2, stage_a=True))
+    both = k.schedule.stage("A").stage("B")
+    assert both == k.schedule.stage("A", "B")
+    assert not k.schedule.stage_a
+    staged = p.build(both)
+    assert staged.launch == k.launch
+    assert "Stage A and B" in staged.explain()
+
+
+def test_2d_launch_and_panel_sizes():
+    p = Gemm(128, 128, 12, allow_mma=True)
+    s = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4)
+    result = p.build(s.stage("A", "B"))
+    assert result.launch == (4, 128)
+    assert "4096 shared bytes" in result.explain()
+    assert "2 × 2 warps" in result.explain()
+    assert "Read both inputs directly" in p.build(s).explain()
+    assert "3 sequential K blocks" in p.build(Simd().packed(block_k=5)).explain()
+    with pytest.raises(ValueError, match="stage expects"):
+        s.stage("C")
+
+
+@pytest.mark.parametrize("grid", [(1, 0), (), (2, 3, 4), True, (2, 32)])
+def test_bad_warp_grid(grid):
+    with pytest.raises(ValueError, match="warps"):
+        Gemm(16, 32, 4, allow_mma=True).build(Mma(sm=90, warps=grid))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
     import loopy as lp
 
+    from .evolution import Evolution
     from .tuning import Selection
 
 
@@ -25,16 +26,89 @@ class Simd:
     contract: bool = False
     native: bool = False
 
+    def packed(self, *, block_k: int | None = None) -> Simd:
+        """Return a copy that packs B, optionally bounding its reduction panel."""
+        return replace(self, pack=True, block_k=block_k)
+
+    def _lower(self, problem: Gemm) -> Kernel:
+        from . import cpu
+        from .coverage import check_cpu
+
+        if self.contract and not problem.allow_fma:
+            raise ValueError(
+                "FMA may change rounding. Use Simd(contract=False) or "
+                "permit contraction with Gemm(..., allow_fma=True)"
+            )
+        opts = asdict(self)
+        native = opts.pop("native")
+        unit = cpu.gemm(*problem.shape, native=native, **opts, **problem.layout)
+        facts = check_cpu(*problem.shape, unit=unit, **opts, **problem.layout)
+        return Kernel(problem, self, unit, facts, None)
+
 
 @dataclass(frozen=True, kw_only=True)
 class Mma:
-    """FP64 m8n8k4 on the given NVIDIA architecture."""
+    """FP64 warp instructions, register tiles and shared operand panels."""
 
     sm: int
-    warps: int = 1
+    warps: int | tuple[int, int] = 1
     stage_a: bool = False
+    stage_b: bool = False
     tiles_m: int = 1
     tiles_n: int = 1
+    instruction: str = "m8n8k4"
+
+    @property
+    def grid(self) -> tuple[int, int]:
+        """Warp rows and columns per block. A count is a single warp row."""
+        grid = (1, self.warps) if type(self.warps) is int else self.warps
+        if (
+            not isinstance(grid, tuple)
+            or len(grid) != 2
+            or any(type(v) is not int or v < 1 for v in grid)
+            or grid[0] * grid[1] > 32
+        ):
+            raise ValueError("warps must be a count or (rows, cols) with 1 to 32 warps")
+        return grid
+
+    def stage(self, *operands: str) -> Mma:
+        """Add shared-memory staging for A, B or both to this schedule."""
+        if not operands or any(x not in ("A", "B") for x in operands):
+            raise ValueError('stage expects "A", "B" or both')
+        return replace(
+            self,
+            stage_a=self.stage_a or "A" in operands,
+            stage_b=self.stage_b or "B" in operands,
+        )
+
+    def _lower(self, problem: Gemm) -> Kernel:
+        from . import fragments
+        from .fragment_checks import check_fragments
+
+        if type(self.sm) is not int or self.sm < 80:
+            raise ValueError("FP64 MMA needs sm >= 80")
+        if self.instruction == "m16n8k8" and self.sm < 90:
+            raise ValueError("FP64 m16n8k8 requires sm >= 90")
+        if not problem.allow_mma:
+            raise ValueError(
+                "MMA changes rounding. Use Simd or explicitly permit "
+                "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
+            )
+        rows, cols = self.grid
+        tile = dict(
+            warps=rows * cols,
+            warp_rows=rows,
+            tiles_m=self.tiles_m,
+            tiles_n=self.tiles_n,
+            instruction=self.instruction,
+        )
+        opts = dict(
+            **tile, stage_a=self.stage_a, stage_b=self.stage_b, **problem.layout
+        )
+        launch = fragments.launch(problem.m, problem.n, **tile)
+        unit = fragments.gemm(*problem.shape, **opts)
+        facts = check_fragments(*problem.shape, unit=unit, **opts)
+        return Kernel(problem, self, unit, facts, launch)
 
 
 @dataclass(frozen=True)
@@ -63,70 +137,24 @@ class Gemm:
         if type(self.allow_mma) is not bool:
             raise ValueError("allow_mma must be a boolean")
 
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        """Logical M, N and K, independent of physical transposes."""
+        return self.m, self.n, self.k
+
+    @property
+    def layout(self) -> dict[str, bool]:
+        return dict(transpose_a=self.transpose_a, transpose_b=self.transpose_b)
+
     def build(self, schedule: Simd | Mma) -> Kernel:
         """Lower one proposal and replay logical index checks before returning it."""
-        from . import coverage
-
-        shape = self.m, self.n, self.k
-        layout = dict(transpose_a=self.transpose_a, transpose_b=self.transpose_b)
-        if isinstance(schedule, Simd):
-            from . import cpu
-
-            if schedule.contract and not self.allow_fma:
-                raise ValueError(
-                    "FMA may change rounding. Use Simd(contract=False) or "
-                    "permit contraction with Gemm(..., allow_fma=True)"
-                )
-            opts = dict(
-                block_k=schedule.block_k,
-                contract=schedule.contract,
-                rows=schedule.rows,
-                width=schedule.width,
-                vectors=schedule.vectors,
-                pack=schedule.pack,
-                **layout,
-            )
-            unit = cpu.gemm(*shape, native=schedule.native, **opts)
-            facts = coverage.check_cpu(*shape, **opts, unit=unit)
-            return Kernel(self, schedule, unit, facts, None)
-        if isinstance(schedule, Mma):
-            from . import cuda
-
-            if type(schedule.sm) is not int or schedule.sm < 80:
-                raise ValueError("FP64 MMA needs sm >= 80")
-            if not self.allow_mma:
-                raise ValueError(
-                    "MMA changes rounding. Use Simd or explicitly permit "
-                    "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
-                )
-            if type(schedule.stage_a) is not bool:
-                raise ValueError("stage_a must be boolean")
-            tiles = schedule.tiles_m, schedule.tiles_n
-            if any(type(t) is not int or t not in (1, 2, 4) for t in tiles):
-                raise ValueError("tiles_m and tiles_n must be 1, 2 or 4")
-            if tiles != (1, 1):
-                from . import fragments
-                from .fragment_checks import check_fragments
-
-                if schedule.stage_a:
-                    raise ValueError("multiple fragments require stage_a=False")
-                tile_opts = dict(
-                    warps=schedule.warps, tiles_m=tiles[0], tiles_n=tiles[1]
-                )
-                unit = fragments.gemm(*shape, **tile_opts, **layout)
-                facts = check_fragments(*shape, unit=unit, **tile_opts, **layout)
-                launch = fragments.launch(self.m, self.n, **tile_opts)
-                return Kernel(self, schedule, unit, facts, launch)
-            gpu_opts = dict(warps=schedule.warps, stage_a=schedule.stage_a, **layout)
-            unit = cuda.gemm(*shape, **gpu_opts)
-            facts = coverage.check_cuda(*shape, unit=unit, **gpu_opts)
-            launch = cuda.launch(self.m, self.n, warps=schedule.warps)
-            return Kernel(self, schedule, unit, facts, launch)
-        raise TypeError("expected Simd(...) or Mma(...)")
+        if not isinstance(schedule, (Simd, Mma)):
+            raise TypeError("expected Simd(...) or Mma(...)")
+        return schedule._lower(self)
 
     def tune(
         self,
-        proposals: Iterable[Simd | Mma],
+        proposals: Iterable[Simd | Mma] | Evolution,
         a,
         b,
         *,
@@ -189,6 +217,50 @@ class Kernel:
     unit: lp.TranslationUnit = field(repr=False)
     checks: tuple[str, ...]
     launch: tuple[int, int] | None
+
+    def explain(self) -> str:
+        """Summarize data movement and checked properties before compilation."""
+        s = self.schedule
+        m, n, k = self.problem.shape
+        lines = [f"FP64 ({m}, {k}) @ ({k}, {n})"]
+        if isinstance(s, Simd):
+            cols = s.width * s.vectors
+            lines.append(f"{s.rows} × {cols} output tile, {s.rows * s.vectors} vectors")
+            if s.pack:
+                depth = min(s.block_k or k, k)
+                lines.append(
+                    f"Pack B in {depth} × {cols} panels ({8 * depth * cols} bytes)"
+                )
+                lines.append(f"{(k + depth - 1) // depth} sequential K blocks")
+            else:
+                lines.append("Read both inputs directly")
+        else:
+            from .fragments import instruction_shape
+
+            mi, ni, ki = instruction_shape(s.instruction)
+            rows, cols = s.grid
+            lines.append(
+                f"{rows} × {cols} warps, "
+                f"{mi * s.tiles_m} × {ni * s.tiles_n} output per warp ({s.instruction})"
+            )
+            size = (
+                8
+                * ki
+                * (
+                    mi * rows * s.tiles_m * s.stage_a
+                    + ni * cols * s.tiles_n * s.stage_b
+                )
+            )
+            panels = " and ".join(
+                x for x, on in (("A", s.stage_a), ("B", s.stage_b)) if on
+            )
+            lines.append(
+                f"Stage {panels} ({size} shared bytes, 2 barriers per K step)"
+                if panels
+                else "Read both inputs directly"
+            )
+        lines.extend(f"Checked {fact}" for fact in self.checks)
+        return "\n".join(lines)
 
     def source(self) -> str:
         """Export C or CUDA. See compiler_flags for the matching FP contract."""

@@ -2,21 +2,157 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from .plan import Gemm
+from .plan import Gemm, Mma, Simd
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+    from typing import Any
+
     from loopty.term import Term
+
+    from .evolution import Evolution
+    from .tuning import Selection
 
 
 @dataclass(frozen=True)
 class Product:
+    """One whole statement with its input and result names."""
+
     output: str
     left: str
     right: str
     problem: Gemm
+    exact: bool = False
+
+    def _problem(self, allow_fma, allow_mma):
+        if self.exact and (allow_fma or allow_mma):
+            raise ValueError(f"{self.output} requires exact accumulation")
+        return replace(self.problem, allow_fma=allow_fma, allow_mma=allow_mma)
+
+    def _inputs(self, buffers):
+        if self.output in buffers and buffers[self.output] is None:
+            raise ValueError(f"expected an output array for {self.output}")
+        for name in (self.left, self.right):
+            if name not in buffers:
+                raise ValueError(f"{self.output} needs input buffer {name}")
+        return buffers[self.left], buffers[self.right]
+
+    def prepare(
+        self,
+        buffers: Mapping[str, Any],
+        schedule: Simd | Mma,
+        *,
+        allow_fma: bool = False,
+        allow_mma: bool = False,
+    ) -> Callable[[], Any]:
+        """Bind inputs by name. A missing output is allocated once."""
+        call, _ = self._bind(buffers, schedule, allow_fma, allow_mma)
+        return call
+
+    def _bind(self, buffers, schedule, allow_fma, allow_mma):
+        from .runtime import _bind
+
+        a, b = self._inputs(buffers)
+        try:
+            kernel = self._problem(allow_fma, allow_mma).build(schedule)
+            return _bind(kernel, a, b, out=buffers.get(self.output))
+        except ValueError as exc:
+            raise ValueError(
+                f"{self.output} (A={self.left}, B={self.right}): {exc}"
+            ) from exc
+
+    def tune(
+        self,
+        buffers: Mapping[str, Any],
+        proposals: Iterable[Simd | Mma] | Evolution,
+        *,
+        reference: Any,
+        allow_fma: bool = False,
+        allow_mma: bool = False,
+        **options,
+    ) -> Selection:
+        """Tune this pass with its own reference and separate scratch output."""
+        if self.exact and options.get("include_blas"):
+            raise ValueError(f"{self.output} requires exact accumulation")
+        problem = self._problem(allow_fma, allow_mma)
+        return problem.tune(
+            proposals, *self._inputs(buffers), reference=reference, **options
+        )
+
+
+@dataclass(frozen=True)
+class GemmChain(Sequence[Product]):
+    """Products in term order with one writer per result."""
+
+    products: tuple[Product, ...]
+
+    def __post_init__(self):
+        pending = {p.output for p in self}
+        if not self or len(pending) != len(self):
+            raise ValueError("need at least one product and one writer per output")
+        for p in self:
+            if pending.intersection((p.left, p.right)):
+                raise ValueError(f"{p.output} reads a result before it is written")
+            pending.remove(p.output)
+
+    def __getitem__(self, index):
+        return self.products[index]
+
+    def __len__(self):
+        return len(self.products)
+
+    def prepare(
+        self,
+        buffers: Mapping[str, Any],
+        schedules: Simd | Mma | Mapping[str, Simd | Mma],
+        *,
+        allow_fma: bool = False,
+        allow_mma: bool = False,
+    ) -> Callable[[], Mapping[str, Any]]:
+        """Bind one schedule or one per output and return a reusable call.
+
+        Missing outputs, including intermediates, are allocated once.
+        Calling runs all passes in order and returns a read-only mapping of
+        their output buffers. Keep arrays and their storage unchanged.
+        """
+        from .runtime import _span
+
+        if not isinstance(schedules, Mapping):
+            schedules = {p.output: schedules for p in self}
+        if set(schedules) != {p.output for p in self}:
+            raise ValueError("provide one schedule for each output")
+        gpu = isinstance(schedules[self[0].output], Mma)
+        if not all(isinstance(s, Mma if gpu else Simd) for s in schedules.values()):
+            raise ValueError("all passes must use the same backend")
+        bound = dict(buffers)
+        calls = []
+        for p in self:
+            call, bound[p.output] = p._bind(
+                bound, schedules[p.output], allow_fma, allow_mma
+            )
+            calls.append(call)
+        # Per-pass validation already checked layout and device. Prevent a
+        # write from clobbering a differently named input to a later pass.
+        spans = []
+        for name in sorted({n for p in self for n in (p.left, p.right, p.output)}):
+            start, end = _span(bound[name], gpu)
+            for other, lo, hi in spans:
+                if start < hi and lo < end:
+                    raise ValueError(f"{name} and {other} must use disjoint buffers")
+            spans.append((name, start, end))
+        results = MappingProxyType({p.output: bound[p.output] for p in self})
+
+        def run():
+            for fn in calls:
+                fn()
+            return results
+
+        return run
 
 
 def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
@@ -119,6 +255,12 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
         ):
             raise ValueError(f"{output} requires a full rectangular product")
         products.append(
-            Product(output, left, right, Gemm(m, n, k, transpose_a=ta, transpose_b=tb))
+            Product(
+                output,
+                left,
+                right,
+                Gemm(m, n, k, transpose_a=ta, transpose_b=tb),
+                exact=total.exactness == "exact",
+            )
         )
     return tuple(products)

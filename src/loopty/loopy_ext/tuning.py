@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from itertools import islice
 from statistics import median
 from time import perf_counter
 
 import numpy as np
 
+from .evolution import Evolution
 from .plan import Mma, Refusal, Simd
 from .runtime import _buffers, _cupy
 
@@ -23,6 +25,7 @@ class Trial:
     samples_s: tuple[float, ...]
     max_error: float
     checks: tuple[str, ...]
+    generation: int = 0
 
     @property
     def median_s(self) -> float:
@@ -40,6 +43,31 @@ class Selection:
     @property
     def best(self) -> Trial | None:
         return self.trials[0] if self.trials else None
+
+    def to_json(self) -> dict:
+        """Return portable measurements and recipes, excluding device buffers."""
+
+        def row(item):
+            if isinstance(item, Refusal):
+                try:
+                    data = asdict(item)
+                    json.dumps(data, allow_nan=False)
+                except (TypeError, ValueError):
+                    data = dict(schedule=repr(item.schedule), reason=item.reason)
+            else:
+                data = asdict(item)
+            data["kind"] = (
+                type(item.schedule).__name__
+                if not isinstance(item.schedule, str)
+                else "vendor"
+            )
+            return data
+
+        return dict(
+            version=1,
+            trials=[row(t) for t in self.trials],
+            refused=[row(t) for t in self.refused],
+        )
 
     def run(self):
         """Run the selected implementation again on the original buffers."""
@@ -84,6 +112,8 @@ def tune(
     for name, value in (("budget", budget), ("rounds", rounds), ("batch", batch)):
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be a positive integer")
+    if type(seed) is not int:
+        raise ValueError("seed must be an integer")
     if type(include_blas) is not bool:
         raise ValueError("include_blas must be a boolean")
     if any(
@@ -107,13 +137,22 @@ def tune(
     sync = xp.cuda.get_current_stream().synchronize if gpu else lambda: None
     calls, records, refused = {}, {}, []
 
-    def accept(schedule, call, checks):
+    if gpu:
+        from cupy.cuda.compiler import CompileException as CompileError
+    else:
+        from codepy import CompileError
+
+    def accept(schedule, call, checks, generation=0):
         # Poison the shared output to expose missing stores even when a
         # preceding candidate computed exactly the expected values.
         out.fill(xp.nan)
         sync()
         start = perf_counter()
-        result = call()
+        try:
+            result = call()
+        except CompileError as exc:
+            refused.append(Refusal(schedule, f"compilation failed: {exc}"))
+            return
         sync()
         elapsed = perf_counter() - start
         error = float(xp.max(xp.abs(result - reference)))
@@ -125,7 +164,7 @@ def tune(
             )
             return
         calls[schedule] = call
-        records[schedule] = (elapsed, error, checks)
+        records[schedule] = (elapsed, error, checks, generation)
         call()
         sync()
 
@@ -140,30 +179,59 @@ def tune(
 
         accept(f"{xp.__name__}.matmul", matmul, ())
 
-    for schedule in islice(proposals, budget):
-        if not isinstance(schedule, (Simd, Mma)):
-            raise TypeError("expected Simd(...) or Mma(...)")
-        if isinstance(schedule, Mma) != gpu:
-            refused.append(Refusal(schedule, "schedule and array backends differ"))
-            continue
-        try:
-            kernel = problem.build(schedule)
-            if schedule in calls:
-                continue
-            call = kernel.prepare(a, b, out=out)
-        except ValueError as exc:
-            refused.append(Refusal(schedule, str(exc)))
-            continue
-        accept(schedule, call, kernel.checks)
+    def measure(generation):
+        samples = warm_samples(
+            calls,
+            sync,
+            rounds=rounds,
+            batch=batch,
+            seed=seed + generation,
+            clock=perf_counter,
+        )
+        trials = [
+            Trial(key, first, tuple(samples[key]), error, checks, born)
+            for key, (first, error, checks, born) in records.items()
+        ]
+        trials.sort(key=lambda item: item.median_s)
+        return tuple(trials)
 
-    samples = warm_samples(
-        calls, sync, rounds=rounds, batch=batch, seed=seed, clock=perf_counter
-    )
-    trials = [
-        Trial(key, first, tuple(samples[key]), error, checks)
-        for key, (first, error, checks) in records.items()
-    ]
-    trials.sort(key=lambda item: item.median_s)
+    policy = proposals if isinstance(proposals, Evolution) else None
+    initial = iter(policy.initial if policy else proposals)
+    limit = min(policy.population, budget) if policy else budget
+    candidates = islice(initial, limit)
+    remaining = budget
+    generation = 0
+    rng = random.Random(seed)
+    seen = []
+    while True:
+        for schedule in candidates:
+            remaining -= 1
+            if not isinstance(schedule, (Simd, Mma)):
+                raise TypeError("expected Simd(...) or Mma(...)")
+            if isinstance(schedule, Mma) != gpu:
+                refused.append(Refusal(schedule, "schedule and array backends differ"))
+                continue
+            seen.append(schedule)
+            try:
+                kernel = problem.build(schedule)
+                if schedule in calls:
+                    continue
+                call = kernel.prepare(a, b, out=out)
+            except ValueError as exc:
+                refused.append(Refusal(schedule, str(exc)))
+                continue
+            accept(schedule, call, kernel.checks, generation)
+        trials = measure(generation)
+        if not policy or not remaining:
+            break
+        limit = min(remaining, policy.population)
+        if any(isinstance(t.schedule, (Simd, Mma)) for t in trials):
+            candidates = policy.children(trials, seen, rng, limit)
+        else:
+            candidates = tuple(islice(initial, limit))
+        if not candidates:
+            break
+        generation += 1
     return Selection(
-        tuple(trials), tuple(refused), calls[trials[0].schedule] if trials else None
+        trials, tuple(refused), calls[trials[0].schedule] if trials else None
     )

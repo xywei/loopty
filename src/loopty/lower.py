@@ -674,11 +674,31 @@ class _ProcessCompiler(CCompiler):
 
 @functools.cache
 def _process_compiler() -> _ProcessCompiler:
-    """The compiler every :class:`InProcessCTarget` of this process builds with."""
+    """The default C compiler shared by this process."""
     return _ProcessCompiler()
 
 
-class InProcessCTarget(_ReadDeclining, lp.ExecutableCTarget):
+class _ProcessCTarget(lp.ExecutableCTarget):
+    """Ordinary Loopy code generation with Loopty's process-local compiler.
+
+    Put kernel-specific flags in Loopy build_options. They survive pickling
+    and participate in the compiler cache key without mutating the toolchain.
+    """
+
+    def __init__(self, compiler: Any = None, fortran_abi: bool = False) -> None:
+        if compiler is None:
+            compiler = _process_compiler()
+        super().__init__(compiler=compiler, fortran_abi=fortran_abi)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {key: value for key, value in self.__dict__.items() if key != "compiler"}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self.compiler = _process_compiler()
+
+
+class InProcessCTarget(_ReadDeclining, _ProcessCTarget):
     """``lp.ExecutableCTarget``, with every condition in the code that runs.
 
     loopy hoists a condition shared by every instruction of a kernel as far out
@@ -709,18 +729,6 @@ class InProcessCTarget(_ReadDeclining, lp.ExecutableCTarget):
 
     hash_fields = (*lp.ExecutableCTarget.hash_fields, "arithmetic")
     arithmetic = CODE_DIGEST
-
-    def __init__(self, compiler: Any = None, fortran_abi: bool = False) -> None:
-        if compiler is None:
-            compiler = _process_compiler()
-        super().__init__(compiler=compiler, fortran_abi=fortran_abi)
-
-    def __getstate__(self) -> dict[str, Any]:
-        return {key: value for key, value in self.__dict__.items() if key != "compiler"}
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self.compiler = _process_compiler()
 
     def get_host_ast_builder(self) -> Any:
         return _HostCodeWithoutConditionals(self)
