@@ -60,7 +60,10 @@ existing search. A cheaper expression can still lose on a particular machine.
    multiplication. Nested reductions, conversions and conditional identities
    are outside this subset.
 2. Egglog runs up to `rounds=4` rounds and extracts one expression by tree
-   cost. Check the 10,000-row limit between rounds. A single round may
+   cost by default. Set `extractor="greedy-dag"` on `RewriteSearch` to
+   count shared subexpressions. A larger tree may have fewer distinct
+   operations, as in [this example](../tests/test_shared_extraction.py).
+   Storage and loop costs enter after replay. Check the 10,000-row limit between rounds. A single round may
    temporarily exceed it, in which case the proposal is discarded.
    Lanky searches breadth first for a sequence of directed
    [`Schedule.rewrite` steps](../src/loopty/rewriting.py) that produces that
@@ -113,6 +116,44 @@ Replay must preserve its binders, domain, original loop domain and
 exactness. A triangular bound on j is allowed. The statement containing
 the sum must itself be unguarded. Search skips exact sums, runtime masks,
 and nested reductions. It never reorders the summation.
+
+## Discover a two-pass contraction
+
+The [contraction provider](../src/loopty/contractions.py) handles a separate
+class of bounded sums. For an unguarded rectangular matrix output it matches
+the roles of the two output indices and two reduction indices. It extracts
+an alternative for A U Bᵀ and asks the ordinary rewrite machinery to replay
+`lanky.known.two_passes` and keep U Bᵀ in a fresh temporary. It compares
+the replayed nested sum to the graph before accepting the proposal. Exact
+reductions, transposed reads and runtime masks are outside this rule.
+
+```python
+from benchmarks.sum_factorization import dense, fixture
+from loopty.egraphs import ContractionSearch
+from loopty.search import search
+
+frontier = search(
+    dense, inputs=fixture(32, 32), accuracy_inputs=fixture(),
+    rewrite=ContractionSearch(dense.Y), budget=2, precompute=False,
+)
+```
+
+Use the development version of Lanky with
+[`two_passes` and `collect`](https://github.com/xywei/lanky/pull/244).
+Import the former from `lanky.known` to replay the printed recipe.
+Lean can prove both the library identity and the generated rewrite. A
+tested reading of a Python annotation still limits the effective evidence
+to `tested`. A stricter threshold reports the limiting prerequisite.
+
+## Repeated searches
+
+Pass the same process-local `cache={}` dictionary to repeated calls of
+`search`. Scalar proposals reuse rule indices for the same abstract expression,
+rules, limits and extraction mode. Each hit checks the scope and replays
+the named rules against the current schedule. C timing reuses executors for
+matching translation units, sizes, target and platform identity. Each search
+binds fresh buffers and recomputes accuracy and evidence. Clear the dictionary
+when finished to release the entries.
 
 ## What a proof hint establishes
 

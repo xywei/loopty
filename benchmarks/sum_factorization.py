@@ -8,9 +8,16 @@ specifies which one to store.
 
 Run ``python benchmarks/sum_factorization.py`` to check both C schedules
 against NumPy and inspect the prerequisites of the generated Lean goal.
+Pass ``--search --size 32`` to discover the two-pass schedule automatically
+and report JSON for both C candidates. Search times square matrices and
+checks accuracy separately on a small rectangular fixture. Replay its
+recipes with ``from lanky.known import two_passes``.
 """
 
 from __future__ import annotations
+
+import argparse
+import json
 
 import numpy as np
 from lanky import claim
@@ -68,7 +75,31 @@ def fixture(m=3, n=4):
     )
 
 
-if __name__ == "__main__":
+def search_report(size, *, timing=None, clock=None):
+    """Compare the dense kernel and the automatically retained contraction."""
+    from loopty.egraphs import ContractionSearch
+    from loopty.search import search
+
+    check = fixture()
+    frontier = search(
+        dense,
+        inputs=fixture(size, size),
+        accuracy_inputs=check,
+        rewrite=ContractionSearch(dense.Y),
+        precompute=False,
+        middle=False,
+        budget=2,
+        timing=timing,
+        clock=clock,
+    )
+    report = frontier.to_json()
+    del report["state"]
+    report["accuracy_shape"] = list(check["Y"].shape)
+    report["recipe_import"] = "from lanky.known import two_passes"
+    return report
+
+
+def check_explicit():
     args = fixture()
     expected = args["A"] @ args["U"] @ args["B"].T
     schedule = factored()
@@ -90,3 +121,23 @@ if __name__ == "__main__":
         raise ValueError(goal.declined)
     print("Effective structural rewrite evidence", strength)
     print("Lean goal prerequisites", goal.rests_on)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--search", action="store_true", help="discover and time both schedules"
+    )
+    parser.add_argument(
+        "--size", type=int, default=32, help="square matrix size for search"
+    )
+    options = parser.parse_args()
+    if options.size < 1:
+        parser.error("--size must be positive")
+    if options.search:
+        report = search_report(options.size)
+        print(json.dumps(report))
+        if len(report["points"]) != 2:
+            raise SystemExit("search did not measure both schedules")
+    else:
+        check_explicit()

@@ -136,3 +136,46 @@ and `keep=("V",)` instruct Loopty to store U Bᵀ. For A of shape (m, n)
 and U and B of shape (n, m), this changes m²n² summands to 2mn² and
 requires n² temporary cells. The script checks the resulting obligations.
 Scalar equality saturation does not discover this algorithm automatically.
+
+Run the following commands with the development Lanky library that includes
+`lanky.known.two_passes`. The first asks the contraction provider to find the
+decomposition. The second compares tree and greedy DAG extraction with a
+separate in-memory cache per mode. Each iteration still runs the checks.
+
+```sh
+python benchmarks/sum_factorization.py --search --size 64
+python benchmarks/egraph_search.py --only weighted_rows --budget 4 --dag --repeat-search 3
+```
+
+## Gaussian pair interactions and placement
+
+```sh
+python benchmarks/gaussian_pair_rewrite.py --elements 4096
+PYOPENCL_CTX=0:0 python benchmarks/gaussian_pair_rewrite.py --device opencl --elements 4096
+python benchmarks/placement_search.py --only weighted_rows --rows 4096 --columns 16 --tile 8
+python benchmarks/placement_search.py --only pairs --rows 4096 --columns 3 --tile 8
+```
+
+Select the actual FP64 OpenCL device in `PYOPENCL_CTX`. Each Gaussian
+pair run compares a direct two-density quadrature, a hand-selected table,
+the replayed algebraic rewrite and their combination. Periodic neighbors
+are sampled with replacement. OpenCL table fill and consumption use two
+kernels in the same in-order queue. Wall times include the fill and
+synchronization on resident data. Every variant is checked against NumPy at
+the requested sizes. OpenCL reports no ledger strength for the two-stage
+comparison. C also checks the ledger on a separate fixture.
+
+The C placement driver checks table allocation, effective storage and lifetime
+facts and agreement with NumPy before timing whole-table precomputation,
+substitution and tiled consumption. Add `--check-only` to either driver to
+skip warm measurements.
+
+## Guarded layer potential
+
+Run `python benchmarks/layer_rewrite.py --panels 30` with the development
+dependencies. The single-layer QBX example has nested reductions, complex
+division and nonzero conditions outside scalar search. The report records
+whether a scalar proposal exists and compares the source with four explicit
+alternatives under the same evidence gate. The accuracy fixture has three
+targets and three sources. Timing uses the full starfish at the requested
+panel count.

@@ -16,6 +16,13 @@ _MAX_ROWS = 10_000
 
 
 @dataclass(frozen=True)
+class ContractionSearch:
+    """Request a two-pass alternative for one dense contraction."""
+
+    where: Any
+
+
+@dataclass(frozen=True)
 class RewriteSearch:
     """Search one expression or summand using unconditional Real claims over + and *."""
 
@@ -24,19 +31,27 @@ class RewriteSearch:
     rounds: int = 4
     depth: int = 3
     attempts: int = 64
+    extractor: str = "tree"
 
     def __post_init__(self):
         if not isinstance(self.using, (tuple, list)) or not self.using:
             raise ValueError("give an ordered, nonempty sequence of claims")
         object.__setattr__(self, "using", tuple(self.using))
+        if self.extractor not in ("tree", "greedy-dag"):
+            raise ValueError("extractor must be tree or greedy-dag")
         for field in ("rounds", "depth", "attempts"):
             value = getattr(self, field)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{field} must be a positive integer")
 
 
-def propose(base, request: RewriteSearch):
+def propose(base, request: RewriteSearch | ContractionSearch, *, cache=None):
     """Return a replayed schedule or None for unsupported or unchanged input."""
+    if isinstance(request, ContractionSearch):
+        from loopty.contractions import propose_contraction
+
+        return propose_contraction(base, request.where)
+
     try:
         from egglog import EGraph, Expr, String, expr_parts, rewrite, var
         from lanky.derivation import derive
@@ -220,15 +235,6 @@ def propose(base, request: RewriteSearch):
         except Unsupported as exc:
             raise ValueError("only binary sums and products are supported") from exc
 
-    graph = EGraph()
-    graph.register(source, *rules)
-    for step in range(request.rounds + 1):
-        if sum(size for _, size in graph.all_function_sizes()) > _MAX_ROWS:
-            return None
-        if step == request.rounds or not graph.run(1).updated:
-            break
-    target = expr_parts(graph.extract(source))
-
     def key(schedule):
         value = schedule.term.stmt(stmt.id).expr
         return expr_parts(encode(value if reduction is None else value.body))
@@ -258,6 +264,40 @@ def propose(base, request: RewriteSearch):
                 return None
         return result
 
+    if cache is not None:
+        # Reuse only the path through the abstract expression, never a
+        # schedule or its evidence. The current scope supplied the leaves
+        # and decides every read equivalence afresh before we get here.
+        token = (
+            "loopty.scalar-path",
+            key(base),
+            request.using,
+            request.rounds,
+            request.depth,
+            request.attempts,
+            request.extractor,
+            guarded,
+            reduction is not None,
+        )
+        if token in cache:
+            expected, indices = cache[token]
+            replay = base
+            for index in indices:
+                replay = apply(replay, request.using[index])
+                if replay is None:
+                    break
+            if replay is not None and key(replay) == expected:
+                return replay
+
+    graph = EGraph()
+    graph.register(source, *rules)
+    for step in range(request.rounds + 1):
+        if sum(size for _, size in graph.all_function_sizes()) > _MAX_ROWS:
+            return None
+        if step == request.rounds or not graph.run(1).updated:
+            break
+    target = expr_parts(graph.extract(source, extractor=request.extractor))
+
     path = derive(
         base,
         target,
@@ -267,4 +307,8 @@ def propose(base, request: RewriteSearch):
         depth=request.depth,
         attempts=request.attempts,
     )
-    return path.result if path and path.steps else None
+    if not path or not path.steps:
+        return None
+    if cache is not None:
+        cache[token] = target, tuple(request.using.index(step) for step in path.steps)
+    return path.result
