@@ -159,6 +159,32 @@ reduction step. Static panels are limited to 48 KiB. Staging can save
 loads and still cost time, so compare both versions on the target device.
 `explain()` shows storage, tile geometry and the checks performed.
 
+### Exchange partial sums within a warp
+
+For a C-contiguous FP64 CuPy array `a` of shape `(rows, cols)`, bind
+one warp per row. The result is a dense vector of length `rows`.
+
+```python
+from loopty.loopy_ext import WarpSum
+
+kernel = WarpSum(*a.shape, allow_reassociation=True).build()
+run = kernel.prepare(a)
+sums = run()
+```
+
+Each lane adds columns 32 apart. Missing inputs contribute positive
+zero, so even a short last group executes all five
+[`__shfl_down_sync` exchanges](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html).
+Only lane zero writes. This changes the addition order and may change
+rounding or signed zeros. Use this path only when that is acceptable.
+`kernel.checks` describes the coverage and participation checks.
+As with GEMM, repeated calls overwrite the same destination on the
+current stream. Supply `out=` to reuse your own disjoint buffer.
+
+Run `python benchmarks/warp_sum.py 4096 77 256 1024 4096` for a resident
+comparison with `cupy.sum(axis=1, out=...)`. Warm timings include Python
+dispatch. Each method is checked against a host long-double sum.
+
 ### Select a schedule on real inputs
 
 `Gemm.tune` takes an iterable of proposed schedules. The caller supplies

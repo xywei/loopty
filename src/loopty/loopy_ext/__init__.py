@@ -3,6 +3,7 @@
 from .evolution import Evolution
 from .match import GemmChain, Product, match_gemms
 from .plan import Gemm, Kernel, Mma, Refusal, Simd
+from .warp import WarpSum
 
 __all__ = [
     "Evolution",
@@ -13,5 +14,6 @@ __all__ = [
     "Product",
     "Refusal",
     "Simd",
+    "WarpSum",
     "match_gemms",
 ]

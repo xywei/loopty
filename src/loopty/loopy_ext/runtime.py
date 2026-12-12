@@ -34,18 +34,7 @@ def _bind(kernel, a, b, *, out):
     out = _buffers(problem, a, b, out, xp)
 
     if gpu:
-        grid, block = kernel.launch
-        raw = xp.RawKernel(kernel.source(), "mma_gemm")
-
-        def submit():
-            if xp.cuda.runtime.getDevice() != device.id:
-                raise ValueError(
-                    f"switch back to CUDA device {device.id} before launch"
-                )
-            raw((grid,), (block,), (a, b, out))
-            return out
-
-        return submit, out
+        return _cuda_call(xp, kernel, (a, b, out)), out
 
     if not out.flags.writeable:
         raise ValueError("C must be writable")
@@ -58,17 +47,36 @@ def _bind(kernel, a, b, *, out):
     return call, out
 
 
+def _cuda_call(xp, kernel, args):
+    device = xp.cuda.Device().id
+    grid, block = kernel.launch
+    raw = xp.RawKernel(kernel.source(), kernel.unit.default_entrypoint.name)
+
+    def submit():
+        if xp.cuda.runtime.getDevice() != device:
+            raise ValueError(f"switch back to CUDA device {device} before launch")
+        raw((grid,), (block,), args)
+        return args[-1]
+
+    return submit
+
+
 def _buffers(problem, a, b, out, xp):
-    gpu = xp is not np
-    if gpu:
-        device = xp.cuda.Device()
     m, n, k = problem.m, problem.n, problem.k
     left = (k, m) if problem.transpose_a else (m, k)
     right = (n, k) if problem.transpose_b else (k, n)
+    return _destination(xp, (("A", a, left), ("B", b, right)), ("C", out, (m, n)))
+
+
+def _destination(xp, inputs, output):
+    """Check all dense input bindings before allocating the destination."""
+    gpu = xp is not np
+    if gpu:
+        device = xp.cuda.Device()
     spans = []
-    for name, x, shape in (("A", a, left), ("B", b, right), ("C", out, (m, n))):
-        if name == "C" and x is None:
-            return xp.empty((m, n), dtype=np.float64)
+    for name, x, shape in (*inputs, output):
+        if name == output[0] and x is None:
+            return xp.empty(shape, dtype=np.float64)
         if not (
             isinstance(x, xp.ndarray)
             and x.shape == shape
@@ -84,10 +92,10 @@ def _buffers(problem, a, b, out, xp):
         if ptr % 8:
             raise ValueError(f"{name} needs double alignment")
         if any(start < end and ptr < stop for start, stop in spans):
-            raise ValueError("A, B and C must use disjoint buffers")
+            raise ValueError("inputs and output must use disjoint buffers")
         spans.append((ptr, end))
 
-    return out
+    return output[1]
 
 
 def _span(x, gpu):
