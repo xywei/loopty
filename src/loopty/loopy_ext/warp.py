@@ -150,6 +150,12 @@ class WarpKernel:
     launch: tuple[int, int]
     checks: tuple[str, ...]
 
+    shared_bytes = 0
+
+    @property
+    def entrypoint(self) -> str:
+        return self.unit.default_entrypoint.name
+
     def prepare(self, a, *, out=None):
         """Bind dense CuPy arrays once on the active device."""
         from .runtime import _cuda_call, _cupy, _destination
