@@ -23,7 +23,7 @@ import pytest
 from lanky.prelude import Int, Nat, Real
 from lanky.terms import Abs
 
-from loopty import Arr, Fin, Schedule, kernel
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty import refusal as refusal_module
 from loopty.compiled import SlowCall
 from loopty.executor import LoopyExecutor
@@ -148,6 +148,25 @@ def written_gather(
 def chosen_narrow(s: np.int8, x: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):  # noqa: F821
     for i in y.dom:
         y[i] = x[where(s + 1 > 0, i, i + 1000)]
+
+
+@kernel
+def explicit_count(
+    s: np.int8, cnt: Arr[Fin[n], Nat], y: Arr[Fin[m], Real],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = reduce_sum(1.0 for j in Fin[cnt[s + 1]])
+
+
+@kernel
+def ragged_count(
+    s: np.int8,
+    cnt: Arr[Fin[n], Nat],  # noqa: F821
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[m], Real],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = reduce_sum(1.0 for j in val.dom[s + 1])
 
 
 @kernel
@@ -454,6 +473,97 @@ def test_the_condition_of_a_select_in_a_subscript_is_bounded():
         call(**wrapped)
     spans = chosen_narrow.term.subscript_spans
     assert any(np.dtype(np.int8) in span.dtypes for span in spans), spans
+
+
+@pytest.mark.parametrize("kern", [explicit_count, ragged_count])
+def test_count_subscript_is_checked_before_an_empty_reduction(kern):
+    # Row 128 exists, but an int8 addition would read row -128 instead.
+    # No output points means no loop bound read. An empty *inner* loop
+    # still has to read its bound.
+    term = kern.term
+    sizes = dict(n=129, m=1, s=127)
+    check = refusal_module._check_access_values
+    assert check(term, sizes)
+    assert not check(term, dict(sizes, m=0))
+    assert not check(term, dict(sizes, s=126))
+    (reason,) = refusal_module.wrapping_spans(term, sizes)
+    assert "s + 1" in reason and "int8" in reason
+
+    from loopty.interpret import interpret
+
+    counts = np.zeros(129, dtype=np.int64)
+    args = dict(s=np.int8(127), cnt=counts, y=np.zeros(1))
+    if kern is ragged_count:
+        args["val"] = Arr.ragged(counts, values=[])
+    assert isinstance(_native(kern, args), IndexError)
+    with np.errstate(all="ignore"), pytest.raises(IndexError, match="-128"):
+        interpret(term, args)
+
+
+def test_refusal_replays_the_bound_in_the_native_dtype():
+    call = Schedule(explicit_count).compiled()
+    cnt = np.zeros(129, dtype=np.int64)
+    cnt[127] = 3
+    output = np.zeros(1)
+    call(s=np.int8(126), cnt=cnt, y=output)
+    assert output[0] == 3
+    with (
+        np.errstate(all="ignore"),
+        pytest.warns(SlowCall, match="may wrap"),
+        pytest.raises(IndexError, match="-128"),
+    ):
+        call(s=np.int8(127), cnt=cnt, y=output)
+    assert output[0] == 3
+
+
+def test_discarded_condition_checks_the_native_index():
+    @kernel
+    def ignored(
+        b: Arr[Fin[n], np.int8],  # noqa: F821
+        x: Arr[Fin[256], Real],
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            if x[b[i] + 1 + 127] > 0:
+                pass
+            y[i] = 1.0
+
+    # The exact index belongs to [0, 255]. In int8 the second index is -1.
+    arrays = dict(b=np.array([-128, 127], np.int8), x=np.zeros(256), y=np.zeros(2))
+    assert isinstance(_native(ignored, arrays), IndexError)
+    call = Schedule(ignored).compiled()
+    with (
+        np.errstate(all="ignore"),
+        pytest.warns(SlowCall, match="may wrap"),
+        pytest.raises(IndexError, match="-1 is negative"),
+    ):
+        call(**arrays)
+    np.testing.assert_array_equal(arrays["y"], [1.0, 0.0])
+
+
+def test_discarded_read_cannot_trust_a_rewritten_index_sort():
+    @kernel
+    def ignored(
+        idx: Arr[Fin[n], Fin[4]], x: Arr[Fin[2], Real], y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            idx[i] = 6
+        for i in y.dom:
+            if x[idx[i] // 2] > 0:
+                pass
+            y[i] = 1.0
+
+    # The division cannot wrap, but the Fin[4] premise no longer holds.
+    args = dict(idx=np.array([1], np.int32), x=np.zeros(2), y=np.zeros(1))
+    assert isinstance(_native(ignored, args), IndexError)
+    call = Schedule(ignored).compiled()
+    with (
+        pytest.warns(SlowCall, match="element sort of idx"),
+        pytest.raises(IndexError, match="index 3"),
+    ):
+        call(**args)
+    np.testing.assert_array_equal(args["idx"], [6])
+    np.testing.assert_array_equal(args["y"], [0.0])
 
 
 def test_a_store_whose_safety_the_values_decide_names_the_store():

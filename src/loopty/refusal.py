@@ -365,6 +365,17 @@ class NeedsHostValues(Exception):
     """
 
 
+def _access_facts(term: Term) -> list[Any]:
+    """Include discarded conditions with the writes their index sorts depend on."""
+    from dataclasses import replace
+
+    from loopty.typing import in_bounds_facts
+
+    if term.evaluations:
+        term = replace(term, stmts=(*term.stmts, *term.evaluations), evaluations=())
+    return in_bounds_facts(term, term.name, include_temporaries=True)
+
+
 def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
     """Project the ledger's possible out-of-bounds accesses onto call parameters.
 
@@ -379,10 +390,9 @@ def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
     from lanky.ledger import Status
 
     from loopty.oracle import Empty, Subset
-    from loopty.typing import in_bounds_facts
 
     doubtful = []
-    for fact in in_bounds_facts(term, term.name, include_temporaries=True):
+    for fact in _access_facts(term):
         if fact.rests_on:
             # A type or layout that the term writes can change during this call.
             return None
@@ -433,10 +443,9 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
     from lanky.ledger import Status
 
     from loopty.oracle import Empty, Subset
-    from loopty.typing import in_bounds_facts
 
     found: list[str] = []
-    for fact in in_bounds_facts(term, term.name, include_temporaries=True):
+    for fact in _access_facts(term):
         if fact.rests_on or fact.status is Status.DECIDED:
             continue
         if isinstance(fact.term, Subset):
@@ -471,7 +480,7 @@ def resting_accesses(term: Term) -> tuple[list[str], list[str]]:
     from lanky.ledger import fact_id
 
     from loopty.term import ArrType
-    from loopty.typing import _element_sort_ids, _rewritten_layouts, in_bounds_facts
+    from loopty.typing import _element_sort_ids, _rewritten_layouts
 
     owner = term.name
     meaning: dict[str, tuple[str, tuple[str, ...]]] = {}
@@ -496,7 +505,7 @@ def resting_accesses(term: Term) -> tuple[list[str], list[str]]:
                 meaning.setdefault(fact.id, (f"the declared layout of {name}", ()))
     found: list[str] = []
     names: list[str] = []
-    for fact in in_bounds_facts(term, owner, include_temporaries=True):
+    for fact in _access_facts(term):
         if not fact.rests_on:
             continue
         subject, cut, _rest = fact.statement.partition(" is in bounds")
@@ -561,6 +570,7 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
     """
     from lanky.terms import init_args
 
+    from loopty.flow import statement_accesses
     from loopty.promotion import Promotion
 
     promotion = Promotion(term)
@@ -627,11 +637,8 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
                 ))
             visit(expr.body, expr.domain, stmt, into)
             return
-        if isinstance(expr, Access):
-            visit(expr.indices, points, stmt, in_subscripts)
-            return
-        if isinstance(expr, prim.Subscript):
-            visit(expr.index, points, stmt, in_subscripts)
+        if isinstance(expr, Access | prim.Subscript):
+            # Each nested access has its own entry in statement_accesses.
             return
         if isinstance(expr, prim.If):
             visit(
@@ -654,9 +661,15 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
         for arg in init_args(expr):
             visit(arg, points, stmt, into)
 
-    for stmt in term.stmts:
+    # Discarded conditions are evaluated by Python even when lowering omits
+    # them. Their in-bounds facts also count in mathematical integers.
+    for stmt in (*term.stmts, *term.evaluations):
         loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
-        visit(stmt.assignee.indices, stmt.domain, stmt, in_subscripts)
+        # Use the same access domains as the in-bounds facts. In particular,
+        # Fin[cnt[s + 1]] and val.dom[s + 1] read cnt before entering the
+        # loop, even when its body has no points and never mentions cnt.
+        for _array, indices, _kind, _inames, points in statement_accesses(stmt, term):
+            visit(indices, points, stmt, in_subscripts)
         visit(stmt.expr, stmt.domain, stmt, None)
         if stmt.path:
             for condition, points in stmt.path:
