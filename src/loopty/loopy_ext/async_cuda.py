@@ -46,6 +46,7 @@ def _action(program, name):
             rounds=program.rounds(operand),
             row=row,
             col=col,
+            dst_col=program.cuda_col(operand, "row", "col"),
             offset=offset,
             src=operand,
             dst="s" + operand.lower(),
@@ -61,7 +62,15 @@ def _action(program, name):
     if name in ("ready", "release"):
         return "__syncthreads();"
     if name == "compute":
-        return _COMPUTE.substitute(slot_offset=program.slot_offset)
+        a_row = "i + x * 16 + 8 * (r % 2)"
+        b_row = "k0 + lane % 4 + 4 * r"
+        return _COMPUTE.substitute(
+            slot_offset=program.slot_offset,
+            a_row=a_row,
+            a_col=program.cuda_col("A", a_row, "k0 + lane % 4 + 4 * (r / 2)"),
+            b_row=b_row,
+            b_col=program.cuda_col("B", b_row, "j + 8 * x"),
+        )
     raise ValueError(f"unsupported CUDA panel action {name!r}")
 
 
@@ -69,7 +78,7 @@ _COPY = Template(r"""if (q < steps) {
 #pragma unroll
   for (int r = 0; r < $rounds; r++) {
     int row = $row, col = $col;
-    transfer_pair(&$dst[q % S][row][col], $src + $offset);
+    transfer_pair(&$dst[q % S][row][$dst_col], $src + $offset);
   }
 }""")
 
@@ -81,10 +90,10 @@ for (int k0 = 0; k0 < DEPTH; k0 += 8) {
   for (int x = 0; x < 4; x++) {
 #pragma unroll
     for (int r = 0; r < 4; r++)
-      a[x][r] = sa[slot][i + x * 16 + 8 * (r % 2)][k0 + lane % 4 + 4 * (r / 2)];
+      a[x][r] = sa[slot][$a_row][$a_col];
 #pragma unroll
     for (int r = 0; r < 2; r++)
-      b[x][r] = sb[slot][k0 + lane % 4 + 4 * r][j + 8 * x];
+      b[x][r] = sb[slot][$b_row][$b_col];
   }
 #pragma unroll
   for (int x = 0; x < 4; x++) {

@@ -234,6 +234,32 @@ The driver skips incompatible panel depths. Warm times include dispatch
 and synchronization per batch. Always compare on the intended shapes,
 especially when K is short.
 
+### Tune the shared layout without changing the input arrays
+
+```python
+padded = staged.copy_async(depth=8, padding=(4, 4))
+mixed = staged.copy_async(depth=16, padding=(0, 4), swizzle=("A",))
+compact = staged.copy_async(depth=16, padding=(0, 0), swizzle=("A", "B"))
+print(p.build(mixed).explain())
+policy = Evolution([tile, padded, mixed, compact])
+```
+
+Padding changes the stride between shared rows. A swizzle instead uses
+row bits to permute groups of four columns within a shared row. They
+can be combined independently for each operand. Both the copy writer and
+the fragment reader use the same physical column. Global input order
+and the order of the K reduction stay fixed.
+
+For 16-wide A panels and 64-wide B panels, the physical column is
+`col ^ ((row & 3) << 2)`. For 8-wide A it is `col ^ ((row & 2) << 1)`.
+The checker compares each mapping with an independent permutation table
+and verifies complete 16-byte pairs. The generated-source tests trace
+individual elements from transfers to every fragment register.
+
+Run `python benchmarks/blas_layouts.py gpu 1024x1024x1024 4096x4096x4096 --shared-layouts`
+to compare both depths at two stages. Padding may improve one shape
+while swizzling improves another. The default has no swizzle.
+
 ### Exchange partial sums within a warp
 
 For a C-contiguous FP64 CuPy array `a` of shape `(rows, cols)`, bind

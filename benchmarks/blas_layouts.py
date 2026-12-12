@@ -46,14 +46,29 @@ def _dgemm(path, a, b, out):
     return call
 
 
-def layouts(sm, wide=False, *, async_panels=False, k=None):
-    if async_panels:
+def layouts(sm, *, mode=None, k=None):
+    if mode in ("async-panels", "shared-layouts"):
         if sm is None or sm < 90:
             raise ValueError("async panels require SM90 or newer")
         direct = Mma(sm=sm, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
-        yield direct
+        if mode == "async-panels":
+            yield direct
         for depth in (8, 16):
             if k is not None and k % depth:
+                continue
+            if mode == "shared-layouts":
+                for padding, swizzle in (
+                    ((2, 8), ()),
+                    ((2, 4), ()),
+                    ((4, 4), ()),
+                    ((0, 0), ()),
+                    ((0, 4), ("A",)),
+                    ((4, 0), ("B",)),
+                    ((0, 0), ("A", "B")),
+                ):
+                    yield direct.stage("A", "B").copy_async(
+                        depth=depth, padding=padding, swizzle=swizzle
+                    )
                 continue
             for stages in (1, 2, 3):
                 yield (
@@ -61,7 +76,7 @@ def layouts(sm, wide=False, *, async_panels=False, k=None):
                     .copy_async(depth=depth)
                     .pipeline(stages=stages)
                 )
-    elif wide:
+    elif mode == "wide":
         if sm is None or sm < 90:
             raise ValueError("wide MMA requires SM90 or newer")
         for grid in [(1, 4), (2, 2)]:
@@ -84,7 +99,7 @@ def layouts(sm, wide=False, *, async_panels=False, k=None):
                 yield tile.stage("A", "B")
 
 
-def compare(xp, shape, libs, seed=17, rounds=7, wide=False, async_panels=False):
+def compare(xp, shape, libs, seed=17, rounds=7, mode=None):
     m, n, k = shape
     gpu = xp is not np
     sm = int(xp.cuda.Device().compute_capability) if gpu else None
@@ -102,7 +117,7 @@ def compare(xp, shape, libs, seed=17, rounds=7, wide=False, async_panels=False):
     for path in libs:
         calls[path.split("/")[-1]] = _dgemm(path, a, b, out)
     problem = Gemm(m, n, k, allow_mma=gpu, allow_fma=not gpu)
-    for plan in layouts(sm, wide, async_panels=async_panels, k=k):
+    for plan in layouts(sm, mode=mode, k=k):
         calls[str(plan)] = problem.build(plan).prepare(a, b, out=out)
     first, errors = {}, {}
     for name, call in calls.items():
@@ -139,8 +154,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--seed", type=int, default=17)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--wide", action="store_true")
-    mode.add_argument("--async-panels", action="store_true")
+    for name in ("wide", "async-panels", "shared-layouts"):
+        mode.add_argument("--" + name, action="store_const", const=name, dest="mode")
     args = parser.parse_args()
     if args.target == "gpu":
         import cupy as xp
@@ -157,8 +172,7 @@ if __name__ == "__main__":
                     shape,
                     args.cblas,
                     seed=args.seed,
-                    wide=args.wide,
-                    async_panels=args.async_panels,
+                    mode=args.mode,
                 )
             ),
             flush=True,

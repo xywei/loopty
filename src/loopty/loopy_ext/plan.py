@@ -56,6 +56,7 @@ class AsyncCopy:
     depth: int = 8
     padding: tuple[int, int] = (2, 8)
     bytes: int = 16
+    swizzle: tuple[str, ...] = ()
 
     def program(self, problem: Gemm) -> AsyncProgram:
         if type(self.bytes) is not int or self.bytes != 16:
@@ -77,6 +78,7 @@ class AsyncCopy:
             self.depth + self.padding[0],
             64 + self.padding[1],
             self.stages - 1,
+            swizzle=self.swizzle,
         )
 
 
@@ -106,11 +108,20 @@ class Mma:
         )
 
     def copy_async(
-        self, *, bytes: int = 16, depth: int = 8, padding: tuple[int, int] = (2, 8)
+        self,
+        *,
+        bytes: int = 16,
+        depth: int = 8,
+        padding: tuple[int, int] = (2, 8),
+        swizzle: tuple[str, ...] = (),
     ) -> Mma:
         """Configure transfers for staged panels, double buffered by default."""
         movement = replace(
-            self.movement or AsyncCopy(), bytes=bytes, depth=depth, padding=padding
+            self.movement or AsyncCopy(),
+            bytes=bytes,
+            depth=depth,
+            padding=padding,
+            swizzle=swizzle,
         )
         return replace(self, movement=movement)
 
@@ -339,6 +350,8 @@ class Kernel:
                     f"{p.stages} stages ({p.shared_bytes} dynamic shared bytes, "
                     f"pitches {p.pitch_a}/{p.pitch_b}, 2 barriers per panel)"
                 )
+                if p.swizzle:
+                    lines.append("XOR shared columns of " + " and ".join(p.swizzle))
             else:
                 size = (
                     8

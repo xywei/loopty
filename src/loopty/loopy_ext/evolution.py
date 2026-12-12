@@ -36,8 +36,21 @@ def _neighbors(s):
             yield s.pipeline(stages=stages)
         for depth in (8, 16):
             yield replace(s, movement=replace(s.movement, depth=depth))
-        for padding in ((0, 0), (2, 0), (0, 8), (2, 8)):
-            yield replace(s, movement=replace(s.movement, padding=padding))
+        # Keep plain layouts as controls for each swizzled variant.
+        for padding, swizzle in (
+            ((0, 0), ()),
+            ((2, 0), ()),
+            ((0, 8), ()),
+            ((2, 8), ()),
+            ((0, 4), ()),
+            ((2, 4), ()),
+            ((4, 4), ()),
+            ((0, 4), ("A",)),
+            ((0, 0), ("B",)),
+            ((0, 0), ("A", "B")),
+        ):
+            movement = replace(s.movement, padding=padding, swizzle=swizzle)
+            yield replace(s, movement=movement)
     else:
         if s.supports_async:
             yield s.stage("A", "B").copy_async()
@@ -64,6 +77,11 @@ def _cross(left, right):
             left.movement,
             stages=right.movement.stages,
             padding=(left.movement.padding[0], right.movement.padding[1]),
+            swizzle=tuple(
+                operand
+                for operand, parent in (("A", left), ("B", right))
+                if operand in parent.movement.swizzle
+            ),
         )
         return replace(left, movement=movement)
     # Transfer the warp grid and staging together. A different instruction
@@ -115,8 +133,9 @@ class Evolution:
                     if not isinstance(params["movement"], dict):
                         raise ValueError("expected an async copy recipe in report")
                     movement = dict(params["movement"])
-                    if isinstance(movement.get("padding"), list):
-                        movement["padding"] = tuple(movement["padding"])
+                    for field in ("padding", "swizzle"):
+                        if isinstance(movement.get(field), list):
+                            movement[field] = tuple(movement[field])
                     params["movement"] = AsyncCopy(**movement)
                 seeds.append(Mma(**params))
             elif row["kind"] == "Simd":

@@ -27,6 +27,7 @@ def test_async_report_rebuilds_hashable_recipes_and_reads_legacy_reports():
     schedule = replace(STAGED, movement=AsyncCopy(stages=3, depth=16, padding=(4, 2)))
     selection = tuning.Selection((_trial(schedule), _trial(DIRECT)), (), None)
     report = json.loads(json.dumps(selection.to_json()))
+    report["trials"][0]["schedule"]["movement"].pop("swizzle")
     report["trials"][1]["schedule"].pop("movement")
     seeds = Evolution.from_report(report).initial
     assert seeds == (schedule, DIRECT)
@@ -53,7 +54,14 @@ def test_async_neighbors_include_direct_and_synchronous_comparisons():
     assert {copy.stages for copy in copies} == {1, 2, 3}
     assert {copy.depth for copy in copies} == {8, 16}
     assert all(copy.bytes == 16 for copy in copies)
-    assert (0, 0) in {copy.padding for copy in copies}
+    assert {
+        ((0, 4), ("A",)),
+        ((0, 0), ("B",)),
+        ((0, 0), ("A", "B")),
+        ((0, 0), ()),
+        ((2, 4), ()),
+        ((4, 4), ()),
+    } <= {(copy.padding, copy.swizzle) for copy in copies}
     assert _children(parent, limit=2) == children[:2]
     problem = Gemm(128, 64, 16, allow_mma=True)
     for child in children:
@@ -85,3 +93,39 @@ def test_async_parents_cross_padding_and_pipeline():
     assert crossed not in _children(first)
     assert crossed not in _children(second)
     assert crossed in _children(first, second)
+
+
+def test_swizzled_report_replay_preserves_custom_policy():
+    schedule = replace(STAGED, movement=AsyncCopy(padding=(0, 4), swizzle=("A",)))
+    selection = tuning.Selection((_trial(schedule),), (), None)
+    report = json.loads(json.dumps(selection.to_json()))
+
+    def propose(parents, rng):
+        assert parents[0].schedule == schedule
+        yield parents[0].schedule.pipeline(stages=3)
+        raise AssertionError("exceeded the budget")
+
+    policy = Evolution.from_report(report, propose=propose)
+    assert set(policy.initial) == {schedule}
+    assert report["trials"][0]["schedule"]["movement"]["swizzle"] == ["A"]
+    trials = tuple(map(_trial, policy.initial))
+    assert policy.children(trials, policy.initial, Random(1), 1) == (
+        schedule.pipeline(stages=3),
+    )
+
+
+def test_async_crossover_keeps_each_operands_padding_and_swizzle_together():
+    first = replace(
+        STAGED, movement=AsyncCopy(stages=1, padding=(4, 6), swizzle=("A",))
+    )
+    second = replace(
+        STAGED, movement=AsyncCopy(stages=3, padding=(6, 4), swizzle=("B",))
+    )
+    combined = replace(
+        STAGED, movement=AsyncCopy(stages=3, padding=(4, 4), swizzle=("A", "B"))
+    )
+    plain = replace(STAGED, movement=AsyncCopy(stages=1, padding=(6, 6)))
+    children = _children(first, second)
+    assert combined in children
+    assert plain in children
+    assert Gemm(128, 64, 16, allow_mma=True).build(combined).checks

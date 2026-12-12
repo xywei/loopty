@@ -33,6 +33,27 @@ class AsyncProgram:
         "release",
     )
 
+    swizzle: tuple[str, ...] = ()
+
+    def _xor_bits(self, operand):
+        # Four FP64 columns per lane group. An eight-wide A row has
+        # only one spare column bit, so select it with row bit one.
+        _, width = self._shape(operand)
+        return (2, 1) if width == 8 else (3, 2)
+
+    def shared_col(self, operand, row, col):
+        """Physical column used by both the transfer and fragment loads."""
+        if operand not in self.swizzle:
+            return col
+        mask, shift = self._xor_bits(operand)
+        return col ^ ((row & mask) << shift)
+
+    def cuda_col(self, operand: str, row: str, col: str) -> str:
+        if operand not in self.swizzle:
+            return col
+        mask, shift = self._xor_bits(operand)
+        return f"(({col}) ^ ((({row}) & {mask}) << {shift}))"
+
     @property
     def shared_bytes(self) -> int:
         return 8 * self.stages * (128 * self.pitch_a + self.depth * self.pitch_b)
