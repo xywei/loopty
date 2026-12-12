@@ -62,7 +62,7 @@ def propose(base, request: RewriteSearch):
         return None
     stmt = matches[0]
     if (
-        stmt.guard is not None
+        stmt.unnarrowed
         or stmt.kind != "assign"
         or term.array_types[array].dtype != Real
     ):
@@ -83,6 +83,10 @@ def propose(base, request: RewriteSearch):
 
     written = {s.assignee.array for s in term.stmts}
     leaves = {}
+    representatives = {}
+    guarded = stmt.guard is not None
+    if guarded and reduction is not None:
+        return None
 
     class Unsupported(Exception):
         pass
@@ -101,6 +105,18 @@ def propose(base, request: RewriteSearch):
                 indices = e.index_tuple
                 if all(type(i) is Var and i.name in scope for i in indices):
                     read = (name, tuple(i.name for i in indices))
+                    if guarded and read not in leaves:
+                        from loopty.read_equivalence import compare_reads
+
+                        for previous, cell in representatives.items():
+                            if (
+                                previous[0] == name
+                                and compare_reads(term, stmt, cell, e).equal
+                            ):
+                                leaves[read] = leaves[previous]
+                                break
+                        else:
+                            representatives[read] = e
                     return Scalar(str(leaves.setdefault(read, len(leaves))))
         raise Unsupported
 
@@ -139,9 +155,13 @@ def propose(base, request: RewriteSearch):
 
     def apply(schedule, claim):
         try:
-            result = schedule.rewrite(request.where, by=claim)
+            result = schedule.rewrite(request.where, by=claim, equal_reads=guarded)
         except IllegalRewrite:
             return None
+        if guarded:
+            replayed = result.term.stmt(stmt.id)
+            if replayed.domain is not stmt.domain or replayed.guard is not stmt.guard:
+                return None
         if reduction is not None:
             # Scalar replay retains the original domain objects, including
             # the source descriptions used to state the Lean obligation.

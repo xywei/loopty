@@ -8371,7 +8371,13 @@ class Schedule:
     # {{{ math steps
 
     def rewrite(
-        self, where: Any, by: Any, *, keep: Any = None, into: Any = None
+        self,
+        where: Any,
+        by: Any,
+        *,
+        keep: Any = None,
+        into: Any = None,
+        equal_reads: bool = False,
     ) -> Schedule:
         """Compute what ``where`` stores by a theorem: its left side becomes its right.
 
@@ -8390,6 +8396,10 @@ class Schedule:
         and the reference (:attr:`traced`); the schedule compiles the
         rewritten term (:attr:`term`), lowered as any other.
 
+        With ``equal_reads=True``, repeated scalar variables can bind reads
+        at different indices if isl establishes equality on this statement's
+        domain. Each such index equality becomes a rewrite prerequisite.
+
         Each theorem's step is a row, proved by Lean over the reals or the
         complex numbers where Mathlib is, and tested on drawn inputs
         otherwise; each condition the theorem needs at the kernel is a row,
@@ -8403,6 +8413,10 @@ class Schedule:
 
         theorems = tuple(by) if isinstance(by, tuple | list) else (by,)
         kwargs: dict[str, Any] = {"by": by}
+        if equal_reads:
+            if keep is not None or into is not None:
+                raise IllegalRewrite("equal_reads requires a scalar rewrite")
+            kwargs["equal_reads"] = True
         if keep is not None:
             kwargs["keep"] = keep
         if into is not None:
@@ -8432,7 +8446,9 @@ class Schedule:
                 "realize(...) is for one whose sum may be reordered"
             )
         identities = [identity_of(theorem, text) for theorem in theorems]
-        rewritten = rewrite_term(self._term, array, identities, text, shown)
+        rewritten = rewrite_term(
+            self._term, array, identities, text, shown, equal_reads=equal_reads
+        )
         if keep is not None or into is not None:
             from loopty.rewriting import structural
 
