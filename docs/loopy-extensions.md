@@ -302,7 +302,9 @@ For a stronger comparison run
 The driver compares resident outputs against NumPy and reports shuffled
 warm batches including dispatch and synchronization. It measures CuPy
 matmul plus one output kernel and, when available, cuBLASLt with up to
-eight warmed algorithms across bias and broadcast-C modes. Selection
+eight warmed algorithms across bias and broadcast-C modes. With ReLU,
+it also times a bias-only cuBLASLt algorithm followed by a separate
+in-place ReLU kernel, including both launches in each sample. Selection
 uses five CUDA event samples per algorithm outside the timed batches.
 The optional cuBLASLt helper requires nvcc, headers and libraries.
 Use `--no-lt` to skip it, `--scale` to set the multiplier, or omit

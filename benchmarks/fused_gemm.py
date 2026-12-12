@@ -59,7 +59,7 @@ def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
     for name, kernel in plans.items():
         calls[name] = kernel.prepare(a, b, bias=bias, out=out)
 
-    vendor = None
+    vendor = split = None
     reason = None
     if lt:
         from lt_epilogue import LtUnsupported, prepare_lt
@@ -71,6 +71,33 @@ def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
         else:
             calls["cuBLASLt_" + vendor.mode] = vendor
     try:
+        # A fast bias-only algorithm plus a second launch can beat fused
+        # ReLU. Include the extra read, write and dispatch in every sample.
+        split_reason = None
+        if lt and relu:
+            try:
+                split = prepare_lt(a, b, bias, out, relu=False, scale=scale)
+            except LtUnsupported as exc:
+                split_reason = str(exc)
+            else:
+                activate = cp.RawKernel(
+                    r"""extern "C" __global__ void activate(double *p) {
+                        long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+                        double v = p[i];
+                        p[i] = v < 0.0 ? 0.0 : v;
+                    }""",
+                    "activate",
+                )
+                # Exact 128 by 64 tiles guarantee a multiple of 256.
+                grid, block, args = (m * n // 256,), (256,), (out,)
+
+                def bias_then_relu():
+                    split()
+                    activate(grid, block, args)
+                    return out
+
+                calls["cuBLASLt_" + split.mode + "_then_relu"] = bias_then_relu
+
         first, errors = {}, {}
         for name, call in calls.items():
             out.fill(cp.nan)
@@ -96,6 +123,9 @@ def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
             lt_unavailable=reason,
             lt_candidates=vendor.candidates if vendor else 0,
             lt_algo_index=vendor.algo_index if vendor else None,
+            split_unavailable=split_reason,
+            split_candidates=split.candidates if split else 0,
+            split_algo_index=split.algo_index if split else None,
             first_bound_call_s=first,
             max_abs_errors=errors,
             median_s={k: median(v) for k, v in samples.items()},
@@ -104,6 +134,8 @@ def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
     finally:
         if vendor is not None:
             vendor.close()
+        if split is not None:
+            split.close()
 
 
 if __name__ == "__main__":
