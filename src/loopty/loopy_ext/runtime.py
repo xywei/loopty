@@ -17,6 +17,12 @@ def _cupy():
 
 
 def prepare(kernel, a, b, *, out):
+    call, _ = _bind(kernel, a, b, out=out)
+    return call
+
+
+def _bind(kernel, a, b, *, out):
+    """Expose the destination to downstream passes before the first call."""
     problem = kernel.problem
     gpu = kernel.launch is not None
     xp = _cupy() if gpu else np
@@ -39,7 +45,7 @@ def prepare(kernel, a, b, *, out):
             raw((grid,), (block,), (a, b, out))
             return out
 
-        return submit
+        return submit, out
 
     if not out.flags.writeable:
         raise ValueError("C must be writable")
@@ -49,7 +55,7 @@ def prepare(kernel, a, b, *, out):
         execute(A=a, B=b, C=out)
         return out
 
-    return call
+    return call, out
 
 
 def _buffers(problem, a, b, out, xp):
@@ -59,10 +65,10 @@ def _buffers(problem, a, b, out, xp):
     m, n, k = problem.m, problem.n, problem.k
     left = (k, m) if problem.transpose_a else (m, k)
     right = (n, k) if problem.transpose_b else (k, n)
-    if out is None:
-        out = xp.empty((m, n), dtype=np.float64)
     spans = []
     for name, x, shape in (("A", a, left), ("B", b, right), ("C", out, (m, n))):
+        if name == "C" and x is None:
+            return xp.empty((m, n), dtype=np.float64)
         if not (
             isinstance(x, xp.ndarray)
             and x.shape == shape
@@ -74,12 +80,17 @@ def _buffers(problem, a, b, out, xp):
             )
         if gpu and x.device.id != device.id:
             raise ValueError(f"{name} must reside on active CUDA device {device.id}")
-        ptr = x.data.ptr if gpu else x.ctypes.data
+        ptr, end = _span(x, gpu)
         if ptr % 8:
             raise ValueError(f"{name} needs double alignment")
-        end = ptr + x.nbytes
         if any(start < end and ptr < stop for start, stop in spans):
             raise ValueError("A, B and C must use disjoint buffers")
         spans.append((ptr, end))
 
     return out
+
+
+def _span(x, gpu):
+    """Half-open address range for an already checked contiguous buffer."""
+    start = x.data.ptr if gpu else x.ctypes.data
+    return start, start + x.nbytes

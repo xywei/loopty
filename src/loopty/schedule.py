@@ -336,6 +336,7 @@ from loopty.typing import layout_fact_ids
 
 if TYPE_CHECKING:
     from loopty.compiled import Compiled
+    from loopty.loopy_ext.match import GemmChain
 
 __all__ = [
     "IllegalCast",
@@ -4069,6 +4070,43 @@ class Schedule:
             made = (self._code, hoist_invariants(self._code))
             self._hoisted = made
         return made[1]
+
+    def gemms(self, *, minimum_rewrite: str = "tested", **sizes: int) -> GemmChain:
+        """Specialize dense FP64 products in term order before scheduling loops.
+
+        Sizes override the hints on this schedule. As in search, rewrites must
+        pass the proof gate. Give a rewritten schedule an example including
+        output arrays for the comparison. The returned chain can be unpacked
+        into individual products or bound as a whole with its prepare method.
+        """
+        from loopty.loopy_ext.match import GemmChain, match_gemms
+
+        if minimum_rewrite not in ("tested", "decided", "proved", "certified"):
+            raise ValueError("invalid minimum_rewrite evidence level")
+        if len(self.history) != len(self.rewrites) or self.assumptions:
+            raise ValueError("call gemms() after rewriting and before other steps")
+        term = self.term
+        if term.calls or term.evaluations or term.requirements or term.tables:
+            raise ValueError("gemms() requires standalone matrix assignments")
+        products = match_gemms(term, **(self.sizes | sizes))
+        # Coordinate zero is the statement number. Executing whole products
+        # in source order must preserve every dependence between instances.
+        deps = self._deps_total
+        if (
+            deps is not None
+            and not deps.order_ge(isl.dim_type.in_, 0, isl.dim_type.out, 0).is_empty()
+        ):
+            raise ValueError("GEMM pass order would violate a dependence")
+        if self.rewrites:
+            from loopty.search import proof_gate
+
+            reason, _, _ = proof_gate(self, (), minimum=minimum_rewrite)
+            if reason:
+                raise ValueError(
+                    f"cannot specialize rewrite: {reason}. For comparisons give "
+                    ".example(...) all input and output arrays"
+                )
+        return GemmChain(products)
 
     def compiled(self, queue: Any = None) -> Compiled:
         """The schedule built once, as a call on arrays where they are.

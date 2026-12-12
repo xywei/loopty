@@ -88,3 +88,105 @@ def test_accumulator_shared_between_lanes(unit):
     bad = unit.with_kernel(entry.copy(temporary_variables=temps))
     with pytest.raises(ValueError, match="private scalar"):
         check_fragments(*_SHAPE, **_TILE, unit=bad)
+
+
+_GRID = dict(warps=6, warp_rows=2, tiles_m=2, tiles_n=2)
+_SHARED = dict(**_GRID, stage_a=True, stage_b=True)
+
+
+@pytest.mark.parametrize(
+    "a,b", [(False, False), (True, False), (False, True), (True, True)]
+)
+def test_rectangular_warp_layout(a, b):
+    facts = check_fragments(
+        64, 96, 20, **_GRID, stage_a=a, stage_b=b, transpose_a=b, transpose_b=a
+    )
+    assert any("shared panels" in fact for fact in facts) == (a or b)
+
+
+@pytest.fixture
+def staged():
+    return gemm(*_SHAPE, **_SHARED)
+
+
+@pytest.mark.parametrize("panel", ["a_0", "b_1"])
+def test_competing_panel_writers(staged, panel):
+    bad = _replace(staged, f"fill_{panel}", predicates=frozenset())
+    with pytest.raises(ValueError, match=f"panel_{panel} source"):
+        check_fragments(*_SHAPE, **_SHARED, unit=bad)
+
+
+def test_all_rows_read_first_panel(staged):
+    slot = p.Variable("tid") % 32
+    bad = _replace(staged, "load_a_1", expression=p.Variable("panel_a_1")[slot])
+    with pytest.raises(ValueError, match="panel_a_1 read"):
+        check_fragments(*_SHAPE, **_SHARED, unit=bad)
+
+
+def test_all_columns_fill_first_panel(staged):
+    slot = p.Variable("tid") % 32
+    bad = _replace(staged, "fill_b_0", assignee=p.Variable("panel_b_0")[slot])
+    with pytest.raises(ValueError, match="panel_b_0 fill"):
+        check_fragments(*_SHAPE, **_SHARED, unit=bad)
+
+
+@pytest.mark.parametrize(
+    "name,missing",
+    [
+        ("ready", "fill_b_1"),
+        ("load_a_0", "ready"),
+        ("release", "mma_1_0"),
+    ],
+)
+def test_missing_barrier_edge(staged, name, missing):
+    deps = dict(staged.default_entrypoint.id_to_insn[name].happens_after)
+    del deps[missing]
+    bad = _replace(staged, name, happens_after=deps)
+    with pytest.raises(ValueError, match="ready barrier|release must"):
+        check_fragments(*_SHAPE, **_SHARED, unit=bad)
+
+
+_WIDE = dict(instruction="m16n8k8", warps=4, warp_rows=2, tiles_m=2, tiles_n=1)
+_WIDE_SHAPE = 64, 32, 16
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_wide_instruction(staged):
+    facts = check_fragments(
+        *_WIDE_SHAPE,
+        **_WIDE,
+        transpose_a=staged,
+        transpose_b=not staged,
+        stage_a=staged,
+        stage_b=staged,
+    )
+    assert "warp stores cover each C cell once" in facts
+
+
+@pytest.fixture(scope="module")
+def wide():
+    return gemm(*_WIDE_SHAPE, **_WIDE)
+
+
+@pytest.mark.parametrize("name,index", [("a_1", 1), ("a_1", 2), ("b_0", 1)])
+def test_wrong_wide_subfragment(wide, name, index):
+    first = wide.default_entrypoint.id_to_insn[f"load_{name}_0"]
+    bad = _replace(wide, f"load_{name}_{index}", expression=first.expression)
+    with pytest.raises(ValueError, match=f"{name}_{index} fragment"):
+        check_fragments(*_WIDE_SHAPE, **_WIDE, unit=bad)
+
+
+def test_clobber_low_half_of_wide_output(wide):
+    low = wide.default_entrypoint.id_to_insn["store_1_0_0"]
+    bad = _replace(wide, "store_1_0_2", assignee=low.assignee)
+    with pytest.raises(ValueError, match="C register c_1_0_2"):
+        check_fragments(*_WIDE_SHAPE, **_WIDE, unit=bad)
+
+
+def test_missing_last_input_dependency(wide):
+    mma = wide.default_entrypoint.id_to_insn["mma_0_0"]
+    deps = dict(mma.happens_after)
+    del deps["load_a_0_3"]
+    bad = _replace(wide, mma.id, happens_after=deps)
+    with pytest.raises(ValueError, match="every fragment load"):
+        check_fragments(*_WIDE_SHAPE, **_WIDE, unit=bad)

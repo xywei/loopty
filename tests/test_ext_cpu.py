@@ -1,10 +1,13 @@
 """CPU GEMM, including separate FP64 rounding and both edge tiles."""
 
+import pickle
+
 import loopy as lp
 import numpy as np
 import pytest
 
 from loopty.loopy_ext.cpu import compiler_flags, gemm
+from loopty.lower import _process_compiler
 
 
 @pytest.mark.parametrize("pack", [False, True])
@@ -50,7 +53,7 @@ def test_separate_rounding():
     unit = gemm(1, 2, 2, rows=1, width=2)
     _, (result,) = unit.executor()(A=a, B=b)
     assert result[0, 0] == 0
-    assert "-ffp-contract=off" in unit.target.compiler.toolchain.cflags
+    assert "-ffp-contract=off" in unit.default_entrypoint.options.build_options
 
 
 @pytest.mark.parametrize(
@@ -118,7 +121,7 @@ def test_long_reduction_uses_bounded_scratch():
 
 def test_fma_permission():
     unit = gemm(3, 2, 4, rows=2, width=2, pack=True, block_k=2, contract=True)
-    flags = unit.target.compiler.toolchain.cflags
+    flags = unit.default_entrypoint.options.build_options
     assert "-ffp-contract=fast" in flags
     assert "-fno-fast-math" in flags
     a = np.arange(12, dtype=float).reshape(3, 4)
@@ -146,7 +149,7 @@ def test_native_flags():
     unit = gemm(2, 3, 4, rows=2, width=4, native=True)
     flags = compiler_flags(native=True)
     assert flags == ("-fno-fast-math", "-ffp-contract=off", "-march=native")
-    assert tuple(unit.target.compiler.toolchain.cflags[-len(flags) :]) == flags
+    assert tuple(unit.default_entrypoint.options.build_options) == flags
     assert "-march=native" not in compiler_flags()
 
 
@@ -186,3 +189,20 @@ def test_multiple_vectors(vectors, block_k, n):
 def test_invalid_vectors(vectors, pack, reason):
     with pytest.raises(ValueError, match=reason):
         gemm(1, 2, 2049, rows=1, width=8, vectors=vectors, pack=pack)
+
+
+def test_builds_share_the_compiler_but_keep_independent_flags():
+    compiler = _process_compiler()
+    original = tuple(compiler.toolchain.cflags)
+    strict = gemm(2, 3, 4, rows=2, width=4)
+    fast = gemm(2, 3, 4, rows=2, width=4, contract=True, native=True)
+    assert strict.target.compiler is fast.target.compiler is compiler
+    assert tuple(compiler.toolchain.cflags) == original
+    assert tuple(strict.default_entrypoint.options.build_options) == compiler_flags()
+    data = pickle.dumps(fast)
+    assert compiler.tempdir.encode() not in data
+    restored = pickle.loads(data)
+    assert restored.target.compiler is compiler
+    assert tuple(restored.default_entrypoint.options.build_options) == compiler_flags(
+        contract=True, native=True
+    )

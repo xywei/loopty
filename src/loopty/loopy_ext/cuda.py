@@ -16,13 +16,13 @@ import numpy as np
 
 def launch(m: int, n: int, *, warps: int = 1) -> tuple[int, int]:
     """Return (grid_x, block_x) for an exact, one-dimensional CUDA launch."""
-    return _launch(m, n, warps, 1, 1)
+    return _launch(m, n, warps, 8, 8)
 
 
-def _launch(m, n, warps, tiles_m, tiles_n):
+def _launch(m, n, warps, rows, warp_width):
     if type(warps) is not int or not 1 <= warps <= 32:
         raise ValueError("warps must be an integer in [1, 32]")
-    rows, cols = 8 * tiles_m, 8 * warps * tiles_n
+    cols = warp_width * warps
     for name, size, divisor in (("m", m, rows), ("n", n, cols)):
         if type(size) is not int or size <= 0 or size % divisor:
             raise ValueError(f"{name} must be a positive multiple of {divisor}")
@@ -32,11 +32,11 @@ def _launch(m, n, warps, tiles_m, tiles_n):
     return grid, 32 * warps
 
 
-def _arrays(m, n, k, transpose_a, transpose_b):
+def _arrays(m, n, k, transpose_a, transpose_b, *, step_k=4):
     if type(transpose_a) is not bool or type(transpose_b) is not bool:
         raise ValueError("transpose_a and transpose_b must be boolean")
-    if type(k) is not int or k <= 0 or k % 4:
-        raise ValueError("k must be a positive multiple of 4")
+    if type(k) is not int or k <= 0 or k % step_k:
+        raise ValueError(f"k must be a positive multiple of {step_k}")
     if max(m, n) * k * 8 >= 2**64:
         raise ValueError("input exceeds the 64-bit address space")
     return [
@@ -53,21 +53,32 @@ def _arrays(m, n, k, transpose_a, transpose_b):
     ]
 
 
-def _mma(a, b, c0, c1, *, name, init):
+def _mma(a, b, c, *, name, init, instruction):
+    """Bind immutable input vectors and in/out accumulators to PTX slots."""
+
+    def slots(start, count):
+        return "{" + ",".join(f"%{i}" for i in range(start, start + count)) + "}"
+
+    accum = slots(0, len(c))
+    lhs = slots(len(c), len(a))
+    rhs = slots(len(c) + len(a), len(b))
+    outputs = ", ".join(f'"+d"({reg})' for reg in c)
+    inputs = ", ".join(f'"d"({reg})' for reg in (*a, *b))
+    rounding = ".rn" if instruction == "m16n8k8" else ""
     return lp.CInstruction(
         (),
-        'asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 '
-        '{%0,%1}, {%2}, {%3}, {%0,%1};" '
-        f': "+d"({c0}), "+d"({c1}) : "d"({a}), "d"({b}));',
-        read_variables=frozenset((a, b, c0, c1)),
-        assignees=(c0, c1),
+        f'asm volatile("mma.sync.aligned.{instruction}.row.col.'
+        f"f64.f64.f64.f64{rounding} "
+        f'{accum}, {lhs}, {rhs}, {accum};" : {outputs} : {inputs});',
+        read_variables=frozenset((*a, *b, *c)),
+        assignees=c,
         within_inames=frozenset(("block", "tid", "step")),
-        depends_on=frozenset((*init, f"load_{a}", f"load_{b}")),
+        depends_on=frozenset((*init, *(f"load_{reg}" for reg in (*a, *b)))),
         id=name,
     )
 
 
-def _unit(grid, threads, k, insns, args, names, *, stage_a=False):
+def _unit(grid, threads, steps, insns, args, names, *, stage_a=False):
     args.extend(
         lp.TemporaryVariable(
             name, np.float64, shape=(), address_space=lp.AddressSpace.PRIVATE
@@ -82,7 +93,7 @@ def _unit(grid, threads, k, insns, args, names, *, stage_a=False):
         )
     unit = lp.make_kernel(
         f"{{[block, tid, step]: 0<=block<{grid} and 0<=tid<{threads} "
-        f"and 0<=step<{k // 4}}}",
+        f"and 0<=step<{steps}}}",
         insns,
         args,
         target=lp.CudaTarget(),
@@ -122,7 +133,14 @@ def gemm(
     col = f"8*((block%{panels})*{warps} + tid//32)"
     inner = "4*step + tid%4"
     # PTX m8n8k4.f64 uses four consecutive lanes per output row.
-    mma = _mma("a", "b", "c0", "c1", name="mma", init=("zero0", "zero1"))
+    mma = _mma(
+        ("a",),
+        ("b",),
+        ("c0", "c1"),
+        name="mma",
+        init=("zero0", "zero1"),
+        instruction="m8n8k4",
+    )
     ai = f"{inner}, {row}" if transpose_a else f"{row}, {inner}"
     bj = f"{col} + (tid%32)//4"
     bi = f"{bj}, {inner}" if transpose_b else f"{inner}, {bj}"
@@ -146,7 +164,9 @@ def gemm(
         f"C[{row}, {col} + 2*(tid%4)] = c0 {{id=store0,dep=mma}}",
         f"C[{row}, {col} + 2*(tid%4)+1] = c1 {{id=store1,dep=mma}}",
     ]
-    return _unit(grid, threads, k, insns, args, ("a", "b", "c0", "c1"), stage_a=stage_a)
+    return _unit(
+        grid, threads, k // 4, insns, args, ("a", "b", "c0", "c1"), stage_a=stage_a
+    )
 
 
 _SMOKE = r"""

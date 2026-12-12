@@ -2,7 +2,8 @@
 
 import loopy as lp
 import numpy as np
-from loopy.target.c.c_execution import CCompiler
+
+from loopty.lower import _ProcessCTarget
 
 
 def compiler_flags(*, contract: bool = False, native: bool = False) -> tuple[str, ...]:
@@ -233,14 +234,14 @@ def gemm(
             insns.append(
                 f"C[{i},{j}] = {name} {{if={i}<{m} and {j}<{n}, inames={store_axes}}}"
             )
-    compiler = CCompiler(cflags=["-std=c99", "-O3", "-fPIC", *flags])
     unit = lp.make_kernel(
         domains,
         insns,
         args,
         name="vector_gemm",
         index_dtype=np.int64,
-        target=lp.ExecutableCTarget(compiler=compiler),
+        target=_ProcessCTarget(),
+        options=lp.Options(build_options=list(flags)),
         lang_version=(2018, 2),
     )
     if pack:
