@@ -16,15 +16,81 @@ import numpy as np
 
 def launch(m: int, n: int, *, warps: int = 1) -> tuple[int, int]:
     """Return (grid_x, block_x) for an exact, one-dimensional CUDA launch."""
+    return _launch(m, n, warps, 1, 1)
+
+
+def _launch(m, n, warps, tiles_m, tiles_n):
     if type(warps) is not int or not 1 <= warps <= 32:
         raise ValueError("warps must be an integer in [1, 32]")
-    for name, size, divisor in (("m", m, 8), ("n", n, 8 * warps)):
+    rows, cols = 8 * tiles_m, 8 * warps * tiles_n
+    for name, size, divisor in (("m", m, rows), ("n", n, cols)):
         if type(size) is not int or size <= 0 or size % divisor:
             raise ValueError(f"{name} must be a positive multiple of {divisor}")
-    grid = (m // 8) * (n // (8 * warps))
+    grid = (m // rows) * (n // cols)
     if grid >= 2**31:
         raise ValueError("grid exceeds the CUDA x dimension limit")
     return grid, 32 * warps
+
+
+def _arrays(m, n, k, transpose_a, transpose_b):
+    if type(transpose_a) is not bool or type(transpose_b) is not bool:
+        raise ValueError("transpose_a and transpose_b must be boolean")
+    if type(k) is not int or k <= 0 or k % 4:
+        raise ValueError("k must be a positive multiple of 4")
+    if max(m, n) * k * 8 >= 2**64:
+        raise ValueError("input exceeds the 64-bit address space")
+    return [
+        lp.GlobalArg(name, np.float64, shape=shape, order="C")
+        for name, shape in zip(
+            "ABC",
+            [
+                (k, m) if transpose_a else (m, k),
+                (n, k) if transpose_b else (k, n),
+                (m, n),
+            ],
+            strict=True,
+        )
+    ]
+
+
+def _mma(a, b, c0, c1, *, name, init):
+    return lp.CInstruction(
+        (),
+        'asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 '
+        '{%0,%1}, {%2}, {%3}, {%0,%1};" '
+        f': "+d"({c0}), "+d"({c1}) : "d"({a}), "d"({b}));',
+        read_variables=frozenset((a, b, c0, c1)),
+        assignees=(c0, c1),
+        within_inames=frozenset(("block", "tid", "step")),
+        depends_on=frozenset((*init, f"load_{a}", f"load_{b}")),
+        id=name,
+    )
+
+
+def _unit(grid, threads, k, insns, args, names, *, stage_a=False):
+    args.extend(
+        lp.TemporaryVariable(
+            name, np.float64, shape=(), address_space=lp.AddressSpace.PRIVATE
+        )
+        for name in names
+    )
+    if stage_a:
+        args.append(
+            lp.TemporaryVariable(
+                "panel", np.float64, shape=(32,), address_space=lp.AddressSpace.LOCAL
+            )
+        )
+    unit = lp.make_kernel(
+        f"{{[block, tid, step]: 0<=block<{grid} and 0<=tid<{threads} "
+        f"and 0<=step<{k // 4}}}",
+        insns,
+        args,
+        target=lp.CudaTarget(),
+        index_dtype=np.int64,
+        name="mma_gemm",
+        lang_version=(2018, 2),
+    )
+    return lp.tag_inames(unit, {"tid": "l.0", "block": "g.0"})
 
 
 def gemm(
@@ -50,28 +116,13 @@ def gemm(
     grid, threads = launch(m, n, warps=warps)
     if type(stage_a) is not bool:
         raise ValueError("stage_a must be boolean")
-    if type(transpose_a) is not bool or type(transpose_b) is not bool:
-        raise ValueError("transpose_a and transpose_b must be boolean")
-    if type(k) is not int or k <= 0 or k % 4:
-        raise ValueError("k must be a positive multiple of 4")
-    if max(m, n) * k * 8 >= 2**64:
-        raise ValueError("input exceeds the 64-bit address space")
+    args = _arrays(m, n, k, transpose_a, transpose_b)
     panels = n // (8 * warps)
     row = f"8*(block//{panels}) + (tid%32)//4"
     col = f"8*((block%{panels})*{warps} + tid//32)"
     inner = "4*step + tid%4"
     # PTX m8n8k4.f64 uses four consecutive lanes per output row.
-    mma = lp.CInstruction(
-        (),
-        'asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 '
-        '{%0,%1}, {%2}, {%3}, {%0,%1};" '
-        ': "+d"(c0), "+d"(c1) : "d"(a), "d"(b));',
-        read_variables=frozenset(("a", "b", "c0", "c1")),
-        assignees=("c0", "c1"),
-        within_inames=frozenset(("block", "tid", "step")),
-        depends_on=frozenset(("zero0", "zero1", "load_a", "load_b")),
-        id="mma",
-    )
+    mma = _mma("a", "b", "c0", "c1", name="mma", init=("zero0", "zero1"))
     ai = f"{inner}, {row}" if transpose_a else f"{row}, {inner}"
     bj = f"{col} + (tid%32)//4"
     bi = f"{bj}, {inner}" if transpose_b else f"{inner}, {bj}"
@@ -95,41 +146,7 @@ def gemm(
         f"C[{row}, {col} + 2*(tid%4)] = c0 {{id=store0,dep=mma}}",
         f"C[{row}, {col} + 2*(tid%4)+1] = c1 {{id=store1,dep=mma}}",
     ]
-    args = [
-        lp.GlobalArg(name, np.float64, shape=shape, order="C")
-        for name, shape in zip(
-            "ABC",
-            [
-                (k, m) if transpose_a else (m, k),
-                (n, k) if transpose_b else (k, n),
-                (m, n),
-            ],
-            strict=True,
-        )
-    ]
-    args.extend(
-        lp.TemporaryVariable(
-            name, np.float64, shape=(), address_space=lp.AddressSpace.PRIVATE
-        )
-        for name in ("a", "b", "c0", "c1")
-    )
-    if stage_a:
-        args.append(
-            lp.TemporaryVariable(
-                "panel", np.float64, shape=(32,), address_space=lp.AddressSpace.LOCAL
-            )
-        )
-    unit = lp.make_kernel(
-        f"{{[block, tid, step]: 0<=block<{grid} and 0<=tid<{threads} "
-        f"and 0<=step<{k // 4}}}",
-        insns,
-        args,
-        target=lp.CudaTarget(),
-        index_dtype=np.int64,
-        name="mma_gemm",
-        lang_version=(2018, 2),
-    )
-    return lp.tag_inames(unit, {"tid": "l.0", "block": "g.0"})
+    return _unit(grid, threads, k, insns, args, ("a", "b", "c0", "c1"), stage_a=stage_a)
 
 
 _SMOKE = r"""

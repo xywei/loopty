@@ -37,7 +37,7 @@ def test_pack_once_for_all_rows():
     assert (
         code.index("vec acc1")
         < code.index("for (int t")
-        < code.index("out_1_3 = acc1[3]")
+        < code.index("out_1_3 = acc1_0[3]")
         < code.index("C[")
     )
 
@@ -148,3 +148,41 @@ def test_native_flags():
     assert flags == ("-fno-fast-math", "-ffp-contract=off", "-march=native")
     assert tuple(unit.target.compiler.toolchain.cflags[-len(flags) :]) == flags
     assert "-march=native" not in compiler_flags()
+
+
+@pytest.mark.parametrize(
+    "vectors,block_k,n",
+    [(2, None, 16), (2, 2, 13), (4, None, 5), (4, 3, 17)],
+)
+def test_multiple_vectors(vectors, block_k, n):
+    m, k, width = 5, 7, 4
+    unit = gemm(
+        m, n, k, rows=2, width=width, vectors=vectors, pack=True, block_k=block_k
+    )
+    rng = np.random.default_rng(23)
+    a, b = rng.normal(size=(m, k)), rng.normal(size=(k, n))
+    expected = np.zeros((m, n))
+    for s in range(k):
+        expected += a[:, s, None] * b[None, s, :]
+    _, (out,) = unit.executor()(A=a, B=b)
+    np.testing.assert_array_equal(out, expected)
+    kernel = unit.default_entrypoint
+    assert kernel.temporary_variables["panel"].shape == (block_k or k, width * vectors)
+    body = kernel.id_to_insn["accumulate"].code
+    assert body.count("const double a = A[") == 2
+    assert body.count("+= a * b") == 2 * vectors
+    assert f"out_1_{width * vectors - 1} = acc1_{vectors - 1}[{width - 1}]" in body
+
+
+@pytest.mark.parametrize(
+    "vectors,pack,reason",
+    [
+        (True, True, "vectors"),
+        (3, True, "vectors"),
+        (2, False, "pack=True"),
+        (4, True, "512 KiB"),
+    ],
+)
+def test_invalid_vectors(vectors, pack, reason):
+    with pytest.raises(ValueError, match=reason):
+        gemm(1, 2, 2049, rows=1, width=8, vectors=vectors, pack=pack)

@@ -17,6 +17,7 @@ class Simd:
 
     rows: int = 4
     width: int = 4
+    vectors: int = 1
     pack: bool = False
     block_k: int | None = None
     contract: bool = False
@@ -30,6 +31,8 @@ class Mma:
     sm: int
     warps: int = 1
     stage_a: bool = False
+    tiles_m: int = 1
+    tiles_n: int = 1
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,7 @@ class Gemm:
                 contract=schedule.contract,
                 rows=schedule.rows,
                 width=schedule.width,
+                vectors=schedule.vectors,
                 pack=schedule.pack,
                 **layout,
             )
@@ -93,6 +97,24 @@ class Gemm:
                     "MMA changes rounding. Use Simd or explicitly permit "
                     "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
                 )
+            if type(schedule.stage_a) is not bool:
+                raise ValueError("stage_a must be boolean")
+            tiles = schedule.tiles_m, schedule.tiles_n
+            if any(type(t) is not int or t not in (1, 2, 4) for t in tiles):
+                raise ValueError("tiles_m and tiles_n must be 1, 2 or 4")
+            if tiles != (1, 1):
+                from . import fragments
+                from .fragment_checks import check_fragments
+
+                if schedule.stage_a:
+                    raise ValueError("multiple fragments require stage_a=False")
+                tile_opts = dict(
+                    warps=schedule.warps, tiles_m=tiles[0], tiles_n=tiles[1]
+                )
+                unit = fragments.gemm(*shape, **tile_opts, **layout)
+                facts = check_fragments(*shape, unit=unit, **tile_opts, **layout)
+                launch = fragments.launch(self.m, self.n, **tile_opts)
+                return Kernel(self, schedule, unit, facts, launch)
             gpu_opts = dict(warps=schedule.warps, stage_a=schedule.stage_a, **layout)
             unit = cuda.gemm(*shape, **gpu_opts)
             facts = coverage.check_cuda(*shape, unit=unit, **gpu_opts)

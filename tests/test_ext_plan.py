@@ -104,3 +104,22 @@ def test_refuse_invalid_output():
     c.flags.writeable = False
     with pytest.raises(ValueError, match="writable"):
         kernel.run(a, b, out=c)
+
+
+def test_multiple_vector_panels():
+    p = Gemm(5, 17, 7, transpose_b=True)
+    s = Simd(rows=2, width=4, vectors=4, pack=True, block_k=3)
+    a = np.arange(35, dtype=float).reshape(5, 7)
+    b = np.arange(119, dtype=float).reshape(17, 7)
+    kernel = p.build(s)
+    np.testing.assert_array_equal(kernel.run(a, b), a @ b.T)
+    assert kernel.unit.default_entrypoint.temporary_variables["panel"].shape == (3, 16)
+
+
+def test_multiple_fragment_launch():
+    p = Gemm(64, 128, 8, allow_mma=True)
+    k = p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=2))
+    assert k.launch == (4, 128)
+    assert k.source().count("mma.sync") == 8
+    with pytest.raises(ValueError, match="stage_a"):
+        p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=2, stage_a=True))
