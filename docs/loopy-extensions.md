@@ -1,0 +1,354 @@
+# Loopy extensions inside Loopty
+
+Keep Loopy unmodified. Put experimental transforms, code generation and
+capability checks in `loopty.loopy_ext`. Keep existing schedules and dispatch
+unchanged while we validate the new paths. Use a direct, minimal upstream
+proposal only after a reproducer shows that a local solution cannot preserve
+the required semantics. We will maintain no fork.
+
+## Start with an ordinary Loopty schedule
+
+Use `register_tile` for two independent output loops. It composes the
+existing tiling and ILP steps. Both appear in the history, undergo normal
+dependence checks and can be replayed separately. An existing search can
+use the same function in its `schedules=` mapping.
+
+```python
+from loopty import Schedule
+
+def tile(s):
+    return s.register_tile(mm.i, mm.j, rows=4, cols=8)
+
+plan = tile(Schedule(mm, target="c"))
+print(plan.history)
+```
+
+Here `mm` is the [decorated matrix product in the integration test](../tests/test_ext_schedule.py).
+This works with symbolic sizes. Physical register placement depends on the
+compiler. The explicit SIMD and CUDA builders below specialize fixed
+shapes separately and leave the normal compiler unchanged.
+
+## Try the specialized builders
+
+```python
+import numpy as np
+from loopty.loopy_ext import Gemm, Mma, Refusal, Simd
+
+problem = Gemm(5, 7, 3)  # m, n, k
+schedule = Simd(rows=2, width=4, pack=True)
+kernel = problem.build(schedule)
+a = np.arange(15, dtype=float).reshape(5, 3)
+b = np.arange(21, dtype=float).reshape(3, 7)
+np.testing.assert_array_equal(kernel.run(a, b), a @ b)
+print(kernel.checks, kernel.compiler_flags)
+
+for item in problem.explore([schedule, Simd(width=8), Mma(sm=90)]):
+    print(item.schedule, item.reason if isinstance(item, Refusal) else item.checks)
+```
+
+`explore` consumes proposals lazily in input order. It retains refusals and
+does no timing or automatic selection. Invalid requests to `build` raise
+directly. To export an accepted candidate, use `kernel.source()`. The
+underlying Loopy translation unit is available as `kernel.unit`. Recheck
+the index maps after any transformation.
+
+* **CPU** uses separate contiguous FP64 matrices. Choose 1–16 rows and
+  2, 4 or 8 lanes. Each vector stays live across its K block. Odd edge tiles
+  use guarded stores. Packing reads B once per column panel and reserves
+  up to 512 KiB on the stack. `Gemm(..., transpose_b=True)` expects
+  B shaped (n,k) and requires packing on CPU. `transpose_a=True` expects
+  A shaped (k,m). No whole-array transpose is needed. Compile exported C
+  with the reported flags to honor the selected rounding policy.
+* **CUDA** requires explicit permission for Tensor Core arithmetic, a
+  caller-supplied SM target of at least 80, and full tiles. M must be a
+  multiple of 8 × tiles_m, N of 8 × tiles_n × warps and K of 4. Both transpose
+  options are supported. Compile for the actual device and launch
+  `mma_gemm(A, B, C)` with the returned grid and block dimensions.
+
+```python
+gpu = Gemm(16, 32, 12, allow_mma=True).build(Mma(sm=90, warps=2))
+assert gpu.launch == (4, 64)
+print(gpu.compiler_flags, gpu.checks)
+```
+
+### Bind once and reuse buffers
+
+`run(a, b, out=c)` and `prepare(a, b, out=c)` accept NumPy on CPU and
+CuPy on CUDA. Both require disjoint, contiguous, naturally aligned FP64
+arrays. Omit `out` to allocate it once per binding. The first call can
+include compilation. Each subsequent call overwrites the same result.
+Keep array storage, shape and dtype stable while a binding is live.
+
+```python
+import numpy as np
+from loopty.loopy_ext import Gemm, Simd
+
+p = Gemm(5, 7, 129, allow_fma=True)
+k = p.build(Simd(rows=4, width=8, pack=True, block_k=64,
+                 contract=True, native=True))
+a = np.ones((5, 129))
+b = np.ones((129, 7))
+c = np.empty((5, 7))
+compute = k.prepare(a, b, out=c)
+assert compute() is c
+a *= 2
+np.testing.assert_array_equal(compute(), a @ b)
+```
+
+The two FMA switches separate the application's rounding permission
+(`allow_fma`) from the proposal (`contract`). Both default to false.
+Contraction enables compiler fusion without enabling fast math.
+`native=True` specializes the JIT to this host. With `block_k`, the packed
+B panel has only min(K, block_k) rows. K blocks run in order, reloading C
+after the first block. This trades extra output traffic for bounded scratch.
+Do not parallelize those blocks.
+
+For CUDA install CuPy matching the toolkit. Source generation works without
+it. `sm` specifies a minimum on the current device. CuPy compiles for the
+active device and launches asynchronously on its current stream. Manage
+stream dependencies explicitly when using more than one stream.
+
+```python
+import cupy as cp
+from loopty.loopy_ext import Gemm, Mma
+
+sm = int(cp.cuda.Device().compute_capability)
+p = Gemm(16, 32, 12, allow_mma=True)
+k = p.build(Mma(sm=sm, warps=2, stage_a=True))
+a = cp.arange(192, dtype=cp.float64).reshape(16, 12)
+b = cp.arange(384, dtype=cp.float64).reshape(12, 32)
+cp.testing.assert_array_equal(k.run(a, b), a @ b)
+```
+
+With `stage_a=True`, the first warp fills a shared 8×4 panel. Two block
+barriers per K step protect reads and reuse. The checker inspects writer
+ownership, slot mapping, barrier scope and dependence edges. Sharing is
+optional because the cost of synchronization may exceed the saved traffic.
+
+### Reuse each load across several output vectors or fragments
+
+```python
+from loopty.loopy_ext import Gemm, Mma, Simd
+
+p = Gemm(1024, 1024, 1024, allow_fma=True, allow_mma=True)
+cpu = p.build(Simd(rows=4, width=8, vectors=4, pack=True,
+                   native=True, contract=True))
+gpu = p.build(Mma(sm=90, warps=4, tiles_m=4, tiles_n=4))
+```
+
+On CPU the tile covers rows × (width × vectors) cells. With four vectors,
+each scalar A load feeds four vector updates. Choose 1, 2 or 4 vectors.
+Multiple vectors require packing. Use block_k if the resulting panel would
+exceed the 512 KiB limit.
+
+On GPU each warp owns tiles_m × tiles_n output fragments. At 4 × 4 each
+lane loads four A and four B values for sixteen matrix instructions per
+K step. It keeps 32 doubles of accumulator state. Larger tiles can reduce
+parallelism and cause register spills. Choose 1, 2 or 4 per axis. Multiple
+fragments currently require stage_a=False. The checker compares fragment
+coordinates, initialization, declared dependencies and output ownership.
+
+### Select a schedule on real inputs
+
+`Gemm.tune` takes an iterable of proposed schedules. The caller supplies
+a reference on the same device, numerical tolerance and a budget. Candidate
+generation has no authority to enable contraction, MMA or the vendor path.
+
+```python
+import numpy as np
+from loopty.loopy_ext import Gemm, Simd
+
+p = Gemm(128, 128, 128, allow_fma=True)
+rng = np.random.default_rng(17)
+a, b = (rng.normal(size=(128, 128)) for _ in range(2))
+reference = (a.astype(np.longdouble) @ b.astype(np.longdouble)).astype(float)
+options = (Simd(rows=4, width=8, vectors=v, pack=True, native=True,
+                contract=True) for v in (1, 2, 4))
+selection = p.tune(options, a, b, reference=reference, rtol=1e-12,
+                   atol=1e-12, include_blas=True, budget=3, rounds=7)
+for trial in selection.trials:
+    print(trial.schedule, trial.median_s, trial.max_error)
+for refusal in selection.refused:
+    print(refusal.schedule, refusal.reason)
+if selection.best is not None:
+    result = selection.run()
+```
+
+The budget counts proposals, including refusals. The optional matmul
+candidate is extra. Setting `include_blas=True` permits the array library's
+own arithmetic. Defaults require elementwise equality and omit matmul.
+An error on an example can reject a proposal. Agreement on that example
+supplies no general proof. Use representative inputs and validate on
+independent data before deploying the selected schedule.
+
+Each accepted trial has a separate first-call time and warm samples.
+Execution order is shuffled per round. A batch contains `batch` calls,
+with one synchronization at the end on CUDA. Selection sorts by median
+warm time. It keeps the winning binding live and reuses its output.
+`selection.run()` executes on the original arrays, which can change values
+but must keep their layouts. It does not validate new data. If all options
+are rejected, `best` is None. Compiler and execution errors propagate.
+
+### Compare with BLAS
+
+The [resident benchmark](../benchmarks/blas_extension.py) compares prepared
+calls with NumPy or CuPy matmul using preallocated outputs. Use one pinned
+CPU core, one BLAS thread and a quiet GPU. Choose the corresponding command.
+
+```sh
+OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 python benchmarks/blas_extension.py cpu 128 512 1024
+OPENBLAS_NUM_THREADS=1 python benchmarks/blas_extension.py gpu 128 512 1024
+```
+
+Append `--holdout` to compare one frozen schedule per size with fresh data.
+Each JSON line includes the first call, warm samples, errors, batch size
+and rejected candidates. Warm rounds shuffle the order and include Python
+dispatch, packing and one synchronization per GPU batch. Allocation, initial
+compilation and host transfers are outside warm samples. These are API
+measurements. A small-matrix win can reflect dispatch overhead. Inspect
+the BLAS implementation linked into the installed NumPy before comparing.
+
+### Compose after e-graph extraction
+
+The [two-pass test](../tests/test_ext_schedule.py) takes a replayed
+`ContractionSearch` result for A U Bᵀ. The regular compiler can tile both
+passes with `register_tile`. To try the specialized kernels instead, match
+the term after replay and before fusion. Run from the repository root with the [e-graph dependencies](egraphs.md).
+
+```python
+import numpy as np
+from lanky.check import import_path
+from loopty import Schedule
+from loopty.egraphs import ContractionSearch, propose
+from loopty.loopy_ext import Simd, match_gemms
+
+demo = import_path("benchmarks/sum_factorization.py")
+staged = propose(Schedule(demo.dense, target="c"), ContractionSearch(demo.dense.Y))
+assert staged is not None
+buffers = demo.fixture(m=3, n=5)
+expected = buffers["A"] @ buffers["U"] @ buffers["B"].T
+for op in match_gemms(staged.term, m=3, n=5):
+    kernel = op.problem.build(Simd(rows=2, pack=True))
+    buffers[op.output] = kernel.run(buffers[op.left], buffers[op.right])
+np.testing.assert_allclose(buffers["Y"], expected)
+```
+
+The matcher checks named matrix shapes and full rectangular statement and
+reduction domains at the supplied sizes. It describes products in term
+order. It rejects a narrowed sum or an unfactored double reduction. It
+does not certify the rewrite, authorize reassociation or schedule an arbitrary
+graph. Keep the original rewrite checks and compare the assembled result.
+The example materializes the retained intermediate between passes.
+
+### What the checks establish
+
+The builders replay isl access comparisons on the actual Loopy unit.
+On CPU they check guarded output ownership and packed panel sources,
+destinations and zero padding. On CUDA they check both operand fragment
+maps across all K slices, unconditional participation and output registers.
+A failed map comparison includes a witness when available. The checks
+exclude scheduling, opaque C and PTX, machine overflow and floating-point
+equivalence. In particular, the CPU microkernel's inner loads occur in C.
+
+The [mutation tests](../tests/test_ext_coverage.py) exercise missing
+guards, reversed panel rows, wrong K coordinates, duplicate output slots
+and divergent MMA. To repeat the complete CUDA smoke test on SM90:
+
+```sh
+python -m loopty.loopy_ext.cuda --smoke > grid.cu
+nvcc -arch=sm_90 grid.cu -o grid
+./grid
+cuobjdump --dump-sass grid | grep DMMA
+```
+
+The smoke run matched 512 outputs and the compiled reduction contained
+three chained FP64 DMMA instructions. This checks execution on exact integer
+data. Performance against BLAS and rounding error on general inputs remain
+separate measurements.
+
+## Priorities
+
+Earlier [BLAS comparisons](https://github.com/xywei/loopty/pull/520) and
+[blocked kernels](https://github.com/xywei/loopty/pull/522) motivate two
+parallel experiments. On CPU, generated code already used wide instructions
+on a losing case. Test how long we can reuse packed operands and keep sums
+in registers. On recent NVIDIA GPUs the vendor kernel used FP64 matrix
+instructions while the scalar OpenCL path did not. First establish that we
+can emit the same instruction family, then measure utilization and data reuse.
+
+| Priority | Desirable | Evidence and next acceptance test |
+|---|---|---|
+| P0 CPU | Register tiling | `registers.register_tile(unit, rows, cols)` splits the output of a single rectangular GEMM and tags both inner loops for ILP. Tests check private accumulators, transposes and tails. Inspect spills and reuse through the entire reduction. |
+| P0 CPU | Pack once per reused panel | [Executable example](../tests/test_ext_packing.py) uses substitution and precompute to copy B[j,s] into panel[s,j_inner] with unit inner stride. It checks the exact fill domain for 7 and 8 columns. Integrate with fused kernels as described below. |
+| P0 CPU | Explicit vector arithmetic | `simd.outer_update(rows, width)` builds one FP64 rank-one update with 2, 4 or 8 lanes. The SIMD GEMM keeps vectors live through K. Compare compiler vectorization and explicit vectors with identical packing and FP flags. |
+| P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Optional shared A panels reuse loads across warps. |
+| P0 both | Numerical contracts and dispatch | Require the permitted rounding, contraction and reduction order, layout, alias and ISA conditions. Retain the existing path on rejection. Compare with BLAS under the same contract. |
+| P1 GPU | Cooperative staging and subgroup reductions | Start with synchronous shared-memory tiles. Check one owner per fill, active lanes, neutral elements, unique writers and barriers. Test non-power-of-two widths and tails. |
+| P1 GPU | Overlap copies with compute | Validate two buffers synchronously before adding target-specific async intrinsics. Track issue, completion, wait, read, release and reuse by phase. Reject stale waits, divergent collectives and early reuse. |
+| P1 both | Search and measured selection | Use [e-graphs](egraphs.md) for equivalent contractions, then search tile sizes, packing, vector width and pipeline depth separately. Replay legality checks and compare generated assembly, traffic, spills and wall time. Keep a vendor option for shapes where it wins. |
+
+### First integration problem
+
+The packing example has one rectangular domain. In the fused contraction,
+the output and reduction inames can belong to separate leaf domains. Direct
+precompute over both hits Loopy's domain-tree restriction. Combining the
+entire tree also risks changing which statements execute on empty reductions.
+
+The specialized path packs before fusion. For the general scheduler, try isolating the affected producer and consumer
+in a local rectangular domain. Check that projection recovers both original
+iteration sets, including zero extents. Verify the fill map, its scope across
+reused rows, the consumer indices and the last read before overwrite. Measure
+packing cost both included and amortized. The fused path remains open.
+
+### What a tag should mean
+
+A Loopty schedule request should carry width or tile shape, target capabilities
+and a numerical contract. Match it to a supported operation and discharge its
+conditions before selecting a lowering. Record refusals. These prototypes
+do not enable a general `c_vec` or tensorization tag. Loopy sees the outer stores and panel fill. The vector expression and inline PTX in `CInstruction` remain
+opaque to its analysis. Neither instruction is certified by Lanky.
+
+Keep algebraic identities and index coverage separate from floating-point
+claims. For example, a blocked-sum identity alone gives no permission to fuse
+a multiply and add. Require a separate license for contraction or a compatible
+reference semantics. Mutation tests should reject swapped fragment coordinates,
+missing lane predicates and changed accumulation order.
+
+## Reproduce the original single-tile probes
+
+Run the focused tests in a Loopty development environment with a C compiler.
+Inspect a four-lane tile with GCC on x86. The assembly example permits FMA.
+
+```sh
+pytest -q tests/test_ext_*.py
+python - <<'PY' > outer.c
+import loopy as lp
+from loopty.loopy_ext.simd import outer_update
+print(lp.generate_code_v2(outer_update(4, 4)).device_code())
+PY
+gcc -O3 -mavx2 -mfma -ffp-contract=fast -S outer.c -o outer.s
+grep vfmadd outer.s
+```
+
+Use separate, dense row-major buffers for all four arguments. One observed
+GCC build emitted four packed FP64 FMAs. A compiler may split or scalarize
+vectors. Inspect each build.
+
+For CUDA, choose the architecture of the device running the test. This
+example targets SM90. The FP64 instruction requires SM80 or newer.
+
+```sh
+python -m loopty.loopy_ext.mma --sm 90 --smoke > check.cu
+nvcc -arch=sm_90 check.cu -o check
+./check
+cuobjdump --dump-sass check | grep DMMA
+```
+
+The driver launches one block of 32 threads and compares 320 FP64 outputs
+across four isolated reduction coordinates and one dense input, all with
+exactly representable integer arithmetic. On SM90 the check passed and
+the disassembly contained `DMMA.8x8x4`. See the [PTX fragment
+layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-884-f64).
+These are correctness and instruction checks. A throughput comparison needs
+a complete K loop, multiple tiles, matching input layouts, warmups and
+repeated timings against the vendor library.

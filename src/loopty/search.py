@@ -64,9 +64,13 @@ from __future__ import annotations
 import itertools
 import json
 import math
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from loopty.egraphs import ContractionSearch, RewriteSearch
 
 import numpy as np
 
@@ -368,6 +372,42 @@ class Candidate:
     artifact: str = ""
     error: dict[str, Any] | None = None
     prepared: Any = None
+    work: float | None = None
+
+
+def _rank_alternatives(alternatives: Sequence[Candidate]) -> list[Candidate]:
+    """Rank candidates after the source, which already has a reserved slot.
+
+    When a rewrite was built, retain its unmodified recipe even if the model
+    prefers several schedules of one table (#513). Then take the cheapest
+    representative of each family in model order before filling spare slots.
+    Stable sorting breaks ties by enumeration order, also used without a model.
+    """
+
+    def rank(c: Candidate) -> tuple[bool, float]:
+        score = c.predicted_ns if c.predicted_ns is not None else c.work
+        return score is None, score or 0.0
+
+    ranked = sorted(alternatives, key=rank)
+    plain = next((c for c in ranked if c.kind == "rewrite+baseline"), None)
+    if plain is None:
+        return ranked
+
+    representatives = [plain]
+    seen = set()
+    rest = []
+    for candidate in ranked:
+        if candidate is plain:
+            continue
+        # Both expressions already have a slot. Let their loop-only casts
+        # compete together so the first table can still fit in a small budget.
+        family = candidate.kind.removeprefix("rewrite+").removesuffix("+cast")
+        if family in seen:
+            rest.append(candidate)
+        else:
+            seen.add(family)
+            representatives.append(candidate)
+    return representatives + rest
 
 
 def recipe_of(schedule: Any) -> str:
@@ -377,8 +417,23 @@ def recipe_of(schedule: Any) -> str:
     source = schedule.source
     name = getattr(source, "__name__", None) or schedule.term.name
     target = "" if schedule.target == "c" else f", target={schedule.target!r}"
-    steps = "".join(f".{_call_text(step)}" for step in schedule._steps)
-    return f"Schedule({name}{target}){steps}"
+    recipe = f"Schedule({name}{target})"
+    kept = {item.name for change in schedule.rewrites for item in change.kept}
+    for step in schedule._steps:
+        method, args, _ = step
+        if method == "split" and kept:
+            # A retained loop lives on the rewritten schedule. Its printed
+            # path starts with the kernel, which has no such temporary.
+            loop, factor = args
+            scope = loop.binder.scope if loop.binder is not None else ()
+            if scope and scope[0] in kept:
+                path = loop.path.split(".", 1)[1]
+                recipe = (
+                    f"(lambda plan: plan.split(plan.{path}, {factor}))({recipe})"
+                )
+                continue
+        recipe += f".{_call_text(step)}"
+    return recipe
 
 
 def _floating(term: Any, stmt: Any) -> bool:
@@ -428,7 +483,9 @@ def _extent_value(extent: Any, sizes: Mapping[str, int]) -> int | None:
         return None
 
 
-def _evaluations(term: Any, stmt: Any, sizes: Mapping[str, int]) -> int | None:
+def _evaluations(
+    term: Any, stmt: Any, sizes: Mapping[str, int], *, include_sums: bool = True
+) -> int | None:
     """About how many times ``stmt``'s summand is evaluated: its box times its sums'."""
     from loopty.rewriting import _bound_of, _extent
     from loopty.trace import reductions_in
@@ -440,6 +497,8 @@ def _evaluations(term: Any, stmt: Any, sizes: Mapping[str, int]) -> int | None:
         if value is None:
             return None
         total *= value
+    if not include_sums:
+        return total
     for reduction in reductions_in(stmt.expr):
         for iname in reduction.inames:
             bound = _bound_of(reduction, iname)
@@ -651,6 +710,8 @@ def candidates(
     schedules: Mapping[str, Callable[[Any], Any]] | None,
     precompute: bool = True,
     middle: bool = True,
+    rewrite: RewriteSearch | ContractionSearch | None = None,
+    cache: dict[Any, Any] | None = None,
 ) -> list[Candidate]:
     """The candidates of the space the module describes, the kernel as written first."""
     found: list[Candidate] = []
@@ -752,6 +813,29 @@ def candidates(
                     f"{label}, then {name}", built([*steps, recipe]), f"{kind}+cast"
                 )
             )
+    if rewrite is not None:
+        from loopty.egraphs import proposals
+
+        variants = []
+        for alternative in proposals(base, rewrite, cache=cache):
+            # Discover storage choices on the new expression, before casts.
+            extra = candidates(
+                alternative,
+                sizes=sizes,
+                tabulate=tabulate,
+                within=within,
+                schedules=schedules,
+                precompute=precompute,
+                middle=middle,
+            )
+            for candidate in extra:
+                candidate.kind = "rewrite+" + candidate.kind
+                candidate.label = "rewrite, then " + candidate.label
+            variants.extend(extra)
+        # Preserve extraction order before any ranking. Storage choices
+        # from all replayed expressions compete under the same budget.
+        found[1:1] = [c for c in variants if "+cast" not in c.kind]
+        found.extend(c for c in variants if "+cast" in c.kind)
     return found
 
 
@@ -868,15 +952,85 @@ def _reads(node: Any) -> list[str]:
     return out
 
 
+def _work(schedule: Any, sizes: Mapping[str, int]) -> float | None:
+    """Relative work for comparing storage placements without a profile.
+
+    Use the operation model's default weights in units of one addition.
+    Count each distinct input load at that same weight and one store per
+    statement instance. A table pays for its fill and every consumer read.
+    Decline sums with ambiguous multiplicities instead of treating an
+    entire expression as though it ran inside its innermost loop.
+    """
+    from loopty.term import Reduction
+    from loopty.trace import reductions_in
+
+    term = schedule.term
+    total = 0.0
+    for stmt in term.stmts:
+        expr = stmt.expr
+        sums = reductions_in(expr)
+        if sums and (len(sums) != 1 or not isinstance(expr, Reduction)):
+            return None
+        count = _evaluations(term, stmt, sizes)
+        if count is None:
+            return None
+        stores = count
+        if sums:
+            stores = _evaluations(term, stmt, sizes, include_sums=False)
+            if stores is None:
+                return None
+        total += stores + count * (_op_cost(expr, None) / 0.3 + len(_reads(expr)))
+    return total
+
+
+def _resident_tables(
+    schedule: Any, platform: Any, sizes: Mapping[str, int]
+) -> dict[str, tuple[str, tuple[str, ...], int]]:
+    """Precomputed tables whose combined footprint fits half the L1 data cache.
+
+    Reserve the other half for competing streams, using the same half-cache
+    point as the platform balance estimate. This is a source-order estimate.
+    """
+    from lanky.prelude import Real
+
+    from loopty.precompute import table_cells
+
+    tables = getattr(schedule, "precomputed", ())
+    if not tables or schedule.target != "c":
+        return {}
+    caches = getattr(platform, "measured", {}).get("memory", {}).get("caches", ())
+    capacity = min(
+        (
+            c["bytes"] // 2
+            for c in caches
+            if c.get("level") == 1
+            and c.get("type") in ("Data", "Unified")
+            and isinstance(c.get("bytes"), int)
+        ),
+        default=0,
+    )
+    remaining = capacity
+    scans = {}
+    for table in tables:
+        cells = table_cells(table, sizes)
+        if table.dtype != Real or cells is None or not 0 < 8 * cells <= remaining:
+            return {}
+        remaining -= 8 * cells
+        if all(axis.kind != "index" for axis in table.axes):
+            scans[table.name] = (table.reader, tuple(a.name for a in table.axes), cells)
+    return scans
+
+
 def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | None:
     """The predicted wall of ``schedule`` at ``sizes`` in nanoseconds, or ``None``.
 
     The larger of the operations' time and the memory's: each statement's
     instances (its box at ``sizes``) times one evaluation of its value, its
     sums' terms counted by their binders' extents; and the bytes it reads,
-    a table the term holds through the platform's gather rate at the
-    table's footprint, any other array at the stream's rate at the whole
-    footprint.
+    a table at the gather rate for its footprint, ordinary arrays at the
+    stream rate for the whole footprint. For small contiguous precomputes
+    charge the first scan at the whole-footprint stream rate and subsequent
+    scans at the table's stream rate, still charging every load.
     """
     from loopty.rewriting import _bound_of, _extent
     from loopty.trace import reductions_in
@@ -896,6 +1050,8 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
             cells *= value
         footprint += 8.0 * cells
     temporaries = {name for name, _typ in term.temporaries}
+    resident = _resident_tables(schedule, platform, sizes) if temporaries else {}
+    stream = platform.stream_gbps(footprint)
     compute = 0.0
     memory = 0.0
     for stmt in term.stmts:
@@ -932,17 +1088,35 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
         else:
             evaluations = instances
             compute += evaluations * _op_cost(stmt.expr, platform)
+        # A proper suffix in storage order scans the entire table once
+        # per outer instance. Skip guards and ambiguous reduction nests.
+        loops = stmt.inames
+        if len(sums) == 1 and sums[0].loop_domain is None and not sums[0].unnarrowed:
+            loops = (*loops, *sums[0].inames)
+        elif sums:
+            loops = ()
         for name in _reads(stmt.expr):
+            if name in resident and stream and stmt.guard is None:
+                reader, axes, cells = resident[name]
+                if (
+                    stmt.id == reader
+                    and len(axes) < len(loops)
+                    and axes == loops[-len(axes) :]
+                    and evaluations > cells
+                ):
+                    cached = platform.stream_gbps(8.0 * cells)
+                    if cached:
+                        memory += 8.0 * cells / stream
+                        memory += 8.0 * (evaluations - cells) / cached
+                        continue
             if name in temporaries:
                 typ = types.get(name)
                 cells = 1
                 for axis in getattr(typ, "axes", ()):
                     cells *= _extent_value(axis, sizes) or 1
-                rate = platform.gather_gbps(8.0 * cells) or platform.stream_gbps(
-                    footprint
-                )
+                rate = platform.gather_gbps(8.0 * cells) or stream
             else:
-                rate = platform.stream_gbps(footprint)
+                rate = stream
             if rate:
                 memory += 8.0 * evaluations / rate
     return max(compute, memory)
@@ -961,7 +1135,7 @@ def _settle(fact: Any) -> Any:
 
 
 def proof_gate(
-    schedule: Any, baseline: Sequence[Any]
+    schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
 ) -> tuple[str | None, str, list[Any]]:
     """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
 
@@ -971,6 +1145,24 @@ def proof_gate(
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
     facts = [_settle(fact) for fact in schedule.facts()]
+    if minimum is not None:
+        from lanky.check import establish
+
+        # Account for the cited claims, including their faithful readings.
+        # Never upgrade a tested row simply because its claim was proved.
+        known_ids = {fact.id for fact in facts}
+        for change in getattr(schedule, "rewrites", ()):
+            for step in change.steps:
+                claim = step.identity.theorem
+                if claim.fact_id not in known_ids:
+                    reading = claim.faithful_fact()
+                    facts.extend((reading, establish(claim.fact(reading))))
+                    known_ids.add(claim.fact_id)
+        if minimum != "tested":
+            facts = [
+                establish(f) if f.kind == "rewrite" and f.status is Status.TESTED else f
+                for f in facts
+            ]
     ledger = Ledger(facts)
     known = {
         (fact.kind, fact.statement)
@@ -982,13 +1174,63 @@ def proof_gate(
         if fact.status is Status.REFUTED:
             reason = fact.provenance.get("reason") or fact.statement
             return f"refuted: {reason}", "refuted", facts
+    if minimum is not None:
+        # A missing equality row cannot pass the minimum vacuously. Structural
+        # rewrites may bundle several applications into a single row. Count
+        # each citation only when the ledger also tracks its prerequisite.
+        required = Counter(
+            step.identity.fact_id
+            for change in getattr(schedule, "rewrites", ())
+            for step in change.steps
+        )
+        for fact in ledger:
+            if fact.kind != "rewrite":
+                continue
+            cited = fact.provenance.get("theorems", (fact.provenance.get("theorem"),))
+            required.subtract(name for name in cited if name in fact.rests_on)
+        missing = list(required.elements())
+        if missing:
+            return (
+                f"missing rewrite evidence for {', '.join(missing)}",
+                "assumed",
+                facts,
+            )
     for fact in facts:
         own = fact.kind in ("rewrite", "tabulation-bound", "tabulation-table")
         if not own:
             continue
-        effective = ledger.support(fact).effective
+        support = ledger.support(fact)
+        effective = support.effective
         if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
             weakest = effective
+        if minimum is not None and fact.kind == "rewrite":
+            if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
+                reason = (
+                    f"rewrite evidence {effective.value} below {minimum}: "
+                    f"{fact.statement}"
+                )
+                if fact.status is not effective:
+                    # Explain the ledger's verdict without changing it. A Lean
+                    # proof may still rest on a tested Python annotation reading.
+                    via = f" by {fact.decided_by}" if fact.decided_by else ""
+                    reason += f" (rewrite {fact.status.value}{via}"
+                    if support.under:
+                        reason += f", unresolved prerequisite {support.under[0]}"
+                    else:
+                        pending = list(fact.rests_on)
+                        seen = set()
+                        while pending:
+                            key = pending.pop()
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            prerequisite = ledger[key]
+                            if prerequisite.status is effective:
+                                reason += f", prerequisite {key} is {effective.value}"
+                                break
+                            pending.extend(prerequisite.rests_on)
+                    reason += ")"
+                return reason, effective.value, facts
         if fact.kind == "rewrite" and fact.id.startswith(("precompute:", "recompute:")):
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status.DECIDED]:
                 return (
@@ -1084,6 +1326,9 @@ def search(
     within: float = 1e-12,
     tabulate: Mapping[Any, tuple[float, float]] | None = None,
     schedules: Mapping[str, Callable[[Any], Any]] | None = None,
+    rewrite: RewriteSearch | ContractionSearch | None = None,
+    minimum_rewrite: str | None = None,
+    rank_by_work: bool = False,
     budget: int = 32,
     seed: int = 0,
     precompute: bool = True,
@@ -1096,21 +1341,37 @@ def search(
 ) -> Frontier:
     """The Pareto set of accuracy against wall of ``source``'s term steps, per platform.
 
+    ``rewrite`` asks for a replayable alternative before storage and cast
+    enumeration. ``minimum_rewrite`` filters effective rewrite evidence
+    (tested, decided, proved, certified). It defaults to tested with a
+    rewrite request. Accuracy and artifact checks remain separate. With
+    a rewrite, the source and plain rewrite get the first two budget slots,
+    then one candidate per family before further variants of those families.
+
     ``source`` is a kernel or a schedule whose steps so far are term steps.
     ``inputs`` are the arguments the wall is measured on (production
     sizes), and ``accuracy_inputs`` those the error is measured on, the
     schedule's example inputs (or its file's) by default, and ``inputs``
     where there are none. ``platform`` is a :class:`loopty.platform.Platform`
-    or a path to one; without one the model ranks nothing and the first
-    ``budget`` candidates are measured. ``within`` is the relative error the
+    or a path to one. Without one, enumeration order replaces model ranking
+    within the budget unless ``rank_by_work=True`` requests an estimate of
+    relative operations and loads. A supplied profile takes precedence.
+    ``within`` is the relative error the
     application needs. ``tabulate`` maps functions to the argument range a
     table may cover; ``schedules`` names functions of a schedule, applied
     after the term steps. ``timing`` overrides the protocol, ``{"warmup": 3,
     "rounds": 3, "repeat": 7}``; ``clock`` is injectable for tests.
+    Pass a process-local ``cache`` dictionary to reuse scalar derivation paths
+    and C executors. Clear it to release them. Every search replays steps and
+    checks evidence, artifacts and accuracy again on its own inputs.
     """
     from loopty.reference import reference
     from loopty.timing import examples_of, machine_state, prepare, timed
 
+    if rewrite is not None and minimum_rewrite is None:
+        minimum_rewrite = "tested"
+    if minimum_rewrite not in (None, "tested", "decided", "proved", "certified"):
+        raise ValueError("invalid minimum_rewrite evidence level")
     say = progress or (lambda _text: None)
     base = _schedule_of(source)
     found_platform = _platform(platform)
@@ -1127,7 +1388,6 @@ def search(
     from loopty.contract import resolve_sizes
 
     sizes = resolve_sizes(dict(base.term.params), inputs)
-    cache = {} if cache is None else cache
     frontier = Frontier(
         kernel=base.term.name,
         platform=(
@@ -1148,6 +1408,8 @@ def search(
         schedules=schedules,
         precompute=precompute,
         middle=middle,
+        rewrite=rewrite,
+        cache=cache,
     )
     built: list[Candidate] = []
     for candidate in listed:
@@ -1161,15 +1423,14 @@ def search(
         candidate.schedule = schedule.example(**accuracy_inputs)
         candidate.recipe = recipe_of(schedule)
         candidate.predicted_ns = predict(schedule, found_platform, sizes)
+        if rank_by_work and found_platform is None:
+            candidate.work = _work(schedule, sizes)
         built.append(candidate)
     if not built or built[0].kind != "baseline":
         raise ValueError("the kernel as written could not be scheduled")
     baseline = built[0]
     if len(built) > budget:
-        ranked = sorted(
-            built[1:],
-            key=lambda c: (c.predicted_ns is None, c.predicted_ns or 0.0),
-        )
+        ranked = _rank_alternatives(built[1:])
         keep = ranked[: max(budget - 1, 0)]
         for candidate in ranked[max(budget - 1, 0) :]:
             frontier.unmeasured.append(
@@ -1181,14 +1442,18 @@ def search(
     passed: list[Candidate] = []
     for candidate in built:
         try:
-            reason, weakest, _facts = proof_gate(candidate.schedule, base_facts)
+            reason, weakest, _facts = proof_gate(
+                candidate.schedule, base_facts, minimum=minimum_rewrite
+            )
         except Exception as exc:  # noqa: BLE001 - a ledger that cannot be made drops
             reason, weakest = (
                 f"the facts could not be made: {type(exc).__name__}: {exc}",
                 "-",
             )
         candidate.weakest = weakest
-        if reason is not None and candidate is not baseline:
+        if reason is not None and (
+            candidate is not baseline or minimum_rewrite is not None
+        ):
             frontier.dropped.append(Dropped(candidate.recipe, "proof", reason))
             continue
         passed.append(candidate)
@@ -1205,7 +1470,9 @@ def search(
                 candidate.artifact = f"assumed ({type(exc).__name__})"
             else:
                 candidate.artifact = status
-            if status == "refuted" and candidate is not baseline:
+            if status == "refuted" and (
+                candidate is not baseline or minimum_rewrite is not None
+            ):
                 reason = fact.provenance.get("reason", fact.statement) if fact else ""
                 frontier.dropped.append(Dropped(candidate.recipe, "artifact", reason))
                 continue
@@ -1224,21 +1491,15 @@ def search(
         "unstable": ref.unstable,
         "binary64": list(ref.binary64),
     }
+    # Only this call shares the accuracy inputs and their reference.
+    errors: dict[Any, dict[str, Any]] = {}
     measured: list[Candidate] = []
     for candidate in passed:
-        key = (
-            candidate.schedule.key,
-            frontier.platform.get("key"),
-            tuple(sorted(sizes.items())),
-            seed,
-        )
-        cached = cache.get(("error", key))
+        key = candidate.schedule.key
         try:
-            error = (
-                cached
-                if cached is not None
-                else accuracy(candidate.schedule, accuracy_inputs, ref)
-            )
+            if key not in errors:
+                errors[key] = accuracy(candidate.schedule, accuracy_inputs, ref)
+            error = errors[key]
         except Exception as exc:  # noqa: BLE001 - a run that fails drops
             frontier.dropped.append(
                 Dropped(
@@ -1248,7 +1509,6 @@ def search(
                 )
             )
             continue
-        cache[("error", key)] = error
         candidate.error = error
         if not (error["max"] <= within) and candidate is not baseline:
             frontier.dropped.append(
@@ -1273,7 +1533,12 @@ def search(
     resets = {}
     for position, candidate in enumerate(measured):
         try:
-            candidate.prepared = prepare(candidate.schedule, inputs)
+            candidate.prepared = prepare(
+                candidate.schedule,
+                inputs,
+                cache=cache,
+                platform_key=frontier.platform["key"],
+            )
         except Exception as exc:  # noqa: BLE001 - a build that fails drops
             frontier.dropped.append(
                 Dropped(candidate.recipe, "wall", f"{type(exc).__name__}: {exc}")

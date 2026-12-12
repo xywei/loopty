@@ -24,6 +24,10 @@ All notable changes to loopty are recorded here. The format follows
   sizes, index arithmetic that may wrap, an access that reads its index from an
   array the kernel writes, or a conversion or store the values decide) and the
   fix, where it named "a conversion" for every replay.
+
+- Search now measures accuracy again when a caller reuses a cache across
+  calls. Same-shaped inputs can have different rounding errors (#508).
+
 - A compiled call is built once and called at any sizes. A call at sizes it had
   not seen walked the whole kernel again to find where the native run is
   refused, typing every operation with numpy's promotion: tens of milliseconds
