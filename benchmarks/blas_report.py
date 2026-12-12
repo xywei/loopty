@@ -11,7 +11,7 @@ def family(name):
     for prefix in ("cublas-graph", "cublas", "openblas", "mkl"):
         if name.startswith(prefix + "-"):
             return prefix
-    if name.startswith(("micro-", "fused-")):
+    if name.startswith(("micro-", "fused-", "blocked-", "panel-")):
         return "manual"
     return "loopty"
 

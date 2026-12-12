@@ -60,6 +60,15 @@ def library(folder, name, source, gpu=False):
 def fixture(n, seed):
     rng = np.random.default_rng(seed)
     data = {k: rng.standard_normal((n, n)) for k in ORDER}
+    if n > 256:
+        # Check every output in FP64. Independently verify the reference
+        # through two long-double random projections without cubic extended
+        # precision work. Right multiplication reverses the evaluation order.
+        a, u, b = (data[k] for k in "AUB")
+        ref = (a @ u) @ b.T
+        probes = rng.standard_normal((n, 2)).astype(np.longdouble)
+        checked_error(ref @ probes, a @ (u @ (b.T @ probes)))
+        return data, ref
     a, u, b = (data[k].astype(np.longdouble) for k in "AUB")
     ref = (a @ (u @ b.T)).astype(np.float64)
     return data, ref
@@ -141,6 +150,22 @@ def cpu_candidates(n, folder, lib, data, args):
         path.write_text(src)
         return bind(run=library(folder, f"{name}_{n}", path).run)
 
+    if args.blocked:
+        import blas_cpu_blocked
+
+        variants = list(blas_cpu_blocked.variants(n))
+        if n in (8, 16, 32, 64, 128, 256):
+            variants.extend(blas_micro.variants(n))
+        if args.panel:
+            variants = [(name, src) for name, src in variants if name == args.panel]
+        if not variants:
+            raise ValueError(f"no CPU plans for {n}")
+        for name, src in variants:
+            t = time.perf_counter()
+            fn = compile_one(name, src)
+            yield name, fn, dict(build_s=time.perf_counter() - t)
+        return
+
     for name, schedule in plans.schedules(n):
         t = time.perf_counter()
         evidence = plans.check(schedule)
@@ -153,8 +178,27 @@ def cpu_candidates(n, folder, lib, data, args):
             yield name, fn, dict(build_s=time.perf_counter() - t)
 
 
+def stage_profile(queue, specs):
+    """Separate diagnostics outside measurements. No cross-runtime timing."""
+    import pyopencl as cl
+
+    runs = [
+        [cl.enqueue_nd_range_kernel(queue, *spec) for spec in specs] for _ in range(6)
+    ]
+    queue.finish()
+    return [
+        dict(
+            groups=(grid[0] // local[0]) * (grid[1] // local[1]),
+            threads=local[0] * local[1],
+            median_ns=median(
+                run[j].profile.end - run[j].profile.start for run in runs[1:]
+            ),
+        )
+        for j, (_, grid, local) in enumerate(specs)
+    ]
+
+
 def gpu_candidates(n, stack, lib, data, args):
-    import blas_gpu_loopty as plans
     import pyopencl as cl
     import pyopencl.array as cla
 
@@ -221,6 +265,45 @@ def gpu_candidates(n, stack, lib, data, args):
 
         return call
 
+    if args.blocked:
+        import blas_gpu_blocked
+        import blas_gpu_fused
+
+        generators = [(blas_gpu_blocked, blas_gpu_blocked.variants(n))]
+        if args.explore:
+            import blas_gpu_extra
+
+            generators.extend(
+                [
+                    (blas_gpu_blocked, blas_gpu_blocked.extra_variants(n)),
+                    (blas_gpu_extra, blas_gpu_extra.variants(n)),
+                ]
+            )
+        for generator, name in ((g, k) for g, names in generators for k in names):
+            t = time.perf_counter()
+            specs = tuple(generator.build(queue, arrays, name))
+            yield (
+                name,
+                bind(specs),
+                dict(
+                    build_s=time.perf_counter() - t,
+                    profile=stage_profile(queue, specs) if args.explore else None,
+                    local_bytes=[
+                        k.get_work_group_info(
+                            cl.kernel_work_group_info.LOCAL_MEM_SIZE, device
+                        )
+                        for k, _, _ in specs
+                    ],
+                ),
+            )
+        for name in blas_gpu_fused.variants(n):
+            t = time.perf_counter()
+            spec = blas_gpu_fused.build(queue, arrays, name)
+            yield name, bind((spec,)), dict(build_s=time.perf_counter() - t)
+        return
+
+    import blas_gpu_loopty as plans
+
     evidence = plans.evidence()
     for name in plans.eligible(n):
         t = time.perf_counter()
@@ -282,7 +365,10 @@ def run(n, args, folder, lib):
             if args.device == "gpu":
                 deadline = time.perf_counter() + 0.3
                 while time.perf_counter() < deadline:
-                    if calls["cublas-right"](512, False)[0] <= 0:
+                    if (
+                        calls["cublas-right"](max(1, min(512, 2**30 // n**3)), False)[0]
+                        <= 0
+                    ):
                         raise RuntimeError("GPU warmup failed")
 
         warm()
@@ -297,10 +383,12 @@ def run(n, args, folder, lib):
             )
             for k in "AUB":
                 np.testing.assert_array_equal(data[k], second[k])
-            ns, _ = fn(5, False)
+            ns, _ = fn(1 if n >= 512 else 5, False)
             if ns <= 0:
                 raise RuntimeError(name)
-            counts[name] = min(100000, max(2, int(args.batch_ms * 1e6 / ns)))
+            counts[name] = min(
+                100000, max(1 if n >= 512 else 2, int(args.batch_ms * 1e6 / ns))
+            )
         warm()
         rng = random.Random(args.seed)
         names = list(calls)
@@ -338,13 +426,37 @@ def main():
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--batch-ms", type=float, default=5)
     parser.add_argument("--no-manual", action="store_true")
+    parser.add_argument(
+        "--blocked",
+        action="store_true",
+        help="manual cache and GPU tile sweep with vendor baselines",
+    )
+    parser.add_argument(
+        "--explore",
+        action="store_true",
+        help="second GPU search with extra tile shapes and per-stage profiling",
+    )
+    parser.add_argument(
+        "--panel", help="fixed CPU panel name to validate at a new size"
+    )
     args = parser.parse_args()
+    if args.panel and (args.device != "cpu" or not args.blocked):
+        parser.error("--panel requires cpu --blocked")
+    if args.explore and (not args.blocked or args.device != "gpu"):
+        parser.error("--explore requires gpu --blocked")
     if (
         args.rounds < 1
         or args.batch_ms <= 0
-        or not set(args.sizes) <= {8, 16, 32, 64, 128, 256}
+        or (
+            args.blocked
+            and (args.no_manual or min(args.sizes) < 8 or max(args.sizes) > 4096)
+        )
+        or (not args.blocked and not set(args.sizes) <= {8, 16, 32, 64, 128, 256})
     ):
-        parser.error("use positive timings and powers of two between 8 and 256")
+        parser.error(
+            "use positive timings, sizes 8..4096 with --blocked "
+            "and manual kernels or powers of two 8..256"
+        )
     with tempfile.TemporaryDirectory() as folder:
         lib = library(folder, "native", ROOT / "blas_native.cpp", args.device == "gpu")
         for n in args.sizes:
