@@ -90,6 +90,7 @@ __all__ = [
     "element_sort_obligation",
     "in_bounds_obligation",
     "mixed_in_bounds_obligation",
+    "offset_in_bounds_obligation",
     "cast_obligation",
     "layout_bounds_obligation",
     "layout_injective_obligation",
@@ -711,6 +712,49 @@ def mixed_in_bounds_obligation(
             reached.extend(_reflected_cells(term, parameters, inames, coords))
             counterexample = _counterexample(part, parameters, "", reached)
     return _obligation([part], counterexample, refuted=verdict.ok is False)
+
+
+def offset_in_bounds_obligation(
+    term: Term,
+    place: tuple[tuple[Any, ...], tuple[str, ...], Any],
+    cells_read: Sequence[tuple[Any, Any, Any]],
+    cells: Any,
+    text: str,
+    verdict: Any,
+) -> Any:
+    """An access whose subscripts do arithmetic on cells of index arrays, in bounds.
+
+    One part: at every point of the domain, if each cell an index reads is in
+    the range its sort gives it (``0 <= idx[i] < m`` for ``Fin[m]``), which
+    is what the contract and the element-sort facts keep, the cell the
+    access reaches is a cell of the array, on every axis. ``cells_read`` is
+    ``(cell, low, high)`` per cell, ``high`` excluded. isl decided it with
+    each cell a dimension over that range; Lean checks it with the cells as
+    they are.
+    """
+    indices, inames, domain = place
+    try:
+        cell_set = _described(cells, f"the cells of {text}")
+        claim = Claim(term)
+        coords = claim.coordinates(inames)
+        described = _described(domain, f"the loops {', '.join(inames)} of {text}")
+        claim.hypotheses.append(described.predicate(coords))
+        for cell, low, high in cells_read:
+            at_cell = _renamed(cell, inames, coords)
+            claim.hypotheses.append(
+                Comparison(_renamed(low, inames, coords), "<=", at_cell)
+            )
+            claim.hypotheses.append(
+                Comparison(at_cell, "<", _renamed(high, inames, coords))
+            )
+        at = [_renamed(index, inames, coords) for index in indices]
+        goal = cell_set.predicate(at, others=dict(zip(inames, coords, strict=True)))
+        loops = ", ".join(inames)
+        label = f"{text} over the loops {loops}, the cells it reads in their sorts"
+        part = _lanky_obligations().Part("in_bounds", label, claim.close(goal))
+    except Unstatable as exc:
+        return _declined(str(exc))
+    return _obligation([part], None, refuted=verdict.ok is False)
 
 
 # {{{ distinct instances write distinct cells

@@ -6,6 +6,25 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A compiled call of a kernel that indexes with arithmetic in a numpy integer,
+  `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of
+  `Fin[m]` elements, no longer runs the body in Python on its arguments at every
+  call. isl counts exactly, so such an access's in-bounds fact holds natively
+  only where numpy computes the index without wrapping, and that was checked by
+  replaying the body, about 30 us per loop point at every call. Each operation
+  of a subscript, and of a condition that narrows its loops, is now bounded at
+  the call's sizes and scalars in each dtype numpy may compute it in: a loop
+  variable over its loop, a scalar at its value, a cell of an index array over
+  its element sort (its dtype for an array the kernel writes). Where every one
+  fits, the facts apply and the call runs the kernel alone; where one may not,
+  `b[i] + 1` of an `np.int8` `b` say, the call replays as before. An access that
+  adds to a cell of an index array, `x[idx[i] + 1]`, is now decided by isl with
+  the cell over its sort's range, where it was left to the values. The
+  `SlowCall` warning names the cause it found (an access left open at these
+  sizes, index arithmetic that may wrap, an access that reads its index from an
+  array the kernel writes, or a conversion or store the values decide) and the
+  fix, where it named "a conversion" for every replay.
+
 - Search now measures accuracy again when a caller reuses a cache across
   calls. Same-shaped inputs can have different rounding errors (#508).
 

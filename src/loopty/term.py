@@ -963,6 +963,16 @@ class Term:
         return access_check_sizes(self)
 
     @cached_property
+    def subscript_spans(self) -> tuple[Any, ...]:
+        """Index arithmetic computed in a numpy integer, bounded at each size.
+
+        See :func:`loopty.refusal.subscript_spans`.
+        """
+        from loopty.refusal import subscript_spans
+
+        return subscript_spans(self)
+
+    @cached_property
     def explicit_data_bounds(self) -> dict[str, Any]:
         """Reflected data-dependent expressions outside the declared ragged layout."""
         from loopty.flow import _bound_rows

@@ -4492,7 +4492,20 @@ def lower_generic(
     for stmt in term.stmts:
         if not isinstance(stmt, Stmt):  # pragma: no cover - defensive
             raise LoweringError(f"not a statement: {stmt!r}")
-        mine = _statement_domains(stmt, ragged_bounds, cuts[stmt.id])
+        # A scalar introduced by a guard can be far outside the array's
+        # extent. For 0 <= i + k < m, a piecewise loopy bound on an empty
+        # domain can start at -k and run through n-1 even when k is near
+        # INT64_MAX. Keep the traced loop limits and apply the original
+        # guard as an instruction predicate, including on shared sums.
+        loop_stmt = stmt
+        if stmt.path and stmt.guard is not None and stmt.loop_domain is not None:
+            if any(
+                _names_param(stmt.domain, name)
+                and not _names_param(stmt.loop_domain, name)
+                for name in builder.scalar_types
+            ):
+                loop_stmt = dataclasses.replace(stmt, domain=stmt.loop_domain)
+        mine = _statement_domains(loop_stmt, ragged_bounds, cuts[stmt.id])
         target_name = stmt.assignee.array
         target_type = builder.arr_types.get(target_name)
         zeroes_union = (
