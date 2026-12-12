@@ -315,6 +315,45 @@ The optional cuBLASLt helper requires nvcc, headers and libraries.
 Use `--no-lt` to skip it, `--scale` to set the multiplier, or omit
 `--relu` for bias alone.
 
+### Search launch boundaries and replay with CUDA Graphs
+
+```python
+s = panels.group_blocks(rows=4)
+plans = list(problem.placements(s))
+# Select a specific boundary, or measure all of them.
+two = problem.build(s.split_epilogue(before="relu"))
+for stage in two.cuda_stages():
+    print(stage.entrypoint, stage.arguments, stage.launch, stage.shared_bytes)
+
+selection = problem.tune(
+    plans, a, b, bias=z, reference=reference, execution="cuda_graph",
+    rounds=11, batch=16, rtol=1e-12, atol=1e-10,
+)
+result = selection.run()
+```
+
+Supply a finite FP64 CuPy reference for the complete computation. Choose
+tolerances appropriate for your inputs. The first candidate fuses every
+step. Each subsequent candidate moves one active operation and all later
+operations into a single in-place kernel. Both launches use the same
+stream. The builder checks that concatenating the two sequences preserves
+every operation and parameter in order. No algebraic reassociation is
+permitted. A two-stage plan requires `prepare()` or the complete ordered
+`cuda_stages()` list for external launches. Use each stage's `source()`
+with its corresponding launch information.
+
+Tuning defaults to `execution="eager"`. Graph mode warms each binding
+on a dedicated stream before capture and validates a replay after poisoning
+the output again. The first-call time includes setup. Warm times include
+graph submission and synchronization per batch. CuPy matmul is excluded
+in graph mode and recorded as a refusal if requested. Keep the selection
+and the original arrays alive until work completes. You can change array
+contents between replays with appropriate stream ordering.
+
+Add `--geometry --placements` to the fused benchmark to compare all four
+block shapes and all launch boundaries in eager mode. The benchmark
+includes two-launch vendor alternatives even when native fusion exists.
+
 ### Exchange partial sums within a warp
 
 For a C-contiguous FP64 CuPy array `a` of shape `(rows, cols)`, bind

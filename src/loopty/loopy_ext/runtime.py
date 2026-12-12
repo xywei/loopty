@@ -40,8 +40,20 @@ def _bind(kernel, a, b, *, out, bias=None):
                 )
 
     if gpu:
-        args = (a, b, out) if bias is None else (a, b, bias, out)
-        return _cuda_call(xp, kernel, args), out
+        bindings = {"A": a, "B": b, "bias": bias, "C": out}
+        launches = tuple(
+            _cuda_call(xp, stage, tuple(bindings[key] for key in stage.arguments))
+            for stage in kernel.cuda_stages()
+        )
+        if len(launches) == 1:
+            return launches[0], out
+
+        def sequence():
+            for launch in launches:
+                launch()
+            return out
+
+        return sequence, out
 
     if not out.flags.writeable:
         raise ValueError("C must be writable")

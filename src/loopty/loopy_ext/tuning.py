@@ -39,6 +39,7 @@ class Selection:
     trials: tuple[Trial, ...]
     refused: tuple[Refusal, ...]
     _winner: Callable | None = field(repr=False)
+    execution: str = "eager"
 
     @property
     def best(self) -> Trial | None:
@@ -65,6 +66,7 @@ class Selection:
 
         return dict(
             version=1,
+            execution=self.execution,
             trials=[row(t) for t in self.trials],
             refused=[row(t) for t in self.refused],
         )
@@ -109,6 +111,7 @@ def tune(
     atol,
     include_blas,
     seed,
+    execution="eager",
 ):
     for name, value in (("budget", budget), ("rounds", rounds), ("batch", batch)):
         if type(value) is not int or value < 1:
@@ -123,6 +126,10 @@ def tune(
     ):
         raise ValueError("rtol and atol must be finite nonnegative numbers")
     gpu = not isinstance(a, np.ndarray)
+    if execution not in ("eager", "cuda_graph"):
+        raise ValueError("execution must be eager or cuda_graph")
+    if execution == "cuda_graph" and not gpu:
+        raise ValueError("cuda_graph requires CUDA arrays")
     xp = _cupy() if gpu else np
     out = _buffers(problem, a, b, None, xp, bias)
     if not (
@@ -150,6 +157,16 @@ def tune(
         sync()
         start = perf_counter()
         try:
+            if execution == "cuda_graph":
+                from .graph import capture
+
+                try:
+                    call = capture(call, out=out)
+                except ValueError as exc:
+                    refused.append(Refusal(schedule, str(exc)))
+                    return
+                # Warmup wrote the output. Check coverage of replay itself.
+                out.fill(xp.nan)
             result = call()
         except CompileError as exc:
             refused.append(Refusal(schedule, f"compilation failed: {exc}"))
@@ -182,7 +199,12 @@ def tune(
         name = f"{xp.__name__}.matmul"
         if not problem.epilogue.identity:
             name += " + epilogue"
-        accept(name, matmul, ())
+        if execution == "cuda_graph":
+            refused.append(
+                Refusal(name, "CuPy matmul baseline requires eager execution")
+            )
+        else:
+            accept(name, matmul, ())
 
     def measure(generation):
         samples = warm_samples(
@@ -238,5 +260,5 @@ def tune(
             break
         generation += 1
     return Selection(
-        trials, tuple(refused), calls[trials[0].schedule] if trials else None
+        trials, tuple(refused), calls[trials[0].schedule] if trials else None, execution
     )

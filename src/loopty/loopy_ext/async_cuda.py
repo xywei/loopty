@@ -61,14 +61,20 @@ def _store(program):
         f"int col = {col} {tail};",
         "double value = c[x][y][r];",
     ]
+    lines.extend(output_steps(epilogue))
+    lines.append(f"C[({row}) * N + col] = value;")
+    return " {\n" + indent("\n".join(lines), "        ") + "\n      }"
+
+
+def output_steps(epilogue):
+    lines = []
     if epilogue.scale != 1.0:
         lines.append(f"value = __dmul_rn({epilogue.scale!r}, value);")
     if epilogue.bias:
         lines.append("value = __dadd_rn(value, bias[col]);")
     if epilogue.relu:
         lines.append("value = value < 0.0 ? 0.0 : value;")
-    lines.append(f"C[({row}) * N + col] = value;")
-    return " {\n" + indent("\n".join(lines), "        ") + "\n      }"
+    return lines
 
 
 def _action(program, name):

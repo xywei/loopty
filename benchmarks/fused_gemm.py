@@ -13,28 +13,58 @@ from loopty.loopy_ext import Epilogue, Gemm, Mma
 from loopty.loopy_ext.tuning import warm_samples
 
 
-def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
+def proposals(problem, *, geometry=False, placements=False):
+    """Yield named full-tile candidates without compiling or importing CuPy."""
+    m, n, k = problem.shape
+    shapes = ((4, 4), (4, 2), (2, 4), (2, 2)) if geometry else ((4, 4),)
+    for tm, tn in shapes:
+        block_m, block_n = 32 * tm, 16 * tn
+        if m % block_m or n % block_n:
+            continue
+        suffix = "" if (tm, tn) == (4, 4) else f"_tiles{tm}x{tn}"
+        tile = Mma(
+            sm=90, warps=(2, 2), tiles_m=tm, tiles_n=tn, instruction="m16n8k8"
+        ).stage("A", "B")
+        for depth, pad, swizzle in ((8, (4, 4), ()), (16, (0, 4), ("A",))):
+            if k % depth:
+                continue
+            copy = tile.copy_async(depth=depth, padding=pad, swizzle=swizzle)
+            for g in (1, 4, 8):
+                if g > m // block_m:
+                    continue
+                schedule = copy.group_blocks(rows=g)
+                label = f"k{depth}_rows{g}{suffix}"
+                if not placements:
+                    yield label, schedule
+                    continue
+                for s in problem.placements(schedule):
+                    split = f"_split_before_{s.split_before}" if s.split_before else ""
+                    yield label + split, s
+
+
+def compare(
+    shape,
+    *,
+    relu,
+    seed,
+    scale=1.0,
+    rounds=11,
+    lt=True,
+    geometry=False,
+    placements=False,
+):
     import cupy as cp
 
     m, n, k = shape
     op = Epilogue(scale=scale, bias=True, relu=relu)
     problem = Gemm(m, n, k, allow_mma=True, epilogue=op)
-    tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8").stage(
-        "A", "B"
-    )
-    plans = {}
-    for depth, pad, swizzle in ((8, (4, 4), ()), (16, (0, 4), ("A",))):
-        if k % depth:
-            continue
-        for g in (1, 4, 8):
-            if g > m // 128 and g > 1:
-                continue
-            s = tile.copy_async(depth=depth, padding=pad, swizzle=swizzle).group_blocks(
-                rows=g
-            )
-            plans[f"k{depth}_rows{g}"] = problem.build(s)
+    plans = {
+        name: problem.build(s)
+        for name, s in proposals(problem, geometry=geometry, placements=placements)
+    }
     if not plans:
-        raise ValueError("expected complete 128x64x8 tiles")
+        minimum = "64x32x8" if geometry else "128x64x8"
+        raise ValueError(f"expected complete {minimum} tiles")
     rng = np.random.default_rng(seed)
     x, y, z = rng.normal(size=(m, k)), rng.normal(size=(k, n)), rng.normal(size=n)
     ref = op.apply(np, x @ y, z)
@@ -88,7 +118,7 @@ def compare(shape, *, relu, seed, scale=1.0, rounds=11, lt=True):
                     }""",
                     "activate",
                 )
-                # Exact 128 by 64 tiles guarantee a multiple of 256.
+                # Every supported full tile contains a multiple of 256 cells.
                 grid, block, args = (m * n // 256,), (256,), (out,)
 
                 def bias_then_relu():
@@ -145,6 +175,14 @@ if __name__ == "__main__":
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=117)
     parser.add_argument("--no-lt", action="store_true")
+    parser.add_argument(
+        "--geometry",
+        action="store_true",
+        help="try all four supported warp tile shapes",
+    )
+    parser.add_argument(
+        "--placements", action="store_true", help="also time split epilogue placements"
+    )
     args = parser.parse_args()
     for arg in args.shapes:
         shape = tuple(map(int, arg.split("x")))
@@ -158,6 +196,8 @@ if __name__ == "__main__":
                     seed=args.seed,
                     scale=args.scale,
                     lt=not args.no_lt,
+                    geometry=args.geometry,
+                    placements=args.placements,
                 )
             ),
             flush=True,
