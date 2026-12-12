@@ -4,7 +4,7 @@ import loopy as lp
 import numpy as np
 import pytest
 
-from loopty.loopy_ext.cpu import gemm
+from loopty.loopy_ext.cpu import compiler_flags, gemm
 
 
 @pytest.mark.parametrize("pack", [False, True])
@@ -69,3 +69,82 @@ def test_invalid_parameters(args, reason):
     m, n, k, rows, width, pack = args
     with pytest.raises(ValueError, match=reason):
         gemm(m, n, k, rows=rows, width=width, pack=pack)
+
+
+@pytest.mark.parametrize(
+    "block_k,transpose_a,transpose_b",
+    [(1, True, False), (4, False, True), (32, True, True)],
+)
+def test_blocked_order_and_tails(block_k, transpose_a, transpose_b):
+    m, n, k = 5, 7, 9
+    unit = gemm(
+        m,
+        n,
+        k,
+        rows=2,
+        width=4,
+        pack=True,
+        block_k=block_k,
+        transpose_a=transpose_a,
+        transpose_b=transpose_b,
+    )
+    rng = np.random.default_rng(3)
+    a, b = rng.normal(size=(m, k)), rng.normal(size=(k, n))
+    expected = np.zeros((m, n))
+    for s in range(k):
+        expected += a[:, s, None] * b[None, s, :]
+    _, (result,) = unit.executor()(
+        A=a.T.copy() if transpose_a else a, B=b.T.copy() if transpose_b else b
+    )
+    np.testing.assert_array_equal(result, expected)
+    kernel = unit.default_entrypoint
+    assert kernel.temporary_variables["panel"].shape == (min(k, block_k), 4)
+    assert kernel.id_to_insn["fill"].within_inames == {"tile_c", "tile_k", "s", "lane"}
+    assert kernel.id_to_insn["accumulate"].read_variables == {"A", "panel", "C"}
+    if block_k < k:
+        code = lp.generate_code_v2(unit).device_code()
+        assert (
+            code.index("tile_c = 0")
+            < code.index("tile_k = 0")
+            < code.index("B[")
+            < code.index("tile_r = 0")
+        )
+
+
+def test_long_reduction_uses_bounded_scratch():
+    unit = gemm(2, 3, 8193, rows=2, width=8, pack=True, block_k=128)
+    assert unit.default_entrypoint.temporary_variables["panel"].shape == (128, 8)
+
+
+def test_fma_permission():
+    unit = gemm(3, 2, 4, rows=2, width=2, pack=True, block_k=2, contract=True)
+    flags = unit.target.compiler.toolchain.cflags
+    assert "-ffp-contract=fast" in flags
+    assert "-fno-fast-math" in flags
+    a = np.arange(12, dtype=float).reshape(3, 4)
+    b = np.arange(8, dtype=float).reshape(4, 2)
+    _, (result,) = unit.executor()(A=a, B=b)
+    np.testing.assert_array_equal(result, a @ b)
+
+
+@pytest.mark.parametrize(
+    "opts,reason",
+    [
+        (dict(pack=False, block_k=1), "requires pack=True"),
+        (dict(pack=True, block_k=0), "positive integer"),
+        (dict(pack=True, block_k=True), "positive integer"),
+        (dict(contract=1), "boolean"),
+        (dict(native=1), "boolean"),
+    ],
+)
+def test_invalid_block_options(opts, reason):
+    with pytest.raises(ValueError, match=reason):
+        gemm(3, 2, 4, rows=2, width=2, **opts)
+
+
+def test_native_flags():
+    unit = gemm(2, 3, 4, rows=2, width=4, native=True)
+    flags = compiler_flags(native=True)
+    assert flags == ("-fno-fast-math", "-ffp-contract=off", "-march=native")
+    assert tuple(unit.target.compiler.toolchain.cflags[-len(flags) :]) == flags
+    assert "-march=native" not in compiler_flags()

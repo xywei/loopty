@@ -3,6 +3,7 @@
 Generate a multi-warp smoke test with
 `python -m loopty.loopy_ext.cuda --smoke > check.cu`, then compile using
 `nvcc -arch=sm_80 check.cu -o check` (adjust for the device) and run ./check.
+Add ``--stage-a`` when generating the test to stage A in shared memory.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ def gemm(
     k: int,
     *,
     warps: int = 1,
+    stage_a: bool = False,
     transpose_a: bool = False,
     transpose_b: bool = False,
 ) -> lp.TranslationUnit:
@@ -40,8 +42,14 @@ def gemm(
     Launch with exactly the dimensions from launch(m, n, warps=warps).
     Each warp owns an 8 by 8 tile. Its lanes carry two private accumulators
     across the full reduction. The opaque PTX uses MMA rounding semantics.
+
+    With stage_a=True the first warp fills one shared 8 by 4 panel (256 B)
+    per reduction step. All warps wait before reading it and wait again
+    after MMA so the next step can safely overwrite the same storage.
     """
     grid, threads = launch(m, n, warps=warps)
+    if type(stage_a) is not bool:
+        raise ValueError("stage_a must be boolean")
     if type(transpose_a) is not bool or type(transpose_b) is not bool:
         raise ValueError("transpose_a and transpose_b must be boolean")
     if type(k) is not int or k <= 0 or k % 4:
@@ -67,12 +75,23 @@ def gemm(
     ai = f"{inner}, {row}" if transpose_a else f"{row}, {inner}"
     bj = f"{col} + (tid%32)//4"
     bi = f"{bj}, {inner}" if transpose_b else f"{inner}, {bj}"
+    if stage_a:
+        fetch = [
+            f"panel[tid%32] = A[{ai}] {{id=fill_a,if=tid<32}}",
+            "... lbarrier {id=ready_a,dep=fill_a,inames=block:tid:step}",
+            "a = panel[tid%32] {id=load_a,dep=ready_a,inames=block:tid:step}",
+        ]
+        release = ["... lbarrier {id=release_a,dep=mma,inames=block:tid:step}"]
+    else:
+        fetch = [f"a = A[{ai}] {{id=load_a}}"]
+        release = []
     insns = [
         "c0 = 0.0 {id=zero0,inames=block:tid}",
         "c1 = 0.0 {id=zero1,inames=block:tid}",
-        f"a = A[{ai}] {{id=load_a}}",
+        *fetch,
         f"b = B[{bi}] {{id=load_b}}",
         mma,
+        *release,
         f"C[{row}, {col} + 2*(tid%4)] = c0 {{id=store0,dep=mma}}",
         f"C[{row}, {col} + 2*(tid%4)+1] = c1 {{id=store1,dep=mma}}",
     ]
@@ -94,6 +113,12 @@ def gemm(
         )
         for name in ("a", "b", "c0", "c1")
     )
+    if stage_a:
+        args.append(
+            lp.TemporaryVariable(
+                "panel", np.float64, shape=(32,), address_space=lp.AddressSpace.LOCAL
+            )
+        )
     unit = lp.make_kernel(
         f"{{[block, tid, step]: 0<=block<{grid} and 0<=tid<{threads} "
         f"and 0<=step<{k // 4}}}",
@@ -153,10 +178,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--smoke", action="store_true", help="append a CUDA test driver"
     )
+    parser.add_argument("--stage-a", action="store_true", help="share A across warps")
     args = parser.parse_args()
     m, n, k, warps = 16, 32, 12, 2
     grid, threads = launch(m, n, warps=warps)
-    print(lp.generate_code_v2(gemm(m, n, k, warps=warps)).device_code())
+    unit = gemm(m, n, k, warps=warps, stage_a=args.stage_a)
+    print(lp.generate_code_v2(unit).device_code())
     if args.smoke:
         print(f"constexpr int M={m}, N={n}, K={k}, GRID={grid}, THREADS={threads};")
         print(_SMOKE)

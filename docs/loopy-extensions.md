@@ -53,12 +53,12 @@ underlying Loopy translation unit is available as `kernel.unit`. Recheck
 the index maps after any transformation.
 
 * **CPU** uses separate contiguous FP64 matrices. Choose 1–16 rows and
-  2, 4 or 8 lanes. Each output vector stays live across K. Odd edge tiles
+  2, 4 or 8 lanes. Each vector stays live across its K block. Odd edge tiles
   use guarded stores. Packing reads B once per column panel and reserves
   up to 512 KiB on the stack. `Gemm(..., transpose_b=True)` expects
   B shaped (n,k) and requires packing on CPU. `transpose_a=True` expects
   A shaped (k,m). No whole-array transpose is needed. Compile exported C
-  with the reported flags to preserve separate multiply and add rounding.
+  with the reported flags to honor the selected rounding policy.
 * **CUDA** requires explicit permission for Tensor Core arithmetic, a
   caller-supplied SM target of at least 80, and full tiles. M must be a
   multiple of 8, N of 8 times the warp count and K of 4. Both transpose
@@ -70,6 +70,78 @@ gpu = Gemm(16, 32, 12, allow_mma=True).build(Mma(sm=90, warps=2))
 assert gpu.launch == (4, 64)
 print(gpu.compiler_flags, gpu.checks)
 ```
+
+### Bind once and reuse buffers
+
+`run(a, b, out=c)` and `prepare(a, b, out=c)` accept NumPy on CPU and
+CuPy on CUDA. Both require disjoint, contiguous, naturally aligned FP64
+arrays. Omit `out` to allocate it once per binding. The first call can
+include compilation. Each subsequent call overwrites the same result.
+Keep array storage, shape and dtype stable while a binding is live.
+
+```python
+import numpy as np
+from loopty.loopy_ext import Gemm, Simd
+
+p = Gemm(5, 7, 129, allow_fma=True)
+k = p.build(Simd(rows=4, width=8, pack=True, block_k=64,
+                 contract=True, native=True))
+a = np.ones((5, 129))
+b = np.ones((129, 7))
+c = np.empty((5, 7))
+compute = k.prepare(a, b, out=c)
+assert compute() is c
+a *= 2
+np.testing.assert_array_equal(compute(), a @ b)
+```
+
+The two FMA switches separate the application's rounding permission
+(`allow_fma`) from the proposal (`contract`). Both default to false.
+Contraction enables compiler fusion without enabling fast math.
+`native=True` specializes the JIT to this host. With `block_k`, the packed
+B panel has only min(K, block_k) rows. K blocks run in order, reloading C
+after the first block. This trades extra output traffic for bounded scratch.
+Do not parallelize those blocks.
+
+For CUDA install CuPy matching the toolkit. Source generation works without
+it. `sm` specifies a minimum on the current device. CuPy compiles for the
+active device and launches asynchronously on its current stream. Manage
+stream dependencies explicitly when using more than one stream.
+
+```python
+import cupy as cp
+from loopty.loopy_ext import Gemm, Mma
+
+sm = int(cp.cuda.Device().compute_capability)
+p = Gemm(16, 32, 12, allow_mma=True)
+k = p.build(Mma(sm=sm, warps=2, stage_a=True))
+a = cp.arange(192, dtype=cp.float64).reshape(16, 12)
+b = cp.arange(384, dtype=cp.float64).reshape(12, 32)
+cp.testing.assert_array_equal(k.run(a, b), a @ b)
+```
+
+With `stage_a=True`, the first warp fills a shared 8×4 panel. Two block
+barriers per K step protect reads and reuse. The checker inspects writer
+ownership, slot mapping, barrier scope and dependence edges. Sharing is
+optional because the cost of synchronization may exceed the saved traffic.
+
+### Compare with BLAS
+
+The [resident benchmark](../benchmarks/blas_extension.py) compares prepared
+calls with NumPy or CuPy matmul using preallocated outputs. Use one pinned
+CPU core, one BLAS thread and a quiet GPU. Choose the corresponding command.
+
+```sh
+OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 python benchmarks/blas_extension.py cpu 128 512 1024
+OPENBLAS_NUM_THREADS=1 python benchmarks/blas_extension.py gpu 128 512 1024
+```
+
+Each JSON line includes the first call, warm samples, errors, batch size
+and rejected candidates. Warm rounds shuffle the order and include Python
+dispatch, packing and one synchronization per GPU batch. Allocation, initial
+compilation and host transfers are outside warm samples. These are API
+measurements. A small-matrix win can reflect dispatch overhead. Inspect
+the BLAS implementation linked into the installed NumPy before comparing.
 
 ### Compose after e-graph extraction
 
@@ -144,7 +216,7 @@ can emit the same instruction family, then measure utilization and data reuse.
 | P0 CPU | Register tiling | `registers.register_tile(unit, rows, cols)` splits the output of a single rectangular GEMM and tags both inner loops for ILP. Tests check private accumulators, transposes and tails. Inspect spills and reuse through the entire reduction. |
 | P0 CPU | Pack once per reused panel | [Executable example](../tests/test_ext_packing.py) uses substitution and precompute to copy B[j,s] into panel[s,j_inner] with unit inner stride. It checks the exact fill domain for 7 and 8 columns. Integrate with fused kernels as described below. |
 | P0 CPU | Explicit vector arithmetic | `simd.outer_update(rows, width)` builds one FP64 rank-one update with 2, 4 or 8 lanes. The SIMD GEMM keeps vectors live through K. Compare compiler vectorization and explicit vectors with identical packing and FP flags. |
-| P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Next measure reuse and stage data in shared memory. |
+| P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Optional shared A panels reuse loads across warps. |
 | P0 both | Numerical contracts and dispatch | Require the permitted rounding, contraction and reduction order, layout, alias and ISA conditions. Retain the existing path on rejection. Compare with BLAS under the same contract. |
 | P1 GPU | Cooperative staging and subgroup reductions | Start with synchronous shared-memory tiles. Check one owner per fill, active lanes, neutral elements, unique writers and barriers. Test non-power-of-two widths and tails. |
 | P1 GPU | Overlap copies with compute | Validate two buffers synchronously before adding target-specific async intrinsics. Track issue, completion, wait, read, release and reuse by phase. Reject stale waits, divergent collectives and early reuse. |

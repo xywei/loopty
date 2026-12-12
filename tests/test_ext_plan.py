@@ -29,7 +29,7 @@ def test_refuse_hidden_copies():
         kernel.run(x, x)
 
 
-def test_proposal_cannot_override_precision():
+def test_proposal_cannot_override_precision(monkeypatch):
     mma = Mma(sm=90, warps=2)
     with pytest.raises(ValueError, match="allow_mma"):
         Gemm(16, 32, 12).build(mma)
@@ -39,7 +39,10 @@ def test_proposal_cannot_override_precision():
     assert kernel.launch == (4, 64)
     assert kernel.compiler_flags == ("-arch=sm_90",)
     assert "mma.sync" in kernel.source()
-    with pytest.raises(ValueError, match="external launch"):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "cupy", None)
+    with pytest.raises(ImportError, match="external launch"):
         kernel.run(None, None)
 
 
@@ -73,3 +76,31 @@ def test_transposes_use_original_buffers(ta, tb):
     gpu = Gemm(16, 32, 12, allow_mma=True, **layout).build(Mma(sm=90, warps=2))
     assert len(gpu.checks) == 2
     assert "mma.sync" in gpu.source()
+
+
+def test_reuse_output_and_respect_fma_contract():
+    s = Simd(rows=3, pack=True, block_k=2, contract=True, native=True)
+    with pytest.raises(ValueError, match="allow_fma"):
+        Gemm(5, 7, 3).build(s)
+    kernel = Gemm(5, 7, 3, allow_fma=True).build(s)
+    assert "-ffp-contract=fast" in kernel.compiler_flags
+    assert "-march=native" in kernel.compiler_flags
+    a = np.arange(15, dtype=float).reshape(5, 3)
+    b = np.arange(21, dtype=float).reshape(3, 7)
+    c = np.full((5, 7), np.nan)
+    call = kernel.prepare(a, b, out=c)
+    for _ in range(2):
+        assert call() is c
+        np.testing.assert_array_equal(c, a @ b)
+        a += 1
+
+
+def test_refuse_invalid_output():
+    kernel = Gemm(3, 3, 3).build(Simd())
+    a, b = np.eye(3), np.eye(3)
+    with pytest.raises(ValueError, match="disjoint"):
+        kernel.prepare(a, b, out=a)
+    c = np.empty_like(a)
+    c.flags.writeable = False
+    with pytest.raises(ValueError, match="writable"):
+        kernel.run(a, b, out=c)

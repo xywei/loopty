@@ -5,16 +5,50 @@ import numpy as np
 from loopy.target.c.c_execution import CCompiler
 
 
-def _microkernel(m, n, k, rows, width, pack, transpose_a):
+def compiler_flags(*, contract: bool = False, native: bool = False) -> tuple[str, ...]:
+    """GCC/Clang math and ISA flags shared by the JIT and exported C."""
+    if type(contract) is not bool:
+        raise ValueError("contract must be a boolean")
+    if type(native) is not bool:
+        raise ValueError("native must be a boolean")
+    flags = (
+        "-fno-fast-math",
+        "-ffp-contract=fast" if contract else "-ffp-contract=off",
+    )
+    return flags + ("-march=native",) if native else flags
+
+
+def _microkernel(m, n, k, rows, width, pack, transpose_a, block_k):
     """Emit one rows-by-width tile, keeping each vector live over the sum."""
     code = [
         "{",
         f"typedef double vec __attribute__((vector_size({8 * width})));",
         f"const int64_t ii = {rows} * tile_r;",
         *(f"vec acc{r} = {{0}};" for r in range(rows)),
-        f"for (int t = 0; t < {k}; ++t) {{",
-        "  vec b = {0};",
     ]
+    axes = ["tile_r", "tile_c"]
+    reads = ["A", "panel" if pack else "B"]
+    if block_k is not None:
+        axes.append("tile_k")
+        reads.append("C")
+        code.extend(
+            [
+                f"const int64_t base = {block_k} * tile_k;",
+                f"const int64_t jj = {width} * tile_c;",
+                f"const int lanes = {n} - jj < {width} ? {n} - jj : {width};",
+                "if (tile_k > 0) {",
+                *(
+                    f"  if (ii + {r} < {m}) __builtin_memcpy(&acc{r}, "
+                    f"C + (ii + {r}) * {n} + jj, lanes * sizeof(double));"
+                    for r in range(rows)
+                ),
+                "}",
+                f"for (int t = 0; t < {block_k} && base + t < {k}; ++t) {{",
+            ]
+        )
+    else:
+        code.append(f"for (int t = 0; t < {k}; ++t) {{")
+    code.append("  vec b = {0};")
     if pack:
         code.append(f"  __builtin_memcpy(&b, panel + t * {width}, sizeof b);")
     else:
@@ -26,8 +60,13 @@ def _microkernel(m, n, k, rows, width, pack, transpose_a):
             ]
         )
     outputs = []
+    coord = "t" if block_k is None else "(base + t)"
     for r in range(rows):
-        index = f"t * {m} + ii + {r}" if transpose_a else f"(ii + {r}) * {k} + t"
+        index = (
+            f"{coord} * {m} + ii + {r}"
+            if transpose_a
+            else f"(ii + {r}) * {k} + {coord}"
+        )
         code.append(f"  if (ii + {r} < {m}) acc{r} += A[{index}] * b;")
     code.append("}")
     for r in range(rows):
@@ -37,11 +76,14 @@ def _microkernel(m, n, k, rows, width, pack, transpose_a):
             code.append(f"{name} = acc{r}[{lane}];")
     code.append("}")
     return lp.CInstruction(
-        "tile_r,tile_c",
+        axes,
         "\n".join(code),
-        read_variables=frozenset(["A", "panel" if pack else "B"]),
+        read_variables=frozenset(reads),
         assignees=tuple(outputs),
-        within_inames=frozenset(["tile_c", "tile_r"]),
+        within_inames=frozenset(axes),
+        # A read of C consumes the previous sequential K iteration,
+        # so it must not introduce a dependency on the current stores.
+        depends_on_is_final=True,
         id="accumulate",
         depends_on=frozenset(["fill"]) if pack else frozenset(),
     )
@@ -55,17 +97,26 @@ def gemm(
     rows: int,
     width: int,
     pack: bool = False,
+    block_k: int | None = None,
+    contract: bool = False,
+    native: bool = False,
     transpose_a: bool = False,
     transpose_b: bool = False,
 ) -> lp.TranslationUnit:
     """Build C[m,n] = A[m,k] @ B[k,n] on disjoint, contiguous C-order arrays.
 
-    The JIT requests separate FP64 multiply and add in increasing K order.
-    Compile exported C with GCC/Clang -fno-fast-math -ffp-contract=off.
-    No vector alignment is required. Packing copies a column panel of B
-    once per tile column, using at most 512 KiB of stack space. The inner
-    vector calculation and its input reads are opaque to Loopy. Keep the
-    dense layouts and tile ordering intact when composing transforms.
+    The JIT uses -fno-fast-math and -ffp-contract=off for separate FP64
+    multiplication and addition in increasing K order. contract=True allows
+    FMA with -ffp-contract=fast. native=True selects the build host ISA.
+    Use compiler_flags() with the same options on exported C.
+
+    Packing copies B once per tile column and K block for all row tiles.
+    Set block_k to bound the panel to min(k, block_k) * width doubles
+    (512 KiB maximum). The first block starts from zero. Each subsequent
+    block continues from the previous C tile. No vector alignment is needed.
+
+    The vector calculation and its reads are opaque to Loopy. Keep the dense
+    layouts and sequential tile_k order intact when composing transforms.
     """
     if type(transpose_a) is not bool or type(transpose_b) is not bool:
         raise ValueError("transpose_a and transpose_b must be boolean")
@@ -81,11 +132,21 @@ def gemm(
         raise ValueError("pack must be a boolean")
     if transpose_b and not pack:
         raise ValueError("transposed B needs Simd(pack=True)")
-    if pack and k * width * 8 > 512 * 1024:
-        raise ValueError("packed panel exceeds 512 KiB, use pack=False")
+    flags = compiler_flags(contract=contract, native=native)
+    if block_k is not None:
+        if type(block_k) is not int or block_k <= 0:
+            raise ValueError("block_k must be a positive integer")
+        if not pack:
+            raise ValueError("block_k requires pack=True")
+        block_k = min(k, block_k)
+    bk = block_k or k
+    if pack and bk * width * 8 > 512 * 1024:
+        raise ValueError("packed panel exceeds 512 KiB, reduce block_k")
     nr, nc = (m + rows - 1) // rows, (n + width - 1) // width
     args = [
-        lp.GlobalArg(v, np.float64, shape=shape, order="C")
+        lp.GlobalArg(
+            v, np.float64, shape=shape, order="C", is_input=v != "C", is_output=v == "C"
+        )
         for v, shape in zip(
             "ABC",
             [
@@ -98,23 +159,30 @@ def gemm(
     ]
     domains = [f"{{[tile_c,tile_r]: 0<=tile_c<{nc} and 0<=tile_r<{nr}}}"]
     insns = []
+    outer = "tile_c"
+    if block_k is not None:
+        domains.append(f"{{[tile_k]: 0<=tile_k<{(k + bk - 1) // bk}}}")
+        outer += ",tile_k"
     if pack:
         args.append(
             lp.TemporaryVariable(
                 "panel",
                 np.float64,
-                shape=(k, width),
+                shape=(bk, width),
                 order="C",
                 address_space=lp.AddressSpace.PRIVATE,
             )
         )
-        domains.append(f"{{[s,lane]: 0<=s<{k} and 0<=lane<{width}}}")
+        domains.append(f"{{[s,lane]: 0<=s<{bk} and 0<=lane<{width}}}")
         col = f"({width}*tile_c+lane)"
-        index = f"{col},s" if transpose_b else f"s,{col}"
-        insns.append(
-            f"panel[s,lane] = (B[{index}] if {col} < {n} else 0.0) {{id=fill}}"
-        )
-    insns.append(_microkernel(m, n, k, rows, width, pack, transpose_a))
+        coord = "s" if block_k is None else f"({bk}*tile_k+s)"
+        valid = f"{col} < {n}"
+        if block_k is not None:
+            valid += f" and {coord} < {k}"
+        index = f"{col},{coord}" if transpose_b else f"{coord},{col}"
+        insns.append(f"panel[s,lane] = (B[{index}] if {valid} else 0.0) {{id=fill}}")
+    insns.append(_microkernel(m, n, k, rows, width, pack, transpose_a, block_k))
+    store_axes = outer.replace(",", ":") + ":tile_r"
     for r in range(rows):
         for lane in range(width):
             name = f"out_{r}_{lane}"
@@ -124,10 +192,10 @@ def gemm(
                 )
             )
             i, j = f"({rows}*tile_r+{r})", f"({width}*tile_c+{lane})"
-            insns.append(f"C[{i},{j}] = {name} {{if={i}<{m} and {j}<{n}}}")
-    compiler = CCompiler(
-        cflags=["-std=c99", "-O3", "-fPIC", "-fno-fast-math", "-ffp-contract=off"]
-    )
+            insns.append(
+                f"C[{i},{j}] = {name} {{if={i}<{m} and {j}<{n}, inames={store_axes}}}"
+            )
+    compiler = CCompiler(cflags=["-std=c99", "-O3", "-fPIC", *flags])
     unit = lp.make_kernel(
         domains,
         insns,
@@ -138,5 +206,5 @@ def gemm(
         lang_version=(2018, 2),
     )
     if pack:
-        unit = lp.prioritize_loops(unit, "tile_c,s,lane")
-    return lp.prioritize_loops(unit, "tile_c,tile_r")
+        unit = lp.prioritize_loops(unit, f"{outer},s,lane")
+    return lp.prioritize_loops(unit, f"{outer},tile_r")
