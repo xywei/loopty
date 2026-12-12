@@ -26,6 +26,11 @@ def _copies(program: AsyncProgram, operand: str, rows: int, cols: int, pitch: in
     # Both row bases are aligned because the global leading dimension, K
     # offset and shared pitch are even. The shared pitch also keeps rows
     # disjoint. An even start in range therefore owns exactly one pair.
+    # Independent table of the shared column permutations. The narrow
+    # A panel stays in eight columns by exchanging the two four-wide halves.
+    masks = (0, 0, 0, 0)
+    if operand in program.swizzle:
+        masks = (0, 0, 4, 4) if cols == 8 else (0, 4, 8, 12)
     written = set()
     for r in range(rounds):
         for thread in range(128):
@@ -41,7 +46,26 @@ def _copies(program: AsyncProgram, operand: str, rows: int, cols: int, pitch: in
                     f"{operand} copy by thread {thread} in round {r} needs "
                     f"an aligned in-bounds pair, got ({row}, {col})"
                 )
-            address = row * pitch + col
+            # cp.async copies 16 contiguous bytes. Both scalar fragment
+            # reads must map to the same pair, in order, without touching
+            # padding. Unique destinations plus the count give full coverage.
+            first = program.shared_col(operand, row, col)
+            second = program.shared_col(operand, row, col + 1)
+            if (
+                type(first) is not int
+                or type(second) is not int
+                or first % 2
+                or second != first + 1
+                or not 0 <= first < second < cols
+            ):
+                raise ValueError(
+                    f"{operand} shared layout breaks pair at ({row}, {col})"
+                )
+            if first != col ^ masks[row % 4]:
+                raise ValueError(
+                    f"{operand} shared layout disagrees with swizzle at ({row}, {col})"
+                )
+            address = row * pitch + first
             if address in written:
                 raise ValueError(f"duplicate {operand} copy at ({row}, {col})")
             written.add(address)
@@ -104,6 +128,13 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
     if max(p.m * p.k, p.k * p.n, p.m * p.n) >= 2**31:
         raise ValueError("each matrix must fit in signed 32-bit indexing")
 
+    if (
+        type(p.swizzle) is not tuple
+        or any(type(x) is not str or x not in ("A", "B") for x in p.swizzle)
+        or len(set(p.swizzle)) != len(p.swizzle)
+    ):
+        raise ValueError("swizzle must be a tuple of distinct names from A and B")
+
     _protocol(p)
     _copies(p, "A", 128, p.depth, p.pitch_a)
     _copies(p, "B", p.depth, 64, p.pitch_b)
@@ -112,6 +143,7 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
         raise ValueError("shared allocation must match all panels and fit in 96 KiB")
     return (
         "one aligned 16-byte copy per A and B panel pair",
+        "shared column layouts permute complete pairs without touching padding",
         "per-thread group waits cover every tile including the drain",
         "CTA barriers publish both panels and protect slot reuse",
     )

@@ -74,3 +74,49 @@ def test_rendered_copy_coords_for_every_thread(depth):
             ]
         )
         np.testing.assert_array_equal(np.stack(emitted, axis=-1), expected)
+
+
+def _evaluate(expr, **values):
+    # All divisions in these shared-memory coordinates have nonnegative operands.
+    return pm.evaluate(pm.parse(expr.replace("/", "//")), values)
+
+
+@pytest.mark.parametrize("depth", [8, 16])
+@pytest.mark.parametrize("swizzle", [(), ("A",), ("B",), ("A", "B")])
+def test_panel_transfers_reach_every_fragment(depth, swizzle):
+    program = AsyncProgram(128, 64, depth, depth, 2, depth, 64, 1, swizzle=swizzle)
+    code = source(program)
+    for operand, shape, registers in (("A", (128, depth), 4), ("B", (depth, 64), 2)):
+        panel = "s" + operand.lower()
+        # Place unique IDs into the emitted shared addresses as 16-byte pairs.
+        pair = re.search(rf"transfer_pair\(&{panel}\[q % S\]\[row\]\[([^\]]+)\]", code)
+        assert pair
+        rows, cols = np.indices(shape)
+        row, col = rows[:, ::2], cols[:, ::2]
+        dst = _evaluate(pair[1], row=row, col=col)
+        np.testing.assert_array_equal(dst, program.shared_col(operand, row, col))
+        assert np.all((0 <= dst) & (dst < shape[1]) & (dst % 2 == 0))
+        assert bool(np.any(dst != col)) == (operand in swizzle)
+        logical = np.arange(rows.size).reshape(shape)
+        shared = np.full(shape, -1)
+        for offset in (0, 1):
+            shared[row, dst + offset] = logical[row, col + offset]
+        assert np.all(shared >= 0)
+
+        # Replay the consumer expressions for all warps, lanes, K slices,
+        # register tiles and FP64 fragment elements. Compare against the
+        # logical m16n8k8 PTX coordinates before any shared permutation.
+        read = re.search(rf"= {panel}\[slot\]\[([^\]]+)\]\[([^\]]+)\]", code)
+        assert read
+        t, step, x, r = np.indices((128, depth // 8, 4, registers))
+        lane = t % 32
+        i = 64 * (t // 64) + lane // 4
+        j = 32 * ((t // 32) % 2) + lane // 4
+        k0 = step * 8
+        env = dict(i=i, j=j, k0=k0, lane=lane, x=x, r=r)
+        actual = shared[_evaluate(read[1], **env), _evaluate(read[2], **env)]
+        if operand == "A":
+            expected = logical[i + 16 * x + 8 * (r % 2), k0 + lane % 4 + 4 * (r // 2)]
+        else:
+            expected = logical[k0 + lane % 4 + 4 * r, j + 8 * x]
+        np.testing.assert_array_equal(actual, expected)

@@ -97,3 +97,15 @@ def test_opt_in_is_lazy_and_shared_size_reaches_every_launch(monkeypatch):
     device.attributes["MaxSharedMemoryPerBlockOptin"] = 49152
     with pytest.raises(ValueError, match="device allows"):
         kernel.prepare(a, b)
+
+
+def test_mixed_panel_layout_is_local_to_the_recipe():
+    mixed = BOTH.copy_async(depth=16, padding=(0, 4), swizzle=("A",))
+    kernel = PROBLEM.build(mixed.pipeline(stages=3))
+    assert "XOR shared columns of A" in kernel.explain()
+    assert kernel.shared_bytes == 8 * 3 * (128 * 16 + 16 * 68)
+    assert kernel.unit.swizzle == ("A",)
+    assert ASYNC.movement.swizzle == ()
+    assert "XOR" not in PROBLEM.build(ASYNC).explain()
+    (refused,) = PROBLEM.explore([BOTH.copy_async(swizzle=("C",))])
+    assert "swizzle" in refused.reason
