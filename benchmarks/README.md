@@ -108,3 +108,10 @@ checks accuracy against the original high-precision reference at a relative
 tolerance of 1e-12. Seed 17 fixes the inputs and timing shuffle. These checks
 do not prove a uniform error bound. Report repeated warm medians together
 with search costs, failures and how often the selected recipe changed.
+
+Add `--reduction` to include `weighted_rows`, a sum over 16 columns that
+exposes a reusable vector of weights after factoring. The source, rewrite
+and precomputed versions are also checked against a NumPy matrix-vector
+product in [the workload test](../tests/test_egraph_workload.py). When a
+rewrite is available, search reserves its plain form after the baseline,
+then tries different storage and scheduling families before repeats.

@@ -455,8 +455,8 @@ where the compiled-artifact fact is `decided`.
 
 - Tables over non-box domains (a triangle, ragged rows), and local or private
   tables.
-- Regrouping factors inside reductions. The optional rewrite search currently
-  handles only simple scalar assignments.
+- Reordering reductions. Optional rewrite search supports factoring within
+  one approximate sum while preserving its iteration order.
 - Tables in a narrower type (float32) as an approximate step.
 - Inferring a tabulation's argument range; it is given.
 - Searching loop schedules: casts come from the recipes given.

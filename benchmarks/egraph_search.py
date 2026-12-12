@@ -10,7 +10,7 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel
+from loopty import Arr, Fin, kernel, reduce_sum
 from loopty.egraphs import RewriteSearch
 from loopty.search import search
 
@@ -47,9 +47,28 @@ def polynomial(
         y[i] = (a[i] * x[i]) * x[i] + b[i] * x[i]
 
 
+@kernel
+def weighted_rows(
+    a: Arr[Fin[m], Real],  # noqa: F821
+    b: Arr[Fin[m], Real],  # noqa: F821
+    x: Arr[Fin[n], Fin[m], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    """Factoring inside the sum exposes weights shared across all rows."""
+    for i in y.dom:
+        y[i] = reduce_sum(a[j] * x[i, j] + b[j] * x[i, j] for j in x.dom[i])
+
+
 def fixture(fn, n):
     rng = np.random.default_rng(17)
-    m = 16 if fn is outer else n
+    m = n if fn is polynomial else 16
+    if fn is weighted_rows:
+        return dict(
+            a=rng.normal(size=m),
+            b=rng.normal(size=m),
+            x=rng.normal(size=(n, m)),
+            y=np.zeros(n),
+        )
     return dict(
         a=rng.normal(size=n),
         b=rng.normal(size=n),
@@ -101,10 +120,18 @@ if __name__ == "__main__":
     parser.add_argument("--budget", type=int, default=8)
     parser.add_argument("--platform", help="Measured Loopty platform file")
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument(
+        "--reduction",
+        action="store_true",
+        help="Also compare the sum of 16 weighted entries per row",
+    )
     args = parser.parse_args()
     modes = ["source", "existing", "tree"]
     if args.platform:
         modes.append("ranked")
-    for fn in (outer, polynomial):
+    workloads = [outer, polynomial]
+    if args.reduction:
+        workloads.append(weighted_rows)
+    for fn in workloads:
         for mode in reversed(modes) if args.reverse else modes:
             run(fn, mode, args)
