@@ -64,9 +64,13 @@ from __future__ import annotations
 import itertools
 import json
 import math
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from loopty.egraphs import RewriteSearch
 
 import numpy as np
 
@@ -651,6 +655,7 @@ def candidates(
     schedules: Mapping[str, Callable[[Any], Any]] | None,
     precompute: bool = True,
     middle: bool = True,
+    rewrite: RewriteSearch | None = None,
 ) -> list[Candidate]:
     """The candidates of the space the module describes, the kernel as written first."""
     found: list[Candidate] = []
@@ -752,6 +757,27 @@ def candidates(
                     f"{label}, then {name}", built([*steps, recipe]), f"{kind}+cast"
                 )
             )
+    if rewrite is not None:
+        from loopty.egraphs import propose
+
+        alternative = propose(base, rewrite)
+        if alternative is not None:
+            # Discover storage choices on the new expression, before casts.
+            extra = candidates(
+                alternative,
+                sizes=sizes,
+                tabulate=tabulate,
+                within=within,
+                schedules=schedules,
+                precompute=precompute,
+                middle=middle,
+            )
+            for candidate in extra:
+                candidate.kind = "rewrite+" + candidate.kind
+                candidate.label = "rewrite, then " + candidate.label
+            # Try storage variants before casts without a platform model.
+            found[1:1] = [c for c in extra if "+cast" not in c.kind]
+            found.extend(c for c in extra if "+cast" in c.kind)
     return found
 
 
@@ -961,7 +987,7 @@ def _settle(fact: Any) -> Any:
 
 
 def proof_gate(
-    schedule: Any, baseline: Sequence[Any]
+    schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
 ) -> tuple[str | None, str, list[Any]]:
     """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
 
@@ -971,6 +997,24 @@ def proof_gate(
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
     facts = [_settle(fact) for fact in schedule.facts()]
+    if minimum is not None:
+        from lanky.check import establish
+
+        # Account for the cited claims, including their faithful readings.
+        # Never upgrade a tested row simply because its claim was proved.
+        known_ids = {fact.id for fact in facts}
+        for change in getattr(schedule, "rewrites", ()):
+            for step in change.steps:
+                claim = step.identity.theorem
+                if claim.fact_id not in known_ids:
+                    reading = claim.faithful_fact()
+                    facts.extend((reading, establish(claim.fact(reading))))
+                    known_ids.add(claim.fact_id)
+        if minimum != "tested":
+            facts = [
+                establish(f) if f.kind == "rewrite" and f.status is Status.TESTED else f
+                for f in facts
+            ]
     ledger = Ledger(facts)
     known = {
         (fact.kind, fact.statement)
@@ -982,6 +1026,27 @@ def proof_gate(
         if fact.status is Status.REFUTED:
             reason = fact.provenance.get("reason") or fact.statement
             return f"refuted: {reason}", "refuted", facts
+    if minimum is not None:
+        # A missing equality row cannot pass the minimum vacuously. Structural
+        # rewrites may bundle several applications into a single row. Count
+        # each citation only when the ledger also tracks its prerequisite.
+        required = Counter(
+            step.identity.fact_id
+            for change in getattr(schedule, "rewrites", ())
+            for step in change.steps
+        )
+        for fact in ledger:
+            if fact.kind != "rewrite":
+                continue
+            cited = fact.provenance.get("theorems", (fact.provenance.get("theorem"),))
+            required.subtract(name for name in cited if name in fact.rests_on)
+        missing = list(required.elements())
+        if missing:
+            return (
+                f"missing rewrite evidence for {', '.join(missing)}",
+                "assumed",
+                facts,
+            )
     for fact in facts:
         own = fact.kind in ("rewrite", "tabulation-bound", "tabulation-table")
         if not own:
@@ -989,6 +1054,14 @@ def proof_gate(
         effective = ledger.support(fact).effective
         if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
             weakest = effective
+        if minimum is not None and fact.kind == "rewrite":
+            if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
+                return (
+                    f"rewrite evidence {effective.value} below {minimum}: "
+                    f"{fact.statement}",
+                    effective.value,
+                    facts,
+                )
         if fact.kind == "rewrite" and fact.id.startswith(("precompute:", "recompute:")):
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status.DECIDED]:
                 return (
@@ -1084,6 +1157,8 @@ def search(
     within: float = 1e-12,
     tabulate: Mapping[Any, tuple[float, float]] | None = None,
     schedules: Mapping[str, Callable[[Any], Any]] | None = None,
+    rewrite: RewriteSearch | None = None,
+    minimum_rewrite: str | None = None,
     budget: int = 32,
     seed: int = 0,
     precompute: bool = True,
@@ -1095,6 +1170,11 @@ def search(
     progress: Callable[[str], None] | None = None,
 ) -> Frontier:
     """The Pareto set of accuracy against wall of ``source``'s term steps, per platform.
+
+    ``rewrite`` asks for a replayable alternative before storage and cast
+    enumeration. ``minimum_rewrite`` filters effective rewrite evidence
+    (tested, decided, proved, certified). It defaults to tested with a
+    rewrite request. Accuracy and artifact checks remain separate.
 
     ``source`` is a kernel or a schedule whose steps so far are term steps.
     ``inputs`` are the arguments the wall is measured on (production
@@ -1113,6 +1193,10 @@ def search(
     from loopty.reference import reference
     from loopty.timing import examples_of, machine_state, prepare, timed
 
+    if rewrite is not None and minimum_rewrite is None:
+        minimum_rewrite = "tested"
+    if minimum_rewrite not in (None, "tested", "decided", "proved", "certified"):
+        raise ValueError("invalid minimum_rewrite evidence level")
     say = progress or (lambda _text: None)
     base = _schedule_of(source)
     found_platform = _platform(platform)
@@ -1149,6 +1233,7 @@ def search(
         schedules=schedules,
         precompute=precompute,
         middle=middle,
+        rewrite=rewrite,
     )
     built: list[Candidate] = []
     for candidate in listed:
@@ -1182,14 +1267,18 @@ def search(
     passed: list[Candidate] = []
     for candidate in built:
         try:
-            reason, weakest, _facts = proof_gate(candidate.schedule, base_facts)
+            reason, weakest, _facts = proof_gate(
+                candidate.schedule, base_facts, minimum=minimum_rewrite
+            )
         except Exception as exc:  # noqa: BLE001 - a ledger that cannot be made drops
             reason, weakest = (
                 f"the facts could not be made: {type(exc).__name__}: {exc}",
                 "-",
             )
         candidate.weakest = weakest
-        if reason is not None and candidate is not baseline:
+        if reason is not None and (
+            candidate is not baseline or minimum_rewrite is not None
+        ):
             frontier.dropped.append(Dropped(candidate.recipe, "proof", reason))
             continue
         passed.append(candidate)
@@ -1206,7 +1295,9 @@ def search(
                 candidate.artifact = f"assumed ({type(exc).__name__})"
             else:
                 candidate.artifact = status
-            if status == "refuted" and candidate is not baseline:
+            if status == "refuted" and (
+                candidate is not baseline or minimum_rewrite is not None
+            ):
                 reason = fact.provenance.get("reason", fact.statement) if fact else ""
                 frontier.dropped.append(Dropped(candidate.recipe, "artifact", reason))
                 continue

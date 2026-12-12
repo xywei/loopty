@@ -70,3 +70,41 @@ sizes, each called once) and `revisit` (the same sizes again); `sweep`
 against `revisit` is what a new size costs. `--breakdown` sums the time
 inside each phase of a call by stage, and `--profile` writes a cProfile file
 per kernel and stage. Each run prints one JSON record.
+
+## egraph_search.py
+
+Compare [optional rewrite search](../docs/egraphs.md) on a row sum reused
+across 16 columns and a quadratic polynomial evaluated at each element.
+Use the development environment from that guide. Pin the process to one
+quiet core and set OMP_NUM_THREADS and OPENBLAS_NUM_THREADS to 1. Keep the
+platform file private because it identifies the machine.
+
+```sh
+python -c 'from loopty.platform import measure; measure(quick=True).save("profile.json")'
+python benchmarks/egraph_search.py --budget 4 --platform profile.json
+python benchmarks/egraph_search.py --budget 4 --platform profile.json --reverse
+```
+
+Each line of JSON describes one search, including all measured recipes,
+first calls, warm timing distributions, maximum errors, evidence, discarded
+candidates and candidates left out by the budget. The elapsed seconds include
+the entire search. A first call can use compiled code cached by an earlier
+search. Alternate the order of the modes to see whether the choice persists.
+
+| Mode | Candidates | Ranking before timing |
+| --- | --- | --- |
+| source | Original only | None |
+| existing | Original and splits by 4, 8 and 16 | Platform if supplied |
+| tree | Also replay the extracted expression and enumerate storage choices | Enumeration order |
+| ranked | Same alternatives as tree | Measured platform |
+
+The budget includes the original. With no platform, the driver omits ranked.
+The graph uses tree extraction in both rewrite modes. Platform ranking acts
+on the replayed schedules. A quick profile may leave individual operator
+costs unresolved. Use a full profile for deployment decisions.
+
+The default timing inputs have 32,768 rows. A separate eight-row fixture
+checks accuracy against the original high-precision reference at a relative
+tolerance of 1e-12. Seed 17 fixes the inputs and timing shuffle. These checks
+do not prove a uniform error bound. Report repeated warm medians together
+with search costs, failures and how often the selected recipe changed.

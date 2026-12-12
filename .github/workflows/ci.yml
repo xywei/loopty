@@ -159,6 +159,13 @@ jobs:
         working-directory: loopty
         run: uv run --no-sync ruff check .
 
+      - name: Install the optional equality engine on one supported pair
+        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+        working-directory: loopty
+        run: |
+          uv pip install egglog==14.0.0
+          uv run --no-sync python -c "import egglog, lanky.derivation"
+
       - name: Pytest
         if: ${{ !matrix.smoke }}
         working-directory: loopty
