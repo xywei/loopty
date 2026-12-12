@@ -1171,6 +1171,11 @@ def search(
 ) -> Frontier:
     """The Pareto set of accuracy against wall of ``source``'s term steps, per platform.
 
+    ``rewrite`` asks for a replayable alternative before storage and cast
+    enumeration. ``minimum_rewrite`` filters effective rewrite evidence
+    (tested, decided, proved, certified). It defaults to tested with a
+    rewrite request. Accuracy and artifact checks remain separate.
+
     ``source`` is a kernel or a schedule whose steps so far are term steps.
     ``inputs`` are the arguments the wall is measured on (production
     sizes), and ``accuracy_inputs`` those the error is measured on, the
@@ -1182,10 +1187,6 @@ def search(
     table may cover; ``schedules`` names functions of a schedule, applied
     after the term steps. ``timing`` overrides the protocol, ``{"warmup": 3,
     "rounds": 3, "repeat": 7}``; ``clock`` is injectable for tests.
-    ``rewrite`` asks for a replayable alternative before storage and cast
-    enumeration. ``minimum_rewrite`` filters effective rewrite evidence
-    (tested, decided, proved, certified). It defaults to tested with a
-    rewrite request. Accuracy and artifact checks remain separate.
     """
     from loopty.reference import reference
     from loopty.timing import examples_of, machine_state, prepare, timed
