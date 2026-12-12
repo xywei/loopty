@@ -48,10 +48,10 @@ existing search. A cheaper expression can still lose on a particular machine.
 ## How a proposal reaches the compiler
 
 1. [Loopty](../src/loopty/egraphs.py) builds a fresh graph for one
-   unguarded assignment. It accepts binary sums and products of read-only
-   `Real` array elements indexed directly by loop variables. Each distinct
-   array and index tuple has its own leaf. Rules are unconditional Lanky
-   equalities over `Real` using the same two operations. Reductions, calls,
+   assignment or one summand. It accepts binary sums and products of read-only
+   `Real` array elements indexed directly by loop variables. A leaf identifies
+   a read within the active scope described below. Rules are unconditional Lanky
+   equalities over `Real` using the same two operations. Nested reductions, calls,
    conversions and conditional identities are outside this subset.
 2. Egglog runs up to `rounds=4` rounds and extracts one expression by tree
    cost. Check the 10,000-row limit between rounds. A single round may
@@ -65,13 +65,45 @@ existing search. A cheaper expression can still lose on a particular machine.
 3. [Search](../src/loopty/search.py) enumerates storage choices again on
    the replayed term, then applies any supplied loop schedules. A platform
    can rank the resulting candidates before the measurement budget cuts
-   the list. The original kernel keeps its baseline slot.
+   the list. The first two slots go to the original and the plain rewrite.
+   Further slots take one representative per family in model order before
+   repeats. For example, two split sizes of a precomputed table compete for
+   the same slot, while a fused table gets a separate opportunity. Without
+   a replay the existing ranking is unchanged.
 4. `minimum_rewrite` accepts `tested`, `decided`, `proved` or `certified`.
    A rewrite request defaults to `tested`. The threshold applies to the
    effective evidence for rewrite rows, including their prerequisites.
    Exact storage steps still require at least `decided`. Artifact checks
    and the [numerical comparison](precompute-search.md#the-search) remain
    separate. Only the accuracy fixture is sampled.
+
+## Scope of an equality
+
+In the [diagonal example](../tests/test_scoped_replay.py), the statement
+stores `a[i] * x[i] + b[j] * x[j]` only when `i == j`. Both reads of x
+reach the same cell on every active instance. A proposal can therefore
+factor x out. Its recipe records the permission explicitly.
+
+```python
+Schedule(diagonal).rewrite(diagonal.y, by=collect, equal_reads=True)
+```
+
+[The read checker](../src/loopty/read_equivalence.py) requires a dense
+input with no writer. It checks access bounds and subtracts the two access
+maps on the active domain. If the guard changes to `i <= j`, the difference
+contains off-diagonal instances and the checker can return a witness.
+Replay checks the indices again, records their equality as an isl condition
+and makes the rewrite depend on that condition. The permission never applies
+inside a reduction. Guards that depend on array values are outside search.
+
+For a single top-level `approx` sum, search can instead factor inside its
+body. For example, the [weighted rows benchmark](../benchmarks/egraph_search.py)
+sums `a[j] * x[i,j] + b[j] * x[i,j]` over j. The factored sum exposes a
+table of `a[j] + b[j]` shared across rows. The sum stays outside the graph.
+Replay must preserve its binders, domain, original loop domain and
+exactness. A triangular bound on j is allowed. The statement containing
+the sum must itself be unguarded. Search skips exact sums, runtime masks,
+and nested reductions. It never reorders the summation.
 
 ## What a proof hint establishes
 
@@ -117,13 +149,8 @@ question open. Include adverse inputs in validation.
 
 ## Next experiments
 
-For guarded reads at f(i) and g(i), ask isl whether any active instance
-has f(i) ≠ g(i). Require the same reaching write and keep the guard with
-the equality. A fact valid inside a tile may fail on the tail. A data
-premise such as x ≠ 0 needs separate evidence.
-
-Before extending the search to `gaussian_pairs`, preserve reduction binder
-scope and exactness and check any change in accumulation order. Compare
+Extending the search to `gaussian_pairs` requires representing calls,
+indirect reads and multiple nested operations safely. Compare
 against hand precomputation and existing search at equal budgets. Track
 proof failures, planning time, compile time, error and warm execution time
 separately. [Loopty #509](https://github.com/xywei/loopty/issues/509) tracks

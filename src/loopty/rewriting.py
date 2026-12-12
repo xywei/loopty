@@ -357,6 +357,7 @@ class Condition:
     #: The statement's guard where it reads data, which isl leaves out of the
     #: domain: the condition is needed, and tested, only where it holds.
     runs_where: str = ""
+    read_equality: bool = False
 
     @property
     def shown(self) -> str:
@@ -480,7 +481,9 @@ class _Walk:
         types: Mapping[str, Any],
         replace: bool = True,
         pattern: Any = None,
+        equal_reads: bool = False,
     ) -> None:
+        self.equal_reads = equal_reads
         self.identity = identity
         self.stmt = stmt
         self.term = term
@@ -542,7 +545,15 @@ class _Walk:
 
         identity = self.identity
         outside = frozenset(name for name, _ in within)
-        matcher = _Sections(set(identity.functions), set(identity.scalars), outside)
+        equations = []
+        if self.equal_reads and not within and not identity.functions:
+            from loopty.read_equivalence import ScopedSections
+
+            matcher = ScopedSections(
+                self.term, self.stmt, identity.scalars, equations, self.refused
+            )
+        else:
+            matcher = _Sections(set(identity.functions), set(identity.scalars), outside)
         sigma: dict[str, Any] = {}
         if not matcher.match(self.pattern, stated, sigma, {}):
             return None
@@ -569,6 +580,22 @@ class _Walk:
         exactness = exactness or _stored_class(self.term, self.stmt)
         new = _as_kernel(replaced, self.stmt, within, exactness, self.term)
         conditions = _conditions(identity, sigma, self.stmt, within, self.term)
+        if equations:
+            condition = Condition(
+                theorem=identity.name,
+                hypothesis="equal reads",
+                read_equality=True,
+                claim=_conjunction(equations),
+                kind="index",
+                over=tuple((i, None) for i in self.stmt.inames),
+                stmt=self.stmt.id,
+                runs_where=(
+                    render(self.stmt.guard) if self.stmt.guard is not None else ""
+                ),
+            )
+            if _decided_by_isl(condition, self.term)[0] is not True:
+                return None
+            conditions = (condition, *conditions)
         self.matches.append(
             Match(
                 identity=identity,
@@ -979,6 +1006,7 @@ class Rewritten:
             for condition in match.conditions:
                 key = (
                     condition.kind,
+                    condition.read_equality,
                     condition.stmt,
                     structural_key(condition.claim),
                     structural_key(condition.over),
@@ -1051,7 +1079,7 @@ def _index_group(condition: Condition) -> Any:
     from loopty.hypotheses import structural_key
 
     sums = tuple((name, bound) for name, bound in condition.over if bound is not None)
-    return condition.stmt, structural_key(sums)
+    return condition.stmt, structural_key(sums), condition.read_equality
 
 
 def _listed(names: Sequence[str]) -> str:
@@ -1133,6 +1161,8 @@ def rewrite_term(
     identities: Sequence[Identity],
     text: str,
     shown: str,
+    *,
+    equal_reads: bool = False,
 ) -> Rewritten:
     """``term`` with what ``array`` stores rewritten by each theorem in turn.
 
@@ -1159,7 +1189,7 @@ def rewrite_term(
             if stmt.assignee.array != array:
                 new_stmts.append(stmt)
                 continue
-            walk = _Walk(identity, stmt, current, types)
+            walk = _Walk(identity, stmt, current, types, equal_reads=equal_reads)
             expr = walk.run(stmt.expr)
             matches.extend(walk.matches)
             refused.extend(walk.refused)
@@ -1530,13 +1560,13 @@ def equality_facts(
     owner: str,
     identifier: Any,
     where: str,
-    condition_ids: Sequence[str],
+    condition_ids: Sequence[tuple[str, Condition]],
     arguments: Mapping[str, Any] | None = None,
 ) -> list[Fact]:
     """One row per theorem: over ℝ or ℂ, what the array stores is unchanged.
 
     ``identifier(detail)`` names a row; ``condition_ids`` are the rows of the
-    data conditions the claim rests on, as Lean proves it under them.
+    data conditions and read equalities used as hypotheses.
     ``arguments`` are the example inputs, whose tables the draws keep.
     """
     from loopty.hypotheses import structural_key
@@ -1586,6 +1616,14 @@ def equality_facts(
             identifier_
             for identifier_, condition in condition_ids
             if structural_key(condition.claim) in keys
+            or (
+                condition.read_equality
+                and any(
+                    m.stmt == condition.stmt
+                    and any(c.read_equality for c in m.conditions)
+                    for m in step.matches
+                )
+            )
         ]
         out.append(
             Fact(
@@ -2474,7 +2512,7 @@ class Rows:
         data = [
             (fact.id, condition)
             for fact, condition in conditions
-            if condition.kind != "index"
+            if condition.kind != "index" or condition.read_equality
         ]
         if rewritten.tables:
             # sums of tables kept once: each theorem's step is a row, as with

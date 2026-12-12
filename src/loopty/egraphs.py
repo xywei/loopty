@@ -16,7 +16,7 @@ _MAX_ROWS = 10_000
 
 @dataclass(frozen=True)
 class RewriteSearch:
-    """Search one output using unconditional Real claims over + and *."""
+    """Search one expression or summand using unconditional Real claims over + and *."""
 
     where: Any
     using: tuple[Any, ...]
@@ -48,6 +48,7 @@ def propose(base, request: RewriteSearch):
     from lanky.terms import Add, Product, Subscript, Var
 
     from loopty.rewriting import IllegalRewrite, identity_of
+    from loopty.term import Reduction
 
     class Scalar(Expr):
         def __init__(self, name: String) -> None: ...
@@ -61,13 +62,31 @@ def propose(base, request: RewriteSearch):
         return None
     stmt = matches[0]
     if (
-        stmt.guard is not None
+        stmt.unnarrowed
         or stmt.kind != "assign"
         or term.array_types[array].dtype != Real
     ):
         return None
+    # Bind one graph to one scalar context. Keep the reduction outside it,
+    # so a scalar equality can never reorder, split or remove the sum.
+    reduction = stmt.expr if isinstance(stmt.expr, Reduction) else None
+    scope = stmt.inames
+    if reduction is not None:
+        if (
+            reduction.op != "sum"
+            or reduction.exactness != "approx"
+            or reduction.unnarrowed
+            or set(scope).intersection(reduction.inames)
+        ):
+            return None
+        scope = (*scope, *reduction.inames)
+
     written = {s.assignee.array for s in term.stmts}
     leaves = {}
+    representatives = {}
+    guarded = stmt.guard is not None
+    if guarded and reduction is not None:
+        return None
 
     class Unsupported(Exception):
         pass
@@ -84,13 +103,25 @@ def propose(base, request: RewriteSearch):
             if name not in written and term.array_types[name].dtype == Real:
                 # Intern the whole read, including its index, in this scope.
                 indices = e.index_tuple
-                if all(type(i) is Var and i.name in stmt.inames for i in indices):
+                if all(type(i) is Var and i.name in scope for i in indices):
                     read = (name, tuple(i.name for i in indices))
+                    if guarded and read not in leaves:
+                        from loopty.read_equivalence import compare_reads
+
+                        for previous, cell in representatives.items():
+                            if (
+                                previous[0] == name
+                                and compare_reads(term, stmt, cell, e).equal
+                            ):
+                                leaves[read] = leaves[previous]
+                                break
+                        else:
+                            representatives[read] = e
                     return Scalar(str(leaves.setdefault(read, len(leaves))))
         raise Unsupported
 
     try:
-        source = encode(stmt.expr)
+        source = encode(stmt.expr if reduction is None else reduction.body)
     except Unsupported:
         return None
 
@@ -119,13 +150,33 @@ def propose(base, request: RewriteSearch):
     target = expr_parts(graph.extract(source))
 
     def key(schedule):
-        return expr_parts(encode(schedule.term.stmt(stmt.id).expr))
+        value = schedule.term.stmt(stmt.id).expr
+        return expr_parts(encode(value if reduction is None else value.body))
 
     def apply(schedule, claim):
         try:
-            return schedule.rewrite(request.where, by=claim)
+            result = schedule.rewrite(request.where, by=claim, equal_reads=guarded)
         except IllegalRewrite:
             return None
+        if guarded:
+            replayed = result.term.stmt(stmt.id)
+            if replayed.domain is not stmt.domain or replayed.guard is not stmt.guard:
+                return None
+        if reduction is not None:
+            # Scalar replay retains the original domain objects, including
+            # the source descriptions used to state the Lean obligation.
+            value = result.term.stmt(stmt.id).expr
+            if (
+                not isinstance(value, Reduction)
+                or value.op != reduction.op
+                or value.inames != reduction.inames
+                or value.exactness != reduction.exactness
+                or value.domain is not reduction.domain
+                or value.loop_domain is not reduction.loop_domain
+                or value.unnarrowed
+            ):
+                return None
+        return result
 
     path = derive(
         base,
