@@ -9,11 +9,12 @@ from .epilogue import Epilogue
 
 @dataclass(frozen=True)
 class AsyncProgram:
-    """One 128×64 CTA with 128 threads issuing paired FP64 transfers.
+    """A 2×2 grid of warps with 128 threads issuing paired FP64 transfers.
 
     Iteration q commits even on the drain path. The consumer starts after
     stages - 1 iterations and releases its slot before the next iteration.
     Pitches are in elements. Each slot stores A and B in separate regions.
+    Each warp computes a tiles_m by tiles_n grid of 16×8 output fragments.
     """
 
     m: int
@@ -39,12 +40,32 @@ class AsyncProgram:
 
     group_rows: int = 1
     epilogue: Epilogue = Epilogue()
+    tiles_m: int = 4
+    tiles_n: int = 4
+
+    @property
+    def warp_m(self) -> int:
+        return 16 * self.tiles_m
+
+    @property
+    def warp_n(self) -> int:
+        return 8 * self.tiles_n
+
+    @property
+    def block_m(self) -> int:
+        return 2 * self.warp_m
+
+    @property
+    def block_n(self) -> int:
+        return 2 * self.warp_n
 
     @property
     def traversal(self):
         from .traversal import BlockTraversal
 
-        return BlockTraversal(self.m // 128, self.n // 64, self.group_rows)
+        return BlockTraversal(
+            self.m // self.block_m, self.n // self.block_n, self.group_rows
+        )
 
     def _xor_bits(self, operand):
         # Four FP64 columns per lane group. An eight-wide A row has
@@ -67,13 +88,15 @@ class AsyncProgram:
 
     @property
     def shared_bytes(self) -> int:
-        return 8 * self.stages * (128 * self.pitch_a + self.depth * self.pitch_b)
+        return (
+            8 * self.stages * (self.block_m * self.pitch_a + self.depth * self.pitch_b)
+        )
 
     def _shape(self, operand):
         if operand == "A":
-            return 128, self.depth
+            return self.block_m, self.depth
         if operand == "B":
-            return self.depth, 64
+            return self.depth, self.block_n
         raise ValueError("expected A or B")
 
     def rounds(self, operand):

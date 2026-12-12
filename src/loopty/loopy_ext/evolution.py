@@ -28,10 +28,18 @@ def _neighbors(s):
         if s.vectors == 1:
             yield replace(s, pack=False, block_k=None)
     elif s.movement is not None:
-        # The async path fixes its warp and register geometry. Compare both
-        # synchronous staging and direct loads before changing that geometry.
-        yield replace(s, movement=None, group_rows=1)
-        yield replace(s, movement=None, group_rows=1, stage_a=False, stage_b=False)
+        for m in (2, 4):
+            for n in (2, 4):
+                yield replace(s, tiles_m=m, tiles_n=n)
+        yield replace(s, movement=None, split_before=None, group_rows=1)
+        yield replace(
+            s,
+            movement=None,
+            split_before=None,
+            group_rows=1,
+            stage_a=False,
+            stage_b=False,
+        )
         for rows in (1, 2, 4, 8):
             yield s.group_blocks(rows=rows)
         for stages in (1, 2, 3):
@@ -95,6 +103,7 @@ def _cross(left, right):
         stage_b=right.stage_b,
         movement=None,
         group_rows=1,
+        split_before=None,
     )
     if right.movement is not None and child.supports_async:
         return replace(child, movement=right.movement, group_rows=right.group_rows)

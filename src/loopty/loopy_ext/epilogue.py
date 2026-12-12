@@ -47,3 +47,26 @@ class Epilogue:
         if self.relu:
             xp.copyto(out, 0.0, where=out < 0.0)
         return out
+
+    @property
+    def steps(self):
+        """Ordered nonidentity operations, including their parameters."""
+        return tuple(
+            (key, getattr(self, key))
+            for key in ("scale", "bias", "relu")
+            if getattr(self, key) != getattr(Epilogue(), key)
+        )
+
+    def partition(self, before):
+        """Replay a proposed launch boundary against the ordered FP64 contract."""
+        if before is None:
+            return self, Epilogue()
+        steps = self.steps
+        if type(before) is not str or before not in dict(steps):
+            raise ValueError("split_before must name an active epilogue operation")
+        cut = next(i for i, (key, _) in enumerate(steps) if key == before)
+        prefix = Epilogue(**dict(steps[:cut]))
+        suffix = Epilogue(**dict(steps[cut:]))
+        if prefix.steps + suffix.steps != steps:
+            raise ValueError("epilogue partition changes operation order or parameters")
+        return prefix, suffix

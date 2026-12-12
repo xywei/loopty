@@ -194,20 +194,25 @@ policy = Evolution([tile, double, copies.pipeline(stages=3)])
 
 Use `kernel.prepare(a, b)` to bind once, or pass `policy` to `p.tune`
 with CuPy arrays and a reference on the same device. Evolution varies panel depth,
-padding and stage count and can return to direct or synchronous loads.
+register tile dimensions, padding and stage count and can return to direct or synchronous loads.
 Replaying a JSON report rebuilds the copy recipe and runs the checks again.
 
+* On a 2×2 warp grid with m16n8k8, choose 2 or 4 fragments per axis
+  independently. Block height H is `32 * tiles_m` and width W is
+  `16 * tiles_n`. For example, `tiles_m=2, tiles_n=4` gives 64×64.
+  Smaller blocks increase the number of independent blocks for a fixed
+  output shape and reduce the number of accumulators per thread.
 * A panel spans `depth` elements of K (8 by default, or 16). Each thread
   issues 16-byte transfers. The two padding values add FP64 elements to
   each shared A and B row, respectively. Use nonnegative even counts.
 * `stages` counts live panel pairs (1, 2 or 3, default 2). A single slot
   measures the cost without overlap. Shared memory per block is
-  `8 * stages * (128 * (depth + pad_a) + depth * (64 + pad_b))` bytes.
+  `8 * stages * (H * (depth + pad_a) + depth * (W + pad_b))` bytes.
   The builder caps this at 96 KiB. CuPy opts in above 48 KiB after
   checking the active device limit.
 * This path requires the geometry above on SM90 or newer, both operands
   staged, no physical transposes, and positive M, N and K divisible by
-  128, 64 and the panel depth respectively. Each matrix must contain
+  H, W and the panel depth respectively. Each matrix must contain
   fewer than 2³¹ elements. Inputs need 16-byte base alignment in addition
   to the usual dense, disjoint FP64 binding rules.
 
@@ -291,7 +296,7 @@ The checker verifies a bijection even when the final band is shorter.
 This mapping leaves the GPU free to execute blocks in any order.
 
 Both fusion and grouping currently require the SM90 asynchronous path
-with complete 128 by 64 tiles and K divisible by the panel depth.
+with complete block tiles and K divisible by the panel depth.
 Unsupported schedules are refused. When replaying schedules from a tuning
 report, supply the original problem and runtime inputs again. Pass
 `bias=z` and a reference for the entire operation to `problem.tune`.
@@ -309,6 +314,45 @@ uses five CUDA event samples per algorithm outside the timed batches.
 The optional cuBLASLt helper requires nvcc, headers and libraries.
 Use `--no-lt` to skip it, `--scale` to set the multiplier, or omit
 `--relu` for bias alone.
+
+### Search launch boundaries and replay with CUDA Graphs
+
+```python
+s = panels.group_blocks(rows=4)
+plans = list(problem.placements(s))
+# Select a specific boundary, or measure all of them.
+two = problem.build(s.split_epilogue(before="relu"))
+for stage in two.cuda_stages():
+    print(stage.entrypoint, stage.arguments, stage.launch, stage.shared_bytes)
+
+selection = problem.tune(
+    plans, a, b, bias=z, reference=reference, execution="cuda_graph",
+    rounds=11, batch=16, rtol=1e-12, atol=1e-10,
+)
+result = selection.run()
+```
+
+Supply a finite FP64 CuPy reference for the complete computation. Choose
+tolerances appropriate for your inputs. The first candidate fuses every
+step. Each subsequent candidate moves one active operation and all later
+operations into a single in-place kernel. Both launches use the same
+stream. The builder checks that concatenating the two sequences preserves
+every operation and parameter in order. No algebraic reassociation is
+permitted. A two-stage plan requires `prepare()` or the complete ordered
+`cuda_stages()` list for external launches. Use each stage's `source()`
+with its corresponding launch information.
+
+Tuning defaults to `execution="eager"`. Graph mode warms each binding
+on a dedicated stream before capture and validates a replay after poisoning
+the output again. The first-call time includes setup. Warm times include
+graph submission and synchronization per batch. CuPy matmul is excluded
+in graph mode and recorded as a refusal if requested. Keep the selection
+and the original arrays alive until work completes. You can change array
+contents between replays with appropriate stream ordering.
+
+Add `--geometry --placements` to the fused benchmark to compare all four
+block shapes and all launch boundaries in eager mode. The benchmark
+includes two-launch vendor alternatives even when native fusion exists.
 
 ### Exchange partial sums within a warp
 

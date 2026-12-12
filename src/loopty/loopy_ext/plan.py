@@ -59,7 +59,9 @@ class AsyncCopy:
     bytes: int = 16
     swizzle: tuple[str, ...] = ()
 
-    def program(self, problem: Gemm, *, group_rows: int = 1) -> AsyncProgram:
+    def program(
+        self, problem: Gemm, *, group_rows: int = 1, tiles_m: int = 4, tiles_n: int = 4
+    ) -> AsyncProgram:
         if type(self.bytes) is not int or self.bytes != 16:
             raise ValueError("asynchronous copies require 16 bytes per transfer")
         if type(self.depth) is not int or type(self.stages) is not int:
@@ -77,10 +79,12 @@ class AsyncCopy:
             self.depth,
             self.stages,
             self.depth + self.padding[0],
-            64 + self.padding[1],
+            16 * tiles_n + self.padding[1],
             self.stages - 1,
             swizzle=self.swizzle,
             group_rows=group_rows,
+            tiles_m=tiles_m,
+            tiles_n=tiles_n,
             epilogue=problem.epilogue,
         )
 
@@ -98,6 +102,11 @@ class Mma:
     instruction: str = "m8n8k4"
     movement: AsyncCopy | None = None
     group_rows: int = 1
+    split_before: str | None = None
+
+    def split_epilogue(self, *, before: str) -> Mma:
+        """Move this operation and its successors to one in-place launch."""
+        return replace(self, split_before=before)
 
     def group_blocks(self, *, rows: int) -> Mma:
         """Visit this many block rows in one column before advancing."""
@@ -112,7 +121,8 @@ class Mma:
             and self.instruction == "m16n8k8"
             and self.grid == (2, 2)
             and type(self.tiles_m) is type(self.tiles_n) is int
-            and self.tiles_m == self.tiles_n == 4
+            and self.tiles_m in (2, 4)
+            and self.tiles_n in (2, 4)
         )
 
     def copy_async(
@@ -179,6 +189,7 @@ class Mma:
             raise ValueError("group_rows must be a positive integer")
         if self.group_rows != 1 and self.movement is None:
             raise ValueError("group_blocks currently requires copy_async()")
+        prefix, suffix = problem.epilogue.partition(self.split_before)
         if self.movement is not None:
             from .async_checks import check
 
@@ -187,14 +198,24 @@ class Mma:
             if not self.supports_async:
                 raise ValueError(
                     "asynchronous copies need SM90+, m16n8k8, warps=(2, 2), "
-                    "tiles_m=4 and tiles_n=4"
+                    "tiles_m and tiles_n each 2 or 4"
                 )
             if self.stage_a is not True or self.stage_b is not True:
                 raise ValueError('asynchronous copies require .stage("A", "B")')
-            program = self.movement.program(problem, group_rows=self.group_rows)
+            program = self.movement.program(
+                replace(problem, epilogue=prefix),
+                group_rows=self.group_rows,
+                tiles_m=self.tiles_m,
+                tiles_n=self.tiles_n,
+            )
             facts = check(program)
-            launch = (problem.m // 128 * (problem.n // 64), 128)
-            return Kernel(problem, self, program, facts, launch)
+            launch = (
+                problem.m // program.block_m * (problem.n // program.block_n),
+                128,
+            )
+            if not suffix.identity:
+                facts += ("epilogue order and parameters preserved across launches",)
+            return Kernel(problem, self, program, facts, launch, suffix)
         rows, cols = self.grid
         tile = dict(
             warps=rows * cols,
@@ -250,6 +271,14 @@ class Gemm:
     def layout(self) -> dict[str, bool]:
         return dict(transpose_a=self.transpose_a, transpose_b=self.transpose_b)
 
+    def placements(self, schedule: Mma) -> Iterator[Mma]:
+        """Enumerate full fusion followed by every ordered two-kernel split."""
+        if not isinstance(schedule, Mma) or schedule.movement is None:
+            raise ValueError("placements require an asynchronous MMA schedule")
+        yield replace(schedule, split_before=None)
+        for name, _ in self.epilogue.steps:
+            yield schedule.split_epilogue(before=name)
+
     def build(self, schedule: Simd | Mma) -> Kernel:
         """Lower one proposal and replay logical index checks before returning it."""
         if not isinstance(schedule, (Simd, Mma)):
@@ -276,6 +305,7 @@ class Gemm:
         rtol=0.0,
         atol=0.0,
         include_blas=False,
+        execution="eager",
         seed=0,
     ) -> Selection:
         """Check and time a bounded stream of proposals on one example.
@@ -300,6 +330,7 @@ class Gemm:
             rtol=rtol,
             atol=atol,
             include_blas=include_blas,
+            execution=execution,
             seed=seed,
         )
 
@@ -329,6 +360,7 @@ class Kernel:
     unit: lp.TranslationUnit | AsyncProgram = field(repr=False)
     checks: tuple[str, ...]
     launch: tuple[int, int] | None
+    post: Epilogue = Epilogue()
 
     @property
     def shared_bytes(self) -> int:
@@ -370,6 +402,7 @@ class Kernel:
                 p = self.unit
                 lines.append(
                     f"Async A and B, 16-byte copies, K depth {p.depth}, "
+                    f"{p.block_m} × {p.block_n} block tile, "
                     f"{p.stages} stages ({p.shared_bytes} dynamic shared bytes, "
                     f"pitches {p.pitch_a}/{p.pitch_b}, 2 barriers per panel)"
                 )
@@ -377,6 +410,8 @@ class Kernel:
                     lines.append(f"Visit up to {p.group_rows} block rows per column")
                 if not p.epilogue.identity:
                     lines.append(f"Fused store: {p.epilogue}")
+                if not self.post.identity:
+                    lines.append(f"In-place second launch: {self.post}")
                 if p.swizzle:
                     lines.append("XOR shared columns of " + " and ".join(p.swizzle))
             else:
@@ -401,6 +436,17 @@ class Kernel:
 
     def source(self) -> str:
         """Export C or CUDA. See compiler_flags for the matching FP contract."""
+        if not self.post.identity:
+            raise ValueError("two launches required, use cuda_stages() or prepare()")
+        return self._primary_source()
+
+    def cuda_stages(self):
+        """Return ordered CUDA launches, including grid, block and argument names."""
+        from .stages import stages
+
+        return stages(self)
+
+    def _primary_source(self):
         import loopy as lp
 
         if isinstance(self.unit, AsyncProgram):

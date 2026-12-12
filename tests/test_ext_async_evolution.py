@@ -74,8 +74,8 @@ def test_async_neighbors_include_direct_and_synchronous_comparisons():
     [
         Mma(sm=80),
         replace(DIRECT, instruction="m8n8k4"),
-        replace(DIRECT, tiles_m=2),
-        replace(DIRECT, tiles_n=2),
+        replace(DIRECT, tiles_m=1),
+        replace(DIRECT, tiles_n=1),
         replace(DIRECT, warps=(4, 1)),
     ],
 )
@@ -84,7 +84,11 @@ def test_async_crossover_respects_geometry_and_staging(other):
     for child in _children(STAGED.copy_async(), other):
         if child.movement is not None:
             assert child.group_rows in (1, 2, 4, 8)
-            assert replace(child, movement=None, group_rows=1) == STAGED
+            assert child.tiles_m in (2, 4) and child.tiles_n in (2, 4)
+            assert (
+                replace(child, tiles_m=4, tiles_n=4, movement=None, group_rows=1)
+                == STAGED
+            )
 
 
 def test_async_parents_cross_padding_and_pipeline():
@@ -130,3 +134,21 @@ def test_async_crossover_keeps_each_operands_padding_and_swizzle_together():
     assert combined in children
     assert plain in children
     assert Gemm(128, 64, 16, allow_mma=True).build(combined).checks
+
+
+def test_async_geometry_search_and_launch():
+    p = Gemm(256, 128, 16, allow_mma=True)
+    children = _children(STAGED.copy_async())
+    assert {(c.tiles_m, c.tiles_n) for c in children if c.movement} == {
+        (2, 2),
+        (2, 4),
+        (4, 2),
+        (4, 4),
+    }
+    for m in (2, 4):
+        for n in (2, 4):
+            s = replace(STAGED, tiles_m=m, tiles_n=n).copy_async(padding=(0, 0))
+            k = p.build(s)
+            assert k.launch == (256 // (32 * m) * (128 // (16 * n)), 128)
+            assert k.shared_bytes == 2 * 8 * 8 * (32 * m + 16 * n)
+            assert f"{32 * m} × {16 * n} block tile" in k.explain()
