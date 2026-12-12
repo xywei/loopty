@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .epilogue import Epilogue
+
 if TYPE_CHECKING:
     from .async_program import AsyncProgram
 
@@ -135,6 +137,9 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
     ):
         raise ValueError("swizzle must be a tuple of distinct names from A and B")
 
+    if type(p.epilogue) is not Epilogue:
+        raise ValueError("expected Epilogue(...)")
+    traversal_checks = p.traversal.check()
     _protocol(p)
     _copies(p, "A", 128, p.depth, p.pitch_a)
     _copies(p, "B", p.depth, 64, p.pitch_b)
@@ -142,6 +147,7 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
     if p.shared_bytes != required or required > 96 * 1024:
         raise ValueError("shared allocation must match all panels and fit in 96 KiB")
     return (
+        *traversal_checks,
         "one aligned 16-byte copy per A and B panel pair",
         "shared column layouts permute complete pairs without touching padding",
         "per-thread group waits cover every tile including the drain",

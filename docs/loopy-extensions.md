@@ -260,6 +260,56 @@ Run `python benchmarks/blas_layouts.py gpu 1024x1024x1024 4096x4096x4096 --share
 to compare both depths at two stages. Padding may improve one shape
 while swizzling improves another. The default has no swizzle.
 
+### Fuse output work and tune block order independently
+
+Here is a complete schedule for a resident FP64 product with a column
+bias and ReLU. Supply dense, disjoint CuPy FP64 arrays on the same device.
+
+```python
+from loopty.loopy_ext import Epilogue, Gemm, Mma
+
+problem = Gemm(1024, 1024, 128, allow_mma=True,
+               epilogue=Epilogue(scale=0.5, bias=True, relu=True))
+tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
+panels = tile.stage("A", "B").copy_async(depth=16, padding=(0, 4), swizzle=("A",))
+kernel = problem.build(panels.group_blocks(rows=4))
+print(kernel.explain())
+# a[1024,128], b[128,1024], z[1024], out[1024,1024]
+run = kernel.prepare(a, b, bias=z, out=out)
+run()
+```
+
+Each store scales the finished accumulator, adds `z[j]`, then replaces
+strictly negative values with positive zero. Scale and addition round
+separately. The ReLU comparison preserves NaNs and signed zero. All three
+steps are optional. Change the contents of `z` between calls on the same
+stream or prepare again to bind another array.
+
+Block IDs visit a band of tile rows one column at a time, which may improve
+reuse of B. The default band height of one gives row-major traversal.
+The checker verifies a bijection even when the final band is shorter.
+This mapping leaves the GPU free to execute blocks in any order.
+
+Both fusion and grouping currently require the SM90 asynchronous path
+with complete 128 by 64 tiles and K divisible by the panel depth.
+Unsupported schedules are refused. When replaying schedules from a tuning
+report, supply the original problem and runtime inputs again. Pass
+`bias=z` and a reference for the entire operation to `problem.tune`.
+Its optional `include_blas=True` baseline uses array operations after matmul.
+
+For a stronger comparison run
+`python benchmarks/fused_gemm.py 1024x1024x128 4096x4096x4096 --relu`.
+The driver compares resident outputs against NumPy and reports shuffled
+warm batches including dispatch and synchronization. It measures CuPy
+matmul plus one output kernel and, when available, cuBLASLt with up to
+eight warmed algorithms across bias and broadcast-C modes. With ReLU,
+it also times a bias-only cuBLASLt algorithm followed by a separate
+in-place ReLU kernel, including both launches in each sample. Selection
+uses five CUDA event samples per algorithm outside the timed batches.
+The optional cuBLASLt helper requires nvcc, headers and libraries.
+Use `--no-lt` to skip it, `--scale` to set the multiplier, or omit
+`--relu` for bias alone.
+
 ### Exchange partial sums within a warp
 
 For a C-contiguous FP64 CuPy array `a` of shape `(rows, cols)`, bind

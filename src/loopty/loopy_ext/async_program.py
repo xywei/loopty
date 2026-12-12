@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .epilogue import Epilogue
+
 
 @dataclass(frozen=True)
 class AsyncProgram:
@@ -34,6 +36,15 @@ class AsyncProgram:
     )
 
     swizzle: tuple[str, ...] = ()
+
+    group_rows: int = 1
+    epilogue: Epilogue = Epilogue()
+
+    @property
+    def traversal(self):
+        from .traversal import BlockTraversal
+
+        return BlockTraversal(self.m // 128, self.n // 64, self.group_rows)
 
     def _xor_bits(self, operand):
         # Four FP64 columns per lane group. An eight-wide A row has
@@ -77,12 +88,8 @@ class AsyncProgram:
 
     def cuda_coords(self, operand):
         from pymbolic import var
-        from pymbolic.mapper.c_code import CCodeMapper
 
-        # For nonnegative thread indices and rounds C division equals floor.
-        class IndexMapper(CCodeMapper):
-            def map_remainder(self, expr, enclosing_prec):
-                return "(" + super().map_remainder(expr, enclosing_prec) + ")"
+        from .traversal import IndexMapper
 
         emit = IndexMapper()
         row, col = self.copy_coords(operand, var("t"), var("r"))

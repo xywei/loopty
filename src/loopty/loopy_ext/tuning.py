@@ -101,6 +101,7 @@ def tune(
     b,
     *,
     reference,
+    bias=None,
     budget,
     rounds,
     batch,
@@ -123,7 +124,7 @@ def tune(
         raise ValueError("rtol and atol must be finite nonnegative numbers")
     gpu = not isinstance(a, np.ndarray)
     xp = _cupy() if gpu else np
-    out = _buffers(problem, a, b, None, xp)
+    out = _buffers(problem, a, b, None, xp, bias)
     if not (
         isinstance(reference, xp.ndarray)
         and reference.shape == out.shape
@@ -175,9 +176,13 @@ def tune(
         def matmul():
             if gpu and xp.cuda.runtime.getDevice() != out.device.id:
                 raise ValueError("return to the original CUDA device")
-            return xp.matmul(left, right, out=out)
+            xp.matmul(left, right, out=out)
+            return problem.epilogue.apply(xp, out, bias)
 
-        accept(f"{xp.__name__}.matmul", matmul, ())
+        name = f"{xp.__name__}.matmul"
+        if not problem.epilogue.identity:
+            name += " + epilogue"
+        accept(name, matmul, ())
 
     def measure(generation):
         samples = warm_samples(
@@ -216,7 +221,7 @@ def tune(
                 kernel = problem.build(schedule)
                 if schedule in calls:
                     continue
-                call = kernel.prepare(a, b, out=out)
+                call = kernel.prepare(a, b, bias=bias, out=out)
             except ValueError as exc:
                 refused.append(Refusal(schedule, str(exc)))
                 continue

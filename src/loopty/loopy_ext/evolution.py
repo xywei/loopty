@@ -30,8 +30,10 @@ def _neighbors(s):
     elif s.movement is not None:
         # The async path fixes its warp and register geometry. Compare both
         # synchronous staging and direct loads before changing that geometry.
-        yield replace(s, movement=None)
-        yield replace(s, movement=None, stage_a=False, stage_b=False)
+        yield replace(s, movement=None, group_rows=1)
+        yield replace(s, movement=None, group_rows=1, stage_a=False, stage_b=False)
+        for rows in (1, 2, 4, 8):
+            yield s.group_blocks(rows=rows)
         for stages in (1, 2, 3):
             yield s.pipeline(stages=stages)
         for depth in (8, 16):
@@ -83,7 +85,7 @@ def _cross(left, right):
                 if operand in parent.movement.swizzle
             ),
         )
-        return replace(left, movement=movement)
+        return replace(left, movement=movement, group_rows=right.group_rows)
     # Transfer the warp grid and staging together. A different instruction
     # or register tile may require falling back to synchronous staging.
     child = replace(
@@ -92,9 +94,10 @@ def _cross(left, right):
         stage_a=right.stage_a,
         stage_b=right.stage_b,
         movement=None,
+        group_rows=1,
     )
     if right.movement is not None and child.supports_async:
-        return replace(child, movement=right.movement)
+        return replace(child, movement=right.movement, group_rows=right.group_rows)
     return child
 
 

@@ -18,11 +18,21 @@ def source(program: AsyncProgram) -> str:
     """Emit a checked 128×64 GEMM tile for a flat grid of 128-thread blocks.
 
     Supply disjoint dense row-major FP64 matrices A, B and C with 16-byte
-    aligned inputs. Launch with program.shared_bytes dynamic shared memory.
+    aligned inputs. If requested, pass a disjoint FP64 bias vector of
+    length N immediately before C. Launch with program.shared_bytes dynamic
+    shared memory.
     """
     check(program)
     body = "\n".join(_action(program, name) for name in program.actions)
+    if program.group_rows == 1:
+        block_i, block_j = "(blockIdx.x / (N / 64))", "(blockIdx.x % (N / 64))"
+    else:
+        block_i, block_j = program.traversal.cuda_coords()
     return _KERNEL.substitute(
+        block_i=block_i,
+        block_j=block_j,
+        bias_arg="const double *bias, " if program.epilogue.bias else "",
+        store=_store(program.epilogue),
         n=program.n,
         k=program.k,
         depth=program.depth,
@@ -31,6 +41,26 @@ def source(program: AsyncProgram) -> str:
         pitch_b=program.pitch_b,
         body=indent(body, "    "),
     )
+
+
+def _store(epilogue):
+    row = "i0 + i + 16 * x + 8 * (r / 2)"
+    col = "j0 + 32 * ((t / 32) % 2) +"
+    tail = "8 * y + 2 * (lane % 4) + r % 2"
+    if epilogue.identity:
+        return f"\n        C[({row}) * N + {col}\n          {tail}] = c[x][y][r];"
+    lines = [
+        f"int col = {col} {tail};",
+        "double value = c[x][y][r];",
+    ]
+    if epilogue.scale != 1.0:
+        lines.append(f"value = __dmul_rn({epilogue.scale!r}, value);")
+    if epilogue.bias:
+        lines.append("value = __dadd_rn(value, bias[col]);")
+    if epilogue.relu:
+        lines.append("value = value < 0.0 ? 0.0 : value;")
+    lines.append(f"C[({row}) * N + col] = value;")
+    return " {\n" + indent("\n".join(lines), "        ") + "\n      }"
 
 
 def _action(program, name):
@@ -117,7 +147,7 @@ _KERNEL = Template(r"""__device__ __forceinline__ void transfer_pair(
 }
 
 extern "C" __global__ void __launch_bounds__(128) mma_gemm(
-    const double *A, const double *B, double *C) {
+    const double *A, const double *B, ${bias_arg}double *C) {
   constexpr int K = $k, N = $n, DEPTH = $depth, S = $stages;
   constexpr int steps = K / DEPTH;
   constexpr int saPitch = $pitch_a, sbPitch = $pitch_b;
@@ -126,8 +156,8 @@ extern "C" __global__ void __launch_bounds__(128) mma_gemm(
   auto sb =
       reinterpret_cast<double (*)[DEPTH][sbPitch]>(pool + S * 128 * saPitch);
   int t = threadIdx.x, lane = t % 32;
-  int i0 = (blockIdx.x / (N / 64)) * 128;
-  int j0 = (blockIdx.x % (N / 64)) * 64;
+  int i0 = $block_i * 128;
+  int j0 = $block_j * 64;
   int i = (t / 64) * 64 + lane / 4, j = ((t / 32) % 2) * 32 + lane / 4;
   double c[4][4][4] = {};
 #pragma unroll 1
@@ -139,9 +169,7 @@ $body
 #pragma unroll
     for (int y = 0; y < 4; y++) {
 #pragma unroll
-      for (int r = 0; r < 4; r++)
-        C[(i0 + i + 16 * x + 8 * (r / 2)) * N + j0 + 32 * ((t / 32) % 2) +
-          8 * y + 2 * (lane % 4) + r % 2] = c[x][y][r];
+      for (int r = 0; r < 4; r++)$store
     }
   }
 }

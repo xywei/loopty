@@ -83,7 +83,8 @@ def test_async_crossover_respects_geometry_and_staging(other):
     assert all(s.movement is None for s in _children(other))
     for child in _children(STAGED.copy_async(), other):
         if child.movement is not None:
-            assert replace(child, movement=None) == STAGED
+            assert child.group_rows in (1, 2, 4, 8)
+            assert replace(child, movement=None, group_rows=1) == STAGED
 
 
 def test_async_parents_cross_padding_and_pipeline():
