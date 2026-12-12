@@ -1119,3 +1119,13 @@ def test_atomic_updates_run_on_an_opencl_device() -> None:
 
 
 # }}}
+
+
+def test_c_atomic_updates_cannot_be_emitted_as_simd():
+    s = Schedule(rowsum, target="c").assume(rowsum.m % 4 == 0).split(rowsum.j, 4)
+    with pytest.raises(ValueError, match="one thread"):
+        s.atomic(rowsum.y).tag(rowsum.j.inner, "omp_simd")
+    with pytest.raises(ValueError, match="one thread"):
+        s.atomic(rowsum.y).simd(rowsum.j.inner)
+    with pytest.raises(ValueError, match="one thread"):
+        Schedule(axpy).simd(axpy.i).atomic(axpy.y)

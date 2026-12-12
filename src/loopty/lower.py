@@ -450,12 +450,20 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     temporaries = set(kernel.temporary_variables)
     inside: set[str] = set()
     outside: set[str] = set()
+    reads_outside: set[str] = set()
     for insn in kernel.instructions:
         written = set(insn.assignee_var_names()) & temporaries
         if iname in insn.within_inames:
             inside |= written
         else:
             outside |= written
+            reads_outside.update(insn.read_dependency_names())
+    shared = inside & (outside | reads_outside)
+    if head == "omp simd" and shared:
+        raise ValueError(
+            f"cannot privatize {', '.join(sorted(shared))} for SIMD on {iname}: "
+            "the temporary is also used outside the loop"
+        )
     clauses = []
     if inside - outside:
         clauses.append(f"private({', '.join(sorted(inside - outside))})")

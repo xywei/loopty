@@ -360,7 +360,9 @@ _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 #: (:meth:`Schedule.parallel`), and ``"lanes"``, in vector lanes
 #: (:meth:`Schedule.simd`). loopy runs the loop in sequence, and loopty's C
 #: code puts the pragma before it (:class:`loopty.lower.HostThreads`).
-_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes}
+# omp_simd requests the same code generation as simd(), with an additional
+# full-width split requirement checked on every subsequent schedule step.
+_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes, "omp_simd": HostLanes}
 
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
@@ -632,6 +634,16 @@ def _nests(
         )
         for stmt_id, coords in layout.coords.items()
     }
+
+
+def _codegen_nests(layout, draft):
+    """Keep host loops in physical order even when semantics are unordered.
+
+    OpenMP annotates ordinary C loops. Dropping a lane loop from Loopy's
+    priorities can put a split's outer loop inside its vector loop.
+    """
+    tags = {k: v for k, v in draft.tags.items() if v not in _HOST_TAGS}
+    return _nests(layout, draft.order, tags)
 
 
 def _time_map(
@@ -2579,7 +2591,7 @@ def _nest_reason(draft: _Draft) -> str | None:
     show = draft.show
     around = _enclosing_loops(draft.kernel, show)
     layout = _Layout(stmt_ids=tuple(draft.coords), coords=dict(draft.coords))
-    for nest in _nests(layout, draft.order, draft.tags).values():
+    for nest in _codegen_nests(layout, draft).values():
         for position, loop in enumerate(nest):
             for inner in nest[position + 1 :]:
                 why = around.get(loop, {}).get(inner)
@@ -4692,6 +4704,10 @@ class Schedule:
         ``tag({h.outer: "g.0", h.inner: "l.0"})``. :meth:`on_groups` and
         :meth:`on_items` are the same step, for the two hardware axes.
 
+        On C, ``tag(h.inner, "omp_simd")`` requests OpenMP SIMD on the
+        inner loop of a fixed-width split. Each active block must contain
+        every lane. Use :meth:`simd` when partial blocks are allowed.
+
         A tag is a coordinate in the target's execution type, and the parallel
         ones are the interesting case: they remove the loop from the order, so
         tagging a loop that carries a dependence is rejected here rather than
@@ -4837,13 +4853,20 @@ class Schedule:
                     f"{self._shown(name)}: {exc}"
                 ) from exc
         for name, value in inames.items():
+            previous = draft.tags.get(name)
+            if (previous is not None and previous != value
+                    and (previous in _HOST_TAGS or value in _HOST_TAGS)):
+                raise ValueError(
+                    f"{text}: {self._shown(name)} already has tag {previous!r}; "
+                    "apply one host tag to an untagged loop"
+                )
             if value in _HOST_TAGS and draft.target not in _C_TARGETS:
                 raise ValueError(
                     f"{text}: the host's threads and lanes are the C target's; "
                     f"on {draft.target!r} put {self._shown(name)} on a hardware "
                     f"axis, on_groups({given[name]!r})"
                 )
-            if value == "threads" and self._atomic and draft.target in _C_TARGETS:
+            if value in _HOST_TAGS and self._atomic and draft.target in _C_TARGETS:
                 raise ValueError(
                     f"{text}: the C target makes updates atomic in one thread "
                     f"only, and {', '.join(sorted(self._atomic))} is updated "
@@ -4909,7 +4932,7 @@ class Schedule:
         draft.kernel = _transformed(
             draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
-        if any(value in _C_SIMD_TAGS or value.split(".")[0] in ("ilp", "vec")
+        if any(value == "c_vec" or value.split(".")[0] in ("ilp", "vec")
                for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
@@ -7908,7 +7931,7 @@ class Schedule:
             draft.kernel,
             _with_priority,
             [
-                *_nests(self._layout, draft.order, draft.tags).values(),
+                *_codegen_nests(self._layout, draft).values(),
                 *_sum_priorities(draft),
             ],
         )
@@ -9158,12 +9181,12 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
-        threads = sorted(name for name, tag in draft.tags.items() if tag == "threads")
-        if threads and draft.target in _C_TARGETS:
+        host = sorted(name for name, tag in draft.tags.items() if tag in _HOST_TAGS)
+        if host and draft.target in _C_TARGETS:
             raise ValueError(
                 f"{text}: the C target's updates are atomic in one thread only, "
-                f"and {', '.join(map(self._shown, threads))} runs on the host's "
-                "threads; leave that loop in sequence, or update distinct cells"
+                f"and {', '.join(map(self._shown, host))} runs on the host's "
+                "threads or lanes. Run in sequence or update distinct cells"
             )
         draft.atomic.add(array)
         if draft.target not in _C_TARGETS:
@@ -9428,7 +9451,7 @@ class Schedule:
             draft.kernel,
             _with_priority,
             [
-                *_nests(layout, draft.order, draft.tags).values(),
+                *_codegen_nests(layout, draft).values(),
                 *_sum_priorities(draft),
             ],
         )
@@ -9512,8 +9535,10 @@ class Schedule:
                     if inner == iname:
                         width = args[1]
                         break
-                if draft.target != "c" or width is None:
+                if draft.target not in _C_TARGETS or width is None:
                     reason = f"{tag} needs the inner half of a fixed-width split on C"
+                elif tag == "omp_simd" and width == 1:
+                    reason = "omp_simd needs at least two lanes"
                 elif not _full_simd_lanes(
                     draft.kernel.default_entrypoint, iname, width
                 ):
