@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
     import loopy as lp
 
+    from .tuning import Selection
+
 
 @dataclass(frozen=True, kw_only=True)
 class Simd:
@@ -122,6 +124,45 @@ class Gemm:
             return Kernel(self, schedule, unit, facts, launch)
         raise TypeError("expected Simd(...) or Mma(...)")
 
+    def tune(
+        self,
+        proposals: Iterable[Simd | Mma],
+        a,
+        b,
+        *,
+        reference,
+        budget=8,
+        rounds=5,
+        batch=1,
+        rtol=0.0,
+        atol=0.0,
+        include_blas=False,
+        seed=0,
+    ) -> Selection:
+        """Check and time a bounded stream of proposals on one example.
+
+        Supply a finite reference on the same backend as A and B.
+        Defaults require elementwise equality. include_blas=True explicitly
+        permits the backend's matmul arithmetic as an additional candidate.
+        Results and timings apply to these buffers and this device only.
+        """
+        from .tuning import tune
+
+        return tune(
+            self,
+            proposals,
+            a,
+            b,
+            reference=reference,
+            budget=budget,
+            rounds=rounds,
+            batch=batch,
+            rtol=rtol,
+            atol=atol,
+            include_blas=include_blas,
+            seed=seed,
+        )
+
     def explore(self, proposals: Iterable[Simd | Mma]) -> Iterator[Kernel | Refusal]:
         """Yield each candidate or an actionable refusal in proposal order."""
         for schedule in proposals:
@@ -135,7 +176,7 @@ class Gemm:
 
 @dataclass(frozen=True)
 class Refusal:
-    schedule: Simd | Mma
+    schedule: Simd | Mma | str
     reason: str
 
 

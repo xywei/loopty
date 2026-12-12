@@ -148,6 +148,47 @@ parallelism and cause register spills. Choose 1, 2 or 4 per axis. Multiple
 fragments currently require stage_a=False. The checker compares fragment
 coordinates, initialization, declared dependencies and output ownership.
 
+### Select a schedule on real inputs
+
+`Gemm.tune` takes an iterable of proposed schedules. The caller supplies
+a reference on the same device, numerical tolerance and a budget. Candidate
+generation has no authority to enable contraction, MMA or the vendor path.
+
+```python
+import numpy as np
+from loopty.loopy_ext import Gemm, Simd
+
+p = Gemm(128, 128, 128, allow_fma=True)
+rng = np.random.default_rng(17)
+a, b = (rng.normal(size=(128, 128)) for _ in range(2))
+reference = (a.astype(np.longdouble) @ b.astype(np.longdouble)).astype(float)
+options = (Simd(rows=4, width=8, vectors=v, pack=True, native=True,
+                contract=True) for v in (1, 2, 4))
+selection = p.tune(options, a, b, reference=reference, rtol=1e-12,
+                   atol=1e-12, include_blas=True, budget=3, rounds=7)
+for trial in selection.trials:
+    print(trial.schedule, trial.median_s, trial.max_error)
+for refusal in selection.refused:
+    print(refusal.schedule, refusal.reason)
+if selection.best is not None:
+    result = selection.run()
+```
+
+The budget counts proposals, including refusals. The optional matmul
+candidate is extra. Setting `include_blas=True` permits the array library's
+own arithmetic. Defaults require elementwise equality and omit matmul.
+An error on an example can reject a proposal. Agreement on that example
+supplies no general proof. Use representative inputs and validate on
+independent data before deploying the selected schedule.
+
+Each accepted trial has a separate first-call time and warm samples.
+Execution order is shuffled per round. A batch contains `batch` calls,
+with one synchronization at the end on CUDA. Selection sorts by median
+warm time. It keeps the winning binding live and reuses its output.
+`selection.run()` executes on the original arrays, which can change values
+but must keep their layouts. It does not validate new data. If all options
+are rejected, `best` is None. Compiler and execution errors propagate.
+
 ### Compare with BLAS
 
 The [resident benchmark](../benchmarks/blas_extension.py) compares prepared

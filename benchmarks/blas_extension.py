@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import time
 from statistics import median
 
 import numpy as np
 
 from loopty.loopy_ext import Gemm, Mma, Refusal, Simd
+from loopty.loopy_ext.tuning import warm_samples
 
 
 def proposals(sm):
@@ -101,19 +101,10 @@ def compare(xp, n, *, rounds=7, seed=17, holdout=False):
         errors[label] = error
         call()
     sync()
-    order = list(calls)
-    samples = {key: [] for key in calls}
-    shuffle = random.Random(seed)
     batch = max(1, min(128, (2**29 if gpu else 2**24) // n**3))
-    for _ in range(rounds):
-        shuffle.shuffle(order)
-        for label in order:
-            call = calls[label]
-            start = time.perf_counter()
-            for _ in range(batch):
-                call()
-            sync()
-            samples[label].append((time.perf_counter() - start) / batch)
+    samples = warm_samples(
+        calls, sync, rounds=rounds, batch=batch, seed=seed, clock=time.perf_counter
+    )
     return dict(
         n=n,
         seed=seed,
