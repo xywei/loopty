@@ -1435,10 +1435,9 @@ def _lean_term(before: Term, after: Term, array: str, owner: str, identifier: An
     and words for the provenance.
     """
     from loopty.dataflow import _stored
+    from loopty.math import as_stated
     from loopty.rewriting import _conjunction, statement_claims
     from loopty.unfolding import unfolded
-
-    from loopty.math import as_stated
 
     try:
         stored = _stored(after, owner)
