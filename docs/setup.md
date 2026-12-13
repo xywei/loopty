@@ -102,6 +102,15 @@ install an OpenCL driver for your device. The extra supplies PyOpenCL.
 The [device runs](device-runs.md) include tested commands and device
 requirements for individual examples.
 
+## CUDA (experimental)
+
+Install `loopty[cuda]` for `loopty.cuda`, which launches kernels through
+NVIDIA's `cuda.core`. Building needs the CUDA toolkit's `nvcc` (a host
+compiler it accepts can be named in `LOOPTY_NVCC_CCBIN`) and CUTLASS's
+headers, which loopty does not ship: `python -m loopty.cuda.cutlass` fetches the
+pinned release and checks it, or `LOOPTY_CUTLASS_DIR` names a checkout. The
+[CUDA target](cuda.md) page has the rest.
+
 ## Lean and symbolic algebra
 
 Lanky supplies the optional Lean and CAS checkers. Install `lanky[lean,cas]`
