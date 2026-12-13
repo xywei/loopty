@@ -33,6 +33,7 @@ a kernel of the same name defined somewhere else has an id of its own.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import inspect
 import os
@@ -1430,7 +1431,9 @@ class KernelTheory:
         """The facts of a kernel or program, schedules' last, a layout or a claim."""
         if isinstance(obj, Kernel | Program):
             own = obj.facts()
-            return (*own, *schedule_facts(obj, {fact.id for fact in own}))
+            casts = schedule_facts(obj, {fact.id for fact in own})
+            taken = {fact.id for fact in (*own, *casts)}
+            return (*own, *casts, *cited_claim_facts(obj, taken))
         from loopty.layout import Layout, SameLayout
         from loopty.tested import Tested
         from loopty.upstream import Upstream
@@ -1470,6 +1473,49 @@ def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tupl
          if source is obj),
         {(id(obj), fact_id) for fact_id in taken},
     )
+
+
+def cited_claim_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
+    """The rows of each claim of another module a schedule of ``obj`` rewrites by.
+
+    A rewrite rests on the claims ``by=`` names, and a ledger counts an id it
+    does not hold as an assumption. A claim of the kernel's own file is in
+    its ledger already; one imported from another module, such as
+    ``loopty.known.online_softmax``, is put in it here, with its reading,
+    marked with its module, as lanky puts a theorem a written proof cites
+    (the design's foreign facts). ``lanky check`` then establishes it like
+    any row, and the rewrite's row is worth what the claim is.
+    """
+    from pathlib import Path
+
+    here = getattr(getattr(obj.fn, "__code__", None), "co_filename", None)
+    here = Path(here).resolve() if here else None
+    namespace = getattr(obj.fn, "__globals__", None) or {}
+    seen = set(taken)
+    out: list[Fact] = []
+    for source, schedule in _public_schedules(namespace):
+        if source is not obj:
+            continue
+        for rewritten in schedule.rewrites:
+            identities = [step.identity for step in rewritten.steps]
+            identities += list(getattr(rewritten, "cited", ()))
+            for identity in identities:
+                theorem = identity.theorem
+                path = getattr(theorem, "path", None)
+                if path is None or here is None or Path(path).resolve() == here:
+                    continue
+                if theorem.fact_id in seen or not hasattr(theorem, "faithful_fact"):
+                    continue
+                module = getattr(theorem, "module", None) or ""
+                reading = theorem.faithful_fact()
+                for fact in (reading, theorem.fact(reading)):
+                    if fact.id in seen:
+                        continue
+                    seen.add(fact.id)
+                    marked = fact.with_status(fact.status, module=module)
+                    where = module or marked.where
+                    out.append(dataclasses.replace(marked, where=where))
+    return tuple(out)
 
 
 def _public_schedules(namespace: dict) -> Iterator[tuple[Any, Any]]:

@@ -1152,8 +1152,11 @@ def proof_gate(
         # Never upgrade a tested row simply because its claim was proved.
         known_ids = {fact.id for fact in facts}
         for change in getattr(schedule, "rewrites", ()):
-            for step in change.steps:
-                claim = step.identity.theorem
+            # the claims it applied, and those a rewrite into= a program rests on
+            identities = [step.identity for step in change.steps]
+            identities += list(getattr(change, "cited", ()))
+            for identity in identities:
+                claim = identity.theorem
                 if claim.fact_id not in known_ids:
                     reading = claim.faithful_fact()
                     facts.extend((reading, establish(claim.fact(reading))))

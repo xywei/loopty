@@ -102,12 +102,16 @@ class _Cells:
 
     The interpreter reads and writes an array by ``array[key]``; this keeps
     what is written, as it is, and reads what is not from the array it was
-    given, lifted. Only an array over a box is held so.
+    given, lifted. An array over a box is held so, and one over a domain,
+    ``Where[...]``, too: its values are then its points', in the domain's
+    order, as a compiled run returns it (:meth:`loopty.arr.Arr.cells`).
     """
 
     domain = None
 
     def __init__(self, base: Any) -> None:
+        self.over = getattr(base, "domain", None)
+        self.given = base
         self.base = np.asarray(base.numpy() if hasattr(base, "numpy") else base)
         self.written: dict[tuple[int, ...], Any] = {}
 
@@ -121,12 +125,20 @@ class _Cells:
         index = self._index(key)
         if index in self.written:
             return self.written[index]
+        if self.over is not None:
+            return _lifted(self.given[index])
         return _lifted(self.base[index])
 
     def __setitem__(self, key: Any, value: Any) -> None:
         self.written[self._index(key)] = _lifted(value)
 
     def numpy(self) -> np.ndarray:
+        if self.over is not None:
+            points = self.over.points()
+            out = np.empty(len(points), dtype=object)
+            for position, point in enumerate(points):
+                out[position] = self[point]
+            return out
         out = np.empty(self.base.shape, dtype=object)
         for index in np.ndindex(*self.base.shape):
             out[index] = _lifted(self.base[index])
@@ -149,10 +161,16 @@ class _Lifted(_Run):
                 continue
             if name not in self.written:
                 continue
-            if getattr(array, "is_ragged", False) or getattr(array, "domain", None):
+            if getattr(array, "is_ragged", False):
                 raise InterpretError(
-                    f"the high-precision reference holds {name} over a box, and it "
-                    "is ragged or over a domain"
+                    f"the high-precision reference holds {name} over a box or a "
+                    "domain, and it is ragged"
+                )
+            domain = getattr(array, "domain", None)
+            if domain is not None and getattr(domain, "union", False):
+                raise InterpretError(
+                    f"the high-precision reference holds {name} over a box or a "
+                    "domain, and it is over a union of domains"
                 )
             self.arrays[name] = _Cells(array)
 

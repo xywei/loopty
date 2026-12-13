@@ -498,7 +498,9 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     the function in loopy's code, declared once at its top, so each thread
     (or lane) needs its own: ``private`` where nothing outside the loop
     writes it too, ``firstprivate`` where something does, so that what it
-    held before the loop is what each thread starts from.
+    held before the loop is what each thread starts from. One that a
+    statement outside the loop reads stays shared: a window of a program's
+    array, kept per row and read after the loop, is one.
     """
     kernel = codegen_state.kernel
     tags = kernel.inames[iname].tags if iname in kernel.inames else frozenset()
@@ -534,6 +536,12 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
             f"cannot privatize {', '.join(sorted(shared))} for SIMD on {iname}: "
             "the temporary is also used outside the loop"
         )
+    # A temporary a statement outside the threads' loop reads stays shared: a
+    # private copy would leave what the iterations stored with the threads,
+    # and the read after the loop would see the copy declared at the top,
+    # never stored. Distinct iterations store distinct cells of it, or the
+    # step was refused with the pair that touches one cell from two iterations.
+    inside -= reads_outside
     clauses = []
     if inside - outside:
         clauses.append(f"private({', '.join(sorted(inside - outside))})")
