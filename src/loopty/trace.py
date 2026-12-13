@@ -7856,6 +7856,7 @@ def _number_truth(self: Any) -> bool:
 
             condition = Comparison(self, "!=", 0)
             if _decides_in_sum(frame, condition):
+                _refuse_numpy_choice(frame, condition, tracer)
                 return tracer.decide(condition, frame)
             # lanky's own truth sees the frame past this one (_as_asked).
             return _TRUTH_OWN["proposition"](condition)

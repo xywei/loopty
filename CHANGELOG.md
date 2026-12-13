@@ -40,6 +40,8 @@ All notable changes to loopty are recorded here. The format follows
   integers of one dtype are followed as before. Any other numpy function
   that compares a traced value, and a call whose function the trace cannot
   read off the bytecode, are refused too.
+  This includes `numpy.where(c, s, t)` of a number or an array element `c`,
+  which asked for the truth of `c` and was split the same way, silently.
 
 - A compiled call of a kernel that indexes with arithmetic in a numpy integer,
   `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of

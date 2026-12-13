@@ -404,4 +404,89 @@ def test_where_takes_each_operand_in_its_own_type_as_natively():
     _agrees_or_refuses(chosen, fits)
 
 
+def test_numpy_where_on_a_number_is_refused_at_trace():
+    # numpy.where(c, s, t) asks the truth of the number c; the trace took
+    # both ways, s in int8 and t in int16, so + 1 wrapped at s = 127 in int8
+    # where numpy adds it in int16.
+    @kernel
+    def chosen(c: Int, s: np.int8, t: np.int16, y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = np.where(c, s, t) + 1
+
+    arrays = {"c": 1, "s": np.int8(127), "t": np.int16(0), "y": np.zeros(2)}
+    assert list(_native(chosen, arrays)["y"]) == [128.0, 128.0]
+    with pytest.raises(TraceError, match=r"numpy\.where") as caught:
+        chosen.term  # noqa: B018
+    assert "loopty.math.where" in str(caught.value)
+
+
+def test_numpy_where_on_an_array_element_is_refused_at_trace():
+    # The same, in a subscript: natively x[128], compiled IndexError -128.
+    @kernel
+    def chosen(
+        s: np.int8, t: np.int16, m: Arr[Fin[n], Int],  # noqa: F821
+        x: Arr[Fin[300], Real], y: Arr[Fin[n], Real],
+    ):
+        for i in y.dom:
+            y[i] = x[np.where(m[i], s, t) + 1]
+
+    arrays = {"s": np.int8(127), "t": np.int16(0), "m": np.ones(2, dtype=np.int64),
+              "x": np.arange(300.0), "y": np.zeros(2)}
+    assert list(_native(chosen, arrays)["y"]) == [128.0, 128.0]
+    with pytest.raises(TraceError, match=r"numpy\.where"):
+        chosen.term  # noqa: B018
+
+
+def test_loopty_where_on_a_number_runs_as_natively():
+    @kernel
+    def chosen(c: Int, s: np.int8, t: np.int16, y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = where(c != 0, s, t) + 1
+
+    arrays = {"c": 1, "s": np.int8(127), "t": np.int16(0), "y": np.zeros(2)}
+    _agrees_or_refuses(chosen, arrays)
+
+
+# }}}
+
+
+# {{{ a statement the kernel counts exactly
+
+C_LOOP = 2**63 - 10
+
+
+@kernel
+def counted_write(k: Nat, y: Arr[Fin[n], Real]):  # noqa: F821
+    for j in Fin[k - C_LOOP]:
+        if j + k < y.dom.size:
+            y[j] = 1.0
+
+
+@kernel
+def counted_read(k: Nat, x: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    for j in Fin[k - C_LOOP]:
+        if j + k < x.dom.size:
+            y[j] = x[j]
+
+
+def test_a_counted_statement_whose_guard_wraps_is_not_silently_left_out():
+    # With k = 2**63 - 3 the loop runs j in 0..6, and j + k wraps at j = 3, so
+    # natively y[3..6] = 1 is written; isl, which counts the guard exactly
+    # without wrapping, leaves every instance out, and the compiled call
+    # wrote nothing.
+    arrays = {"k": NEAR, "y": np.zeros(8)}
+    native = _native(counted_write, arrays)
+    assert list(native["y"]) == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+    got = _agrees_or_refuses(counted_write, arrays, refusal=("j = 3",))
+    assert isinstance(got, WrappedCondition), got
+
+
+def test_a_counted_read_whose_guard_wraps_raises_as_natively():
+    # The same with a read x[j] that natively runs past the 3 cells of x.
+    arrays = {"k": NEAR, "x": np.arange(3.0), "y": np.zeros(8)}
+    assert isinstance(_native(counted_read, arrays), IndexError)
+    got = _agrees_or_refuses(counted_read, arrays, refusal=("j = 3",))
+    assert isinstance(got, IndexError | WrappedCondition), got
+
+
 # }}}
