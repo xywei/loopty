@@ -3703,6 +3703,7 @@ class Schedule:
         *,
         _layouts: dict[str, str] | None = None,
         _term: Term | None = None,
+        _names_from: Any = None,
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
@@ -3834,7 +3835,12 @@ class Schedule:
         #: The names a handle can have (:mod:`loopty.handles`), and the loops
         #: of the kernel each loop of the source is now, by its handle's key:
         #: a tuple of names, or what became of it (see :meth:`_loop_names`).
-        self._handles = _names_index(kernel, self._term)
+        #: After ``rewrite(..., into=program)`` the term is the program's, and
+        #: its arrays and loops are named from it: ``window_stream.m``, not
+        #: the kernel's name, which has no array ``m``.
+        self._names_from = _names_from
+        named = kernel if _names_from is None else _names_from
+        self._handles = _names_index(named, self._term)
         self._loops: dict[tuple, Any] = _first_loops(
             self._handles, self._term, order, reduction_inames
         )
@@ -4362,7 +4368,10 @@ class Schedule:
 
     def __repr__(self) -> str:
         steps = "".join(f".{step}" for step in self._history)
-        return f"Schedule({self._handles.name}, target={self._target!r}){steps}"
+        # the kernel it was made from, even where a rewrite into a program
+        # named the arrays from the program (``_names_from``)
+        name = getattr(self._source, "__name__", None) or self._handles.name
+        return f"Schedule({name}, target={self._target!r}){steps}"
 
     # }}}
 
@@ -8536,9 +8545,16 @@ class Schedule:
                 "math step is for an output whose class allows it, approx, as "
                 "realize(...) is for one whose sum may be reordered"
             )
-        identities = [identity_of(theorem, text) for theorem in theorems]
+        cite = into is not None
+        identities = [identity_of(theorem, text, cite=cite) for theorem in theorems]
         rewritten = rewrite_term(
-            self._term, array, identities, text, shown, equal_reads=equal_reads
+            self._term,
+            array,
+            identities,
+            text,
+            shown,
+            equal_reads=equal_reads,
+            cite=cite,
         )
         if keep is not None or into is not None:
             from loopty.rewriting import structural
@@ -8564,6 +8580,11 @@ class Schedule:
             sizes=dict(self._sizes),
             _layouts=dict(self._layouts),
             _term=rewritten.after,
+            _names_from=(
+                rewritten.into
+                if rewritten.into is not None
+                else self.__dict__.get("_names_from")
+            ),
         )
         out._traced = self.traced
         out._made_at = self._made_at
@@ -8631,6 +8652,7 @@ class Schedule:
             sizes=dict(self._sizes),
             _layouts=dict(self._layouts),
             _term=after,
+            _names_from=self.__dict__.get("_names_from"),
         )
         out._traced = self.traced
         out._made_at = self._made_at

@@ -490,6 +490,26 @@ def _same(left: Any, right: Any) -> bool:
     return bool(differ.is_empty())
 
 
+def _scaled(expr: Any) -> tuple[str, int] | None:
+    """``("a", 2)`` for ``2 * a`` or ``a * 2``, a positive number times a size.
+
+    ``None`` for anything else.
+    """
+    if not isinstance(expr, prim.Product) or len(expr.children) != 2:
+        return None
+    left, right = expr.children
+    if isinstance(right, int) and not isinstance(right, bool):
+        left, right = right, left
+    if (
+        isinstance(left, int)
+        and not isinstance(left, bool)
+        and left > 0
+        and isinstance(right, prim.Variable)
+    ):
+        return right.name, left
+    return None
+
+
 def _shifted(expr: Any) -> tuple[str, int] | None:
     """``(n, c)`` when ``expr`` is a name plus an integer, ``n + c``, or ``None``.
 
@@ -1358,7 +1378,9 @@ class _Composer:
             and alone.name not in _names_in(other)
         ]
         if not candidates:
-            return self.equate_shifted(first, second)
+            return self.equate_shifted(first, second) or self.equate_scaled(
+                first, second
+            )
         _, size, value = max(candidates, key=lambda candidate: candidate[0])
         self.eliminate(size, value)
         return True
@@ -1384,6 +1406,23 @@ class _Composer:
             self.eliminate(a, _plus(Var(b), d - c))
         else:
             self.eliminate(b, _plus(Var(a), c - d))
+        return True
+
+    def equate_scaled(self, first: Any, second: Any) -> bool:
+        """Make ``c * a`` equal to ``c * b``, two sizes of the program times one number.
+
+        Grouped-query attention declares its query heads ``Fin[GROUP * nkv]``,
+        and two calls that each name ``nkv`` give ``2 * nkv`` and ``2 *
+        nkv_0``: the sizes are equal, and the younger goes.
+        """
+        one, other = _scaled(first), _scaled(second)
+        if one is None or other is None:
+            return False
+        (a, c), (b, d) = one, other
+        if a == b or c != d or a not in self.sizes or b not in self.sizes:
+            return False
+        younger, older = sorted((a, b), key=self.sizes.index, reverse=True)
+        self.eliminate(younger, Var(older))
         return True
 
     def eliminate(self, size: str, value: Any) -> None:

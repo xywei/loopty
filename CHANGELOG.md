@@ -6,6 +6,58 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Add `examples/attention.py`: attention with per-head sinks as the math says
+  it, in single precision. Dense, causal (`j <= i`) and sliding-window
+  (`i - WINDOW < j <= i`) masks are the domain of the score, and grouped-query
+  attention is `h // GROUP`. Then FlashAttention's loop is derived from it:
+  `rewrite(sliding_window.o, by=online_softmax, into=window_stream)`. The
+  state `(m, l, O)` is kept in two slots per head, and one slot is refused
+  with the read that sees its slot overwritten. A CPU schedule uses threads,
+  SIMD lanes and the host's instruction set, and `search_tiles` searches
+  query tiles on C. Every candidate passes its facts first, and one whose
+  streaming is tested on less than the drawn runs is dropped. The tests compare
+  each kernel with attention in float64 within a counted single-precision
+  tolerance, and run C and OpenCL. They also cover the refusal, the pinned
+  ledger rows and a search frontier that reproduces.
+- `loopty.known` adds FlashAttention's online softmax with an attention sink:
+  `online_loop` (the loop over blocks, from `(sink, 1, 0)`) and
+  `online_softmax`. After the blocks, `O / l` is attention over every key the
+  blocks held, at any offsets. A block holds any number of keys, starting at
+  any key (`first`, `width[t]`, `seen[t]`), so a window's partial first block
+  and a row's partial last block are in the loop. Lean proves it, and each
+  step it rests on, with Mathlib (`lanky check src/loopty/known_attention.py`).
+  The claims are stated in `loopty.known_attention` and read from
+  `loopty.known` when asked for, so that `loopty.known` and `exp_as_exp2` still
+  import with the lanky 0.6.0 release, which has no `lanky.known.one_more_block`.
+- `rewrite(..., by=claim, into=program)` accepts a claim that matches nowhere
+  in what the array stores, such as a claim about the program's loop. The
+  rewrite cites the claim and applies it nowhere, and nothing checks the
+  program against it, so the row says the claim is not checked against the
+  program, is worth the drawn runs that test it, and does not rest on the
+  claim: a claim that is false, or has nothing to do with the program, is
+  cited the same way and changes nothing. After such a rewrite, the arrays and
+  loops of the schedule are named from the program: `window_stream.m`,
+  `window_stream.window_blocks.h`.
+- A rewrite may cite a claim from another module, such as
+  `loopty.known.online_softmax`. `lanky check` then puts that claim and its
+  reading into the file's ledger, marked with the module, as lanky does for
+  a written proof's citation. A rewrite by a claim that matches a term is then
+  worth what the claim is, not an assumption, and the search's
+  `minimum_rewrite` counts these claims too; one that only cites a claim into
+  a program is not.
+- A program whose calls give the same size as `GROUP * nkv` and
+  `GROUP * nkv_0` equates `nkv` and `nkv_0`.
+- `parallel(...)` on the host keeps a temporary that a statement after the
+  loop reads shared, not private. A window of a program's array, kept per row
+  and read after the loop, is one such temporary.
+- The high-precision reference of a search holds arrays over a domain
+  (`Where[...]`), point by point. A compared run compares an array over a
+  domain by its points.
+- The compared row's scaled draws stay within the inputs' precision. A
+  single-precision kernel is scaled by about `1.8e19` and `1.1e-19`, not by
+  `1e170`, which would have made every input infinite. Double precision is
+  unchanged.
+
 - Add `reduce_max` and `reduce_min`, the largest and the smallest of a
   generator's terms: `m[i] = reduce_max(s[i, j] for j in s.dom[i])`, the row
   maximum of a softmax. Compiled they are loopy's max and min reductions;

@@ -71,6 +71,10 @@ dependencies = [
     # loops over a conclusion's points with assert steps, all of which 0.5
     # cannot read. Optional rewrite search also needs lanky.derivation,
     # which is absent from the released 0.6.0 wheel (see docs/egraphs.md).
+    # The online softmax claims (loopty.known_attention) also need
+    # lanky.known.one_more_block, which a lanky after 0.6.0 has: asked for with
+    # 0.6.0 they say so, and everything else, loopty.known.exp_as_exp2 too,
+    # imports. The floor moves to that release when it is cut.
     "lanky>=0.6.0",
 ]
 
@@ -174,6 +178,10 @@ select = ["E", "F", "I", "UP", "W"]
 [tool.ruff.lint.per-file-ignores]
 "tests/kernels/*.py" = ["F821"]
 "examples/*.py" = ["F821"]
+# Claims are statements too, and FlashAttention names its running sum and
+# weighted sum l and O: the readable names, kept.
+"src/loopty/known_attention.py" = ["F821", "E741"]
+"examples/attention.py" = ["F821", "E741"]
 # The kernels a platform is measured with (loopty.platform.measure).
 "src/loopty/microbench.py" = ["F821"]
 

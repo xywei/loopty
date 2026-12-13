@@ -200,7 +200,7 @@ def _bound(part: Any, iname: str) -> tuple[str, Any] | None:
         return None
     if operator == ">=" and _is_zero(right):
         return "lower", 0
-    if operator == ">" and right == -1:
+    if operator == ">" and isinstance(right, int) and right == -1:
         return "lower", 0
     if operator == "<":
         return "upper", right

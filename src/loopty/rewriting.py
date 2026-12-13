@@ -183,8 +183,13 @@ class Identity:
         return getattr(self.theorem, "fact_id", self.name)
 
 
-def identity_of(theorem: Any, text: str) -> Identity:
+def identity_of(theorem: Any, text: str, *, cite: bool = False) -> Identity:
     """``theorem`` as a rule that turns its left side into its right side.
+
+    With ``cite``, the claim may be one a program named by ``into=`` rests
+    on, cited and not applied, so its right side may name what its left
+    side does not bind; one that matches is refused for it then
+    (:func:`rewrite_term`).
 
     Raises:
         IllegalRewrite: If it is no theorem whose conclusion is an equation,
@@ -216,15 +221,7 @@ def identity_of(theorem: Any, text: str) -> Identity:
             "matches every term; state the claim so that its left side says "
             "what the kernel computes"
         )
-    unbound = _names(right) & (functions | scalars) - _names(left)
-    if unbound:
-        listed = ", ".join(sorted(unbound))
-        raise IllegalRewrite(
-            f"{text}: the right side of {name} names {listed}, which its left "
-            "side does not bind, so a match would not say what to compute; "
-            f"state {name} with {listed} on its left side too"
-        )
-    return Identity(
+    identity = Identity(
         theorem=theorem,
         name=name,
         variables=variables,
@@ -234,6 +231,26 @@ def identity_of(theorem: Any, text: str) -> Identity:
         right=right,
         hypotheses=tuple(getattr(theorem, "hypotheses", ())),
     )
+    if not cite:
+        _refuse_unbound(identity, text)
+    return identity
+
+
+def _refuse_unbound(identity: Identity, text: str) -> None:
+    """Refuse a rule whose right side names what its left side does not bind.
+
+    Raises:
+        IllegalRewrite: If it does: a match would not say what to compute.
+    """
+    names = identity.functions | identity.scalars
+    unbound = _names(identity.right) & names - _names(identity.left)
+    if unbound:
+        listed = ", ".join(sorted(unbound))
+        raise IllegalRewrite(
+            f"{text}: the right side of {identity.name} names {listed}, which its "
+            "left side does not bind, so a match would not say what to compute; "
+            f"state {identity.name} with {listed} on its left side too"
+        )
 
 
 def cited(theorem: Any) -> Any:
@@ -972,6 +989,11 @@ class Rewritten:
     kept: tuple[Kept, ...] = ()
     #: The program ``into=`` names as the target, or ``None``.
     into: Any = None
+    #: The claims ``by=`` names that match nowhere in what the array stores,
+    #: kept with ``into=`` as claims the row cites: never applied, and not
+    #: checked against the program, so the row does not rest on them
+    #: (:func:`rewrite_term`).
+    cited: tuple[Identity, ...] = ()
     #: The claim of a structural rewrite, for Lean: the kernel's statement as
     #: the postcondition of what the schedule compiles, proved by unfolding
     #: what its statements store (:class:`loopty.unfolding.Unfolded`), and the
@@ -1162,8 +1184,17 @@ def rewrite_term(
     shown: str,
     *,
     equal_reads: bool = False,
+    cite: bool = False,
 ) -> Rewritten:
     """``term`` with what ``array`` stores rewritten by each theorem in turn.
+
+    With ``cite`` (a rewrite ``into=`` a program), a theorem whose left side
+    is nowhere in what ``array`` stores is not refused: it is kept as a claim
+    the row cites and applies nowhere. FlashAttention's
+    ``rewrite(window.o, by=online_softmax, into=streaming)`` is one: the claim
+    is about the program's loop, not about what the kernel stores. Nothing
+    checks the program against it, so the row does not rest on it: it says
+    the claim is not checked against the program.
 
     Raises:
         IllegalRewrite: If ``term`` stores nothing in ``array``, or a theorem's
@@ -1179,6 +1210,7 @@ def rewrite_term(
     types = _kernel_types(term)
     current = term
     steps: list[Step] = []
+    rests_on: list[Identity] = []
     for identity in identities:
         by_id = {stmt.id: stmt for stmt in current.stmts}
         matches: list[Match] = []
@@ -1195,6 +1227,12 @@ def rewrite_term(
             new_stmts.append(
                 stmt if expr is stmt.expr else dataclasses.replace(stmt, expr=expr)
             )
+        if not matches and cite:
+            rests_on.append(identity)
+            continue
+        if cite:
+            # a claim that matches is applied, into= or not
+            _refuse_unbound(identity, text)
         if not matches:
             where = " and ".join(named(stmt.id) for stmt in stmts)
             if any(_occurs(identity, by_id[stmt.id], current, types) for stmt in stmts):
@@ -1221,6 +1259,7 @@ def rewrite_term(
         before=term,
         after=current,
         steps=tuple(steps),
+        cited=tuple(rests_on),
     )
 
 
@@ -2267,6 +2306,42 @@ EXTREMES = (1e-170, 1e170)
 DRAWS = 3
 
 
+def _within_precision(
+    arguments: Mapping[str, Any], factor: float, written: set[str]
+) -> float:
+    """``factor``, or, where the narrowest floating array read cannot hold it,
+    the square root of that precision's largest (or smallest normal) number.
+
+    A single-precision kernel scaled by 1e170 would see every input as
+    infinity and every small one as zero, and the note would say nothing;
+    scaled by about 1.8e19 (or 1.1e-19), its inputs are still numbers, and
+    a product of two of them still fits. Double precision holds both of
+    :data:`EXTREMES`, so they stay as they are.
+    """
+    widths = [
+        np.finfo(array.dtype)
+        for name, value in arguments.items()
+        if name not in written
+        and isinstance(array := _numpy_of(value), np.ndarray)
+        and array.dtype.kind in "fc"
+    ]
+    if not widths:
+        return factor
+    narrowest = min(widths, key=lambda info: float(info.max))
+    largest, tiny = float(narrowest.max), float(narrowest.tiny)
+    if abs(factor) > largest:
+        return largest**0.5
+    if 0 < abs(factor) < tiny:
+        return tiny**0.5
+    return factor
+
+
+def _numpy_of(value: Any) -> Any:
+    """What ``value.numpy()`` returns, or ``None`` where it has no such method."""
+    numpy = getattr(value, "numpy", None)
+    return numpy() if callable(numpy) else None
+
+
 def _scaled(
     arguments: Mapping[str, Any], factor: float, written: set[str]
 ) -> dict[str, Any]:
@@ -2320,7 +2395,13 @@ def _runs(
     for name in compiled:
         value = native.get(name)
         numpy = getattr(value, "numpy", None)
-        want[name] = np.asarray(numpy() if callable(numpy) else value)
+        array = np.asarray(numpy() if callable(numpy) else value)
+        cells = getattr(value, "cells", None)
+        if array.shape != np.shape(compiled[name]) and callable(cells):
+            # an array over a domain comes back from the compiled run as its
+            # points, in the domain's order, and natively as its box
+            array = np.asarray(cells())
+        want[name] = array
     return {name: np.asarray(value) for name, value in compiled.items()}, want
 
 
@@ -2467,7 +2548,8 @@ def compared_fact(
         )
     if failures:
         return fact(Status.REFUTED, words, outputs=outputs, reason="; ".join(failures))
-    for factor in EXTREMES:
+    for extreme in EXTREMES:
+        factor = _within_precision(arguments, extreme, written)
         scaled = _scaled(arguments, factor, written)
         try:
             got_x, want_x = _runs(kernel, after, scaled)
@@ -3668,7 +3750,12 @@ def structural(
         raise IllegalRewrite(
             f"{text}: keep= derives the passes and into= names them; give one"
         )
-    for stmt_id in dict.fromkeys(match.stmt for match in rewritten.matches):
+    stmt_ids = list(dict.fromkeys(match.stmt for match in rewritten.matches)) or [
+        stmt.id
+        for stmt in rewritten.before.stmts
+        if stmt.assignee.array == rewritten.array
+    ]
+    for stmt_id in stmt_ids:
         stmt = rewritten.before.stmt(stmt_id)
         if stmt.guard is None:
             continue
@@ -3698,10 +3785,27 @@ def _spelled_in(expr: Any, stmt: Stmt) -> Any:
 
 def _structural_words(rewritten: Rewritten) -> str:
     """The structural row's statement: what the passes leave, and how it is shown."""
-    first = rewritten.steps[0]
-    stmt = rewritten.before.stmt(first.matches[0].stmt)
     owner = rewritten.before.name
     head = _short_text(rewritten)
+    cited = ""
+    if rewritten.cited:
+        names = _listed([identity.name for identity in rewritten.cited])
+        one = len(rewritten.cited) == 1
+        which = "which rewrites" if one else "which rewrite"
+        unchecked = "is" if one else "are"
+        cited = (
+            f"; it cites {names}, {which} no term of {rewritten.array} and "
+            f"{unchecked} not checked against {rewritten.into.__name__}"
+        )
+    if not rewritten.steps:
+        over = _over_words(rewritten.before, rewritten.cited[0])
+        return (
+            f"{head}: over {over}, {rewritten.into.__name__} leaves in "
+            f"{rewritten.array} what {owner}'s statement says, unfolded through its "
+            f"calls{cited}"
+        )
+    first = rewritten.steps[0]
+    stmt = rewritten.before.stmt(first.matches[0].stmt)
     over = _over_words(rewritten.before, first.identity)
     if rewritten.into is not None:
         what = f"{rewritten.into.__name__} leaves"
@@ -3731,13 +3835,14 @@ def _structural_words(rewritten: Rewritten) -> str:
         places = f", for {binder} = " + _listed([str(k) for k in range(len(matches))])
     return (
         f"{head}: over {over}, {what} in {rewritten.array} what {owner}'s statement "
-        f"says, unfolded through {through}" + (f"; {at}{places}" if at else "")
+        f"says, unfolded through {through}" + (f"; {at}{places}" if at else "") + cited
     )
 
 
 def _short_text(rewritten: Rewritten) -> str:
     """``rewrite(grad, by=sum_factorization, keep=(r_pass, s_pass))``."""
     theorems = [step.identity.name for step in rewritten.steps]
+    theorems += [identity.name for identity in rewritten.cited]
     by = theorems[0] if len(theorems) == 1 else f"({', '.join(theorems)})"
     extra = ""
     if rewritten.kept:
@@ -3765,6 +3870,9 @@ def structural_facts(
     isl (:func:`kept_facts`).
     """
     proof, assignment, detail_words = structural_proof(rewritten, owner, identifier)
+    # A claim cited into= a program rewrites no term of the statement, and nothing
+    # ties it to the program's loop: the row is worth the runs that test it and not
+    # the claim, so the claim is not among what the row rests on.
     conditions = _data_conditions(match.conditions for match in rewritten.matches)
     agreed, detail = _drawn_terms(
         rewritten.before,
@@ -3783,6 +3891,7 @@ def structural_facts(
     )
     provenance: dict[str, Any] = {
         "theorems": [step.identity.fact_id for step in rewritten.steps],
+        "cited": [identity.fact_id for identity in rewritten.cited],
         "detail": detail,
         "proof": detail_words,
     }
