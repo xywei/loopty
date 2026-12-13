@@ -273,3 +273,97 @@ jobs:
       - name: Run the worked example
         if: steps.install.outputs.released == 'true'
         run: .venv/bin/loopty run examples/spmv.py
+
+  # A small part of the tests marked `lean`, with core Lean (no Mathlib), so
+  # that a fact Lean stops proving, or a test whose expectation goes stale, is
+  # seen here rather than only on a machine with Lean. The other jobs set
+  # LANKY_LEAN_DISABLE and these tests skip there. The full Lean suite, and
+  # the Mathlib tests, are run on a machine with Lean.
+  lean-smoke:
+    name: Lean smoke (core Lean)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The toolchain lanky's own Lean job pins, which the REPL has a build for.
+      LANKY_LEAN_VERSION: v4.29.1
+      ELAN_VERSION: v4.2.4
+      # A test that cannot get a Lean session fails rather than skips.
+      LANKY_LEAN_TEST_REQUIRED: "1"
+    steps:
+      - name: Check out loopty
+        uses: actions/checkout@v5
+        with:
+          path: loopty
+
+      - name: Clone lanky next to it
+        env:
+          LANKY_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          remote=https://github.com/xywei/lanky.git
+          if [ -n "${LANKY_REF}" ] \
+             && git ls-remote --exit-code --heads "${remote}" "${LANKY_REF}" >/dev/null 2>&1
+          then
+            git clone --depth 1 --branch "${LANKY_REF}" "${remote}" lanky
+          else
+            git clone --depth 1 --branch main "${remote}" lanky
+          fi
+          git -C lanky log -1 --format='lanky at %h on %D'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-suffix: lean
+
+      - name: Cache the Lean toolchain
+        id: elan-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ env.ELAN_VERSION }}-lean-${{ env.LANKY_LEAN_VERSION }}
+
+      - name: Install elan and the Lean toolchain
+        if: steps.elan-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/elan-init" -y --no-modify-path --default-toolchain none
+          "${HOME}/.elan/bin/elan" toolchain install "leanprover/lean4:${LANKY_LEAN_VERSION}"
+          "${HOME}/.elan/bin/elan" default "leanprover/lean4:${LANKY_LEAN_VERSION}"
+
+      - name: Put Lean on PATH, and name the REPL cache
+        run: |
+          set -euo pipefail
+          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
+          echo "LANKY_LEAN_CACHE_DIR=${HOME}/.cache/lanky/lean-repl" >> "${GITHUB_ENV}"
+
+      - name: Sync dependencies, with lanky's Lean driver
+        working-directory: loopty
+        run: |
+          set -euo pipefail
+          uv sync --group dev --python 3.13
+          uv pip install "lean-interact>=0.11.5"
+
+      - name: Read the driver's version
+        id: driver
+        working-directory: loopty
+        run: |
+          set -euo pipefail
+          version=$(uv run --no-sync python -c 'from importlib.metadata import version; print(version("lean-interact"))')
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache the Lean REPL build
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/lanky/lean-repl
+          key: lean-repl-${{ runner.os }}-lean-${{ env.LANKY_LEAN_VERSION }}-lean-interact-${{ steps.driver.outputs.version }}
+
+      - name: Prove what isl decides in two examples, with Lean
+        working-directory: loopty
+        run: >-
+          uv run --no-sync pytest -q -m lean
+          "tests/test_lean_checks.py::test_lean_proves_what_isl_decides_in_every_example[spmv.py]"
+          "tests/test_lean_checks.py::test_lean_proves_what_isl_decides_in_every_example[travel.py]"
+          tests/test_lean_checks.py::test_lean_tracks_input_versions_across_two_intermediates
