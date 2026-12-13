@@ -67,7 +67,15 @@ All notable changes to loopty are recorded here. The format follows
   log(2))` and `log2(x)` as `log(x) / log(2)`, and the rewritten kernel calls
   `exp2` and `log2` again. A constant a step writes, `log2(exp(1))`, is
   computed in the statement's precision, so a single precision statement
-  stays single precision.
+  stays single precision. The claim's reading, that the term computes what
+  its annotations compute, is checked and not declined: `loopty.math` imports
+  lanky's terms at the top of the module, an `Arr` is told from a value by its
+  `dom`, and `real` and `imag` are plain functions, so that what lanky copies
+  to rerun the annotations holds nothing it must share. The claim reads
+  `proved` where Lean has Mathlib and `tested` where it has not, and never
+  `assumed`, with a lanky whose faithful check does not copy lanky's own
+  functions (lanky's `faithful._package_code`); the lanky of the 0.6.0 release
+  still declines the reading, and the claim reads `assumed` there.
 
 - A compiled call of a kernel that indexes with arithmetic in a numpy integer,
   `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of

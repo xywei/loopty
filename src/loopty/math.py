@@ -102,6 +102,8 @@ from typing import Any
 
 import numpy as np
 import pymbolic.primitives as prim
+from lanky import terms
+from lanky.terms import Call, Elementary, Product, Quotient, Var, init_args
 
 from loopty.library import bessel_j, bessel_y, expm1, log1p
 
@@ -195,6 +197,22 @@ erf_native = _real_library("erf", python_math.erf)
 erfc_native = _real_library("erfc", python_math.erfc)
 
 
+def _real_part(x: Any) -> Any:
+    """``numpy.real``: the real part, as a plain function a claim's check copies."""
+    try:
+        return x.real
+    except AttributeError:
+        return np.asanyarray(x).real
+
+
+def _imaginary_part(x: Any) -> Any:
+    """``numpy.imag``: the imaginary part, a plain function a claim's check copies."""
+    try:
+        return x.imag
+    except AttributeError:
+        return np.asanyarray(x).imag
+
+
 #: The functions of this module, by the name a term's call gives each, and
 #: the numpy function that computes it natively and in the interpreter.
 FUNCTIONS: dict[str, Callable[..., Any]] = {
@@ -221,8 +239,8 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "fmin": np.fmin,
     "fmax": np.fmax,
     "pow": np.power,
-    "real": np.real,
-    "imag": np.imag,
+    "real": _real_part,
+    "imag": _imaginary_part,
     "conj": np.conj,
     "ipow": integer_power,
 }
@@ -232,6 +250,19 @@ _PUBLIC_NAME = {
 }
 
 
+def _holds_cells(operand: Any) -> bool:
+    """Whether ``operand`` is an array of cells, an :class:`~loopty.arr.Arr` or a numpy
+    array of one dimension or more, where a function of this module takes one value.
+
+    An ``Arr`` is known by its ``dom``, not by its class: the check of a claim that
+    calls ``exp2`` (:mod:`lanky.faithful`) copies what the call reaches, and a
+    class of the user's that holds methods is not copied.
+    """
+    return hasattr(type(operand), "dom") or (
+        isinstance(operand, np.ndarray) and operand.ndim > 0
+    )
+
+
 def _applied(name: str, value: Any, *other: Any) -> Any:
     """``name`` of ``value``: numpy's natively, a recorded call when traced.
 
@@ -239,13 +270,9 @@ def _applied(name: str, value: Any, *other: Any) -> Any:
     combines like one: ``if sqrt(x[i]) > 1.5:`` is a branch, where a plain
     pymbolic call refused the comparison ("expressions don't have an order").
     """
-    from lanky.terms import Call, Var
-
-    from loopty.arr import Arr
-
     operands = (value, *other)
     for operand in operands:
-        if isinstance(operand, Arr) or isinstance(operand, np.ndarray) and operand.ndim:
+        if _holds_cells(operand):
             shown = _PUBLIC_NAME.get(name, name)
             cells = "x[i], y[i]" if other else "x[i]"
             raise TypeError(
@@ -276,10 +303,6 @@ def _statements_function(name: str, value: Any) -> Any:
     where numpy's would be ``inf``. A lanky without the functions, or that
     cannot say whether an annotation is read, gets numpy's and the call.
     """
-    try:
-        from lanky import terms
-    except ImportError:  # pragma: no cover - lanky is a dependency
-        return None
     if name not in getattr(terms, "ELEMENTARY_FUNCTIONS", ()):
         return None
     if isinstance(value, prim.ExpressionNode):
@@ -306,10 +329,6 @@ def _loopty_statement(name: str, value: Any) -> Any:
     """
     if name not in _STATED_HERE:
         return None
-    try:
-        from lanky import terms
-    except ImportError:  # pragma: no cover - lanky is a dependency
-        return None
     if isinstance(value, prim.ExpressionNode):
         asked = getattr(terms, "reading_annotation", None)
         if asked is None or not asked():
@@ -327,23 +346,17 @@ def _loopty_statement(name: str, value: Any) -> Any:
 
 
 def _log_of_two() -> Any:
-    from lanky.terms import Elementary
-
     return Elementary("log", 2)
 
 
 def _stated_call(name: str, operand: Any) -> Any:
     """``exp2(y)`` as ``exp(y * log(2))``, ``log2(x)`` as ``log(x) / log(2)``."""
-    from lanky.terms import Elementary, Product, Quotient
-
     if name == "exp2":
         return Elementary("exp", Product((operand, _log_of_two())))
     return Quotient(Elementary("log", operand), _log_of_two())
 
 
 def _is_log_of_two(node: Any) -> bool:
-    from lanky.terms import Elementary
-
     return (
         isinstance(node, Elementary)
         and node.function == "log"
@@ -358,8 +371,6 @@ def _stated_back(node: Any) -> tuple[str, Any] | None:
 
     The converse of :func:`_stated_call`, by the shape alone.
     """
-    from lanky.terms import Elementary
-
     if (
         isinstance(node, Elementary)
         and node.function == "exp"
@@ -387,8 +398,6 @@ def _mapped(expr: Any, leaf: Callable[[Any], Any]) -> Any:
     its body is rewritten too.
     """
     import dataclasses
-
-    from lanky.terms import init_args
 
     from loopty.term import Reduction
 
@@ -420,8 +429,6 @@ def as_traced(expr: Any) -> Any:
     natively, so the postcondition is put in the trace's spelling. Anything
     else is left as it is.
     """
-    from lanky.terms import Call, Elementary, Var
-
     def leaf(node: Any) -> Any:
         back = _stated_back(node)
         if back is not None:
@@ -443,8 +450,6 @@ def as_stated(expr: Any) -> Any:
     spelling before the two are matched, and before Lean is shown it. A
     call of a function lanky has no node for, ``sin``, is left a call.
     """
-    from lanky import terms
-
     stated = getattr(terms, "ELEMENTARY_FUNCTIONS", ())
 
     def leaf(node: Any) -> Any:
@@ -610,8 +615,6 @@ def ipow(x: Any, n: Any) -> Any:
     floating type, and ``n`` an integer, a loop variable, an integral cell or
     a literal; ``ipow(x[i], k)`` and ``ipow(x[i], 3)``.
     """
-    from lanky.terms import Call, Var
-
     from loopty.arr import Arr
 
     for value, what in ((x, "x"), (n, "n")):
