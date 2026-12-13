@@ -159,6 +159,38 @@ def test_the_identity_is_tested_or_proved_where_it_is_written() -> None:
     assert all(fact.status is not Status.REFUTED for fact in ledger), ledger
 
 
+def test_the_identity_is_not_assumed_for_its_reading_being_declined() -> None:
+    """The reading of ``exp2`` and ``log2`` in the claim's annotations is checked, not
+    declined: nothing in the ledger is ``DECLINED``, and the claim is worth tested at
+    the least, never assumed, with Lean or without."""
+    from lanky import faithful
+    from lanky.check import check_path
+
+    import loopty.known
+
+    lanky_copied = faithful._package_code(
+        {"__name__": "lanky.terms", "__file__": "terms.py"}
+    )
+    if lanky_copied:
+        pytest.skip("this lanky copies its own functions, which read state it cannot")
+    ledger = check_path(loopty.known.__file__)
+    (claim,) = [fact for fact in ledger if fact.kind == "claim"]
+    assert ledger.support(claim).effective is not Status.ASSUMED
+    declined = [fact for fact in ledger if fact.provenance.get("declined")]
+    assert declined == [], [fact.provenance["declined"] for fact in declined]
+
+
+def test_an_arr_and_an_array_are_cells_and_a_term_is_not() -> None:
+    """``exp2`` of an array is refused by what it is, not by importing its class."""
+    from loopty.math import _holds_cells
+
+    assert _holds_cells(Arr.from_numpy(np.arange(3.0)))
+    assert _holds_cells(np.arange(3.0))
+    assert not _holds_cells(np.float64(2.0)) and not _holds_cells(2.0)
+    with pytest.raises(TypeError, match="takes one value per operand"):
+        exp2(np.arange(3.0))
+
+
 # }}}
 
 
