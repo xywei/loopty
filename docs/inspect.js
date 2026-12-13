@@ -20,16 +20,129 @@ function branch(parent, step) {
   return child;
 }
 
+function launches(parent, calls) {
+  add(parent, 'strong', 'Static launch order');
+  for (const [i, call] of calls.entries()) {
+    const block = add(parent, 'details');
+    block.open = true;
+    const barriers = call.events.filter(e => e.kind === 'barrier').length;
+    add(block, 'summary', (i + 1) + ' · ' + call.name + ' · barriers ' + barriers);
+    const list = add(block, 'ol');
+    let depth = 0;
+    for (const event of call.events) {
+      if (event.kind === 'leave') depth--;
+      const row = add(list, 'li');
+      row.style.paddingLeft = Math.min(8, depth) * 0.75 + 'em';
+      add(row, 'code', event.kind + ' ' + event.name);
+      if (event.kind === 'enter') depth++;
+      if (event.kind === 'barrier') {
+        row.className = 'boundary';
+        if (event.memory) row.append(' · memory ' + event.memory);
+      }
+    }
+  }
+}
+
+function execution(parent, data) {
+  const conflict = data.witness;
+  if (typeof data.ok !== 'boolean' || data.ok !== (conflict === null)
+      || (!data.ok && (typeof conflict?.before !== 'string' || typeof conflict.reason !== 'string'))
+      || (data.reference !== undefined && !Array.isArray(data.reference))
+      || !Array.isArray(data.syncs)
+      || !data.events.every(e => Array.isArray(e.reads) && Array.isArray(e.writes)
+          && Array.isArray(e.completes))
+      || !data.syncs.every(s => Array.isArray(s.participants) && (s.endpoints == null || Array.isArray(s.endpoints))
+          && (s.resources === null || Array.isArray(s.resources)))) throw Error('Invalid execution');
+  add(parent, 'strong', data.ok ? 'Reported result · ordering check passed' : 'Reported result · ordering conflict');
+  if (data.reference) add(parent, 'p', 'Reference order · ' + data.reference.join(' → '));
+  if (conflict) {
+    const edge = [conflict.before, conflict.after].filter(Boolean).join(' → ');
+    add(parent, 'p', [edge, conflict.resource, conflict.reason].filter(Boolean).join(' · ')).className = 'conflict';
+  }
+  add(parent, 'p', 'Declared order by agent. Select an event to see its synchronization edges.');
+  const agents = new Map();
+  const buttons = new Map();
+  for (const event of data.events) {
+    if (!agents.has(event.agent)) {
+      const lane = add(parent, 'div');
+      add(lane, 'code', event.agent);
+      agents.set(event.agent, lane);
+    }
+    const button = add(agents.get(event.agent), 'button', event.name);
+    buttons.set(event.name, button);
+    button.onclick = () => selectEvent(event);
+    if (conflict && [conflict.before, conflict.after].includes(event.name)) {
+      button.className = 'conflict';
+    }
+  }
+  const detail = add(parent, 'div');
+  function selectEvent(event) {
+    detail.replaceChildren();
+    for (const [name, button] of buttons) button.setAttribute('aria-pressed', name === event.name);
+    add(detail, 'strong', event.name + ' · ' + event.agent);
+    if (event.asynchronous) add(detail, 'p', 'Asynchronous issue');
+    for (const key of ['reads', 'writes', 'completes']) {
+      if (event[key].length) add(detail, 'p', key + ' · ' + event[key].join(', '));
+    }
+    const edges = data.syncs.filter(s => s.before === event.name || s.after === event.name);
+    if (!edges.length) add(detail, 'p', 'No explicit synchronization edges');
+    for (const edge of edges) {
+      const next = edge.before === event.name ? edge.after : edge.before;
+      const row = add(detail, 'div');
+      add(row, 'button', edge.before + ' → ' + edge.after).onclick = () => buttons.get(next)?.click();
+      if (edge.endpoints) row.append('Bound agents · ' + edge.endpoints.join(' → ') + ' / ');
+      row.append('Participants · ' + edge.participants.join(', ') +
+                 ' / Resources · ' + (edge.resources === null ? 'all' : edge.resources.join(', ') || 'control only'));
+    }
+  }
+  const first = buttons.get(conflict?.before) ?? buttons.values().next().value;
+  first?.click();
+}
+
 function show(data) {
+  if (data.launches || data.events) {
+    const view = document.createElement('section');
+    view.className = 'timeline';
+    if (data.launches) launches(view, data.launches);
+    else execution(view, data);
+    report.replaceChildren(view);
+    return;
+  }
   if (!Array.isArray(data.variants) || !data.variants.length) throw Error('Expected variants');
   const root = document.createElement('section');
-  add(root, 'code', data.source);
-  const tree = {list: add(root, 'ul'), steps: new Map()};
+  const recipes = add(root, 'section');
+  if (data.executions) {
+    const tabs = document.createElement('div');
+    root.prepend(tabs);
+    const views = new Map();
+    function tab(title, view) {
+      const button = add(tabs, 'button', title);
+      views.set(button, view);
+      button.onclick = () => {
+        for (const [other, section] of views) {
+          other.setAttribute('aria-pressed', other === button);
+          section.hidden = other !== button;
+        }
+      };
+    }
+    tab('Schedule recipes', recipes);
+    for (const [title, plan] of Object.entries(data.executions)) {
+      const view = add(root, 'section');
+      view.className = 'timeline';
+      execution(view, plan);
+      tab(title, view);
+    }
+    tabs.firstChild.click();
+  }
+  add(recipes, 'code', data.source);
+  const tree = {list: add(recipes, 'ul'), steps: new Map()};
   tree.list.className = 'recipes';
   const buttons = new Map();
   const owners = new Map();
-  const panel = add(root, 'div');
+  const panel = add(recipes, 'div');
   panel.className = 'evidence';
+  const timeline = add(recipes, 'div');
+  timeline.className = 'timeline';
 
   function select(item, focusId) {
     for (const [recipe, button] of buttons) {
@@ -80,12 +193,17 @@ function show(data) {
         add(details, 'button', 'Same fact ID in ' + other.name).onclick = () => select(other, row.id);
       }
     }
+    timeline.replaceChildren();
+    if (item.launches) launches(timeline, item.launches);
+    if (item.launch_error) add(timeline, 'p', 'Timeline unavailable · ' + item.launch_error);
     if (focus) focus.focus();
   }
 
   for (const item of data.variants) {
     if (!Array.isArray(item.facts) || !['checked', 'blocked', 'refused'].includes(item.state)
         || !item.name || (item.nest && !Array.isArray(item.nest))) throw Error('Invalid recipe');
+    if (item.launches && !item.launches.every(call => Array.isArray(call.events)
+        && call.events.every(e => e && typeof e.name === 'string'))) throw Error('Invalid timeline');
     const path = item.history ?? ['No recorded history'];
     if (!Array.isArray(path) || !path.every(step => typeof step === 'string')
         || (item.nest && !item.history)) throw Error('Invalid history');

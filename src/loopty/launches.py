@@ -6,7 +6,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import loopy as lp
-from loopy.schedule import Barrier, CallKernel, ReturnFromKernel, RunInstruction
+from loopy.schedule import (
+    Barrier,
+    CallKernel,
+    EnterLoop,
+    LeaveLoop,
+    ReturnFromKernel,
+    RunInstruction,
+)
 from loopy.target import DummyHostASTBuilder
 
 from loopty.handles import Array, Call, _call_statements
@@ -48,10 +55,24 @@ class _DeviceTarget(InKernelOpenCLTarget):
 
 
 @dataclass(frozen=True)
+class LaunchEvent:
+    kind: str
+    name: str
+    memory: str | None = None
+
+
+@dataclass(frozen=True)
 class Launch:
     name: str
-    instructions: tuple[str, ...]
-    barriers: tuple[str, ...]
+    events: tuple[LaunchEvent, ...]
+
+    @property
+    def instructions(self) -> tuple[str, ...]:
+        return tuple(e.name for e in self.events if e.kind == "instruction")
+
+    @property
+    def barriers(self) -> tuple[str, ...]:
+        return tuple(e.name for e in self.events if e.kind == "barrier")
 
 
 @dataclass(frozen=True)
@@ -62,6 +83,27 @@ class LaunchPlan:
     launches: tuple[Launch, ...]
     code: str = field(repr=False)
     _unit: Any = field(repr=False, compare=False)
+    _binding: tuple[Any, ...] = field(
+        default=(), repr=False, compare=False, kw_only=True
+    )
+
+    def _checked_schedule(self) -> Schedule:
+        # A frozen dataclass still permits replace(plan, schedule=...). A
+        # cut changes the unit, so comparing only to schedule.kernel would
+        # also reject legitimate partitions. Bind both units at inspection.
+        current = (
+            self.schedule,
+            self.schedule.kernel,
+            self._unit,
+            self.launches,
+            self.code,
+        )
+        if len(current) != len(self._binding) or any(
+            actual is not original
+            for actual, original in zip(current, self._binding, strict=True)
+        ):
+            raise ValueError("stale launch plan, rebuild it with launch_plan(schedule)")
+        return self.schedule
 
     def compiled(self, queue=None):
         """Bind the same argument contract to the planned translation unit."""
@@ -140,17 +182,25 @@ def _launches(entry):
     for step in entry.linearization:
         if isinstance(step, CallKernel):
             current = step.kernel_name
-            instructions, barriers = [], []
+            events = []
         elif isinstance(step, ReturnFromKernel):
-            yield Launch(current, tuple(instructions), tuple(barriers))
+            yield Launch(current, tuple(events))
             current = None
         elif current is None:
             if not isinstance(step, Barrier) or step.synchronization_kind != "global":
                 raise ValueError("host control flow requires a dynamic launch plan")
         elif isinstance(step, RunInstruction):
-            instructions.append(step.insn_id)
+            events.append(LaunchEvent("instruction", step.insn_id))
         elif isinstance(step, Barrier):
-            barriers.append(step.synchronization_kind)
+            events.append(
+                LaunchEvent("barrier", step.synchronization_kind, step.mem_kind)
+            )
+        elif isinstance(step, EnterLoop):
+            events.append(LaunchEvent("enter", step.iname))
+        elif isinstance(step, LeaveLoop):
+            events.append(LaunchEvent("leave", step.iname))
+        else:
+            raise ValueError(f"unsupported launch step {step!r}")
 
 
 @declining()
@@ -167,6 +217,7 @@ def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
     if not isinstance(schedule, Schedule):
         raise TypeError("launch_plan expects a Schedule")
     term, unit, lowering, target = _resolve(schedule, running=False)
+    original = unit
     cuts = after if isinstance(after, tuple) else (after,)
     expected = None
     if cuts:
@@ -187,4 +238,6 @@ def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
         )
     ):
         raise ValueError("backend instruction groups differ from the requested cuts")
-    return LaunchPlan(schedule, launches, generated.device_code(), unit)
+    code = generated.device_code()
+    binding = (schedule, original, unit, launches, code)
+    return LaunchPlan(schedule, launches, code, unit, _binding=binding)

@@ -63,6 +63,29 @@ for plan in (exchange, parallel):
 Each group now has its own eight-element allocation. The reuse barrier is
 unnecessary. A scratchpad cannot communicate between groups.
 
+## Compose exchanges with other transformations
+
+A group can also process a block of rows. Split the row loop and assign
+only its outer part to groups.
+
+```python
+from loopty.stdlib.transforms import compose
+
+i = k.fill.i
+blocks = compose(lambda s: s.split(i, 4), lambda s: s.on_groups(i.outer))
+blocked = blocks(exchange)
+```
+
+Each group processes up to four rows, reusing the same eight slots. The
+inner loop still needs a reuse barrier, including when the final block is
+short. Applying `blocks` to `row` before tagging the columns works too.
+
+Every change to the launch checks the resulting order again. For example,
+`blocked.assume(k.n >= 2)` records a fresh `local-barriers` fact citing
+the assumption. The earlier facts describe the steps that produced
+`blocked`. Replaying with `Schedule(blocked)` repeats the checks. A step
+that loses a required fence fails without changing the input schedule.
+
 ## What gets checked
 
 The [checker](../src/loopty/cooperative.py) examines Loopy's linearized launch

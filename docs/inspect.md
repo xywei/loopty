@@ -29,3 +29,33 @@ uv run python -m scripts.inspect_recipes scripts/stencil_recipes.py --json > rep
 ```
 
 Omit `--json` for terminal output. Open the JSON above to view it locally in your browser. The viewer reads the file on your device. Reload to restore the [stencil example](../examples/stencil_skew.py).
+
+## Read a launch timeline
+
+Select **Original**, then **Skew then tile**. Under **Static launch order**, compare the loops around instruction `S0`. Each numbered section is one host call. Within a call the viewer shows loop entry and exit, instructions and barriers in backend order. A barrier lists the synchronization scope and, where available, the memory it fences. This is a static listing. A loop body appears once regardless of its trip count.
+
+Add `--timeline` to the inspector command to generate target code for buildable schedules. The report omits the generated code. A backend refusal leaves the recipe’s evidence intact. For a [launch plan](compilation.md) with explicit cuts, use `launch_report(plan)` from `scripts.inspect_recipes` and save its result as JSON.
+
+## Follow a synchronization edge
+
+Select **Mixed execution** above, then compare **Missing synchronization**. These examples are independent of the stencil. The `io` agent writes `x` and the `worker` agent reads it. Without the `copy → square` edge, the worker can read before the copy finishes.
+
+To inspect a declared execution plan from a script, export the [mixed execution example](../examples/execution/mixed.py) from the checkout.
+
+```python
+import json
+from pathlib import Path
+
+from examples.execution.mixed import plan
+from scripts.inspect_recipes import execution_report
+
+Path("events.json").write_text(json.dumps(execution_report(plan)))
+```
+
+Open `events.json` above. To include several plans alongside your schedules, define an `executions()` function returning a dictionary of names to plans in the recipe file and pass `--json --timeline`.
+
+Each row follows one agent in program order. Select an event to inspect reads, writes, completions and synchronization edges. Select an edge to jump to the other endpoint and compare the resources it accesses with the scope of the edge. A control-only edge carries no memory visibility.
+
+The Python exporter runs `plan.check()` on the declared effects. The browser displays the saved result without verifying it. Use a trusted report or regenerate it from a trusted source.
+
+The reference order shows the original sequence used to check conflicting accesses. After a transform, compare that sequence with the current rows by agent. When the check fails, the viewer highlights the events in the witness. The checker relies on the declarations. Inspect generated barriers separately with the launch timeline.

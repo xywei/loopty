@@ -67,3 +67,7 @@ Here `a` and `b` are caller-provided output buffers. A cut after a single-writer
 Inspection supports C and OpenCL schedules. Explicit cuts support an original OpenCL schedule, at a call or a single-writer array. The planner refuses a cut through a shared loop, an empty phase, or a temporary that cannot survive the boundary. It also refuses conditional host launches and dynamic host loops. The plan records static program structure. It supplies neither an equivalence proof for arbitrary partitions nor a performance prediction.
 
 The [simulated accelerator](adapter.md) illustrates a separate lowering path. An external adapter can consume [tile footprints](footprints.md) and [transfer records](hardware.md) and supply its own instructions. That example supports a particular kernel and a simulated device.
+
+## Compose launches with other work
+
+Use an [execution plan](execution.md) to connect generated calls, transfers, library calls and waits. Inspect `launch.events` for the static order of loop entries, instructions, barriers and loop exits inside a call.

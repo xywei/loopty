@@ -220,7 +220,7 @@ class Compiled:
 
         plan = obj if isinstance(obj, LaunchPlan) else None
         if plan is not None:
-            obj = plan.schedule
+            obj = plan._checked_schedule()
         with declining():
             term, kernel, lowering, target = _resolve(obj)
             if plan is not None:

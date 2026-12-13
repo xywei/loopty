@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import loopy as lp
 from loopy.diagnostic import LoopyError
@@ -73,14 +74,31 @@ def _verify_order(items, loops, writer, reader):
     )
 
 
+@dataclass(frozen=True)
+class _CheckedExchange:
+    unit: Any
+    order: tuple[Any, ...]
+
+    def order_matches(self) -> bool:
+        # Loopy can expose a mutable list. Keep the unit unchanged for its
+        # code generation cache and compare against the order we verified.
+        return self.order == tuple(self.unit.default_entrypoint.linearization or ())
+
+
 def checked_exchange(schedule: Schedule, array: str):
     """Return the verified linearization for execution, or refuse the mapping."""
+    return _bind_exchange(schedule, array).unit
+
+
+def _bind_exchange(schedule: Schedule, array: str) -> _CheckedExchange:
+    from loopty.hoist import hoist_invariants
     from loopty.schedule import _full_simd_lanes, _nests
 
-    window = schedule.windows[array]
+    window = schedule.windows.get(array)
     _require(
         schedule.target == "opencl"
-        and schedule.kernel is not None
+        and window is not None and window.scratchpad
+        and schedule._code is not None
         and schedule.buildable[0]
         and len(window.producers) == len(window.readers) == 1,
         "a buildable OpenCL kernel with one writer and one reader",
@@ -97,7 +115,8 @@ def checked_exchange(schedule: Schedule, array: str):
         "a common serial nest with the writer first",
     )
     try:
-        unit = _linearized(schedule.kernel)
+        # Always start from this step's code, never the parent's checked unit.
+        unit = _linearized(hoist_invariants(schedule._code))
         entry = unit.default_entrypoint
         _require(
             len(entry.instructions) == 2 and set(entry.id_to_insn) == {writer, reader},
@@ -134,8 +153,9 @@ def checked_exchange(schedule: Schedule, array: str):
                 "all lanes active at each loop iteration",
             )
         _require(len(widths) == 1, "equal lane counts in both phases")
-        _verify_order(entry.linearization, loops, writer, reader)
-        return unit
+        order = tuple(entry.linearization or ())
+        _verify_order(order, loops, writer, reader)
+        return _CheckedExchange(unit, order)
     except LoopyError as exc:
         raise UnsupportedStoragePlan(
             f"cannot schedule scratchpad exchange: {exc}"

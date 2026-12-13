@@ -10,9 +10,10 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 from loopy.schedule import Barrier
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
+from loopty import Arr, Fin, IllegalCast, Schedule, cooperative, kernel, program
 from loopty.cooperative import _verify_order
 from loopty.executor import emit_code
+from loopty.stdlib.transforms import compose
 from loopty.storage import UnsupportedStoragePlan
 
 
@@ -65,13 +66,82 @@ def test_cross_lane_barriers_and_evidence():
         assert code.count("barrier(CLK_LOCAL_MEM_FENCE)") == count
         assert code.count("__kernel void") == 1
         order = [fact for fact in plan.facts() if fact.kind == "monotone"][-1]
-        barrier = [fact for fact in plan.facts() if fact.kind == "local-barriers"][-1]
-        assert barrier.status is Status.DECIDED
-        assert barrier.id in order.rests_on
+        barriers = [fact for fact in plan.facts() if fact.kind == "local-barriers"]
+        assert all(f.status is Status.DECIDED for f in barriers)
+        assumptions = [fact for fact in plan.facts() if fact.kind == "assumption"]
+        if assumptions:
+            assert barriers[-1].rests_on == (assumptions[0].id,)
+            assert barriers[-2].id in order.rests_on
+        else:
+            assert barriers[-1].id in order.rests_on
         assert any(
             "on one work group" in part.label
             for part in order.term.lean_obligation().parts
         )
+
+
+def blocked(plan):
+    i = reverse_rows.fill.i
+    return compose(lambda s: s.split(i, 4), lambda s: s.on_groups(i.outer))(plan)
+
+
+def test_exchange_composes_and_replays():
+    k = reverse_rows
+    lanes = {k.fill.j: "l.0", k.consume.t: "l.0"}
+    after = blocked(mapped().assume(k.n >= 2))
+    before = blocked(shared().assume(k.n >= 2)).tag(lanes)
+    for plan in (after, before, Schedule(after)):
+        # The last, possibly short, block still needs reuse protection.
+        assert emit_code(plan).count("barrier(CLK_LOCAL_MEM_FENCE)") == 2
+        facts = plan.facts()
+        fence = [f for f in facts if f.kind == "local-barriers"][-1]
+        order = [f for f in facts if f.kind == "monotone"][-1]
+        assert fence.id in order.rests_on
+        assert fence.rests_on == tuple(f.id for f in facts if f.kind == "assumption")
+
+
+def test_later_steps_reject_missing_backend_fence(monkeypatch):
+    plan = mapped()
+    linearize = cooperative._linearized
+
+    def without_fence(kernel):
+        unit = linearize(kernel)
+        entry = unit.default_entrypoint
+        order = tuple(x for x in entry.linearization if not isinstance(x, Barrier))
+        return unit.with_kernel(entry.copy(linearization=order))
+
+    monkeypatch.setattr(cooperative, "_linearized", without_fence)
+    for transform in (
+        blocked,
+        lambda s: s.assume(reverse_rows.n >= 2),
+        lambda s: s.on_groups(reverse_rows.fill.i),
+        Schedule,
+    ):
+        with pytest.raises(UnsupportedStoragePlan, match="local memory fence"):
+            transform(plan)
+    assert emit_code(plan).count("barrier(CLK_LOCAL_MEM_FENCE)") == 2
+
+
+def test_exchange_rejects_stale_lowering():
+    plan = mapped()
+    order = plan.kernel.default_entrypoint.linearization
+    if isinstance(order, list):
+        # Restore Loopy's shared cache entry even on a failed assertion.
+        saved = order[:]
+        try:
+            order[:] = [item for item in order if not isinstance(item, Barrier)]
+            with pytest.raises(UnsupportedStoragePlan, match="stale scratchpad"):
+                emit_code(plan)
+        finally:
+            order[:] = saved
+    changed = plan._clone()
+    changed._code = shared()._code
+    with pytest.raises(UnsupportedStoragePlan, match="stale scratchpad"):
+        emit_code(changed)
+    changed = plan._clone()
+    changed._hoisted = (changed._code, changed._code)
+    with pytest.raises(UnsupportedStoragePlan, match="stale scratchpad"):
+        emit_code(changed)
 
 
 def test_fences_fail_closed():
@@ -100,7 +170,7 @@ def test_opencl_exchange_and_reuse():
 
     queue = cl.CommandQueue(cl.create_some_context(interactive=False))
     plan = mapped()
-    for schedule in (plan, plan.on_groups(reverse_rows.fill.i)):
+    for schedule in (plan, plan.on_groups(reverse_rows.fill.i), blocked(plan)):
         run = schedule.compiled(queue)
         for n in (1, 5, 19):
             x = np.arange(n * 8, dtype=np.float64).reshape(n, 8)

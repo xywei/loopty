@@ -62,6 +62,44 @@ offset per lane. The simulator checks the following conditions.
 | `load_release` | Read the completed tile in logical lane order, fill the register vector, then release the slot. |
 | `square_store` | Square the loaded values, undo the register permutation and write the corresponding output burst. |
 
+## Check an instruction schedule
+
+The [ordering example](../examples/accelerator/ordering.py) compares the
+emitted instruction stream with a serial traversal of the logical tiles.
+It builds an [execution plan](../src/loopty/execution.py) with two agents,
+`dma` and `consumer`. Each `wait` completes one asynchronous copy. Each
+`load_release` lets the DMA agent reuse the same physical bank two tiles
+later. All tiles share one register vector.
+
+```python
+from dataclasses import replace
+from examples.accelerator import adapter
+from examples.accelerator.ordering import ordering
+
+program = adapter.lower(19)
+plan = ordering(program)
+plan.check().require()
+
+# Drop the handoff from load_release[0] to dma[2].
+edges = tuple(edge for edge in plan.syncs if edge.after != "dma[2]")
+race = replace(plan, syncs=edges).check().witness
+assert (race.after, race.resource) == ("dma[2]", "sram[0]")
+
+# Remove the first wait from the emitted instructions.
+code = tuple(op for op in program.code if (op.opcode, op.tile) != ("wait", 0))
+race = ordering(replace(program, code=code)).check().witness
+assert (race.before, race.reason) == ("dma[0]", "missing completion")
+```
+
+The second copy can start early because it writes bank 1. The third copy
+needs the release of bank 0. There is a separate constraint on the register
+file. Moving `square_store[0]` past `load_release[1]` would overwrite the
+vector before the store reads it. Deriving the reference order from the
+edited stream would miss that error.
+
+The [finite check](effects.md) verifies declared ordering and bank selection.
+The simulator still checks lane addresses, tile counters and phase bits.
+
 ## Scope of the checks
 
 `program.report.ledger()` shows [the pipeline checker’s](../src/loopty/pipeline.py)
