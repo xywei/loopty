@@ -99,7 +99,36 @@ Estimate before you search, then let the search decide:
   `exp`), and the per-element middle variant, with the shorter reuse
   distance, never won: the fused loop vectorized worse.
 
-## 4. Search per platform; do not hand-pick
+## 4. Compare schedules per platform
+
+The human or agent chooses the optimization strategy. Use Loopty to
+build, check, run and measure the proposals. Keep the search policy, trial
+history and learned preferences in the experiment or an external driver.
+The CLI below is one option. A small hand-written comparison is fine too.
+
+### Running an agent-led experiment
+
+1. Fix the workload, numerical permissions, reference, execution mode,
+   budget and target metric before looking at timings. Keep a control.
+2. State a hypothesis and propose schedules in the experiment script.
+   For [extension GEMMs](../../../docs/loopy-extensions.md), inspect
+   `problem.explore(proposals)` for refusals. Use `problem.build(s)`,
+   `kernel.explain()` and `kernel.prepare(...)` to inspect and run a choice.
+   To measure your own list, pass it directly to `problem.tune` with
+   explicit reference, tolerances and a budget covering the list.
+3. Compare equivalent end-to-end work, including postprocessing, using
+   the same buffers, timing mode and synchronization. Validate each output.
+   Distinguish structural checks, proof results and numerical tests.
+4. Decide what to try next outside Loopty. For example, compare an unroll
+   factor of one with the pipeline stage count while holding tile, layout
+   and arithmetic fixed. Inspect compiler resources and counters when
+   useful. A human, a script or an agent can choose the next batch.
+5. Freeze the leading schedule and repeat against competitive baselines
+   on fresh inputs. Report losses and variability alongside gains. Save
+   recipes, seeds, versions, evidence and raw samples with the experiment.
+   Stop when the agreed budget is exhausted or the question is answered.
+
+### Using the platform search CLI
 
 ```console
 $ loopty platform measure --out ~/platforms/LABEL.json --label LABEL
