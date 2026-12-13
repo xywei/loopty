@@ -20,13 +20,15 @@ is running are answered by the instructions around the one a frame is at.
 
 The instruction set is CPython's, of 3.12, 3.13 and 3.14; an instruction
 layout none has is no answer, ``None`` or ``False``, and the caller falls back
-on what it did before.
+on what it did before. A call it cannot read is :data:`UNKNOWN_CALL`, which
+the trace refuses rather than guess the function.
 """
 
 from __future__ import annotations
 
 import dis
 import functools
+import sys
 from typing import Any
 
 __all__ = ["UNKNOWN_CALL", "called_function", "for_targets", "loops_back"]
@@ -260,6 +262,16 @@ _LOADS = (
 #: function and its ``self`` slot beyond the positional arguments.
 _CALLS = {"CALL": 0, "CALL_KW": 1}
 
+#: Where the ``NULL`` a call's ``self`` slot holds for a plain function goes,
+#: when ``LOAD_GLOBAL`` or ``LOAD_ATTR`` pushes it with the function (the low
+#: bit of their argument). 3.12 puts it below the function, ``NULL + np`` as
+#: ``dis`` lists it, and calls with ``NULL, function, arguments`` on the
+#: stack; 3.13 and 3.14 put it above, ``np + NULL``, and call with
+#: ``function, NULL, arguments``. ``PUSH_NULL`` is an instruction of its own,
+#: before the function's load on 3.12 and after it on 3.13, so it lands
+#: where the interpreter calls with it either way.
+_NULL_BELOW = sys.version_info < (3, 13)
+
 
 def called_function(frame: Any) -> Any:
     """The function the call ``frame`` is at makes, ``None``, or :data:`UNKNOWN_CALL`.
@@ -271,7 +283,10 @@ def called_function(frame: Any) -> Any:
     class (``np.maximum``). Any other spelling, such as an attribute of
     another object, a call that returns the function, or a branch among the
     arguments, is :data:`UNKNOWN_CALL`, and so is an instruction set none of
-    3.12 to 3.14 has.
+    3.12 to 3.14 has. The loads are replayed with the ``NULL`` of the call's
+    ``self`` slot where this interpreter puts it (:data:`_NULL_BELOW`), and
+    what they leave has to be the function and that ``NULL`` in the order
+    the interpreter calls with; any other result is :data:`UNKNOWN_CALL`.
     """
     import builtins
     import types
@@ -327,11 +342,10 @@ def called_function(frame: Any) -> Any:
             if not isinstance(base, types.ModuleType | type):
                 return UNKNOWN_CALL
             try:
-                stack.append(getattr(base, name))
+                value = getattr(base, name)
             except AttributeError:
                 return UNKNOWN_CALL
-            if instruction.arg & 1:
-                stack.append(null)
+            _push(stack, value, null if instruction.arg & 1 else None)
             continue
         scopes: tuple[Any, ...]
         if instruction.opname == "LOAD_GLOBAL":
@@ -342,13 +356,29 @@ def called_function(frame: Any) -> Any:
             scopes = (names,)
         for scope in scopes:
             if isinstance(name, str) and name in scope:
-                stack.append(scope[name])
+                value = scope[name]
                 break
         else:
             return UNKNOWN_CALL
-        if instruction.opname == "LOAD_GLOBAL" and instruction.arg & 1:
-            stack.append(null)
-    found = [value for value in stack if value is not null]
-    if len(stack) != 2 or len(found) != 1:
+        with_null = instruction.opname == "LOAD_GLOBAL" and instruction.arg & 1
+        _push(stack, value, null if with_null else None)
+    if len(stack) != 2:
         return UNKNOWN_CALL
-    return found[0]
+    lower, upper = stack
+    function, slot = (upper, lower) if _NULL_BELOW else (lower, upper)
+    if slot is not null or function is null:
+        return UNKNOWN_CALL
+    return function
+
+
+def _push(stack: list[Any], value: Any, null: Any) -> None:
+    """Push ``value`` as a load does, with ``null`` where it pushes one.
+
+    ``null`` is ``None`` for a load that pushes the value alone, and goes
+    below the value or above it as :data:`_NULL_BELOW` says.
+    """
+    if null is not None and _NULL_BELOW:
+        stack.append(null)
+    stack.append(value)
+    if null is not None and not _NULL_BELOW:
+        stack.append(null)

@@ -42,6 +42,9 @@ All notable changes to loopty are recorded here. The format follows
   read off the bytecode, are refused too.
   This includes `numpy.where(c, s, t)` of a number or an array element `c`,
   which asked for the truth of `c` and was split the same way, silently.
+  The function is read with the `NULL` of the call's `self` slot where the
+  running interpreter pushes it, below the function on Python 3.12 and above
+  it on 3.13, so the refusal names the same spelling on both.
 
 - A compiled call of a kernel that indexes with arithmetic in a numpy integer,
   `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of
