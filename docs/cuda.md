@@ -7,6 +7,52 @@ array contract, and a Python reference. Pass its header directories
 to `compiled(t_unit, include_dirs=(header_dir,))` at build time. Plain CUDA
 builds require no external headers.
 
+## A shuffle across two rows
+
+The [warp exchange example](../examples/cuda/warp_exchange.py) uses one
+register per thread. In a 16 × 4 block, each warp spans two rows. Warp zero
+exchanges adjacent lanes. Warp one exchanges corresponding columns between
+its two rows. The [device function](../examples/cuda/include/exchange.cuh)
+uses a shuffle. The reference body describes the same permutation on NumPy
+arrays.
+
+```python
+import numpy as np
+from loopty.cuda import collective, group_index, registers
+
+@collective("warp::exchange", header="exchange.cuh", threads=32,
+            thread_order="linear", archs=("sm_80", "sm_90a"),
+            item=registers("float32", 1, written=True),
+            warp=group_index(count=2))
+def exchange(item, warp):
+    return item[np.arange(32) ^ (1 if warp == 0 else 16)]
+```
+
+The default `thread_order="x"` protects functions that read `threadIdx.x`
+as the thread's position in the block. Choose `thread_order="linear"` for
+a function that groups consecutive threads in CUDA order. For a block
+with dimensions `(nx, ny, nz)` the linear index is `x + nx*y + nx*ny*z`.
+Use the concrete strides in the call and omit unused dimensions. For
+this block the call is
+
+```
+[r]: tmp[r] = exchange([r]: tmp[r], (x + 16*y) // 32)
+```
+
+The checker requires this group expression as written. For a block containing
+a single group, zero also works. An in-place result must repeat the exact
+sub-array passed to the function. The checker uses isl to require the full
+Cartesian product of thread axes at every enclosing loop point. A domain
+missing a corner fails even when every axis spans its complete range.
+
+Run `python -m examples.cuda.warp_exchange` to print CUDA source on a CPU
+host. To build the example on a CUDA host, pass
+`include_dirs=("examples/cuda/include",)` to `compiled` from the repository
+root. The contract checks the call and its layout. The behavior of the
+device function remains the author's responsibility.
+
+## A matrix product on Hopper
+
 The [Hopper example](../examples/cuda/gemm_bf16.py) defines a BF16 matrix
 product. Its [collective](../examples/cuda/hopper/mma.py), CuTe header,
 CUTLASS installer and SASS checks live alongside the example in the source
@@ -141,7 +187,7 @@ A collective that only some threads of a group reach compiles, and hangs on
 the device: the threads that arrive wait forever for the ones that skipped it.
 loopty refuses such a kernel when loopy writes it. Each rule, and its refusal:
 
-- The block is laid out along one thread axis (`l.0`): `mma_bf16_64x128 is
+- This Hopper function requires one thread axis (`l.0`): `mma_bf16_64x128 is
   called by groups of 128 consecutive threads; lay the block out along one
   thread axis (l.0)`.
 - The block is a whole number of groups: `this kernel's block of 192 threads

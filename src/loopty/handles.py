@@ -124,6 +124,7 @@ __all__ = [
     "Call",
     "Kept",
     "Condition",
+    "Expression",
     "Handle",
     "Loop",
     "LoopExpression",
@@ -688,6 +689,19 @@ class Array(Handle):
             return "" if site is None else site.where
         return getattr(self._index.root, "where", "") or self._index.term.where
 
+    def call(self, function: Any, *, reading: Array | None = None) -> Expression:
+        """Select one call of a loopty.math function in this array's writer."""
+        from loopty import math
+
+        name = getattr(function, "__name__", None)
+        if name not in math.FUNCTIONS or getattr(math, name, None) is not function:
+            raise TypeError(f"{self}.call expects a function from loopty.math")
+        return Expression(self, name, reading)
+
+    def read(self, source: Array) -> Expression:
+        """Select one subscript of source in this array's writer."""
+        return Expression(self, None, source)
+
     @property
     def writes(self) -> tuple[Statement, ...]:
         """The statements writing this array, in source order within its scope."""
@@ -728,6 +742,48 @@ def _call_statements(term: Term, labels: tuple[str, ...]) -> set[str]:
         ids.update(stmt for scope in term.scopes if scope.call == labels[0]
                    for stmt in scope.statements)
     return ids
+
+
+class Expression(Handle):
+    """A selector resolved on the current term by part or precompute."""
+
+    def __init__(self, array: Array, function: str | None, reading: Array | None):
+        super().__init__(array._index)
+        if reading is not None or function is None:
+            if not isinstance(reading, Array):
+                raise TypeError(f"{array}: expected an array handle, got {reading!r}")
+            if reading.root is not array.root:
+                raise ValueError(f"{reading} and {array} belong to different roots")
+        self._array = array
+        self._function = function
+        self._reading = reading
+
+    @property
+    def array(self) -> Array:
+        return self._array
+
+    @property
+    def function(self) -> str | None:
+        return self._function
+
+    @property
+    def reading(self) -> Array | None:
+        return self._reading
+
+    @property
+    def path(self) -> str:
+        if self.function is None:
+            return f"{self.array}.read({self.reading})"
+        arg = "" if self.reading is None else f", reading={self.reading}"
+        return f"{self.array}.call({self.function}{arg})"
+
+    @property
+    def where(self) -> str:
+        writes = self.array.writes
+        return writes[0].where if len(writes) == 1 else self.array.where
+
+    def _key(self) -> tuple:
+        return self.array, self.function, self.reading
 
 
 class Statement(Handle):

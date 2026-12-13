@@ -6,6 +6,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Compose schedule functions with `loopty.stdlib.transforms.compose` and
+  apply named `variants` lazily. The [element guide](docs/elements.html)
+  includes runnable examples and checks for related operations.
+- Materialize a part over a shared loop prefix as a checked table window.
+  See [storage plans](docs/storage-plans.md).
+- CUDA collectives can opt into x-fastest `thread_order="linear"` across
+  two or three axes. Check the entire thread domain and refuse mismatched
+  in-place outputs. See the [warp exchange example](examples/cuda/warp_exchange.py).
 - A cast's statement for Lean keeps one variable per loop where a step's map
   equates a loop with one before it, a loop the step keeps or permutes,
   instead of a fresh copy at every step and an equation. A conjunct stated

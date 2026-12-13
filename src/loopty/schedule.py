@@ -300,6 +300,7 @@ from loopty.handles import (
     Array,
     Call,
     Condition,
+    Expression,
     Handle,
     Kept,
     Loop,
@@ -416,7 +417,7 @@ def _source_frame() -> Any:
     frame: Any = sys._getframe(1)
     while frame is not None:
         module = str(frame.f_globals.get("__name__", ""))
-        if module == __name__:
+        if module in (__name__, "loopty.implementation"):
             # a step taking another through a decorator: on_groups is a tag
             frame = frame.f_back
             continue
@@ -3728,6 +3729,7 @@ class Schedule:
         #: tabulations (:meth:`tabulate`, :mod:`loopty.tabulate`).
         self._precomputes: tuple[Any, ...] = ()
         self._tabulates: tuple[Any, ...] = ()
+        self._implementations: tuple[Any, ...] = ()
         #: How many of the steps, from the first, are term steps: math steps,
         #: precomputes, recomputes and tabulations, which come before any
         #: other step (:meth:`_term_step_refused`).
@@ -7001,9 +7003,9 @@ class Schedule:
     def storage(self, value: Any) -> Any:
         """Build an experimental scoped storage plan without changing this schedule.
 
-        The current backend lowers its single-window subset. Richer stage graphs
-        are inspectable requests and explicitly refused until supported; see
-        :mod:`loopty.storage`.
+        For a part, a stage can request a full table or a private window
+        scoped to a prefix of its axes. Inspect the plan to see which
+        controls are supported before calling :meth:`materialize`.
         """
         from loopty.storage import StoragePlan
 
@@ -8527,6 +8529,7 @@ class Schedule:
         out._steps_at = (*self._steps_at, at)
         out._precomputes = self.__dict__.get("_precomputes", ())
         out._tabulates = self.__dict__.get("_tabulates", ())
+        out._implementations = self.__dict__.get("_implementations", ())
         out._term_steps = len(out._steps)
         steps = out._steps
 
@@ -8569,6 +8572,17 @@ class Schedule:
                 f"put {put} before {taken[0]}"
             )
 
+    def implement(self, where: Any, *, using: Any, inputs: tuple[Any, ...]) -> Schedule:
+        """Replace one final assignment with an explicitly chosen library call.
+
+        Give the input arrays in the order the declared reference takes them.
+        Its expansion must match the assignment exactly. The target symbol's
+        numerical agreement remains an assumption in :meth:`facts`.
+        """
+        from loopty.implementation import implement
+
+        return implement(self, where, using, inputs)
+
     def _from_term(
         self, after: Term, text: str, recipe: tuple[str, tuple, dict]
     ) -> Schedule:
@@ -8595,6 +8609,7 @@ class Schedule:
         out._rewrites = self.__dict__.get("_rewrites", ())
         out._precomputes = self.__dict__.get("_precomputes", ())
         out._tabulates = self.__dict__.get("_tabulates", ())
+        out._implementations = self.__dict__.get("_implementations", ())
         out._term_steps = len(out._steps)
         return out
 
@@ -8625,6 +8640,10 @@ class Schedule:
                 )
         return tuple(out)
 
+    def _part_array(self, where: Any, text: str) -> str:
+        array = where.array if isinstance(where, Expression) else where
+        return self._array(array, text)
+
     def precompute(self, where: Any, *, over: Any, name: Any = None) -> Schedule:
         """Store a part of what ``where`` stores in a table over ``over``, once.
 
@@ -8639,6 +8658,10 @@ class Schedule:
         them (:mod:`loopty.precompute`). ``name=`` names one table per part,
         a tuple where there are several; a single part is named after the
         array when no name is given.
+
+        For just one call or read, pass an expression handle such as
+        ``pairs.y.call(exp, reading=pairs.x)`` or ``pairs.y.read(pairs.x)``.
+        Select one call or one distinct load before checking the axes.
 
         A term step, as :meth:`rewrite` is: it comes before any cast, and
         one after a cast is refused, with where to put it. The kernel's
@@ -8661,7 +8684,8 @@ class Schedule:
             kwargs["name"] = name
         recipe = ("precompute", (where,), kwargs)
         text = _call_text(recipe)
-        array = self._array(where, text)
+        array = self._part_array(where, text)
+        selector = where if isinstance(where, Expression) else None
         shown = self._shown_array(array)
         self._term_step_refused(text, f"precompute({shown}, ...)")
         items = self._axis_items(over, text)
@@ -8673,7 +8697,9 @@ class Schedule:
             else tuple(name)
         )
         at = _called_at()
-        done = precompute_term(self._term, array, items, names, text, shown, at)
+        done = precompute_term(
+            self._term, array, items, names, text, shown, at, selector=selector
+        )
         out = self._from_term(done.after, text, recipe)
         steps = out._steps
 
@@ -8689,16 +8715,18 @@ class Schedule:
 
         A value that lives nowhere is computed where it is used; given to
         :meth:`storage`, a stage gives it a residence, and
-        ``materialize(plan)`` is :meth:`precompute` with the stage's name.
+        a global stage lowers to :meth:`precompute`. A scoped stage can
+        also fuse the fill with its reader and contract the table to a window.
         Refused here as :meth:`precompute` refuses it.
         """
         from loopty.precompute import Part, precompute_term
 
         text = _call_text(("part", (where,), {"over": over}))
-        array = self._array(where, text)
+        array = self._part_array(where, text)
+        selector = where if isinstance(where, Expression) else None
         shown = self._shown_array(array)
         items = self._axis_items(over, text)
-        precompute_term(self._term, array, items, None, text, shown)
+        precompute_term(self._term, array, items, None, text, shown, selector=selector)
         axes = tuple(over) if isinstance(over, tuple | list) else (over,)
         return Part(self, where, axes)
 
@@ -10592,6 +10620,7 @@ class Schedule:
             *self.__dict__.get("_rewrites", ()),
             *self.__dict__.get("_precomputes", ()),
             *self.__dict__.get("_tabulates", ()),
+            *self.__dict__.get("_implementations", ()),
         )
         rows = tuple(fact for step in steps for fact in step.facts(self))
         return (*rows, *self._facts)
@@ -10691,6 +10720,11 @@ def _call_text(step: tuple[str, tuple, dict]) -> str:
         if type(value) is tuple and value and any(map(_is_theorem, value)):
             items = ", ".join(shown(item) for item in value)
             return f"({items},)" if len(value) == 1 else f"({items})"
+        if method == "implement":
+            from loopty.library import LibraryFunction
+
+            if isinstance(value, LibraryFunction):
+                return value.name
         if _is_theorem(value):
             # a theorem a math step cites, by its name, as the step was written
             return value.__name__

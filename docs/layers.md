@@ -5,6 +5,18 @@ as a function taking a schedule and returning a schedule. Only add a new
 primitive when the existing operations cannot express the change or cannot
 check its obligations.
 
+## Find a building block
+
+Open [the interactive table](elements.html) locally. Search by intent, such
+as `reuse`, `warp` or `reorder`. Each entry gives an import, a usage
+fragment, what to check and links to related operations. The table is a
+documentation index. It has no runtime role in dispatch or legality.
+
+Try [composition and named variants](composing.md) to reuse a transformation
+across computations. To vary where one value lives, see the
+[scoped table example](storage-plans.md). To describe which threads
+participate in a device operation, see [CUDA collectives](cuda.md).
+
 ## Compose the checked steps
 
 Use the [typed matrix product](../examples/typed_gemm.py) from the checkout.

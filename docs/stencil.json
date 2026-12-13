@@ -1,0 +1,137 @@
+{
+  "source": "jacobi[c]",
+  "variants": [
+    {
+      "name": "Original",
+      "state": "checked",
+      "reason": null,
+      "key": "jacobi[c]",
+      "history": [],
+      "nest": [
+        "jacobi.t",
+        "jacobi.i"
+      ],
+      "buildable": true,
+      "detail": "",
+      "facts": []
+    },
+    {
+      "name": "Tile",
+      "state": "refused",
+      "reason": "tile(jacobi.t, jacobi.i, 8, 8) illegal: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 writes u[1, 8], read by the same statement at t=1, i=7, scheduled earlier (at nt=3, nx=10, isl's choice)",
+      "witness": [
+        "u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8",
+        "the same statement at t=1, i=7"
+      ],
+      "facts": [
+        {
+          "id": "cast:stencil_skew.jacobi@53:tile(jacobi.t, jacobi.i, 8, 8):monotone",
+          "kind": "monotone",
+          "statement": "the order after tile(jacobi.t, jacobi.i, 8, 8) runs every dependence of jacobi forward",
+          "status": "refuted",
+          "effective": "refuted",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        }
+      ]
+    },
+    {
+      "name": "Skew",
+      "state": "checked",
+      "reason": null,
+      "key": "jacobi[c].skew(jacobi.i, by=jacobi.t, factor=1)",
+      "history": [
+        "skew(jacobi.i, by=jacobi.t)"
+      ],
+      "nest": [
+        "jacobi.t",
+        "jacobi.i"
+      ],
+      "buildable": true,
+      "detail": "",
+      "facts": [
+        {
+          "id": "cast:stencil_skew.jacobi@53:skew(jacobi.i, by=jacobi.t, factor=1):bijective",
+          "kind": "bijective",
+          "statement": "skew(jacobi.i, by=jacobi.t) renames the instances of jacobi one for one",
+          "status": "decided",
+          "effective": "decided",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        },
+        {
+          "id": "cast:stencil_skew.jacobi@53:skew(jacobi.i, by=jacobi.t, factor=1):monotone",
+          "kind": "monotone",
+          "statement": "the order after skew(jacobi.i, by=jacobi.t) runs every dependence of jacobi forward",
+          "status": "decided",
+          "effective": "decided",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        }
+      ]
+    },
+    {
+      "name": "Skew then tile",
+      "state": "checked",
+      "reason": null,
+      "key": "jacobi[c].skew(jacobi.i, by=jacobi.t, factor=1).tile(jacobi.t, jacobi.i, 8, 8)",
+      "history": [
+        "skew(jacobi.i, by=jacobi.t)",
+        "tile(jacobi.t, jacobi.i, 8, 8)"
+      ],
+      "nest": [
+        "jacobi.t.outer",
+        "jacobi.i.outer",
+        "jacobi.t.inner",
+        "jacobi.i.inner"
+      ],
+      "buildable": true,
+      "detail": "",
+      "facts": [
+        {
+          "id": "cast:stencil_skew.jacobi@53:skew(jacobi.i, by=jacobi.t, factor=1):bijective",
+          "kind": "bijective",
+          "statement": "skew(jacobi.i, by=jacobi.t) renames the instances of jacobi one for one",
+          "status": "decided",
+          "effective": "decided",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        },
+        {
+          "id": "cast:stencil_skew.jacobi@53:skew(jacobi.i, by=jacobi.t, factor=1):monotone",
+          "kind": "monotone",
+          "statement": "the order after skew(jacobi.i, by=jacobi.t) runs every dependence of jacobi forward",
+          "status": "decided",
+          "effective": "decided",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        },
+        {
+          "id": "cast:stencil_skew.jacobi@53:skew(jacobi.i, by=jacobi.t, factor=1).tile(jacobi.t, jacobi.i, 8, 8):bijective",
+          "kind": "bijective",
+          "statement": "tile(jacobi.t, jacobi.i, 8, 8) renames the instances of jacobi one for one",
+          "status": "decided",
+          "effective": "decided",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        },
+        {
+          "id": "cast:stencil_skew.jacobi@53:skew(jacobi.i, by=jacobi.t, factor=1).tile(jacobi.t, jacobi.i, 8, 8):monotone",
+          "kind": "monotone",
+          "statement": "the order after tile(jacobi.t, jacobi.i, 8, 8) runs every dependence of jacobi forward",
+          "status": "decided",
+          "effective": "decided",
+          "heuristic": false,
+          "under": [],
+          "rests_on": []
+        }
+      ]
+    }
+  ]
+}

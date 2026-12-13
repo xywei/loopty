@@ -1,13 +1,30 @@
 # loopty
 
+[Documentation](https://xywei.github.io/loopty/) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
+
 Write a numerical kernel in typed Python, run it on NumPy, and compile it
 with Loopy for C or OpenCL. When you change the loop order or storage,
 Loopty checks the affected accesses and dependencies. If a transformation
 would make a read run before its write, the diagnostic identifies the two
 iterations involved.
 
-[How Loopty fits together](docs/layers.md) describes the checked primitives,
-optional recipes in `loopty.stdlib`, and checkout-only experiments.
+## A periodic table for computation
+
+Our ambition is a periodic table for mathematics and computation. The
+**elements** are small, composable operations. Think of different ways to
+carry out the same computation as **isotopes**. A transpose can walk rows,
+walk columns or work in tiles. Each choice has obligations you can inspect.
+
+This extends to higher-order operations. A recipe can take another recipe
+and return a family of transformations. Today you can [compose recipes](docs/composing.md)
+and [check order laws](docs/laws.md) over symbolic domains. The longer-term
+goal is to reason about transformations of transformations just as directly
+as we reason about array accesses.
+
+The [core](docs/layers.md) supplies checked building blocks. Reusable recipes
+live in `loopty.stdlib`. Humans, agents and external optimizers decide what
+to try and measure. Explore the [interactive table](docs/elements.html)
+offline from a checkout or visit the [documentation](https://xywei.github.io/loopty/).
 
 ## Install
 
