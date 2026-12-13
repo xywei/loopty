@@ -47,6 +47,9 @@ def _neighbors(s):
             yield s.group_blocks(rows=rows)
         for stages in (1, 2, 3):
             yield s.pipeline(stages=stages)
+            yield s.pipeline(stages=stages, unroll=stages)
+        for factor in (1, 2, 3, 4, 6, 8):
+            yield s.pipeline(stages=s.movement.stages, unroll=factor)
         for depth in (8, 16):
             yield replace(s, movement=replace(s.movement, depth=depth))
         # Keep plain layouts as controls for each swizzled variant.
@@ -89,6 +92,7 @@ def _cross(left, right):
         movement = replace(
             left.movement,
             stages=right.movement.stages,
+            unroll=right.movement.unroll,
             padding=(left.movement.padding[0], right.movement.padding[1]),
             swizzle=tuple(
                 operand

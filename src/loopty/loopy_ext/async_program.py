@@ -43,6 +43,7 @@ class AsyncProgram:
     tiles_m: int = 4
     tiles_n: int = 4
     warp_rows: int = 2
+    unroll: int = 1
 
     @property
     def warp_cols(self) -> int:

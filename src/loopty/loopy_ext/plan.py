@@ -59,6 +59,7 @@ class AsyncCopy:
     padding: tuple[int, int] = (2, 8)
     bytes: int = 16
     swizzle: tuple[str, ...] = ()
+    unroll: int = 1
 
     def program(
         self,
@@ -95,6 +96,7 @@ class AsyncCopy:
             tiles_m=tiles_m,
             tiles_n=tiles_n,
             warp_rows=warp_rows,
+            unroll=self.unroll,
             epilogue=problem.epilogue,
         )
 
@@ -153,11 +155,14 @@ class Mma:
         )
         return replace(self, movement=movement)
 
-    def pipeline(self, *, stages: int) -> Mma:
-        """Choose the number of live panel pairs for asynchronous transfers."""
+    def pipeline(self, *, stages: int, unroll: int | None = None) -> Mma:
+        """Set live panel pairs and optionally the panel-loop unroll hint."""
         if self.movement is None:
             raise ValueError("call copy_async() before pipeline()")
-        return replace(self, movement=replace(self.movement, stages=stages))
+        factor = self.movement.unroll if unroll is None else unroll
+        return replace(
+            self, movement=replace(self.movement, stages=stages, unroll=factor)
+        )
 
     @property
     def grid(self) -> tuple[int, int]:
@@ -428,6 +433,8 @@ class Kernel:
                     f"{p.stages} stages ({p.shared_bytes} dynamic shared bytes, "
                     f"pitches {p.pitch_a}/{p.pitch_b}, 2 barriers per panel)"
                 )
+                if p.unroll > 1:
+                    lines.append(f"Panel loop unroll hint: {p.unroll}")
                 if p.group_rows > 1:
                     lines.append(f"Visit up to {p.group_rows} block rows per column")
                 if not p.epilogue.identity:

@@ -11,7 +11,7 @@ import numpy as np
 from loopty.loopy_ext import Epilogue, Gemm, Mma
 
 
-def build(shape, rows, tiles, depth, stages, group, swizzle):
+def build(shape, rows, tiles, depth, stages, group, swizzle, unroll=1):
     problem = Gemm(*shape, allow_mma=True, epilogue=Epilogue(bias=True, relu=True))
     tile = Mma(
         sm=90,
@@ -25,7 +25,9 @@ def build(shape, rows, tiles, depth, stages, group, swizzle):
         padding=tuple(0 if name in swizzle else 4 for name in "AB"),
         swizzle=tuple(swizzle),
     )
-    return problem.build(panels.pipeline(stages=stages).group_blocks(rows=group))
+    return problem.build(
+        panels.pipeline(stages=stages, unroll=unroll).group_blocks(rows=group)
+    )
 
 
 def profile(kernel):
@@ -64,6 +66,7 @@ if __name__ == "__main__":
     parser.add_argument("--tiles", type=int, nargs=2, choices=(2, 4), default=(2, 2))
     parser.add_argument("--depth", type=int, choices=(8, 16), default=16)
     parser.add_argument("--stages", type=int, choices=(1, 2, 3), default=2)
+    parser.add_argument("--unroll", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--group", type=int, default=1)
     parser.add_argument("--swizzle", choices=("none", "A", "B", "AB"), default="A")
     parser.add_argument(
@@ -78,5 +81,6 @@ if __name__ == "__main__":
         args.stages,
         args.group,
         "" if args.swizzle == "none" else args.swizzle,
+        args.unroll,
     )
     print(candidate.source() if args.emit else json.dumps(profile(candidate)))

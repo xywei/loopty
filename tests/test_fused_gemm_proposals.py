@@ -78,3 +78,17 @@ def test_warp_grid_search_uses_actual_block_shape():
         for _, s in bench.proposals(narrow, geometry=True, warp_grids=True)
     )
     assert list(bench.proposals(narrow, geometry=True, warp_grids=True))
+
+
+def test_pipeline_pairs_change_only_the_unroll_hint():
+    from dataclasses import replace
+
+    p = problem(1024, 1024, 1024)
+    pairs = dict(bench.pipeline_pairs(p))
+    assert len(pairs) == 6
+    for name, factor in (("three", 3), ("large", 2), ("small", 8)):
+        before = pairs[f"k_{name}_u1"]
+        after = pairs[f"k_{name}_u{factor}"]
+        assert replace(after, movement=replace(after.movement, unroll=1)) == before
+        assert p.build(before).launch == p.build(after).launch
+    assert not dict(bench.pipeline_pairs(problem(65, 64, 8)))
