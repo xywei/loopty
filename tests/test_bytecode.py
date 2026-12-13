@@ -8,12 +8,13 @@ here as another interpreter lists it, transcribed from ``dis``.
 from __future__ import annotations
 
 import dis
+import sys
 from types import SimpleNamespace
 
 import numpy as np
 
 from loopty import Arr, bytecode
-from loopty.bytecode import for_targets, loops_back
+from loopty.bytecode import UNKNOWN_CALL, called_function, for_targets, loops_back
 
 #: Statements enough that a ``for``'s body is longer than 255 instructions.
 LONG = 40
@@ -142,3 +143,98 @@ def test_a_while_tested_at_the_top_of_its_loop_loops_back(monkeypatch) -> None:
         listed = _listing(rows)
         monkeypatch.setattr(bytecode, "_instructions", lambda _, listed=listed: listed)
         assert loops_back(code, asked) is expected, rows[-3:]
+
+
+# {{{ the function a call makes, on the running interpreter
+
+
+class _Asked:
+    """A value whose truth, asked by a builtin, reads the call that asked it.
+
+    A builtin has no frame of its own, so the frame past ``__bool__`` is the
+    caller's, at its call, as a traced body's is where numpy compares two
+    terms. Each answer of :func:`called_function` is kept in ``read``.
+    """
+
+    def __init__(self) -> None:
+        self.read: list[object] = []
+
+    def __bool__(self) -> bool:
+        self.read.append(called_function(sys._getframe(1)))
+        return True
+
+
+class _Spellings:
+    truth = bool
+
+    def picked(self) -> object:
+        return bool
+
+
+#: The numpy module under a name no import binds, which 3.13 loads with
+#: LOAD_ATTR's method form, where it loads ``np.where`` without it.
+NUMPY = np
+
+_PICKS = (bool,)
+
+
+def _read(asked: _Asked) -> object:
+    """The one function every truth ``asked`` gave was read as."""
+    assert asked.read, "the truth was never asked"
+    (function,) = {id(f): f for f in asked.read}.values()
+    asked.read.clear()
+    return function
+
+
+def test_the_called_function_is_read_on_this_interpreter() -> None:
+    # 3.12 pushes the NULL of a call's self slot below the function
+    # (LOAD_GLOBAL 'NULL + np'), 3.13 above it ('np + NULL'), and the
+    # reading replayed 3.13's order on both: on 3.12 every numpy call read as
+    # a call it cannot read, and numpy.maximum of two widths was refused with
+    # the general words instead of the spelling that keeps numpy's type.
+    asked = _Asked()
+    truth = bool
+    instance = _Spellings()
+
+    bool(asked)
+    assert _read(asked) is bool
+    np.where(asked, 1, 2)
+    assert _read(asked) is np.where
+    NUMPY.where(asked, 1, 2)
+    assert _read(asked) is np.where
+    truth(asked)
+    assert _read(asked) is bool
+    _Spellings.truth(asked)
+    assert _read(asked) is bool
+    sorted([asked], key=bool)
+    assert _read(asked) is sorted
+
+    # Spellings the replay does not follow are refused, not guessed.
+    _PICKS[0](asked)
+    assert _read(asked) is UNKNOWN_CALL
+    instance.truth(asked)
+    assert _read(asked) is UNKNOWN_CALL
+    instance.picked()(asked)
+    assert _read(asked) is UNKNOWN_CALL
+    bool(*[asked])
+    assert _read(asked) is UNKNOWN_CALL
+    if asked:
+        pass
+    assert _read(asked) is None
+
+
+def test_the_null_of_a_call_is_where_this_interpreter_pushes_it() -> None:
+    # dis names the NULL a LOAD_GLOBAL pushes beside the function, before it
+    # or after it; the reading's order has to be the interpreter's.
+    def calls() -> object:
+        return bool(1)
+
+    (load,) = [
+        ins for ins in dis.get_instructions(calls) if ins.opname == "LOAD_GLOBAL"
+    ]
+    assert load.arg & 1, load
+    assert load.argrepr.startswith("NULL + ") is bytecode._NULL_BELOW, load.argrepr
+    assert load.argrepr.endswith(" + NULL") is not bytecode._NULL_BELOW, load.argrepr
+
+
+# }}}
