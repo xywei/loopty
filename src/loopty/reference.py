@@ -180,6 +180,8 @@ class _Lifted(_Run):
             return getattr(mpmath, _MPMATH[name])(*arguments)
         if name == "log2":
             return mpmath.log(arguments[0], 2)
+        if name == "exp2":
+            return mpmath.power(2, arguments[0])
         if name in ("bessel_j", "bessel_y"):
             # loopty.math's Bessel functions of an integer order
             bessel = mpmath.besselj if name == "bessel_j" else mpmath.bessely

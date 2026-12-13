@@ -229,6 +229,35 @@ def _operands(expr: Any) -> tuple[Any, ...]:
     return (expr.numerator, expr.denominator)
 
 
+def closed_constant(expr: Any) -> bool:
+    """Whether ``expr`` calls :mod:`loopty.math` of numbers alone, all the way down.
+
+    ``log2(exp(1))`` and ``1 / log(2)`` are; ``exp2(i)`` of a loop variable
+    is not, and neither is a number by itself, which is a literal.
+    """
+    if not isinstance(expr, prim.Call):
+        return False
+
+    def closed(node: Any) -> bool:
+        if isinstance(node, bool | np.bool_):
+            return False
+        if isinstance(node, int | float):
+            return True
+        if isinstance(node, prim.Call):
+            return (
+                isinstance(node.function, prim.Variable)
+                and node.function.name in _MATH
+                and all(closed(parameter) for parameter in node.parameters)
+            )
+        if isinstance(node, prim.Sum | prim.Product):
+            return all(closed(child) for child in node.children)
+        if isinstance(node, prim.Quotient):
+            return closed(node.numerator) and closed(node.denominator)
+        return False
+
+    return closed(expr)
+
+
 def _one_dtype(native: Native) -> np.dtype | None:
     """The dtype of a native type, when every sample of it has the same one."""
     if not native:
@@ -1005,6 +1034,10 @@ class Promotion:
         ``Fin[m]`` array's or of a binder leaves 32 bits as readily.
         """
         body_native, compiled = self.types(body)
+        if getattr(expr, "op", "sum") in ("max", "min"):
+            # A maximum is one of its terms, in their type, natively (the fmax
+            # of numpy from a weak -inf) and compiled (loopy's, in the body's).
+            return body_native, compiled
         native = _apply(operator.add, (0,), body_native)
         target = _one_dtype(native)
         if (
@@ -1178,11 +1211,31 @@ class Promotion:
         return result, compiled
 
     def _call(self, expr: prim.Call) -> tuple[Native, np.dtype | None]:
-        """A library function, by the numpy function the interpreter calls."""
-        from loopty.interpret import _FUNCTIONS
+        """A library function, by the numpy function the interpreter calls.
 
+        A call of numbers alone, ``log2(exp(1))``, is a constant, which a body
+        never holds (``log2(np.e)`` is computed before the trace sees it) and
+        a math step writes where its theorem has one: ``exp(x) == exp2(x *
+        log2(exp(1)))``. It is weak, a Python float as a literal is, so that
+        ``x[i] * log2(exp(1))`` of a ``float32`` is single precision, as the
+        statement it rewrites is (:func:`closed_constant`).
+        """
         function = expr.function
         name = function.name if isinstance(function, prim.Variable) else None
+        if closed_constant(expr):
+            native, _compiled = self._call_typed(expr, name)
+            if native and all(_kind(sample)[0].kind == "f" for sample in native):
+                # A double, as a float literal is compiled, which a step
+                # converts beside a float32 as it converts the literal.
+                return (1.0,), np.dtype(np.float64)
+            return native, _compiled
+        return self._call_typed(expr, name)
+
+    def _call_typed(
+        self, expr: prim.Call, name: str | None
+    ) -> tuple[Native, np.dtype | None]:
+        from loopty.interpret import _FUNCTIONS
+
         numpy_function = _FUNCTIONS.get(name) if name is not None else None
         if name == "abs" and len(expr.parameters) == 1:
             # Python's abs, which keeps a Python int one, as the native run

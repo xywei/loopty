@@ -123,7 +123,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -3067,6 +3067,11 @@ def reduction_facts(
             target = f"{written.array}[{indices}]"
             if written.array == term.result:
                 target = f"the value {term.name} returns"
+            what = (
+                "the accumulation into"
+                if reduction.op == "sum"
+                else f"the {_EXTREME_WORDS[reduction.op]} stored in"
+            )
             facts.append(
                 Fact(
                     id=fact_id(
@@ -3078,7 +3083,7 @@ def reduction_facts(
                     ),
                     kind="exactness",
                     statement=(
-                        f"the accumulation into {target} over "
+                        f"{what} {target} over "
                         f"{', '.join(reduction.inames)} is {reduction.exactness}"
                     ),
                     term=None,
@@ -3093,8 +3098,109 @@ def reduction_facts(
                     owner=owner,
                 )
             )
+            if reduction.op in _EXTREME_WORDS:
+                facts.append(
+                    nonempty_fact(
+                        stmt, reduction, position, target, owner,
+                        sizes=term.sizes, module=module, line=line,
+                    )
+                )
         facts[start:] = _once_over_unrolled(stmt, facts[start:])
     return facts
+
+
+#: The word a row uses for a reduction that is not a sum, by its operation.
+_EXTREME_WORDS = {"max": "maximum", "min": "minimum"}
+
+
+def nonempty_fact(
+    stmt: Any,
+    reduction: Any,
+    position: int,
+    target: str,
+    owner: str,
+    *,
+    sizes: Collection[str] = (),
+    module: str | None = None,
+    line: int | None = None,
+) -> Fact:
+    """``the maximum stored in m[i] over j has a term at every instance``, by isl.
+
+    A maximum of nothing has no value, and the compiled one would be the
+    ``-inf`` loopy starts it from, so the domain of ``reduce_max`` must have
+    a point at every instance of the loops around it
+    (:attr:`loopty.term.Reduction.outer`). The tracer refused the kernel
+    where it has not; this row asks isl again, over the sets the term holds:
+    the instances, less the projection of the reduction's domain onto them,
+    where the kernel's ``sizes`` are not negative. ``decided`` when that is
+    empty, ``refuted`` with an instance otherwise, and ``assumed`` for a
+    term written by hand with no instances recorded.
+    """
+    word = _EXTREME_WORDS[reduction.op]
+    over = ", ".join(reduction.inames)
+    statement = (
+        f"the {word} stored in {target} over {over} has a term at every "
+        "instance, so it has a value"
+    )
+    identifier = fact_id(
+        "nonempty", owner, module=module, line=line, detail=f"{stmt.id}:{position}"
+    )
+    outer = reduction.outer
+    if outer is None:
+        return Fact(
+            id=identifier,
+            kind="nonempty",
+            statement=statement,
+            term=None,
+            status=Status.ASSUMED,
+            decided_by=None,
+            provenance={"reason": "the term records no instances to ask isl about"},
+            where=stmt.where,
+            owner=owner,
+        )
+    count = outer.dim(isl.dim_type.set)
+    reached = reduction.domain.project_out(
+        isl.dim_type.set, count, reduction.domain.dim(isl.dim_type.set) - count
+    )
+    reached = reached.align_params(outer.get_space())
+    instances = outer.align_params(reached.get_space())
+    empty = instances.subtract(reached)
+    for k in range(empty.dim(isl.dim_type.param)):
+        name = empty.get_dim_name(isl.dim_type.param, k)
+        if name in sizes:
+            empty = empty.lower_bound_val(isl.dim_type.param, k, 0)
+    provenance = {
+        "op": reduction.op,
+        "instances": str(outer),
+        "domain": str(reduction.domain),
+    }
+    if empty.is_empty():
+        return Fact(
+            id=identifier,
+            kind="nonempty",
+            statement=statement,
+            term=None,
+            status=Status.DECIDED,
+            decided_by="isl",
+            provenance=provenance,
+            where=stmt.where,
+            owner=owner,
+        )
+    point = empty.sample_point()
+    return Fact(
+        id=identifier,
+        kind="nonempty",
+        statement=statement,
+        term=None,
+        status=Status.REFUTED,
+        decided_by="isl",
+        provenance={
+            **provenance,
+            "reason": f"the domain of the {word} is empty at {point}",
+        },
+        where=stmt.where,
+        owner=owner,
+    )
 
 
 def _once_over_unrolled(stmt: Any, facts: list[Fact]) -> list[Fact]:

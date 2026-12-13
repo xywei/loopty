@@ -256,6 +256,14 @@ class Reduction:
     term over it says so (:func:`loopty.typing.in_bounds_facts`). Empty for
     a sum whose clause isl states whole, and for a term written by hand.
 
+    ``op`` is ``"sum"``, or ``"max"`` and ``"min"`` for ``reduce_max`` and
+    ``reduce_min``, whose ``outer`` is the set of instances of the enclosing
+    loops it is taken at, over the dimensions of ``domain`` before the
+    reduction's own: the tracer found ``domain`` to have a point at every one
+    of them, since a maximum of nothing has no value, and the ``nonempty``
+    fact asks isl again (:func:`loopty.typing.reduction_facts`). ``None`` for
+    a sum, and for a term written by hand.
+
     ``clause`` is the generator's ``if`` clause as the body computes it, or
     ``None`` for a sum with none. isl counts its arithmetic exactly, and
     numpy computes it in the operands' types: ``j + k < m`` of an ``Int``
@@ -271,6 +279,7 @@ class Reduction:
     loop_domain: isl.Set | None = None
     unnarrowed: tuple[tuple[str, str], ...] = ()
     clause: Expression | None = None
+    outer: isl.Set | None = None
 
     def __post_init__(self) -> None:
         binders = ", ".join(self.inames)

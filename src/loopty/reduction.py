@@ -4,17 +4,36 @@ Loopty owns the computational reduction API. Lanky supplies the generator/binder
 capture machinery used by the frontend, but the tracer converts the captured
 node into :class:`loopty.term.Reduction`, where the reduced ISL domain and
 exactness contract live.
+
+``reduce_max`` and ``reduce_min`` are the largest and the smallest of their
+terms, ``m[i] = reduce_max(s[i, j] for j in Fin[n])``: the row maximum of a
+softmax. Compiled they are loopy's max and min reductions, which start from
+``-inf`` (``+inf`` for the minimum) and take C's ``fmax`` (``fmin``) of each
+term in turn, and the native run does the same, in numpy, so the two runs
+agree to the bit: the result is the largest term that is not a NaN, and
+``-inf`` when every term is one. Of integers they are Python's ``max`` and
+``min``. A maximum rounds nothing, so it is ``exact`` whatever its terms are.
+
+A maximum of nothing has no value, so a domain with no point is refused:
+natively when the generator yields nothing, and when the kernel is traced
+wherever isl finds an instance of the statement whose domain is empty, with
+that instance and the fix (:func:`loopty.trace.lower_reductions`).
 """
 
 from __future__ import annotations
 
+import builtins
+import linecache
+import math
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, ClassVar
 
+import numpy as np
 import pymbolic.primitives as prim
 from lanky import sum as _lanky_sum
+from lanky.terms import Sum as _LankySum
 
-__all__ = ["reduce_sum"]
+__all__ = ["Extreme", "reduce_max", "reduce_min", "reduce_sum"]
 
 
 def reduce_sum(gen: Iterable[Any]) -> Any:
@@ -68,3 +87,136 @@ def _over_a_number(gen: Any) -> tuple[str, int] | None:
     if type(iterator).__name__ not in ("range_iterator", "longrange_iterator"):
         return None
     return names[0], iterator.__length_hint__()
+
+
+class Extreme(_LankySum):
+    """The largest or the smallest of a generator's terms, before it is traced.
+
+    lanky captures the binders of ``reduce_max(... for j in D)`` as it does a
+    sum's, and the node is a :class:`lanky.terms.Sum` with the operation
+    named, ``op``: the tracer lowers it to a :class:`loopty.term.Reduction`
+    of that operation, where a sum's is ``"sum"``. :class:`Maximum` and
+    :class:`Minimum` are the two.
+    """
+
+    op: ClassVar[str] = ""
+
+
+class Maximum(Extreme):
+    """``reduce_max(... for j in D)`` over a symbolic domain."""
+
+    op: ClassVar[str] = "max"
+
+
+class Minimum(Extreme):
+    """``reduce_min(... for j in D)`` over a symbolic domain."""
+
+    op: ClassVar[str] = "min"
+
+
+def reduce_max(gen: Iterable[Any]) -> Any:
+    """The largest of a generator's terms, over a concrete or symbolic domain.
+
+    ``m[i] = reduce_max(s[i, j] for j in Fin[n])``. Natively it is the
+    largest term that is not a NaN, as C's ``fmax`` folds it from ``-inf``
+    (Python's ``max`` of integers); traced it is a max reduction over the
+    generator's domain, which loopy computes the same way. A domain with no
+    point is refused, since a maximum of nothing has no value.
+    """
+    return _extreme(gen, Maximum)
+
+
+def reduce_min(gen: Iterable[Any]) -> Any:
+    """The smallest of a generator's terms: :func:`reduce_max` the other way."""
+    return _extreme(gen, Minimum)
+
+
+def _extreme(gen: Iterable[Any], node: type[Extreme]) -> Any:
+    """``node``'s reduction of ``gen``: a term over a symbolic domain, else a number."""
+    from lanky.terms import _drive, _refuse_a_dropped_guard
+
+    name = f"reduce_{node.op}"
+    where = _written(gen)
+    unrolled = _over_a_number(gen)
+    driven = _drive(gen)
+    if driven.binders:
+        return node(driven.binders, driven.body, driven.guard)
+    _refuse_a_dropped_guard(driven, name)
+    values = list(driven.values)
+    if any(isinstance(value, prim.ExpressionNode) for value in values):
+        from loopty.trace import TraceError
+
+        over = f" over {unrolled[0]} in Fin[{unrolled[1]}]" if unrolled else ""
+        raise TraceError(
+            f"{name}{over}{where} has a domain of a number, which lanky walks "
+            "point by point, and its terms are not folded into one reduction "
+            f"yet. Take the {node.op} over a domain with a symbolic bound, or "
+            f"write the terms out with fmax and fmin from loopty.math"
+        )
+    if not values:
+        binders = _binder_names(gen)
+        over = f" over {', '.join(binders)}" if binders else ""
+        raise ValueError(
+            f"{name}{over}{where} has no terms: the domain it is taken over is "
+            f"empty here, and a {_word(node)} of nothing has no value. Keep the "
+            "statement where the domain has a point, under an if that says so "
+            "(if n > 0:)"
+        )
+    return _folded(values, node.op, name)
+
+
+def _word(node: type[Extreme]) -> str:
+    return "maximum" if node.op == "max" else "minimum"
+
+
+def _folded(values: list[Any], op: str, name: str) -> Any:
+    """The native value: C's ``fmax`` folded from ``-inf``, or Python's of integers."""
+    kinds = set()
+    for value in values:
+        if isinstance(value, bool | np.bool_):
+            kinds.add("b")
+        elif isinstance(value, int | np.integer):
+            kinds.add("i")
+        elif isinstance(value, float | np.floating):
+            kinds.add("f")
+        else:
+            kinds.add("c")
+    if kinds & {"b", "c"}:
+        given = "truth values" if "b" in kinds else "complex numbers"
+        raise TypeError(
+            f"{name} takes integers or real numbers, and was given {given}: "
+            "complex numbers have no order, and the largest of truth values "
+            "is any(...)"
+        )
+    if kinds == {"i"}:
+        pick = builtins.max if op == "max" else builtins.min
+        return pick(values)
+    step = np.fmax if op == "max" else np.fmin
+    folded: Any = -math.inf if op == "max" else math.inf
+    with np.errstate(invalid="ignore"):
+        for value in values:
+            folded = step(folded, value)
+    return folded
+
+
+def _written(gen: Any) -> str:
+    """`` at file:line`` of the generator's source, or ``""``."""
+    code = getattr(gen, "gi_code", None)
+    if code is None:
+        return ""
+    filename = code.co_filename
+    line = code.co_firstlineno
+    short = filename.rsplit("/", 1)[-1]
+    text = linecache.getline(filename, line).strip()
+    shown = f" ({text})" if text and len(text) <= 100 else ""
+    return f" at {short}:{line}{shown}"
+
+
+def _binder_names(gen: Any) -> list[str]:
+    """The generator's loop targets, as its code names them."""
+    code = getattr(gen, "gi_code", None)
+    if code is None:
+        return []
+    return [
+        name for name in (*code.co_varnames, *code.co_cellvars) if name != ".0"
+    ]

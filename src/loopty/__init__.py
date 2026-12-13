@@ -80,6 +80,8 @@ _EXPORTS = {
     "layout": "loopty.layout",
     "library": "loopty.library",
     "program": "loopty.kernel",
+    "reduce_max": "loopty.reduction",
+    "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
     "scope": "loopty.handles",
     "table": "loopty.table",
@@ -126,6 +128,8 @@ __all__ = [
     "layout",
     "library",
     "program",
+    "reduce_max",
+    "reduce_min",
     "reduce_sum",
     "scope",
     "table",
@@ -185,7 +189,7 @@ if TYPE_CHECKING:
     from loopty.layout import layout
     from loopty.library import library
     from loopty.oracle import IslOracle
-    from loopty.reduction import reduce_sum
+    from loopty.reduction import reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.table import Table, table
