@@ -939,6 +939,12 @@ class _Run:
                     "gives a value"
                 )
         free = [k for k, name in enumerate(names) if name not in env]
+        if pending:
+            # _known supplied Python integers to fix isl parameters. Reflected
+            # bounds such as cnt[s + 1] must compute in s's native dtype.
+            for name, value in self.scalars.items():
+                if name in env and isinstance(value, np.integer):
+                    env[name] = value
         yield from self._walk(space, names, free, 0, env, pending)
 
     def _table(

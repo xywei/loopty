@@ -728,17 +728,38 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
     assert not _full_simd_lanes(partial.kernel.default_entrypoint, "i_inner", 4)
     assert _full_simd_lanes(complete.kernel.default_entrypoint, "i_inner", 4)
     for tag in ("c_vec", "omp_simd"):
-        try:
-            parse_tag(tag)
-        except ValueError:
-            with pytest.raises(ValueError, match="installed loopy backend"):
-                split.tag(copy8.i.inner, tag)
-        else:
-            assert split.tag(copy8.i.inner, tag).buildable[0]
-            assert not tail.tag(copy8.i.inner, tag).buildable[0]
-            emitted = complete.tag(copy_n.i.inner, tag)
-            assert emitted.buildable == (True, "")
-            values = np.arange(8.0)
-            output = LoopyExecutor().run(emitted, x=values, y=np.zeros_like(values))
-            np.testing.assert_array_equal(output["y"], values)
-            assert not partial.tag(copy_n.i.inner, tag).buildable[0]
+        if tag == "c_vec":
+            try:
+                parse_tag(tag)
+            except ValueError:
+                with pytest.raises(ValueError, match="installed loopy backend"):
+                    split.tag(copy8.i.inner, tag)
+                continue
+        assert split.tag(copy8.i.inner, tag).buildable[0]
+        assert not tail.tag(copy8.i.inner, tag).buildable[0]
+        emitted = complete.tag(copy_n.i.inner, tag)
+        assert emitted.buildable == (True, "")
+        values = np.arange(8.0)
+        output = LoopyExecutor().run(emitted, x=values, y=np.zeros_like(values))
+        np.testing.assert_array_equal(output["y"], values)
+        assert not partial.tag(copy_n.i.inner, tag).buildable[0]
+
+
+@pytest.mark.parametrize("target", ["c", "c-source"])
+def test_omp_simd_uses_the_host_lane_lowering(target):
+    from loopty.executor import emit_code
+
+    s = Schedule(copy_n, target=target).assume(copy_n.n % 4 == 0)
+    tagged = s.split(copy_n.i, 4).tag(copy_n.i.inner, "omp_simd")
+    assert tagged.buildable == (True, "")
+    code = emit_code(tagged)
+    pragma = code.index("#pragma omp simd")
+    assert code.index("i_outer") < pragma < code.index("i_inner")
+    assert "-fopenmp-simd" in tagged.kernel.default_entrypoint.options.build_options
+    assert not s.tag(copy_n.i, "omp_simd").buildable[0]
+    assert s.simd(copy_n.i).buildable[0]
+
+    with pytest.raises(ValueError, match="already has tag"):
+        tagged.tag(copy_n.i.inner, "for")
+    with pytest.raises(ValueError, match="already has tag"):
+        s.split(copy_n.i, 4).tag(copy_n.i.inner, "unr").tag(copy_n.i.inner, "omp_simd")

@@ -357,6 +357,7 @@ class Condition:
     #: The statement's guard where it reads data, which isl leaves out of the
     #: domain: the condition is needed, and tested, only where it holds.
     runs_where: str = ""
+    read_equality: bool = False
 
     @property
     def shown(self) -> str:
@@ -480,7 +481,9 @@ class _Walk:
         types: Mapping[str, Any],
         replace: bool = True,
         pattern: Any = None,
+        equal_reads: bool = False,
     ) -> None:
+        self.equal_reads = equal_reads
         self.identity = identity
         self.stmt = stmt
         self.term = term
@@ -542,7 +545,15 @@ class _Walk:
 
         identity = self.identity
         outside = frozenset(name for name, _ in within)
-        matcher = _Sections(set(identity.functions), set(identity.scalars), outside)
+        equations = []
+        if self.equal_reads and not within and not identity.functions:
+            from loopty.read_equivalence import ScopedSections
+
+            matcher = ScopedSections(
+                self.term, self.stmt, identity.scalars, equations, self.refused
+            )
+        else:
+            matcher = _Sections(set(identity.functions), set(identity.scalars), outside)
         sigma: dict[str, Any] = {}
         if not matcher.match(self.pattern, stated, sigma, {}):
             return None
@@ -569,6 +580,22 @@ class _Walk:
         exactness = exactness or _stored_class(self.term, self.stmt)
         new = _as_kernel(replaced, self.stmt, within, exactness, self.term)
         conditions = _conditions(identity, sigma, self.stmt, within, self.term)
+        if equations:
+            condition = Condition(
+                theorem=identity.name,
+                hypothesis="equal reads",
+                read_equality=True,
+                claim=_conjunction(equations),
+                kind="index",
+                over=tuple((i, None) for i in self.stmt.inames),
+                stmt=self.stmt.id,
+                runs_where=(
+                    render(self.stmt.guard) if self.stmt.guard is not None else ""
+                ),
+            )
+            if _decided_by_isl(condition, self.term)[0] is not True:
+                return None
+            conditions = (condition, *conditions)
         self.matches.append(
             Match(
                 identity=identity,
@@ -883,8 +910,7 @@ def _condition_kind(claim: Any, term: Term, over: Sequence[Any] = ()) -> str:
     if not arrays:
         named = _names(claim)
         if any(
-            name in named and _number_sort(typ) is not None
-            for name, typ in term.params
+            name in named and _number_sort(typ) is not None for name, typ in term.params
         ):
             return "data"
         return "index"
@@ -979,6 +1005,7 @@ class Rewritten:
             for condition in match.conditions:
                 key = (
                     condition.kind,
+                    condition.read_equality,
                     condition.stmt,
                     structural_key(condition.claim),
                     structural_key(condition.over),
@@ -1051,7 +1078,7 @@ def _index_group(condition: Condition) -> Any:
     from loopty.hypotheses import structural_key
 
     sums = tuple((name, bound) for name, bound in condition.over if bound is not None)
-    return condition.stmt, structural_key(sums)
+    return condition.stmt, structural_key(sums), condition.read_equality
 
 
 def _listed(names: Sequence[str]) -> str:
@@ -1133,6 +1160,8 @@ def rewrite_term(
     identities: Sequence[Identity],
     text: str,
     shown: str,
+    *,
+    equal_reads: bool = False,
 ) -> Rewritten:
     """``term`` with what ``array`` stores rewritten by each theorem in turn.
 
@@ -1159,7 +1188,7 @@ def rewrite_term(
             if stmt.assignee.array != array:
                 new_stmts.append(stmt)
                 continue
-            walk = _Walk(identity, stmt, current, types)
+            walk = _Walk(identity, stmt, current, types, equal_reads=equal_reads)
             expr = walk.run(stmt.expr)
             matches.extend(walk.matches)
             refused.extend(walk.refused)
@@ -1277,8 +1306,21 @@ class MathRewrite(RewriteTerm):
                     from loopty.math import as_stated
 
                     claim.hypotheses.append(as_stated(old.guard))
+                read_indices = set()
                 for condition in _stmt_conditions(step, stmt_id):
-                    claim.hypotheses.append(_quantified(condition, old))
+                    premise = _quantified(condition, old)
+                    claim.hypotheses.append(premise)
+                    if condition.read_equality:
+                        # Normalize variable aliases before applying the identity.
+                        # Leave affine equations and quantified guards to other tactics.
+                        for eq in conjuncts(premise):
+                            if (
+                                isinstance(eq, Comparison)
+                                and eq.operator == "=="
+                                and isinstance(eq.left, Var)
+                                and isinstance(eq.right, Var)
+                            ):
+                                read_indices.add(render(eq))
                 goal = Comparison(
                     _stated_statement(old, step.before),
                     "==",
@@ -1292,13 +1334,18 @@ class MathRewrite(RewriteTerm):
                 position = guards.index(render(theorem_term))
             except ValueError:
                 return _declined("the claim is no hypothesis of its own part")
+            aliases = tuple(
+                lanky.Rewrite(i)
+                for i, guard in enumerate(guards)
+                if guard in read_indices
+            )
             parts.append(
                 lanky.Part(
                     f"rewrite_{stmt_id}",
                     f"{step.identity.name} rewrites what {self.owner}'s "
                     f"{old.assignee.array} stores, {old.text or stmt_id}",
                     closed,
-                    lanky.Hints(rewrites=(lanky.Rewrite(position),)),
+                    lanky.Hints(rewrites=(*aliases, lanky.Rewrite(position))),
                     mathlib=True,
                     **citations_of(guards, (step.identity.theorem,)),
                 )
@@ -1472,9 +1519,7 @@ def _drawn_terms(
     outside = 0
     for draw in range(3):
         try:
-            arguments, _sizes = sample_arguments(
-                before, seed=seed + draw, given=tables
-            )
+            arguments, _sizes = sample_arguments(before, seed=seed + draw, given=tables)
         except _NoSample as exc:
             return None, f"no input could be drawn: {exc}"
         if conditions and not _meets(conditions, before, arguments):
@@ -1530,13 +1575,13 @@ def equality_facts(
     owner: str,
     identifier: Any,
     where: str,
-    condition_ids: Sequence[str],
+    condition_ids: Sequence[tuple[str, Condition]],
     arguments: Mapping[str, Any] | None = None,
 ) -> list[Fact]:
     """One row per theorem: over ℝ or ℂ, what the array stores is unchanged.
 
     ``identifier(detail)`` names a row; ``condition_ids`` are the rows of the
-    data conditions the claim rests on, as Lean proves it under them.
+    data conditions and read equalities used as hypotheses.
     ``arguments`` are the example inputs, whose tables the draws keep.
     """
     from loopty.hypotheses import structural_key
@@ -1586,6 +1631,14 @@ def equality_facts(
             identifier_
             for identifier_, condition in condition_ids
             if structural_key(condition.claim) in keys
+            or (
+                condition.read_equality
+                and any(
+                    m.stmt == condition.stmt
+                    and any(c.read_equality for c in m.conditions)
+                    for m in step.matches
+                )
+            )
         ]
         out.append(
             Fact(
@@ -2072,14 +2125,17 @@ def condition_fact(
 def _decided_by_isl(condition: Condition, term: Term) -> tuple[bool | None, str]:
     """Whether isl shows a condition of indices on every point it is over."""
     from loopty.description import description_of
-    from loopty.flow import NonAffine, _assemble, expr_text, free_names
+    from loopty.flow import NonAffine, _assemble, expr_text, free_names, size_names
 
     stmt = term.stmt(condition.stmt)
     described = description_of(stmt.domain)
     if described is None or len(described.disjuncts) != 1:
         return None, "the statement runs over a set isl computed"
     pieces = list(described.disjuncts[0].constraints)
-    nonneg = set(described.disjuncts[0].nonneg)
+    # A theorem can mention a reduction extent absent from the output
+    # domain. Use the same size premises as Claim.close for those names.
+    # A signed scalar from a guard is not a size.
+    nonneg = set(described.disjuncts[0].nonneg) | size_names(term)
     dims = list(described.dims)
     loops = set(stmt.inames)
     try:
@@ -2474,7 +2530,7 @@ class Rows:
         data = [
             (fact.id, condition)
             for fact, condition in conditions
-            if condition.kind != "index"
+            if condition.kind != "index" or condition.read_equality
         ]
         if rewritten.tables:
             # sums of tables kept once: each theorem's step is a row, as with
@@ -2984,6 +3040,23 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
         callsites.append(Callsite((name,), name, where))
         cell = prim.Subscript(Var(name), tuple(Var(index) for index in indices))
         outer = _replaced_node(outer, inner, cell)
+    # A theorem can spell the surviving reduction differently from its
+    # source. For a whole two-axis reduction, keep its first loop handle
+    # usable by alpha-renaming the outer sum when capture is impossible.
+    if (
+        len(names) == len(matches) == 1
+        and matches[0].old is original.expr
+        and isinstance(original.expr, Reduction)
+        and len(original.expr.inames) == 2
+        and isinstance(outer, LankySum)
+        and len(outer.binders) == 1
+        and outer.guard is None
+    ):
+        ((axis, sort),) = outer.binders
+        name = original.expr.inames[0]
+        if name not in _names(outer):
+            body = substitute(outer.body, {axis.name: Var(name)})
+            outer = LankySum(((Var(name), sort),), body, None)
     # the rewritten statement reads the outermost kept array where it summed
     expr = stmt.expr
     for position, match in enumerate(matches):

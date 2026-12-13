@@ -69,9 +69,8 @@ dependencies = [
     # @claim(cite=...) where 0.5 had @theorem and @axiom, @condition and
     # `with` for the conditions several claims share, and proofs written as
     # loops over a conclusion's points with assert steps, all of which 0.5
-    # cannot read. It is the next lanky release and not on PyPI yet: until it
-    # is, the released-lanky CI job says so and skips, and the release PR
-    # relocks uv.lock against the published lanky.
+    # cannot read. Optional rewrite search also needs lanky.derivation,
+    # which is absent from the released 0.6.0 wheel (see docs/egraphs.md).
     "lanky>=0.6.0",
 ]
 

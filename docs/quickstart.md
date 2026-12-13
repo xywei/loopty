@@ -392,6 +392,21 @@ call. That can cost thousands of times the kernel, so the call says it once,
 with a `loopty.compiled.SlowCall` warning naming the access and the fix:
 declare the index array's element type as the axis's, or a shorter one.
 
+An index computed in a numpy integer, `x[i + k]` with an `Int` scalar `k` or
+`x[idx[i] + 1]`, is decided at the call's sizes and scalars: the call bounds
+each operation of the index in the dtype numpy computes it in, and where none
+can wrap, the in-bounds facts apply and nothing is replayed. Where one may,
+`b[i] + 1` with `b` of `np.int8` elements, the call replays, and the warning
+names the operation and the fix: declare `b`'s elements `Fin[m]` or `Int`,
+which a call reads in int64.
+
+An access that reads its index from an array the same kernel writes,
+`x[idx[i]]` after `idx[i] = ...`, is checked on the values at every call:
+the contract checks `idx`'s element type when the call starts, and the body
+can change `idx` before the access reads it. The warning says so; compute
+`idx` in another kernel and pass it in, and the access is checked once, when
+the kernel is built.
+
 ## The stencil, and a transformation that is refused
 
 `examples/stencil_skew.py` is one-dimensional Jacobi in time:

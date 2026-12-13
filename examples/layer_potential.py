@@ -152,12 +152,12 @@ import json
 from pathlib import Path
 
 import numpy as np
-from lanky import by, claim, condition
+from lanky import by, claim, condition, conj, log, real
 from lanky.known import log_of_a_power, modulus_squared
 from lanky.prelude import Complex, Fn, Nat, Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum, tested, upstream
-from loopty.math import conj, log, real
+from loopty import math as kernel_math
 
 #: pytential's QBX order in its identity test.
 ORDER = 5
@@ -256,7 +256,7 @@ def log_of_the_modulus(alpha: Complex, nonzero: alpha != 0) -> (
 
 def single(alpha, beta):
     """``log|alpha + beta|``: ``log|alpha|``, and the series in ``-beta / alpha``."""
-    return log(abs(alpha)) + real(
+    return kernel_math.log(abs(alpha)) + kernel_math.real(
         reduce_sum(coefficient(-beta / alpha, k) for k in Fin[ORDER + 1] if k >= 1)
     )
 
@@ -270,7 +270,7 @@ def double(alpha, beta, normal):
     ``Re(normal / (y - x))`` itself, whose terms are
     :func:`reciprocal_taylor`'s.
     """
-    return -real(
+    return -kernel_math.real(
         normal / alpha * reduce_sum((-beta / alpha) ** k for k in Fin[ORDER + 1])
     )
 
