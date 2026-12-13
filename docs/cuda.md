@@ -216,6 +216,11 @@ cache's: the directory is made for its owner alone, a build in a directory or
 a file another user owns or may write is not read, and
 `LOOPTY_BUILD_CACHE=off` builds in a temporary directory removed after.
 
+nvcc does not write the same cubin twice: two builds from the same key, even
+on one machine, differ in their bytes. A kept build is therefore what makes a
+run repeatable, and a run's record names the cubin it launched by its SHA-256
+(`kernel.cubin_sha256`), not by the key alone.
+
 ## CUTLASS
 
 loopty is tested with CUTLASS v4.9.0, commit `0383f97e16189dd5872503395e2f9be7dcf26c3f`,
