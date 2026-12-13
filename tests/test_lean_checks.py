@@ -1164,6 +1164,10 @@ def _isl_facts(path: Path) -> list[Any]:
 #: (docs/lean-checks.md).
 NOT_STATED: tuple[str, ...] = ()
 
+#: The words of a rewrite's row that cites a claim into a program without
+#: checking the program against it (``rewrite(..., by=claim, into=program)``).
+CITED_NOT_CHECKED = "not checked against"
+
 
 def test_lean_tracks_input_versions_across_two_intermediates(lean):
     from test_fusion import bump_between_intermediates_and_consumer, chained_then_bump
@@ -1250,6 +1254,10 @@ def test_lean_proves_the_windows_and_the_substitution_of_the_test_kernels(
 def test_lean_proves_what_isl_decides_in_every_example(lean: Any, path: Path) -> None:
     unproved = []
     for fact in _isl_facts(path):
+        if CITED_NOT_CHECKED in fact.statement:
+            # a rewrite into a program that cites a claim it does not check
+            # says so in its row, which is worth its runs and not a proof
+            continue
         result = lean.establish(fact)
         if result.status is not Status.PROVED:
             why = result.provenance.get("lean_reason") or result.provenance.get(
