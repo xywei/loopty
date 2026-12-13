@@ -14,6 +14,11 @@ the pipelined path: TMA loads and a pipeline of stages, so that the tensor
 cores work while the next tiles arrive. Until then, use this to read and check
 what a tensor-core kernel looks like in loopy, not to make one fast.
 
+The CUDA builders of [`loopty.loopy_ext`](loopy-extensions.md) are a separate
+line: they write their own CUDA for fixed shapes and launch it through CuPy.
+This target keeps loopy's own CUDA code generator, adds calls a group of
+threads makes together, and launches through `cuda.core`.
+
 ## What you need
 
 - An NVIDIA Hopper GPU (compute capability 9.0, built for `sm_90a`).
