@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
+      - name: Check documentation and links
+        run: uv run --script scripts/build_docs.py
       - name: Check that pip reports the supported Python range
         run: |
           set -euo pipefail
