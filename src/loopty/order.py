@@ -43,12 +43,7 @@ def _before(plan: Schedule) -> isl.Map:
     return earlier(stamps, plan._origin)
 
 
-def compare_order(left: Schedule, right: Schedule) -> OrderComparison:
-    """Compare strict logical order, irrespective of names and schedule depth.
-
-    Apply two recipes to one base. This compares statement instances only,
-    without a claim about reduction terms, addresses, code or runtime.
-    """
+def _common_domain(left: Schedule, right: Schedule) -> None:
     a, b = left._origin_layout, right._origin_layout
     if (
         left.source is not right.source
@@ -58,6 +53,15 @@ def compare_order(left: Schedule, right: Schedule) -> OrderComparison:
         or not left._origin.is_equal(right._origin)
     ):
         raise ValueError("apply both recipes to the same source term and domain")
+
+
+def compare_order(left: Schedule, right: Schedule) -> OrderComparison:
+    """Compare strict logical order, irrespective of names and schedule depth.
+
+    Apply two recipes to one base. This compares statement instances only,
+    without a claim about reduction terms, addresses, code or runtime.
+    """
+    _common_domain(left, right)
     lhs, rhs = _before(left), _before(right)
     for side, difference in (("left", lhs.subtract(rhs)), ("right", rhs.subtract(lhs))):
         sample = _sample_pair_full(difference)

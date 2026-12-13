@@ -75,3 +75,18 @@ def register_tile(
         raise ValueError("register_tile expects positive integer rows and cols")
     tiled = schedule.tile(first, second, rows, cols)
     return tiled.tag({first.inner: "ilp", second.inner: "ilp"})
+
+
+def law[Result](
+    left: Transform, right: Transform, *, by: Callable[[Schedule, Schedule], Result]
+) -> Callable[[Schedule], Result]:
+    """Compare two recipes on a common base, passing through the relation's evidence.
+
+    Apply the returned check to a schedule, optionally narrowed with assume().
+    Recipe refusals and unsupported comparisons propagate to the caller.
+    """
+
+    def check(base: Schedule) -> Result:
+        return by(_apply(left, base), _apply(right, base))
+
+    return check
