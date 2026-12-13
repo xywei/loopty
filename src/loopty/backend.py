@@ -37,6 +37,7 @@ class WindowRequest:
     strides: frozenset[str]
     nest: tuple[str, ...]
     description: str
+    scratchpad: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,8 +48,8 @@ class StorageResult:
     evidence_limit: str | None = None
 
 
-def _private_shape(request: WindowRequest) -> tuple[int, ...] | None:
-    """An OpenCL private array needs a constant capacity on every work item."""
+def _bounded_shape(request: WindowRequest) -> tuple[int, ...] | None:
+    """OpenCL private and local arrays need a constant allocation bound."""
     assumed = as_isl_set(request.kernel.default_entrypoint.assumptions)
     shape = []
     for extent in request.extents:
@@ -82,17 +83,27 @@ def lower_window(request: WindowRequest) -> StorageResult:
         if request.target == "opencl" and not request.private
         else lp.AddressSpace.PRIVATE
     )
+    if request.scratchpad:
+        if request.target != "opencl" or request.private or request.registers:
+            raise ValueError("invalid scratchpad address space or owner")
+        space = lp.AddressSpace.LOCAL
     shape = request.extents
-    if request.target == "opencl" and request.private:
-        shape = _private_shape(request)
+    if request.target == "opencl" and (request.private or request.scratchpad):
+        shape = _bounded_shape(request)
         if shape is None:
             return StorageResult(
                 None,
-                f"{request.description}: OpenCL private storage needs a finite "
-                "constant bound per symbolic extent; use a checked size assumption",
+                f"{request.description}: OpenCL "
+                f"{'local' if request.scratchpad else 'private'} storage needs a "
+                "finite constant bound per symbolic extent; "
+                "use a checked size assumption",
             )
     register = None
-    if request.registers or (request.registers is None and request.target == "opencl"):
+    if request.registers or (
+        request.registers is None
+        and request.target == "opencl"
+        and not request.scratchpad
+    ):
         plan = win.register_plan(
             request.kernel,
             request.array,

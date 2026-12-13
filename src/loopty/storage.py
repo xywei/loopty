@@ -10,7 +10,7 @@ a stage gives it one (:meth:`loopty.schedule.Schedule.part`). An unscoped
 stage precomputes a table. A stage at a shared prefix of the table and
 consumer loops fuses the fill there and contracts the table to a window.
 For an input read, a global source stage names the existing residence and
-a scoped private stage copies it into a window.
+a scoped private or OpenCL local stage copies it into a window.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from loopty.handles import Call, Expression
+from loopty.transfers import Space
 from loopty.window import Placement, placement_of
 
 
@@ -33,7 +34,7 @@ class Stage:
     uses: tuple[Call, ...] | None
     at: tuple[Any, ...]
     per: tuple[Any, ...]
-    memory: str
+    memory: str | Space
     reuse_over: tuple[Any, ...]
     source: Stage | None
     placement: Placement | None
@@ -75,6 +76,14 @@ class StoragePlan:
     def stages(self) -> tuple[Stage, ...]:
         return tuple(self._stages)
 
+    @property
+    def rank(self) -> int:
+        """Number of logical indices before placement."""
+        if self._part is not None:
+            return len(self._part.over)
+        typ = self._schedule.term.array_types[self._array]
+        return len(typ.axes) if typ.domain is None else typ.domain.ndim
+
     def _member(self, stage: Stage) -> None:
         if not isinstance(stage, Stage) or stage._owner is not self._owner:
             raise ValueError("the storage stage belongs to another plan")
@@ -111,7 +120,7 @@ class StoragePlan:
         uses: Any = None,
         at: tuple = (),
         per: tuple = (),
-        memory: str = "auto",
+        memory: str | Space = "auto",
         reuse_over: tuple = (),
         source: Stage | None = None,
         placement: Any = None,
@@ -126,14 +135,21 @@ class StoragePlan:
         For a part, ``at=(i,)`` requests a window filled per iteration of i.
         Its placement takes one index per axis of the part, including i.
         For a selected input read, a global stage can serve as the explicit
-        source of that private window. Its name labels the existing input.
+        source of that window. Its name labels the existing input.
+        OpenCL `local` storage belongs to a work group. Pass a Space for
+        an external adapter using loopty.transfers.transfers.
         """
         if not isinstance(name, str) or not name.isidentifier():
             raise ValueError("a stage name must be a Python identifier")
         if any(s.name == name for s in self._stages):
             raise ValueError(f"storage stage {name!r} is already declared")
-        if memory not in {"auto", "global", "local", "private"}:
-            raise ValueError("memory must be auto, global, local, or private")
+        if not isinstance(memory, Space) and memory not in {
+            "auto",
+            "global",
+            "local",
+            "private",
+        }:
+            raise ValueError("memory must be auto, global, local, private or a Space")
         if registers is not None and not isinstance(registers, bool):
             raise TypeError("registers must be True, False, or None")
         if source is not None:
@@ -156,13 +172,10 @@ class StoragePlan:
                         "a placement needs a window of the table. Give at= the "
                         "outer loops shared by the part and its reader"
                     )
-                rank = len(self._part.over)
                 array = name
             else:
-                typ = self._schedule.term.array_types[self._array]
-                rank = len(typ.axes) if typ.domain is None else typ.domain.ndim
                 array = self._array
-            placed = placement_of(placement, rank, array, f"storage stage {name}")
+            placed = placement_of(placement, self.rank, array, f"storage stage {name}")
         stage = Stage(
             name,
             self._value,
@@ -199,7 +212,13 @@ class StoragePlan:
             "stages": [
                 {
                     "name": s.name,
-                    "memory": s.memory,
+                    "memory": s.memory
+                    if isinstance(s.memory, str)
+                    else {
+                        "name": s.memory.name,
+                        "scope": s.memory.scope,
+                        "capacity": s.memory.capacity,
+                    },
                     "registers": s.registers,
                     "source": None if s.source is None else s.source.name,
                     "uses": None if s.uses is None else [repr(u) for u in s.uses],
@@ -250,6 +269,11 @@ class StoragePlan:
         return None
 
     def _limit(self) -> str | None:
+        for stage in self._stages:
+            if isinstance(stage.memory, Space):
+                return "custom spaces require an external transfer adapter"
+            if self._local(stage) and stage.registers:
+                return "a scratchpad cannot use private shift registers"
         if self._part is not None:
             return self._part_limit()
         if len(self._stages) != 1:
@@ -261,9 +285,14 @@ class StoragePlan:
             missing = self._coverage(stage)
             if missing is not None:
                 return missing
+        if self._local(stage):
+            return None
         if stage.memory not in {"auto", "private"}:
             return "explicit memory placement is not yet implemented for storage plans"
         return None
+
+    def _local(self, stage: Stage) -> bool:
+        return stage.memory == "local" and self._schedule.target == "opencl"
 
     def _part_limit(self) -> str | None:
         """What a part's plan asks that a table cannot give, or ``None``."""
@@ -285,8 +314,8 @@ class StoragePlan:
                 or source.registers is not None
             ):
                 return "the input already lives in an unscoped global stage"
-            if stage.memory != "private" or not stage.at:
-                return "an explicit copy needs a private destination with at="
+            if (stage.memory != "private" and not self._local(stage)) or not stage.at:
+                return "use a private destination with at=, or OpenCL local storage"
         elif len(self._stages) == 1:
             stage = self._stages[0]
         else:
@@ -307,7 +336,7 @@ class StoragePlan:
 
         from loopty.precompute import statement_of
 
-        if stage.memory not in {"auto", "private"}:
+        if stage.memory not in {"auto", "private"} and not self._local(stage):
             return "a scoped table window supports memory='auto' or 'private'"
         if (
             stage.name.startswith("_")

@@ -3495,6 +3495,7 @@ class Window:
     refuted: bool = False
     private: bool = True
     versioned: bool = False
+    scratchpad: bool = False
 
     @property
     def producer(self) -> Stmt:
@@ -7157,6 +7158,10 @@ class Schedule:
         it, and ``False`` otherwise; asked for where it cannot be, it is a
         ``ValueError`` with the reason. A window whose shape is a size, not a
         number, is a global temporary on OpenCL, and a private one on C.
+        With ``memory="local"``, an OpenCL work group shares a scratchpad.
+        Map work items only after contraction. Every writer must cover
+        each local axis. Cross-item dependencies remain unsupported.
+
         With ``memory="private"``, every work item owns its symbolic row.
         C uses the row's runtime extent. OpenCL needs a fixed physical array
         and derives its capacity from checked size assumptions, for example
@@ -7165,8 +7170,23 @@ class Schedule:
         """
         from loopty import window as win
 
-        if memory not in ("auto", "private"):
-            raise ValueError("contract memory must be 'auto' or 'private'")
+        if memory not in ("auto", "private", "local"):
+            raise ValueError("contract memory must be 'auto', 'private' or 'local'")
+        scratchpad = memory == "local"
+        if scratchpad:
+            from loopty.storage import UnsupportedStoragePlan
+
+            if self.target != "opencl":
+                raise UnsupportedStoragePlan("work-group local storage requires OpenCL")
+            if registers:
+                raise UnsupportedStoragePlan(
+                    "a scratchpad cannot use private shift registers"
+                )
+            if any((_grid_axis(tag, name) or "").startswith("l.")
+                   for name, tag in self._tags.items()):
+                raise UnsupportedStoragePlan(
+                    "place the scratchpad before mapping work items"
+                )
         array = self._array(handle, f"contract({handle!r})")
         term = self._term
         arrtype = term.array_types.get(array)
@@ -7387,7 +7407,8 @@ class Schedule:
             readers=tuple(readers),
             schedule=self._first(),
             steps=self._records,
-            private=literal or memory == "private",
+            private=not scratchpad and (literal or memory == "private"),
+            scratchpad=scratchpad,
             versioned=versioned,
         )
         clobbered = self._clobbered(
@@ -7503,6 +7524,7 @@ class Schedule:
                 placement=chosen,
                 extents=tuple(extents),
                 private=window.private,
+                scratchpad=window.scratchpad,
                 target=self._target,
                 registers=registers,
                 producers=tuple(ids[producer.id] for producer in producers),
@@ -8573,11 +8595,13 @@ class Schedule:
             )
 
     def implement(self, where: Any, *, using: Any, inputs: tuple[Any, ...]) -> Schedule:
-        """Replace one final assignment with an explicitly chosen library call.
+        """Implement a final assignment or one expression in it by a library call.
 
+        Pass an output array or a selector such as ``k.y.call(exp, reading=k.x)``.
         Give the input arrays in the order the declared reference takes them.
-        Its expansion must match the assignment exactly. The target symbol's
-        numerical agreement remains an assumption in :meth:`facts`.
+        Its expansion must match the selected expression exactly. The symbol's
+        numerical agreement remains an assumption in :meth:`facts`. A nested
+        call also requires a separate assumption about the complete output.
         """
         from loopty.implementation import implement
 
@@ -9280,6 +9304,21 @@ class Schedule:
             sums,
             self._lowering.insn_ids,
         )
+        if work is not None:
+            # A missing local axis would duplicate a store across the group.
+            # Ordinary dependence checks below still exclude cross-item reads.
+            for window in self._windows.values():
+                if window.scratchpad:
+                    for axis in work.axes:
+                        if axis.startswith("l.") and any(
+                            work.loops[p.id][axis] is None for p in window.producers
+                        ):
+                            from loopty.storage import UnsupportedStoragePlan
+
+                            raise UnsupportedStoragePlan(
+                                f"{text}: scratchpad writer must cover "
+                                f"local axis {axis}"
+                            )
         unordered = frozenset().union(*draft.outside.values())
         record = Step(
             text=text,
@@ -9614,16 +9653,22 @@ class Schedule:
         """
         deps, total = self._deps, self._deps_total
         private = self._private_windows()
-        if work is None or total is None or not private:
+        if work is None or total is None or not self._windows:
             return deps, total
+        # A work-group scratchpad separates groups, never lanes of a group.
+        groups = tuple(axis for axis in work.axes if axis.startswith("g."))
+        scratch = {w.array for w in self._windows.values() if w.scratchpad}
         kept: list[_Dep] = []
         removed: isl.Map | None = None
         for dep in deps:
-            if dep.array not in private or (dep.window is None and dep.kind == "raw"):
+            axes = work.axes if dep.array in private else (
+                groups if dep.array in scratch else ()
+            )
+            if not axes or (dep.window is None and dep.kind == "raw"):
                 kept.append(dep)
                 continue
             shared: isl.Map | None = None
-            for axis in work.axes:
+            for axis in axes:
                 one = self._shared(dep, reindex, work, axis)
                 shared = one if shared is None else shared.intersect(one)
             assert shared is not None  # there is an axis
@@ -10127,6 +10172,8 @@ class Schedule:
                 "(in global memory on OpenCL); a window of a number of cells is "
                 "each work item's own"
             )
+            if window is not None and window.scratchpad:
+                fix = "work items in one group share this scratchpad slot"
             return f"{text} illegal: {pair}{at}; {fix}"
         first, second = self._named(
             (source_id, source_coords), (sink_id, sink_coords)
@@ -10500,6 +10547,8 @@ class Schedule:
                 "shared by them, which nothing orders; a window of a number of "
                 "cells is each work item's own"
             )
+        if window is not None and window.scratchpad:
+            why = "scratchpad transfers between work items require synchronization"
         message = (
             f"{text} illegal: {pair} on another work item{at}: {how}, and {why}"
             f"{note}{''.join(hints)}"

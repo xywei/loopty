@@ -40,6 +40,7 @@ def _request_key(request: Any, name: str, space: Any) -> str:
             request.target,
             request.registers,
             request.private,
+            request.scratchpad,
             request.producers,
             request.nest,
             request.strides,
@@ -107,6 +108,10 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
         if request.target == "opencl" and not request.private
         else lp.AddressSpace.PRIVATE
     )
+    if request.scratchpad:
+        if request.target != "opencl" or request.private or request.registers:
+            raise InvalidStorageEvidence("invalid scratchpad owner")
+        required_space = lp.AddressSpace.LOCAL
     if space != required_space:
         raise InvalidStorageEvidence("storage address space contradicts its owners")
     source = request.kernel
@@ -150,9 +155,10 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
     shape = request.extents
     if (
         request.target == "opencl"
-        and request.private
+        and (request.private or request.scratchpad)
         and any(not isinstance(x, int) for x in shape)
     ):
+        kind = "local" if request.scratchpad else "private"
         fresh = output.default_entrypoint.temporary_variables.get(name)
         bounds = as_isl_set(before.assumptions)
         if (
@@ -160,7 +166,7 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
             or not isinstance(fresh.shape, tuple)
             or len(fresh.shape) != len(shape)
         ):
-            raise InvalidStorageEvidence("private allocation rank differs")
+            raise InvalidStorageEvidence(f"{kind} allocation rank differs")
         for extent, capacity in zip(shape, fresh.shape, strict=True):
             if isinstance(extent, int) and capacity == extent:
                 continue
@@ -169,7 +175,7 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
                 or type(capacity) is not int
                 or capacity < 1
             ):
-                raise InvalidStorageEvidence("invalid constant private allocation")
+                raise InvalidStorageEvidence(f"invalid constant {kind} allocation")
             axis = bounds.find_dim_by_name(isl.dim_type.param, extent.name)
             if (
                 axis < 0
@@ -177,13 +183,13 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
                     isl.dim_type.param, axis, capacity + 1
                 ).is_empty()
             ):
-                raise InvalidStorageEvidence("private allocation can be too small")
+                raise InvalidStorageEvidence(f"{kind} allocation can be too small")
             if (
                 capacity > 1
                 and bounds.fix_val(isl.dim_type.param, axis, capacity).is_empty()
             ):
                 raise InvalidStorageEvidence(
-                    "private allocation differs from the checked bound"
+                    f"{kind} allocation differs from the checked bound"
                 )
         shape = fresh.shape
     temps[name] = lp.TemporaryVariable(
