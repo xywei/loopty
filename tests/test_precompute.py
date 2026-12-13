@@ -324,6 +324,46 @@ def test_the_lean_statement_of_a_loop_table_is_made() -> None:
     assert not row.term.lean_obligation().declined
 
 
+def test_a_tables_value_equation_reads_its_calls_as_the_goal_does() -> None:
+    """``G[c, q, s] = exp(...)``, the table's value equation, has the goal's ``exp``.
+
+    The equation was built from the statement as traced, where ``exp`` is a
+    call of a function lanky has no node for, while the goal is in the
+    theorems' spelling (:func:`loopty.math.as_stated`). Lean bound the first
+    as a parameter ``(exp : Int → Int)`` beside the goal's ``Real.exp``, and
+    the row did not typecheck with Mathlib: it was not proved, and said so.
+    """
+    from lanky.obligations import part_statement
+
+    fast = per_class()
+    (row,) = rows(fast)["rewrite"]
+    obligation = row.term.lean_obligation()
+    assert not obligation.declined
+    assert obligation.parts
+    for part in obligation.parts:
+        source = part_statement(part, "table_row").source("sorry")
+        assert "(exp :" not in source, source
+        assert "Real.exp" in source, source
+
+
+def test_a_tables_row_bounds_the_values_of_the_index_array_it_reads() -> None:
+    """``G[cls[e], q, s]`` is rewritten by the table's equation, for ``c`` below ``nc``.
+
+    That premise holds because ``cls``'s values are points of ``Fin[nc]``,
+    its sort, which the contract checks; the statement takes it as a
+    hypothesis after the family (``lanky.lean.codomain_bound``). Without it
+    the row's statement is weaker than the claim the code makes, and Lean
+    cannot rewrite by the table.
+    """
+    from lanky.obligations import part_statement
+
+    fast = per_class()
+    (row,) = rows(fast)["rewrite"]
+    (part,) = row.term.lean_obligation().parts
+    source = part_statement(part, "table_row").source("sorry")
+    assert "(cls cls_arg : Int) < nc" in source, source
+
+
 def test_the_converse_row_is_decided_and_rests_on_the_tables() -> None:
     fast = per_class()
     back = fast.substitute(fast.G)

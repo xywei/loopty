@@ -714,6 +714,12 @@ class Unfolded:
             for name, typ in (*self.term.params, *self.term.temporaries)
             if _real_sort(typ)
         }
+        for name, typ in (*self.term.params, *self.term.temporaries):
+            element = getattr(typ, "dtype", None)
+            if isinstance(element, FinType) and name not in sorts:
+                # an index array's values are points of its Fin, which the
+                # contract checks; lanky states the bound after the family
+                sorts[name] = element
         parts = []
         for k, plan_ in enumerate(self.plans):
             claim = Claim(self.term, sorts=sorts)
