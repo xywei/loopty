@@ -77,6 +77,7 @@ footer{font-size:13px;color:#47625e}
 ["domain.Sigma","Sigma[i: Fin[n], Fin[i + 1]]","Give each outer index its own inner extent.","The fiber can only depend on available indices and parameters.","Where pack Arr"],
 ["idx.Distinct","Distinct[Fin[n]]","Declare a uniqueness requirement for indirect indices.","The caller must satisfy the distinctness contract.","Fin Arr atomic"],
 ["arr.Arr","Arr[Fin[m], Fin[n], Real]","Specify the axes and scalar type of an array.","Shared extents must agree across arguments.","kernel layout Fin"],
+["footprints.footprint","footprint(s, k.x, at=(k.i.outer,))","Group input cells by the loops identifying a tile.","All reads need exact affine domains.","layout transfers split"],
 ["layout.layout","layout(address)","Describe how logical cells map to physical addresses.","Inspect the layout facts and domain before reusing storage.","pack Arr facts"]
 ]],
 ["Expressions","#245c92","#e5effa",[
@@ -149,6 +150,7 @@ footer{font-size:13px;color:#47625e}
 ["schedule.Schedule.artifact_facts","s.artifact_facts()","Inspect a compiled C artifact on example inputs.","Compiler assumptions and declined inspections remain visible.","simd facts scheduled_facts"],
 ["slots.compare_slots","compare_slots(a, b, array=p.f)","Compare slot coordinates at each active access.","The same slot index can have different physical addresses.","contract compare_order law"],
 ["order.compare_order","compare_order(left, right).witness","Compare two recipes on the same serial domain.","Equal statement order alone says nothing about reduction terms or numerical agreement.","compose interchange facts"],
+["launches.launch_plan","launch_plan(s, after=p.flux)","Inspect the generated launch sequence or separate two phases.","Explicit boundaries require complete loops on the original OpenCL schedule.","program fuse scheduled_facts"],
 ["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
 ]]
 ]
