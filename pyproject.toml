@@ -71,9 +71,9 @@ dependencies = [
     # loops over a conclusion's points with assert steps, all of which 0.5
     # cannot read. Optional rewrite search also needs lanky.derivation,
     # which is absent from the released 0.6.0 wheel (see docs/egraphs.md).
-    # The online softmax claims (loopty.known_attention) also need
+    # The online softmax claims (loopty.stdlib.attention) also need
     # lanky.known.one_more_block, which a lanky after 0.6.0 has: asked for with
-    # 0.6.0 they say so, and everything else, loopty.known.exp_as_exp2 too,
+    # 0.6.0 they say so, and everything else, loopty.stdlib.identities.exp_as_exp2 too,
     # imports. The floor moves to that release when it is cut.
     "lanky>=0.6.0",
 ]
@@ -84,17 +84,15 @@ dependencies = [
 # target, which loopty's is built on. CI never runs a device; the runs on real
 # devices are in docs/device-runs.md.
 opencl = ["pyopencl>=2022.3"]
-# The search over term steps (loopty.search): the high-precision reference
-# and a tabulation's coefficients are computed with mpmath, imported only
-# when they are, and a missing mpmath is refused naming this extra. The dev
-# group has it through lanky's cas extra.
-search = ["mpmath>=1.3"]
+# Tabulation and high-precision reference evaluation use mpmath on demand.
+# The development group has it through lanky's cas extra.
+precision = ["mpmath>=1.3"]
 # The native run of loopty.math's Bessel functions, whose reference is scipy's.
 # The compiled run calls the target's library and needs none of it.
 special = ["scipy>=1.13"]
 # The CUDA target's launches (loopty.cuda, experimental): NVIDIA's cuda.core
 # over the machine's CUDA 13 toolkit, imported only when a kernel is loaded,
-# and ml_dtypes for bfloat16 as a storage type. nvcc and CUTLASS are found on
+# and ml_dtypes for bfloat16 as a storage type. nvcc is found on
 # the machine, not installed (docs/cuda.md). CI builds and runs no CUDA.
 cuda = ["cuda-core[minimal-sysctk13]>=1.3", "ml_dtypes>=0.5"]
 
@@ -138,6 +136,7 @@ include = [
     "/docs",
     "/scripts",
     "/benchmarks",
+    "/.agents/skills",
     "/CHANGELOG.md",
 ]
 
@@ -180,13 +179,14 @@ select = ["E", "F", "I", "UP", "W"]
 "examples/*.py" = ["F821"]
 # Claims are statements too, and FlashAttention names its running sum and
 # weighted sum l and O: the readable names, kept.
-"src/loopty/known_attention.py" = ["F821", "E741"]
+"src/loopty/stdlib/attention.py" = ["F821", "E741"]
 "examples/attention.py" = ["F821", "E741"]
-# The kernels a platform is measured with (loopty.platform.measure).
-"src/loopty/microbench.py" = ["F821"]
+# The kernels a platform is measured with (benchmarks.experiments.platform.measure).
+"benchmarks/experiments/microbench.py" = ["F821"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 # Deprecations are errors, so that one of ours cannot hide in the noise of a
 # run that compiles C. The two exceptions are loopy's own and cannot be avoided

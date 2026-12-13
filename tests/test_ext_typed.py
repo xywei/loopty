@@ -5,11 +5,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from benchmarks.kernels import Epilogue, Gemm, Simd, gemms, match_gemms, specialize
 from lanky.check import import_path
 from lanky.terms import Var
 
 from loopty import Schedule
-from loopty.loopy_ext import Epilogue, Gemm, Simd, match_gemms
 
 ROOT = Path(__file__).resolve().parents[1]
 example = import_path(str(ROOT / "examples/typed_gemm.py"))
@@ -23,7 +23,7 @@ def test_typed_profile_and_named_plan():
     previous = Gemm(*shape, allow_mma=True, epilogue=Epilogue(bias=True, relu=True))
     assert benchmark.specialize(shape, scale=1.0, relu=True) == previous
     assert built.source() == previous.build(built.schedule).source()
-    chain = Schedule(example.linear).gemms(m=1024, n=1024, k=1024)
+    chain = gemms(Schedule(example.linear), m=1024, n=1024, k=1024)
     with pytest.raises(ValueError, match="MMA"):
         chain.plan(built.schedule)
     (step,) = chain.plan(built.schedule, allow_mma=True).steps
@@ -32,11 +32,11 @@ def test_typed_profile_and_named_plan():
 
 
 def test_rectangular_inputs_and_bias_binding():
-    s = Schedule(example.matmul).specialize(m=2, n=3, k=4)
+    s = specialize(Schedule(example.matmul), m=2, n=3, k=4)
     a = np.arange(8.0).reshape(2, 4)
     b = np.arange(12.0).reshape(4, 3)
     np.testing.assert_array_equal(s.build(Simd()).run(a, b), a @ b)
-    (p,) = Schedule(example.linear).gemms(m=2, n=3, k=4)
+    (p,) = gemms(Schedule(example.linear), m=2, n=3, k=4)
     with pytest.raises(ValueError, match="needs input buffer b"):
         p.prepare(dict(A=a, B=b), Simd())
     bias = np.array([2.0, -80.0, -20.0])

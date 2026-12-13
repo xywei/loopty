@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 from lanky.check import import_path
 
+from benchmarks.kernels import Mma, specialize
 from loopty import Schedule
-from loopty.loopy_ext import Mma
 
 linear = import_path(
     str(Path(__file__).resolve().parents[1] / "examples/typed_gemm.py")
@@ -20,7 +20,7 @@ linear = import_path(
 
 def build(shape, rows, tiles, depth, stages, group, swizzle, unroll=1):
     m, n, k = shape
-    problem = Schedule(linear).specialize(m=m, n=n, k=k, allow_mma=True)
+    problem = specialize(Schedule(linear), m=m, n=n, k=k, allow_mma=True)
     tile = Mma(
         sm=90,
         warps=(rows, 4 // rows),

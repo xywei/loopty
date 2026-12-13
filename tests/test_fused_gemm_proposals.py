@@ -3,9 +3,8 @@
 from pathlib import Path
 
 import pytest
+from benchmarks.kernels import Epilogue, Gemm
 from lanky.check import import_path
-
-from loopty.loopy_ext import Epilogue, Gemm
 
 bench = import_path(
     str(Path(__file__).resolve().parents[1] / "benchmarks/fused_gemm.py")

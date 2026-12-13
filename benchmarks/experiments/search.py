@@ -7,7 +7,7 @@ table, are schedule steps (:meth:`loopty.schedule.Schedule.precompute`,
 machine, its special functions' cost against its memory's rate. So they are
 searched, per platform, and every candidate is checked before it is timed::
 
-    from loopty.search import search
+    from benchmarks.experiments.search import search
 
     frontier = search(pairs, inputs=big, platform="avx2.json", within=1e-12,
                       tabulate={exp: (-30.0, 0.0)})
@@ -42,13 +42,13 @@ with its error. Then the wall.
 kept apart (not a compile time: the gates before have usually built the
 kernel), three untimed calls, then three rounds of seven timed calls
 with the candidates shuffled in each round by a fixed seed
-(:mod:`loopty.timing`); per candidate the median, the interquartile range
+(:mod:`benchmarks.experiments.timing`); the median, interquartile range
 and the minimum. Two candidates are ordered only when their interquartile
 ranges are disjoint; otherwise they tie. Where the kernel as written varies
 by more than ten percent the whole run is marked noisy.
 
 *The model* orders candidates and ranks no measured one: a predicted wall
-from the platform's measured costs (:mod:`loopty.platform`), the larger of
+from the platform costs (:mod:`benchmarks.experiments.platform`), the larger of
 the operations' time and the memory's. Where there are more than ``budget``
 candidates it does decide which are measured, and the ones it leaves out are
 listed by recipe; it is reported beside every measured wall with the rank
@@ -64,15 +64,17 @@ from __future__ import annotations
 import itertools
 import json
 import math
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from loopty.egraphs import ContractionSearch, RewriteSearch
+    from benchmarks.experiments.egraphs import ContractionSearch, RewriteSearch
+    from loopty.precompute import Table
 
 import numpy as np
+
+from loopty.proof_gate import proof_gate
 
 __all__ = ["Dropped", "Frontier", "Point", "search", "spearman"]
 
@@ -159,7 +161,7 @@ def _faster(a: Point, b: Point) -> bool:
 
     Apart by more than :data:`MARGIN` of ``b``'s.
     """
-    from loopty.timing import disjoint
+    from benchmarks.experiments.timing import disjoint
 
     return disjoint(a.iqr, b.iqr) and a.median < b.median * (1.0 - MARGIN)
 
@@ -521,6 +523,19 @@ def _handles(schedule: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     return loops, arrays
 
 
+def table_cells(table: Table, sizes: Mapping[str, int]) -> int | None:
+    """How many cells ``table`` has at ``sizes``; ``None`` where a size is unknown."""
+    from lanky.terms import evaluate
+
+    total = 1
+    for extent in table.shape:
+        try:
+            total *= int(evaluate(extent, dict(sizes)))
+        except Exception:  # noqa: BLE001 - a size not given
+            return None
+    return total
+
+
 def precompute_options(
     base: Any, sizes: Mapping[str, int], most: int = MOST_AXES
 ) -> list[tuple[str, tuple[Any, ...], tuple[str, ...] | None, Any]]:
@@ -535,7 +550,6 @@ def precompute_options(
         count_parts,
         fresh_names,
         precompute_term,
-        table_cells,
     )
     from loopty.trace import reductions_in
 
@@ -814,7 +828,7 @@ def candidates(
                 )
             )
     if rewrite is not None:
-        from loopty.egraphs import proposals
+        from benchmarks.experiments.egraphs import proposals
 
         variants = []
         for alternative in proposals(base, rewrite, cache=cache):
@@ -993,7 +1007,6 @@ def _resident_tables(
     """
     from lanky.prelude import Real
 
-    from loopty.precompute import table_cells
 
     tables = getattr(schedule, "precomputed", ())
     if not tables or schedule.target != "c":
@@ -1128,144 +1141,6 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
 # {{{ the gates
 
 
-def _settle(fact: Any) -> Any:
-    from loopty.precompute import _settled
-
-    return _settled(fact)
-
-
-def proof_gate(
-    schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
-) -> tuple[str | None, str, list[Any]]:
-    """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
-
-    ``baseline`` are the facts of the kernel as written, whose assumptions
-    are not a candidate's own.
-    """
-    from lanky.ledger import STATUS_STRENGTH, Ledger, Status
-
-    facts = [_settle(fact) for fact in schedule.facts()]
-    if minimum is not None:
-        from lanky.check import establish
-
-        # Account for the cited claims, including their faithful readings.
-        # Never upgrade a tested row simply because its claim was proved.
-        # A claim a rewrite into= a program only cites is not one the row rests
-        # on: nothing checks the program against it, so it is not support.
-        known_ids = {fact.id for fact in facts}
-        for change in getattr(schedule, "rewrites", ()):
-            identities = [step.identity for step in change.steps]
-            for identity in identities:
-                claim = identity.theorem
-                if claim.fact_id not in known_ids:
-                    reading = claim.faithful_fact()
-                    facts.extend((reading, establish(claim.fact(reading))))
-                    known_ids.add(claim.fact_id)
-        if minimum != "tested":
-            facts = [
-                establish(f) if f.kind == "rewrite" and f.status is Status.TESTED else f
-                for f in facts
-            ]
-    ledger = Ledger(facts)
-    known = {
-        (fact.kind, fact.statement)
-        for fact in baseline
-        if fact.status is Status.ASSUMED
-    }
-    weakest = Status.CERTIFIED
-    for fact in facts:
-        if fact.status is Status.REFUTED:
-            reason = fact.provenance.get("reason") or fact.statement
-            return f"refuted: {reason}", "refuted", facts
-    if minimum is not None:
-        # A missing equality row cannot pass the minimum vacuously. Structural
-        # rewrites may bundle several applications into a single row. Count
-        # each citation only when the ledger also tracks its prerequisite.
-        required = Counter(
-            step.identity.fact_id
-            for change in getattr(schedule, "rewrites", ())
-            for step in change.steps
-        )
-        for fact in ledger:
-            if fact.kind != "rewrite":
-                continue
-            cited = fact.provenance.get("theorems", (fact.provenance.get("theorem"),))
-            required.subtract(name for name in cited if name in fact.rests_on)
-        missing = list(required.elements())
-        if missing:
-            return (
-                f"missing rewrite evidence for {', '.join(missing)}",
-                "assumed",
-                facts,
-            )
-    for fact in facts:
-        own = fact.kind in ("rewrite", "tabulation-bound", "tabulation-table")
-        if not own:
-            continue
-        support = ledger.support(fact)
-        effective = support.effective
-        if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
-            weakest = effective
-        if minimum is not None and fact.kind == "rewrite":
-            if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
-                reason = (
-                    f"rewrite evidence {effective.value} below {minimum}: "
-                    f"{fact.statement}"
-                )
-                if fact.status is not effective:
-                    # Explain the ledger's verdict without changing it. A Lean
-                    # proof may still rest on a tested Python annotation reading.
-                    via = f" by {fact.decided_by}" if fact.decided_by else ""
-                    reason += f" (rewrite {fact.status.value}{via}"
-                    if support.under:
-                        reason += f", unresolved prerequisite {support.under[0]}"
-                    else:
-                        pending = list(fact.rests_on)
-                        seen = set()
-                        while pending:
-                            key = pending.pop()
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                            prerequisite = ledger[key]
-                            if prerequisite.status is effective:
-                                reason += f", prerequisite {key} is {effective.value}"
-                                break
-                            pending.extend(prerequisite.rests_on)
-                    reason += ")"
-                return reason, effective.value, facts
-        if fact.kind == "rewrite" and fact.id.startswith(("precompute:", "recompute:")):
-            if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status.DECIDED]:
-                return (
-                    f"the equality of an exact step is worth {effective.value}, below "
-                    f"decided: {fact.statement}",
-                    effective.value,
-                    facts,
-                )
-        if fact.kind == "tabulation-bound":
-            reached = fact.provenance.get("goal_reached")
-            if (
-                STATUS_STRENGTH[fact.status] < STATUS_STRENGTH[Status.TESTED]
-                or not reached
-            ):
-                return (
-                    f"a tabulation bound is {fact.status.value} with "
-                    f"{reached or 0} points reached: {fact.statement}",
-                    fact.status.value,
-                    facts,
-                )
-    new = [
-        fact
-        for fact in facts
-        if fact.status is Status.ASSUMED and (fact.kind, fact.statement) not in known
-    ]
-    if new:
-        listed = "; ".join(fact.statement for fact in new[:3])
-        return f"assumed where the kernel as written is not: {listed}", "assumed", facts
-    text = weakest.value if weakest is not Status.CERTIFIED else "-"
-    return None, text, facts
-
-
 def accuracy(schedule: Any, arguments: Mapping[str, Any], ref: Any) -> dict[str, Any]:
     """The largest error of ``schedule``'s compiled outputs against the reference."""
     from loopty.executor import LoopyExecutor, _copy
@@ -1305,7 +1180,7 @@ def accuracy(schedule: Any, arguments: Mapping[str, Any], ref: Any) -> dict[str,
 
 
 def _platform(platform: Any) -> Any:
-    from loopty.platform import Platform
+    from benchmarks.experiments.platform import Platform
 
     if platform is None or isinstance(platform, Platform):
         return platform
@@ -1355,7 +1230,7 @@ def search(
     ``inputs`` are the arguments the wall is measured on (production
     sizes), and ``accuracy_inputs`` those the error is measured on, the
     schedule's example inputs (or its file's) by default, and ``inputs``
-    where there are none. ``platform`` is a :class:`loopty.platform.Platform`
+    where there are none. Pass a :class:`benchmarks.experiments.platform.Platform`
     or a path to one. Without one, enumeration order replaces model ranking
     within the budget unless ``rank_by_work=True`` requests an estimate of
     relative operations and loads. A supplied profile takes precedence.
@@ -1368,8 +1243,9 @@ def search(
     and C executors. Clear it to release them. Every search replays steps and
     checks evidence, artifacts and accuracy again on its own inputs.
     """
+    from benchmarks.experiments.timing import machine_state, prepare, timed
     from loopty.reference import reference
-    from loopty.timing import examples_of, machine_state, prepare, timed
+    from loopty.rewriting import examples_of
 
     if rewrite is not None and minimum_rewrite is None:
         minimum_rewrite = "tested"
@@ -1441,7 +1317,9 @@ def search(
             )
         built = [baseline, *keep]
     say("checking the ledgers")
-    base_facts = [_settle(fact) for fact in baseline.schedule.facts()]
+    from loopty.oracle import settle
+
+    base_facts = [settle(fact) for fact in baseline.schedule.facts()]
     passed: list[Candidate] = []
     for candidate in built:
         try:

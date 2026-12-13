@@ -199,7 +199,7 @@ cuda = [
 opencl = [
     { name = "pyopencl" },
 ]
-search = [
+precision = [
     { name = "mpmath" },
 ]
 special = [
@@ -221,13 +221,13 @@ requires-dist = [
     { name = "lanky", editable = "../lanky" },
     { name = "loopy", specifier = ">=2025.2,<2026.2" },
     { name = "ml-dtypes", marker = "extra == 'cuda'", specifier = ">=0.5" },
-    { name = "mpmath", marker = "extra == 'search'", specifier = ">=1.3" },
+    { name = "mpmath", marker = "extra == 'precision'", specifier = ">=1.3" },
     { name = "numpy", specifier = ">=2" },
     { name = "pymbolic", specifier = ">=2025.1" },
     { name = "pyopencl", marker = "extra == 'opencl'", specifier = ">=2022.3" },
     { name = "scipy", marker = "extra == 'special'", specifier = ">=1.13" },
 ]
-provides-extras = ["opencl", "search", "special", "cuda"]
+provides-extras = ["opencl", "precision", "special", "cuda"]
 
 [package.metadata.requires-dev]
 dev = [

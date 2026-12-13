@@ -61,8 +61,7 @@ def test_native_call_loop(tmp_path, monkeypatch):
     pytest.importorskip("egglog")
     if not hasattr(pytest.importorskip("lanky.known"), "two_passes"):
         pytest.skip("needs Lanky two_passes")
-    monkeypatch.syspath_prepend(str(root))
-    import blas_cpu_loopty as plans
+    from benchmarks import blas_cpu_loopty as plans
 
     # Keep the two generated libraries live to catch reused loader paths.
     schedule = next(plans.schedules(8))

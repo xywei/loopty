@@ -1,6 +1,6 @@
 """Compare automatic Gaussian pair schedules at equal measurement budgets.
 
-Run python benchmarks/gaussian_pair_search.py --budgets 4 6 [--platform profile.json].
+Run python -m benchmarks.gaussian_pair_search --budgets 4 6 [--platform profile.json].
 Each line reports one independent search. Existing uses the supplied profile
 when available, without rewriting. Tree adds factoring in enumeration order.
 Work ranks that same space by estimated operations. Ranked uses the supplied
@@ -17,8 +17,8 @@ from pathlib import Path
 
 from lanky.check import import_path
 
-from loopty.egraphs import RewriteSearch
-from loopty.search import search
+from benchmarks.experiments.egraphs import RewriteSearch
+from benchmarks.experiments.search import search
 
 
 def compare(*, budgets=(4, 6), platform=None, seed=17, **shape):

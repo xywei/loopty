@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from benchmarks.experiments import egraphs
+from benchmarks.experiments.egraphs import RewriteSearch, propose
 from lanky import claim
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Schedule, egraphs, kernel
-from loopty.egraphs import RewriteSearch, propose
+from loopty import Arr, Fin, Schedule, kernel
 
 
 @claim

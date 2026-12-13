@@ -1,6 +1,6 @@
 """Budget selection after reserving the original kernel's slot."""
 
-from loopty.search import Candidate, _rank_alternatives
+from benchmarks.experiments.search import Candidate, _rank_alternatives
 
 
 def option(kind, ns=None):
@@ -49,10 +49,9 @@ def test_small_budget_reserves_source_and_then_rewrite(monkeypatch):
     from pathlib import Path
 
     import pytest
+    from benchmarks.experiments.egraphs import RewriteSearch
+    from benchmarks.experiments.search import search
     from lanky.check import import_path
-
-    from loopty.egraphs import RewriteSearch
-    from loopty.search import search
 
     pytest.importorskip("egglog")
     pytest.importorskip("lanky.derivation")
@@ -62,7 +61,7 @@ def test_small_budget_reserves_source_and_then_rewrite(monkeypatch):
     def favor_tables(schedule, platform, sizes):
         return 1 if any("precompute" in step for step in schedule.history) else 99
 
-    monkeypatch.setattr("loopty.search.predict", favor_tables)
+    monkeypatch.setattr("benchmarks.experiments.search.predict", favor_tables)
     for budget in (1, 2):
         result = search(
             bench.outer,

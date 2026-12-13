@@ -3,9 +3,8 @@
 import loopy as lp
 import pymbolic.primitives as p
 import pytest
-
-from loopty.loopy_ext.fragment_checks import check_fragments
-from loopty.loopy_ext.fragments import gemm
+from benchmarks.kernels.fragment_checks import check_fragments
+from benchmarks.kernels.fragments import gemm
 
 _SHAPE = (32, 96, 12)
 _TILE = dict(warps=2, tiles_m=2, tiles_n=2)

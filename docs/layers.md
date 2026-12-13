@@ -1,0 +1,80 @@
+# Where a change belongs
+
+Start with a typed Python definition of the computation. Express a transform
+as a function taking a schedule and returning a schedule. Only add a new
+primitive when the existing operations cannot express the change or cannot
+check its obligations.
+
+## Compose the checked steps
+
+Use the [typed matrix product](../examples/typed_gemm.py) from the checkout.
+The function below also works on other kernels with two independent output
+loops. The handles belong to the supplied kernel.
+
+```python
+from loopty import Schedule
+from examples.typed_gemm import matmul
+
+def tile_outputs(s, i, j, rows, cols):
+    tiled = s.tile(i, j, rows, cols)
+    return tiled.tag({i.inner: "ilp", j.inner: "ilp"})
+
+base = Schedule(matmul, target="c")
+candidate = tile_outputs(base, matmul.i, matmul.j, 2, 4)
+print(candidate.history)
+```
+
+The two calls record separate steps. Each can refuse an illegal transform.
+The input schedule is still available for a different experiment. The
+[standard recipe](../src/loopty/stdlib/transforms.py) implements this
+composition with argument validation. No registration or compiler dispatch
+is needed to write another one.
+
+## Keep the dependencies one way
+
+| Location | What belongs here |
+| --- | --- |
+| [Core](../src/loopty) | Typed expressions, domains, dependencies, transformations, evidence and lowering. A primitive should state its preconditions and explain a refusal. |
+| [Standard library](../src/loopty/stdlib) | Reusable Python recipes, functions and claims that users import explicitly. They use core operations and carry their ordinary evidence. |
+| [Examples](../examples) | Concrete kernels and target-specific demonstrations such as the Hopper [collective](../examples/cuda/hopper/mma.py). |
+| [Benchmarks](../benchmarks) | Specialized implementations, platform calibration, proposed rewrites, ranking, timing and comparisons with vendor libraries. |
+| [Agent skills](../.agents/skills) | How to plan experiments, interpret measurements and decide what to try next. |
+
+The wheel contains the core and standard library. Use a checkout or source
+distribution for the other layers. Run benchmark modules from the checkout
+root. For instance, this emits CUDA without a GPU.
+
+```sh
+python -m benchmarks.profile_mma 1024 1024 1024 --tiles 2 4 --depth 8 \
+    --stages 3 --swizzle AB --group 8 --unroll 3 --emit
+```
+
+Keep the dependency on Loopy unmodified. A target can implement a general
+operation such as [declaring a collective](cuda.md). The example that uses it
+supplies the concrete instruction, headers, layout and reference body.
+Checkout-only implementations can help evaluate a proposed primitive before
+it enters the core. A successful timing or numerical comparison is evidence
+about a run. It does not prove that an optimization preserves semantics.
+
+## Migration
+
+These changes remove the old imports and methods. Do not install a separate
+package named `benchmarks`. Run `python -m` from the repository root or add
+that directory to `PYTHONPATH` when launching a script by path.
+
+| Previously | Now |
+| --- | --- |
+| `loopty[search]` for mpmath | `loopty[precision]` for tabulation and high-precision reference values |
+| `s.register_tile(i, j, rows, cols)` | `loopty.stdlib.transforms.register_tile(s, i, j, rows, cols)` |
+| `loopty.math.relu` | `loopty.stdlib.activations.relu` or `where(x < 0.0, 0.0, x)` |
+| `loopty.special` | `loopty.stdlib.special` |
+| `loopty.known.exp_as_exp2` | `loopty.stdlib.identities.exp_as_exp2` |
+| Online softmax claims in `loopty.known` | `loopty.stdlib.attention` |
+| `loopty.pipeline.mainloop`, `attention` | `loopty.stdlib.pipeline` |
+| `loopty.loopy_ext` and its submodules | `benchmarks.kernels` and corresponding submodules |
+| `s.specialize(...)`, `s.gemms(...)` | `benchmarks.kernels.specialize(s, ...)`, `benchmarks.kernels.gemms(s, ...)` |
+| `loopty.cuda.mma_bf16_64x128`, `loopty.cuda.cutlass` | [Hopper example](../examples/cuda/hopper) |
+| `loopty.search.proof_gate` | `loopty.proof_gate.proof_gate` |
+| `loopty.search`, `platform`, `timing`, `microbench`, `egraphs`, `contractions` | Corresponding modules in `benchmarks.experiments` |
+| `loopty platform`, `loopty search` | `python -m benchmarks.experiments platform`, `python -m benchmarks.experiments search` |
+| `loopty.hexahedra_workgroup`, `loopty.development_window` | Corresponding modules in `benchmarks` |

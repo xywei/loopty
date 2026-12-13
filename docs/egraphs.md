@@ -15,7 +15,7 @@ Egglog is optional. The regular compiler and search work without it.
 ```sh
 uv sync --group dev --python 3.13
 uv pip install egglog==14.0.0
-uv run --no-sync python scripts/egraph_probe.py
+uv run --no-sync python -m scripts.egraph_probe
 uv run --no-sync python -m pytest -q tests/test_egraphs.py
 ```
 
@@ -25,8 +25,8 @@ The [benchmark](../benchmarks/egraph_search.py) defines the kernel
 
 ```python
 from benchmarks.egraph_search import collect, fixture, outer
-from loopty.egraphs import RewriteSearch
-from loopty.search import search
+from benchmarks.experiments.egraphs import RewriteSearch
+from benchmarks.experiments.search import search
 
 frontier = search(
     outer,
@@ -47,7 +47,7 @@ existing search. A cheaper expression can still lose on a particular machine.
 
 ## How a proposal reaches the compiler
 
-1. [Loopty](../src/loopty/egraphs.py) builds a fresh graph for one
+1. [The proposal driver](../benchmarks/experiments/egraphs.py) builds a fresh graph for one
    assignment or one summand. It accepts binary sums and products of read-only
    `Real` array elements. An index can be a loop variable or one lookup
    through an immutable dense `Fin` array. For a lookup, search checks the
@@ -71,7 +71,7 @@ existing search. A cheaper expression can still lose on a particular machine.
    `attempts=64` rule applications across paths, including refusals.
    A schedule step can rewrite several occurrences while the graph changes
    just one. If replay fails, the original search remains available.
-3. [Search](../src/loopty/search.py) enumerates storage choices again on
+3. [Search](../benchmarks/experiments/search.py) enumerates storage choices again on
    the replayed term, then applies any supplied loop schedules. A platform
    can rank the resulting candidates before the measurement budget cuts
    the list. The first two slots go to the original and the plain rewrite.
@@ -119,7 +119,7 @@ and nested reductions. It never reorders the summation.
 
 ## Discover a two-pass contraction
 
-The [contraction provider](../src/loopty/contractions.py) handles a separate
+The [contraction provider](../benchmarks/experiments/contractions.py) handles a separate
 class of bounded sums. For an unguarded rectangular matrix output it matches
 the roles of the two output indices and two reduction indices. It extracts
 an alternative for A U Bᵀ and asks the ordinary rewrite machinery to replay
@@ -129,8 +129,8 @@ reductions, transposed reads and runtime masks are outside this rule.
 
 ```python
 from benchmarks.sum_factorization import dense, fixture
-from loopty.egraphs import ContractionSearch
-from loopty.search import search
+from benchmarks.experiments.egraphs import ContractionSearch
+from benchmarks.experiments.search import search
 
 frontier = search(
     dense, inputs=fixture(32, 32), accuracy_inputs=fixture(),

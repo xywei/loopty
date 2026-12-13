@@ -3,8 +3,7 @@
 import loopy as lp
 import numpy as np
 import pytest
-
-from loopty.loopy_ext.cuda import gemm, launch
+from benchmarks.kernels.cuda import gemm, launch
 
 
 @pytest.mark.parametrize(

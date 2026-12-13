@@ -324,16 +324,24 @@ class Build:
     declined: str | None = None
 
 
-def loaded_build(schedule: Any, arguments: Mapping[str, Any]) -> tuple[Build, Any]:
-    """The library the executor loaded for ``schedule``, and how it was built."""
-    from loopty.platform import compiler_kind
-    from loopty.timing import prepare
+def loaded_build(schedule: Any, arguments: Mapping[str, Any]) -> Build:
+    """Read the exact library that handled a checked call on private inputs."""
+    from loopty.executor import LoopyExecutor, _copy
+    from loopty.toolchain import compiler_kind
 
+    class Capture(LoopyExecutor):
+        def _run_c(self, executor, lowering, call):
+            self.executor = executor
+            self.arguments = call
+            return super()._run_c(executor, lowering, call)
+
+    capture = Capture(target="c")
+    capture.run(schedule, **{name: _copy(value) for name, value in arguments.items()})
     build = Build()
-    prepared = prepare(schedule, arguments)
-    executor = prepared.executor
+    executor = capture.executor
     try:
-        info = executor.translation_unit_info(executor.arg_to_dtype(prepared.call))
+        info = executor.translation_unit_info(executor.arg_to_dtype(capture.arguments))
+        options = list(executor.t_unit.default_entrypoint.options.build_options or [])
         compiled = list(info.c_kernels)
         first = compiled[0]
         build.code = first.code
@@ -345,10 +353,9 @@ def loaded_build(schedule: Any, arguments: Mapping[str, Any]) -> tuple[Build, An
             "loopy's executor does not expose the library it built here "
             f"({type(exc).__name__}: {exc})"
         )
-        return build, prepared
+        return build
     cc = toolchain.cc
     cc = list(cc) if isinstance(cc, list | tuple) else [str(cc)]
-    options = list(prepared.kernel.default_entrypoint.options.build_options or [])
     _code, out, err = _run([*cc, "--version"])
     build.version = (out or err).splitlines()[0].strip() if (out or err) else ""
     build.compiler = compiler_kind(build.version)
@@ -367,7 +374,7 @@ def loaded_build(schedule: Any, arguments: Mapping[str, Any]) -> tuple[Build, An
         *[f"-L{directory}" for directory in getattr(toolchain, "library_dirs", [])],
         *[f"-l{library}" for library in getattr(toolchain, "libraries", [])],
     ]
-    return build, prepared
+    return build
 
 
 def _shared(build: Build, source: str, out: str, extra: Sequence[str]) -> list[str]:
@@ -489,7 +496,7 @@ def artifact_facts(
     fact; the fact then says so.
     """
     from loopty.lower import allows_contraction
-    from loopty.timing import examples_of
+    from loopty.rewriting import examples_of
 
     owner = schedule.term.name
     identifier = schedule.fact_id(KIND)
@@ -533,7 +540,7 @@ def artifact_facts(
             ),
             assumption,
         )
-    build, _prepared = loaded_build(schedule, arguments)
+    build = loaded_build(schedule, arguments)
     if build.declined is not None:
         return (
             fact(
@@ -762,13 +769,13 @@ def artifact_facts(
 
 
 def _versions() -> dict[str, str]:
-    from loopty.platform import versions
+    from loopty.toolchain import versions
 
     return versions()
 
 
 def _libm() -> str:
-    from loopty.platform import libm
+    from loopty.toolchain import libm
 
     return libm()
 

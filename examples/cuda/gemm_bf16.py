@@ -42,7 +42,7 @@ barriers, and this synchronous loop is not one it reads.
 
 *The tolerance is a model of the tensor core.* The tensor core adds the 64
 products of each step in blocks of 16; the check allows ``(K / 16) 2^-22``
-times ``sum_k |a_ik| |b_jk|`` (``loopty.cuda.accumulation_error_bound``),
+times ``sum_k |a_ik| |b_jk|`` (``hopper.mma.accumulation_error_bound``),
 and on integer inputs the result must be exact.
 """
 
@@ -58,10 +58,17 @@ import loopy as lp
 import numpy as np
 from loopy.target.cuda import vec
 
-from loopty.cuda import CudaTarget, mma_bf16_64x128
+from loopty.cuda import CudaTarget, compiled
+
+if __package__:
+    from .hopper import cutlass, diagnostics, mma
+else:
+    from hopper import cutlass, diagnostics, mma
+
+mma_bf16_64x128 = mma.mma_bf16_64x128
 
 #: Where register r of thread tid holds its result: CuTe's accumulator layout
-#: of the warpgroup MMA (the reference body's, ``loopty.cuda.collectives``).
+#: of the warpgroup MMA (the reference body's, ``hopper.mma``).
 ROW = ("128*bi + 64*(tid // 128) + (tid % 32) // 4 + 16*((tid % 128) // 32)"
        " + 8*((r // 2) % 2)")
 COL = "128*bj + 2*(tid % 4) + r % 2 + 8*(r // 4)"
@@ -162,12 +169,10 @@ def _missing() -> list[str]:
         except ImportError:
             out.append(what)
     if not out:
-        from loopty.cuda import cutlass
-
         try:
             cutlass.find()
         except FileNotFoundError:
-            out.append("CUTLASS (python -m loopty.cuda.cutlass)")
+            out.append("CUTLASS (python -m examples.cuda.hopper.cutlass)")
     return out
 
 
@@ -176,24 +181,15 @@ def run(size: int, record: dict) -> int:
     import cupy
     from cuda.core import Device
 
-    from loopty.cuda import (
-        accumulation_error_bound,
-        bfloat16_bits,
-        bfloat16_values,
-        compiled,
-    )
-
     device = Device(0)
     if device.compute_capability != (9, 0):
         print(f"device 0 is compute capability {device.compute_capability}; "
               "this kernel is for sm_90a (Hopper)")
         return 0
-    gemm = compiled(gemm_kernel())
+    gemm = compiled(gemm_kernel(), include_dirs=cutlass.include_dirs())
     record.update(cubin_sha256=gemm.cubin_sha256, build_key=gemm.build.key,
                   device=device.name, size=size, findings={})
-    from loopty.cuda.build import ptxas_findings
-
-    findings = ptxas_findings(gemm.build)
+    findings = diagnostics.ptxas_findings(gemm.build)
     record["findings"] = {"hgmma": findings.hgmma, "failures": findings.failures(),
                           "registers": list(findings.registers)}
     m = n = k = size
@@ -206,14 +202,14 @@ def run(size: int, record: dict) -> int:
         else:
             a_host = rng.uniform(-1, 1, (m, k)).astype(np.float32)
             b_host = rng.uniform(-1, 1, (n, k)).astype(np.float32)
-        a_bits, b_bits = bfloat16_bits(a_host), bfloat16_bits(b_host)
+        a_bits, b_bits = mma.bfloat16_bits(a_host), mma.bfloat16_bits(b_host)
         # (m, k) uint16, which the kernel reads as (m, k / 8) uint4
         a, b = cupy.asarray(a_bits), cupy.asarray(b_bits)
         c = cupy.full((m, n), np.nan, dtype=np.float32)
         gemm(A4=a, B4=b, C=c)
         got = cupy.asnumpy(c).astype(np.float64)
-        a64 = bfloat16_values(a_bits).astype(np.float64)
-        b64 = bfloat16_values(b_bits).astype(np.float64)
+        a64 = mma.bfloat16_values(a_bits).astype(np.float64)
+        b64 = mma.bfloat16_values(b_bits).astype(np.float64)
         exact = a64 @ b64.T
         if inputs == "integers":
             wrong = int(np.count_nonzero(got != exact))
@@ -222,7 +218,7 @@ def run(size: int, record: dict) -> int:
                   "exact product")
             ok &= wrong == 0
         else:
-            bound = accumulation_error_bound(k, np.abs(a64) @ np.abs(b64).T)
+            bound = mma.accumulation_error_bound(k, np.abs(a64) @ np.abs(b64).T)
             ratio = float(np.max(np.abs(got - exact) / bound))
             record[inputs] = {"max_error_over_bound": ratio}
             print(f"uniform inputs at {size}: largest error is {ratio:.3g} of "

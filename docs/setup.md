@@ -106,10 +106,10 @@ requirements for individual examples.
 
 Install `loopty[cuda]` for `loopty.cuda`, which launches kernels through
 NVIDIA's `cuda.core`. Building needs the CUDA toolkit's `nvcc` (a host
-compiler it accepts can be named in `LOOPTY_NVCC_CCBIN`) and CUTLASS's
-headers, which loopty does not ship: `python -m loopty.cuda.cutlass` fetches the
-pinned release and checks it, or `LOOPTY_CUTLASS_DIR` names a checkout. The
-[CUDA target](cuda.md) page has the rest.
+compiler it accepts can be named in `LOOPTY_NVCC_CCBIN`). Only the Hopper
+example needs CUTLASS. From a checkout, run `python -m examples.cuda.hopper.cutlass`
+to fetch and verify the pinned release or set `LOOPTY_CUTLASS_DIR` to an
+existing checkout. See the [CUDA target](cuda.md) guide.
 
 ## Lean and symbolic algebra
 

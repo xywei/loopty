@@ -77,7 +77,9 @@ def axpy_inputs(n: int = 256) -> dict:
 
 
 def _compiler() -> str:
-    from loopty.platform import c_toolchain, compiler_kind
+    from benchmarks.experiments.platform import c_toolchain
+
+    from loopty.toolchain import compiler_kind
 
     return compiler_kind(c_toolchain()["version"])
 
@@ -291,3 +293,24 @@ def test_a_device_build_declines() -> None:
 
 
 # }}}
+
+
+def test_loaded_build_observes_one_checked_call_on_private_inputs(monkeypatch) -> None:
+    from loopty.artifact import loaded_build
+    from loopty.executor import LoopyExecutor
+
+    calls = []
+    launch = LoopyExecutor._run_c
+
+    def observe(self, executor, lowering, call):
+        calls.append(executor)
+        return launch(self, executor, lowering, call)
+
+    monkeypatch.setattr(LoopyExecutor, "_run_c", observe)
+    args = matvec_inputs(n=2, m=3)
+    args["y"].numpy().fill(-1)
+    build = loaded_build(Schedule(matvec), args)
+    assert len(calls) == 1
+    assert build.declined is None
+    assert build.library and build.symbols
+    np.testing.assert_array_equal(args["y"].numpy(), [-1, -1])

@@ -6,18 +6,22 @@ from types import SimpleNamespace
 
 import loopy as lp
 import pytest
+from benchmarks.hexahedra_workgroup import (
+    InvalidWorkgroup,
+    materialize_rs,
+    workgroup_passes,
+)
 from lanky.check import import_path
 from loopy.kernel.data import GroupInameTag
 from loopy.schedule import Barrier
 
-from loopty.hexahedra_workgroup import InvalidWorkgroup
 from loopty.isl_reading import declining
 
 
 @pytest.fixture(scope="module")
 def plan():
     demo = import_path(Path(__file__).resolve().parents[1] / "examples/hexahedra.py")
-    return demo.local_rs(n=3, ne=2, nq=2)
+    return workgroup_passes(demo.along_r, demo.along_s, n=3, ne=2, nq=2)
 
 
 def test_scheduled_local_cell_and_source_witnesses(plan):
@@ -152,8 +156,6 @@ def stage_request(demo, schedule, *, route=True, owner=None):
 
 @pytest.fixture(scope="module")
 def staged(rs_source):
-    from loopty.hexahedra_workgroup import materialize_rs
-
     demo, schedule = rs_source
     return materialize_rs(
         schedule,
@@ -205,7 +207,6 @@ def test_private_stage_schedule_and_native_output(staged, rs_source):
 
 def test_reject_stale_route_wrong_owner_and_overwritten_source(rs_source):
     from loopty import Arr, Schedule, program
-    from loopty.hexahedra_workgroup import materialize_rs
     from loopty.storage import UnsupportedStoragePlan
 
     demo, s = rs_source

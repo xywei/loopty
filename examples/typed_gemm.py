@@ -10,7 +10,7 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.math import relu
+from loopty.stdlib.activations import relu
 
 
 @kernel

@@ -13,9 +13,9 @@ from pathlib import Path
 
 from lanky.check import import_path
 
+from benchmarks.experiments.egraphs import RewriteSearch, propose
+from benchmarks.experiments.search import search
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch, propose
-from loopty.search import search
 
 
 def compare(panels):

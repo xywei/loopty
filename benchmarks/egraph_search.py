@@ -10,10 +10,10 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Real
 
+from benchmarks.experiments.egraphs import RewriteSearch
+from benchmarks.experiments.search import search
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.egraphs import RewriteSearch
 from loopty.math import exp
-from loopty.search import search
 
 
 @claim

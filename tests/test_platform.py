@@ -8,8 +8,7 @@ import platform as stdlib_platform
 from pathlib import Path
 
 import pytest
-
-from loopty.platform import (
+from benchmarks.experiments.platform import (
     SCHEMA,
     Platform,
     build_isa,
@@ -84,7 +83,7 @@ def test_the_build_isa_is_read_off_the_compilers_macros() -> None:
 
 
 def test_a_quick_measure_gives_positive_costs_and_exp_above_add() -> None:
-    from loopty.platform import measure
+    from benchmarks.experiments.platform import measure
 
     found = measure(quick=True)
     operators = found.measured["operators"]
@@ -98,3 +97,19 @@ def test_a_quick_measure_gives_positive_costs_and_exp_above_add() -> None:
     assert found.measured["memory"]["gather"]
     assert found.key == identity_key(found.identity)
     assert "hostname" not in json.dumps(found.to_json())
+
+
+def test_checkout_experiment_commands(capsys, monkeypatch) -> None:
+    from benchmarks.experiments import search
+    from benchmarks.experiments.__main__ import main
+
+    from loopty.cli import build_parser
+
+    for verb in ("platform", "search"):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args([verb])
+    assert main(["platform", "show", str(DATA)]) == 0
+    assert "synthetic" in capsys.readouterr().out
+    monkeypatch.setattr(search, "compare", lambda paths: " + ".join(paths))
+    assert main(["search", "--compare", "first.json", "second.json"]) == 0
+    assert capsys.readouterr().out.strip() == "first.json + second.json"

@@ -917,7 +917,12 @@ def mode_workgroup(options: argparse.Namespace) -> None:
     demo = load_demo()
     n, ne, nq = options.order + 1, options.elements, 3
     shape = (nq, ne, n, n, n)
-    plan = demo["local_rs"](n=n, ne=ne, nq=nq)
+    if __package__:
+        from .hexahedra_workgroup import workgroup_passes
+    else:
+        from hexahedra_workgroup import workgroup_passes
+
+    plan = workgroup_passes(demo["along_r"], demo["along_s"], n=n, ne=ne, nq=nq)
     rng = np.random.default_rng(0)
     host = {
         k: rng.normal(size=s)

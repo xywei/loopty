@@ -17,8 +17,9 @@ import warnings
 from pathlib import Path
 
 import pytest
+from examples.cuda.hopper import cutlass
 
-from loopty.cuda import build, cutlass
+from loopty.cuda import build
 
 
 def _program(path: Path, says: str) -> str:
@@ -40,7 +41,7 @@ def parts(tmp_path: Path) -> dict:
     return {
         "nvcc": _program(tmp_path / "nvcc", "Cuda compilation tools, release 13.1"),
         "ccbin": _program(tmp_path / "g++-15", "g++ (GCC) 15.3.0"),
-        "cutlass": cutlass.checkout(_cutlass(tmp_path / "cutlass")),
+        "include_dirs": (_cutlass(tmp_path / "cutlass") / "include",),
     }
 
 
@@ -60,12 +61,48 @@ def test_the_key_changes_with_nvcc_and_its_environment(
     assert build.key("src", ("-O3",), **parts) != first
 
 
+def test_user_header_content_and_names_invalidate_kept_builds(parts: dict) -> None:
+    root, = parts["include_dirs"]
+    before = build.key("src", (), **parts)
+    header = root / "cute" / "tensor.hpp"
+    header.write_text("// changed")
+    changed = build.key("src", (), **parts)
+    assert changed != before
+    header.rename(header.with_suffix(".cuh"))
+    assert build.key("src", (), **parts) != changed
+
+
+def test_no_example_dependencies_for_plain_cuda(tmp_path, parts, monkeypatch):
+    import loopty.cuda
+
+    assert not hasattr(loopty.cuda, "mma_bf16_64x128")
+    monkeypatch.setenv("LOOPTY_BUILD_CACHE", "off")
+    monkeypatch.setenv("LOOPTY_NVCC_CCBIN", parts["ccbin"])
+    monkeypatch.setenv("LOOPTY_CUTLASS_DIR", str(tmp_path / "absent"))
+    fake = tmp_path / "nvcc"
+    fake.write_text(
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\n'
+        'while [ "$1" != "-o" ]; do shift; done\n'
+        'echo fake > "$2"\n'
+    )
+    fake.chmod(0o755)
+    _program(tmp_path / "cuobjdump", "SASS")
+    result = build.build_cubin("src", arch="sm_80", nvcc=str(fake))
+    assert result.cubin == b"fake\n"
+    assert "-I" not in result.command
+    result = build.build_cubin("src", arch="sm_80", nvcc=str(fake),
+                               include_dirs=parts["include_dirs"])
+    index = result.command.index("-I")
+    assert result.command[index + 1] == str(parts["include_dirs"][0])
+
+
 def test_the_key_reads_the_cutlass_headers_not_a_name(
         tmp_path: Path, parts: dict) -> None:
     first = build.key("src", ("-O3",), **parts)
     changed = cutlass.checkout(_cutlass(tmp_path / "other", "// another tensor\n"))
     assert changed.commit is None and changed.shown_by is None
-    assert build.key("src", ("-O3",), **{**parts, "cutlass": changed}) != first
+    other = {**parts, "include_dirs": (changed.include,)}
+    assert build.key("src", ("-O3",), **other) != first
     # A commit named in the environment is not taken on trust: it changes nothing.
     os.environ["LOOPTY_CUTLASS_COMMIT"] = cutlass.COMMIT
     try:
@@ -101,7 +138,7 @@ def test_no_cutlass_is_refused_with_the_way_to_get_one(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LOOPTY_CUTLASS_DIR", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    with pytest.raises(FileNotFoundError, match=r"loopty.cuda.cutlass.fetch\(\)"):
+    with pytest.raises(FileNotFoundError, match=r"hopper.cutlass.fetch\(\)"):
         cutlass.find()
     monkeypatch.setenv("LOOPTY_CUTLASS_DIR", str(tmp_path))
     with pytest.raises(FileNotFoundError, match="no include/cute/tensor.hpp"):
@@ -173,7 +210,7 @@ def test_a_fetched_copy_with_a_changed_header_is_refused(fetched: Path) -> None:
     header.write_text("// a header that is not the pinned commit's\n")
     for use in (cutlass.find, cutlass.fetch):
         with pytest.raises(ValueError, match=(
-                r"not the copy loopty made.*python -m loopty.cuda.cutlass")):
+                r"not the copy loopty made.*python -m examples.cuda.hopper.cutlass")):
             use()
 
 

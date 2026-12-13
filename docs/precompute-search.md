@@ -240,12 +240,17 @@ enclosure of each panel's remainder would make it a decision (a follow-up).
 
 ## The platform file
 
+The calibration tools and schedule search live in
+[`benchmarks/experiments`](../benchmarks/experiments). Run the commands below
+from the root of a source checkout with Loopty installed. The installed
+`loopty` CLI handles checking and execution.
+
 ```console
-$ loopty platform measure --out this-machine.json
-$ loopty platform show this-machine.json
+$ python -m benchmarks.experiments platform measure --out this-machine.json
+$ python -m benchmarks.experiments platform show this-machine.json
 ```
 
-`loopty platform measure` times kernels loopy compiles on the machine itself,
+`python -m benchmarks.experiments platform measure` times kernels loopy compiles on the machine itself,
 with the same toolchain, flags and contraction policy as user kernels, and
 writes one JSON file (schema `loopty-platform/1`), to keep outside the
 repository:
@@ -289,7 +294,7 @@ outside a repository. loopty's tests use a synthetic one.
 
 ```python
 from loopty.math import exp
-from loopty.search import search
+from benchmarks.experiments.search import search
 
 frontier = search(
     pairs,
@@ -307,7 +312,7 @@ print(frontier.best().recipe)
 or from the shell:
 
 ```console
-$ loopty search examples/gaussian_pairs.py --kernel pairs --platform P.json \
+$ python -m benchmarks.experiments search examples/gaussian_pairs.py --kernel pairs --platform P.json \
       --within 1e-12 --sizes ne=4096,nm=8 --tabulate exp=-30:0 --json out.json
 ```
 
@@ -355,7 +360,7 @@ cache held one. The wall excludes compilation. It includes the executor's
 Python call, which the platform measures (`call_overhead_ns`, tens of
 microseconds or less) and the table states; at small sizes that is most of the
 wall. Two candidates are ordered only when their interquartile ranges are
-disjoint and their medians differ by more than 3 % (`loopty.search.MARGIN`);
+disjoint and their medians differ by more than 3 % (`benchmarks.experiments.search.MARGIN`);
 otherwise they tie, and a tie goes to the fewer steps. Within one process the
 ranges of a few calls are tight enough to part at one or two percent, which
 another run of the same build does not reproduce. Where the kernel as written
@@ -403,7 +408,7 @@ Schedule(pairs).precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s))
 Paste the best recipe into the kernel's file as that platform's schedule, a
 dictionary keyed by the platform's label for example, and keep the kernel as
 written as the fallback. `lanky check` checks the pasted schedule like any
-other. `loopty search --compare A.json B.json` prints each platform's best
+other. `python -m benchmarks.experiments search --compare A.json B.json` prints each platform's best
 recipe, one platform at a time.
 
 ## The compiled-artifact check

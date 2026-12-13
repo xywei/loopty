@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from benchmarks.experiments.platform import synthetic
+from benchmarks.experiments.search import predict
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.platform import synthetic
-from loopty.search import predict
 
 
 @kernel

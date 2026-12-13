@@ -124,8 +124,8 @@ def _mpmath() -> Any:
     except ImportError as exc:  # pragma: no cover - mpmath is in the dev group
         raise IllegalTabulate(
             "tabulate computes its coefficients with mpmath, which is not "
-            "installed; install loopty's 'search' extra, pip install "
-            "'loopty[search]'"
+            "installed; install loopty's 'precision' extra, pip install "
+            "'loopty[precision]'"
         ) from exc
     return mpmath
 

@@ -11,7 +11,7 @@ Lanky derivation support. From the checkout try the common-factor example.
 ```python
 from benchmarks.egraph_search import collect, outer
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch, propose
+from benchmarks.experiments.egraphs import RewriteSearch, propose
 
 base = Schedule(outer, target="c")
 candidate = propose(base, RewriteSearch(outer.y, using=(collect,)))

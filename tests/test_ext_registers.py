@@ -3,8 +3,7 @@
 import loopy as lp
 import numpy as np
 import pytest
-
-from loopty.loopy_ext.registers import register_tile
+from benchmarks.kernels.registers import register_tile
 
 _BOX = "{[row,col,t]:0<=row<m and 0<=col<n and 0<=t<p}"
 _PRODUCT = "out[row,col] = sum(t, x[row,t]*y[t,col])"

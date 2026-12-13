@@ -4,11 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch, propose
+from benchmarks.experiments.search import candidates, search
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch, propose
-from loopty.search import candidates, search
 
 pytest.importorskip("egglog")
 pytest.importorskip("lanky.derivation")

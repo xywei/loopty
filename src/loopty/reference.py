@@ -53,7 +53,7 @@ def _mpmath() -> Any:
     except ImportError as exc:  # pragma: no cover - mpmath is in the dev group
         raise ImportError(
             "the high-precision reference needs mpmath, which is not installed; "
-            "install loopty's 'search' extra, pip install 'loopty[search]'"
+            "install loopty's 'precision' extra, pip install 'loopty[precision]'"
         ) from exc
     return mpmath
 

@@ -3,8 +3,7 @@
 import loopy as lp
 import pymbolic as p
 import pytest
-
-from loopty.loopy_ext.mma import source, tile
+from benchmarks.kernels.mma import source, tile
 
 
 @pytest.mark.parametrize("sm", [75, 8.0, True, "80"])

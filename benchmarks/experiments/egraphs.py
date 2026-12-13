@@ -68,14 +68,14 @@ def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=
     if request is None:
         return ()
     if isinstance(request, ContractionSearch):
-        from loopty.contractions import propose_contraction
+        from benchmarks.experiments.contractions import propose_contraction
 
         result = propose_contraction(base, request.where)
         if result is None:
             return ()
         if not request.blocks:
             return (result,)
-        from loopty.search import _handles
+        from benchmarks.experiments.search import _handles
 
         loops, _ = _handles(result)
         producer, consumer = result.term.stmts

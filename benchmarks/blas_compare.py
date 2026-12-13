@@ -1,7 +1,7 @@
 """Resident square FP64 A @ U @ B.T, fixed-size schedules vs two DGEMMs.
 
 Use one CPU core, one BLAS thread and fresh processes for tuning and holdout.
-Run from this directory with the two development source trees on PYTHONPATH.
+Run as python -m benchmarks.blas_compare from the checkout root.
 """
 
 from __future__ import annotations
@@ -105,8 +105,8 @@ void run(const double *A,const double *U,const double *B,double *V,double *Y) {{
 
 
 def cpu_candidates(n, folder, lib, data, args):
-    import blas_cpu_loopty as plans
-    import blas_micro
+    from benchmarks import blas_cpu_loopty as plans
+    from benchmarks import blas_micro
 
     lib.cpu.restype = D
     lib.cpu.argtypes = [P, P, CInt, CInt, CInt, *([P] * 5)]
@@ -151,7 +151,7 @@ def cpu_candidates(n, folder, lib, data, args):
         return bind(run=library(folder, f"{name}_{n}", path).run)
 
     if args.blocked:
-        import blas_cpu_blocked
+        from benchmarks import blas_cpu_blocked
 
         variants = list(blas_cpu_blocked.variants(n))
         if n in (8, 16, 32, 64, 128, 256):
@@ -266,12 +266,11 @@ def gpu_candidates(n, stack, lib, data, args):
         return call
 
     if args.blocked:
-        import blas_gpu_blocked
-        import blas_gpu_fused
+        from benchmarks import blas_gpu_blocked, blas_gpu_fused
 
         generators = [(blas_gpu_blocked, blas_gpu_blocked.variants(n))]
         if args.explore:
-            import blas_gpu_extra
+            from benchmarks import blas_gpu_extra
 
             generators.extend(
                 [
@@ -302,7 +301,7 @@ def gpu_candidates(n, stack, lib, data, args):
             yield name, bind((spec,)), dict(build_s=time.perf_counter() - t)
         return
 
-    import blas_gpu_loopty as plans
+    from benchmarks import blas_gpu_loopty as plans
 
     evidence = plans.evidence()
     for name in plans.eligible(n):
@@ -314,7 +313,7 @@ def gpu_candidates(n, stack, lib, data, args):
             dict(evidence=evidence, build_s=time.perf_counter() - t),
         )
     if not args.no_manual:
-        import blas_gpu_fused as fused
+        from benchmarks import blas_gpu_fused as fused
 
         for name in fused.variants(n):
             t = time.perf_counter()

@@ -37,7 +37,7 @@ loopty run examples/spmv.py
    Recheck after changing any build choice.
 
 For numerical error use the unscheduled body with `loopty.reference`
-from the search extra at increasing mpmath precision until results settle.
+from the precision extra at increasing mpmath precision until results settle.
 Exercise endpoints, tails and cancellation. Report maximum scaled relative
 error, p99, mean bits of error and unsettled cell count. Validate specialized
 paths separately with their actual input rounding and accumulation rules.

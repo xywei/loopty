@@ -5,7 +5,7 @@ no build, no launch (:mod:`loopty.cuda.build` builds and
 :mod:`loopty.cuda.executor` launches). Two things are added here, by
 subclassing, and nothing in loopy is changed:
 
-* **An architecture.** ``arch`` (``"sm_90a"`` by default) is what
+* **An architecture.** ``arch`` is what
   :func:`loopty.cuda.build.build_kernel` asks nvcc to build for, and a
   collective refuses, when loopy writes the kernel, a target whose ``arch``
   its header is not written for. It is part of the target's hash, so two
@@ -23,14 +23,12 @@ loopy's own CUDA vector type, which is what a 16-byte load wants anyway.
 from __future__ import annotations
 
 import functools
+import re
 from typing import Any
 
 import loopy as lp
 import numpy as np
 from loopy.target.cuda import CUDACASTBuilder
-
-#: The architectures a collective of this package may be built for.
-ARCHITECTURES = ("sm_90a",)
 
 
 def _half_type_headers(preamble_info: Any) -> Any:
@@ -66,12 +64,10 @@ class CudaTarget(lp.CudaTarget):
     hash_fields = (*lp.CudaTarget.hash_fields, "arch")
     comparison_fields = (*lp.CudaTarget.comparison_fields, "arch")
 
-    def __init__(self, arch: str = "sm_90a") -> None:
-        if arch not in ARCHITECTURES:
-            raise ValueError(
-                f"the CUDA target builds for {', '.join(ARCHITECTURES)}; "
-                f"{arch!r} is not one of them"
-            )
+    def __init__(self, arch: str) -> None:
+        # nvcc decides whether the requested architecture is supported.
+        if not re.fullmatch(r"sm_[0-9]+[a-z]?", arch):
+            raise ValueError(f"invalid CUDA architecture {arch!r}")
         self.arch = arch
         super().__init__(extern_c=True)
 

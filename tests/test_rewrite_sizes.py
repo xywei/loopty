@@ -9,8 +9,8 @@ from lanky.prelude import Fn, Int, Nat, Real
 from lanky.terms import Comparison, Var
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.proof_gate import proof_gate
 from loopty.rewriting import Condition, _decided_by_isl
-from loopty.search import proof_gate
 
 
 @claim

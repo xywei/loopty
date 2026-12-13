@@ -5,8 +5,8 @@ import pickle
 import loopy as lp
 import numpy as np
 import pytest
+from benchmarks.kernels.cpu import compiler_flags, gemm
 
-from loopty.loopy_ext.cpu import compiler_flags, gemm
 from loopty.lower import _process_compiler
 
 

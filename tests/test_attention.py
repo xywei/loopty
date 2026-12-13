@@ -47,7 +47,7 @@ def _needs_one_more_block() -> None:
     """Skip where lanky has no ``one_more_block``, which the online softmax rests on."""
     known = pytest.importorskip("lanky.known")
     if not hasattr(known, "one_more_block"):
-        pytest.skip("this lanky has no lanky.known.one_more_block for loopty.known")
+        pytest.skip("online softmax needs lanky.known.one_more_block")
 
 
 @pytest.fixture(scope="module")
@@ -249,7 +249,7 @@ def test_a_claim_cited_into_a_program_says_it_is_not_checked_against_it(attentio
     checked, and it does not rest on the claim."""
     from lanky.known import one_more_term
 
-    from loopty.known import online_softmax
+    from loopty.stdlib.attention import online_softmax
 
     seen = set()
     for cited in (online_softmax, one_more_term, *_decoys()):
@@ -269,7 +269,7 @@ def test_a_claim_cited_into_a_program_says_it_is_not_checked_against_it(attentio
 def test_the_search_gate_does_not_count_a_cited_claim_as_support(attention):
     """A claim that is false is cited the same way and the gate neither counts it nor
     refutes the row for it: the row is as strong as its runs."""
-    from loopty.search import proof_gate
+    from loopty.proof_gate import proof_gate
 
     for cited in _decoys():
         schedule = _streamed_by(attention, cited)
@@ -278,23 +278,22 @@ def test_the_search_gate_does_not_count_a_cited_claim_as_support(attention):
         assert (reason, weakest) == (None, "tested"), (reason, weakest)
 
 
-def test_loopty_known_imports_where_lanky_has_no_one_more_block(monkeypatch):
+def test_identities_import_where_lanky_has_no_one_more_block(monkeypatch):
     """``exp_as_exp2`` is there with the lanky release that lacks the library fact the
     online softmax rests on, and the online softmax says what it needs."""
     import lanky.known
 
-    import loopty
+    import loopty.stdlib
 
     monkeypatch.delattr(lanky.known, "one_more_block", raising=False)
-    monkeypatch.delitem(sys.modules, "loopty.known_attention", raising=False)
-    monkeypatch.delattr(loopty, "known_attention", raising=False)
-    from loopty import known
+    monkeypatch.delitem(sys.modules, "loopty.stdlib.attention", raising=False)
+    monkeypatch.delattr(loopty.stdlib, "attention", raising=False)
+    from loopty.stdlib import identities
 
-    assert known.exp_as_exp2.__name__ == "exp_as_exp2"
+    assert identities.exp_as_exp2.__name__ == "exp_as_exp2"
     with pytest.raises(ImportError, match="one_more_block"):
-        known.online_softmax
-    with pytest.raises(AttributeError):
-        known.no_such_claim
+        import loopty.stdlib.attention  # noqa: F401
+    assert not hasattr(identities, "online_softmax")
 
 
 # }}}
@@ -329,13 +328,13 @@ STORY = [
         "and is not checked against window_stream",
     ),
     (
-        "tested", "property-test", "loopty.known_attention",
+        "tested", "property-test", "loopty.stdlib.attention",
         "under online_loop (start_with_the_sink, keys_seen, rescale_l, rescale_O): "
         "O[T] / l[T] == sum(exp(s[first + j])*v[first + j] for j in Fin(seen[T])) / "
         "(exp(z) + sum(exp(s[first + j]) for j in Fin(seen[T])))",
     ),
     (
-        "tested", "python", "loopty.known_attention",
+        "tested", "python", "loopty.stdlib.attention",
         "the term computes what the annotations compute",
     ),
     (
@@ -374,7 +373,7 @@ STORY = [
 
 #: How many rows the ledger has of each status, without Lean: every row
 #: decided or tested, none assumed, and the claim the rewrite cites brought in
-#: from ``loopty.known_attention``. Lean proves the claim in that file.
+#: from ``loopty.stdlib.attention``. Lean proves the claim in that file.
 COUNTS = {"decided": 105, "tested": 10}
 
 
@@ -406,7 +405,7 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
 
 def _search(attention):
     pytest.importorskip("mpmath")
-    from loopty.platform import synthetic
+    from benchmarks.experiments.platform import synthetic
 
     ticks = itertools.count(0, 1000)
     return attention.search_tiles(

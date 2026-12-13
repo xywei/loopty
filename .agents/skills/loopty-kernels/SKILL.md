@@ -38,7 +38,7 @@ def mm(A: Arr[Fin[m], Fin[k], Real], B: Arr[Fin[k], Fin[n], Real],
 
 For a runnable fixture see [typed GEMM](../../../examples/typed_gemm.py).
 Its second kernel adds a per-column bias `b[j]` after reduction and applies
-`loopty.math.relu` to clamp negative results to zero. Keep these operations
+`loopty.stdlib.activations.relu` to clamp negative results to zero. Keep these operations
 in the specification whenever the caller needs them.
 
 ## Continue from the same source

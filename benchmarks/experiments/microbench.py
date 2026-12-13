@@ -1,4 +1,4 @@
-"""The kernels :func:`loopty.platform.measure` times: each a loopty kernel.
+"""Loopty kernels used for platform calibration.
 
 A platform's costs are measured with kernels loopty lowers, compiles and
 calls exactly as it does a user's, with the same toolchain, flags and

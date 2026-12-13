@@ -5,9 +5,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-from loopty.loopy_ext import Epilogue, Gemm, Mma, Simd, graph, runtime
-from loopty.loopy_ext.execution import ExecutionPlan, GemmStep
+from benchmarks.kernels import Epilogue, Gemm, Mma, Simd, graph, runtime
+from benchmarks.kernels.execution import ExecutionPlan, GemmStep
 
 TILE = (
     Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=2, instruction="m16n8k8")

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch, propose
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch, propose
 
 
 def test_weighted_rows_replay():

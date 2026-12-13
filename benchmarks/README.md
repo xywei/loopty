@@ -1,5 +1,10 @@
 # Benchmarks
 
+Run commands from the checkout root with Loopty installed. Use
+`python -m benchmarks.NAME` to resolve imports within the checkout. For
+launchers that execute files by path, add the checkout root to `PYTHONPATH`.
+See [the layer guide](../docs/layers.md) for the available modules.
+
 Drivers that time a demo's kernels against the code they are written after,
 and check that the two compute the same thing. They are not tests: their
 numbers describe the machine that ran them, which is why no transcript of one
@@ -33,8 +38,8 @@ export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
 export MKL_THREADING_LAYER=SEQUENTIAL MKL_INTERFACE_LAYER=LP64
 device=cpu
 # For GPU instead, set device=gpu and export CUDA_VISIBLE_DEVICES=0 PYOPENCL_CTX=0:0
-taskset -c 0 python benchmarks/blas_compare.py "$device" --seed 29 --rounds 7 --batch-ms 6 > tune.jsonl
-taskset -c 0 python benchmarks/blas_compare.py "$device" --seed 2026 --rounds 13 --batch-ms 10 > hold.jsonl
+taskset -c 0 python -m benchmarks.blas_compare "$device" --seed 29 --rounds 7 --batch-ms 6 > tune.jsonl
+taskset -c 0 python -m benchmarks.blas_compare "$device" --seed 2026 --rounds 13 --batch-ms 10 > hold.jsonl
 python benchmarks/blas_report.py tune.jsonl hold.jsonl > comparison.csv
 ```
 
@@ -98,13 +103,13 @@ Use the CPU and GPU environment settings above.
 
 ```sh
 # CPU cache blocking. Use an available core in your affinity mask.
-taskset -c 0 python benchmarks/blas_compare.py cpu --blocked --sizes 128 255 256 257 512 1024 2048 --seed 37 --rounds 3 --batch-ms 4 > tune.jsonl
-taskset -c 0 python benchmarks/blas_compare.py cpu --blocked --sizes 128 255 256 257 512 1024 2048 --seed 522 --rounds 5 --batch-ms 6 > hold.jsonl
+taskset -c 0 python -m benchmarks.blas_compare cpu --blocked --sizes 128 255 256 257 512 1024 2048 --seed 37 --rounds 3 --batch-ms 4 > tune.jsonl
+taskset -c 0 python -m benchmarks.blas_compare cpu --blocked --sizes 128 255 256 257 512 1024 2048 --seed 522 --rounds 5 --batch-ms 6 > hold.jsonl
 python benchmarks/blas_report.py tune.jsonl hold.jsonl > cpu.csv
 
 # GPU register tiles and local staging, plus per-stage event timings.
-python benchmarks/blas_compare.py gpu --blocked --explore --sizes 64 128 256 512 1024 2048 4096 --seed 37 --rounds 3 --batch-ms 4 > gpu-tune.jsonl
-python benchmarks/blas_compare.py gpu --blocked --explore --sizes 64 128 256 512 1024 2048 4096 --seed 522 --rounds 5 --batch-ms 6 > gpu-hold.jsonl
+python -m benchmarks.blas_compare gpu --blocked --explore --sizes 64 128 256 512 1024 2048 4096 --seed 37 --rounds 3 --batch-ms 4 > gpu-tune.jsonl
+python -m benchmarks.blas_compare gpu --blocked --explore --sizes 64 128 256 512 1024 2048 4096 --seed 522 --rounds 5 --batch-ms 6 > gpu-hold.jsonl
 python benchmarks/blas_report.py gpu-tune.jsonl gpu-hold.jsonl > gpu.csv
 ```
 
@@ -212,9 +217,9 @@ quiet core and set OMP_NUM_THREADS and OPENBLAS_NUM_THREADS to 1. Keep the
 platform file private because it identifies the machine.
 
 ```sh
-python -c 'from loopty.platform import measure; measure(quick=True).save("profile.json")'
-python benchmarks/egraph_search.py --budget 4 --platform profile.json
-python benchmarks/egraph_search.py --budget 4 --platform profile.json --reverse
+python -c 'from benchmarks.experiments.platform import measure; measure(quick=True).save("profile.json")'
+python -m benchmarks.egraph_search --budget 4 --platform profile.json
+python -m benchmarks.egraph_search --budget 4 --platform profile.json --reverse
 ```
 
 Each line of JSON describes one search, including all measured recipes,
@@ -255,14 +260,14 @@ each command again with `--reverse`.
 ```sh
 for kernel in weighted_rows gaussian; do
   for width in 4 16 64; do
-    python benchmarks/egraph_search.py --only "$kernel" --columns "$width" --budget 4 --platform profile.json
+    python -m benchmarks.egraph_search --only "$kernel" --columns "$width" --budget 4 --platform profile.json
   done
 done
 ```
 
 ## Two-pass tensor contraction
 
-Run `python benchmarks/sum_factorization.py` to compare two compiled
+Run `python -m benchmarks.sum_factorization` to compare two compiled
 implementations of A U Bᵀ against NumPy. The explicit `two_passes` claim
 and `keep=("V",)` instruct Loopty to store U Bᵀ. For A of shape (m, n)
 and U and B of shape (n, m), this changes m²n² summands to 2mn² and
@@ -275,17 +280,17 @@ decomposition. The second compares tree and greedy DAG extraction with a
 separate in-memory cache per mode. Each iteration still runs the checks.
 
 ```sh
-python benchmarks/sum_factorization.py --search --size 64
-python benchmarks/egraph_search.py --only weighted_rows --budget 4 --dag --repeat-search 3
+python -m benchmarks.sum_factorization --search --size 64
+python -m benchmarks.egraph_search --only weighted_rows --budget 4 --dag --repeat-search 3
 ```
 
 ## Gaussian pair interactions and placement
 
 ```sh
-python benchmarks/gaussian_pair_rewrite.py --elements 4096
-PYOPENCL_CTX=0:0 python benchmarks/gaussian_pair_rewrite.py --device opencl --elements 4096
-python benchmarks/placement_search.py --only weighted_rows --rows 4096 --columns 16 --tile 8
-python benchmarks/placement_search.py --only pairs --rows 4096 --columns 3 --tile 8
+python -m benchmarks.gaussian_pair_rewrite --elements 4096
+PYOPENCL_CTX=0:0 python -m benchmarks.gaussian_pair_rewrite --device opencl --elements 4096
+python -m benchmarks.placement_search --only weighted_rows --rows 4096 --columns 16 --tile 8
+python -m benchmarks.placement_search --only pairs --rows 4096 --columns 3 --tile 8
 ```
 
 Select the actual FP64 OpenCL device in `PYOPENCL_CTX`. Each Gaussian
@@ -304,7 +309,7 @@ skip warm measurements.
 
 ## Guarded layer potential
 
-Run `python benchmarks/layer_rewrite.py --panels 30` with the development
+Run `python -m benchmarks.layer_rewrite --panels 30` with the development
 dependencies. The single-layer QBX example has nested reductions, complex
 division and nonzero conditions outside scalar search. The report records
 whether a scalar proposal exists and compares the source with four explicit
@@ -315,7 +320,7 @@ panel count.
 ## Automatic Gaussian pair placement
 
 ```sh
-python benchmarks/gaussian_pair_search.py --budgets 4 6 --platform profile.json
+python -m benchmarks.gaussian_pair_search --budgets 4 6 --platform profile.json
 ```
 
 This compares automatic storage choices on the same two-density pair

@@ -13,29 +13,35 @@ blocks held, at any offsets, so the running maximum, a stale one and a fixed
 shift are all exact over the reals. A schedule cites it when it streams a
 kernel into a program::
 
-    from loopty.known import online_softmax
+    from loopty.stdlib.attention import online_softmax
 
     streamed = Schedule(window).rewrite(window.o, by=online_softmax, into=window_stream)
 
 The claims are lanky's ``examples/online_softmax.py`` (its sink part), stated
 again here so that a kernel's file can cite them by name. Lean proves them
-with Mathlib, ``lanky check src/loopty/known_attention.py``.
+with Mathlib, ``lanky check src/loopty/stdlib/attention.py``.
 
 A block holds any number of keys: a sliding window starts at the key
 ``i - WINDOW + 1``, inside a block, and a row ends inside one. The loop is
 described by ``first``, the key it starts at, ``width[t]``, the number of keys
 block ``t`` holds, and ``seen[t]``, the number of keys before block ``t``.
 
-Needs ``lanky.known.one_more_block``, which lanky 0.6.0 does not have;
-``loopty.known`` says so where a claim is asked for without it. Importing this
-module builds the claims below and nothing more.
+Needs ``lanky.known.one_more_block``, which lanky 0.6.0 does not have.
+Importing the other standard library modules leaves these claims unloaded.
 """
 
 from __future__ import annotations
 
 from lanky import by, claim, condition, exp, sum
-from lanky.known import one_more_block
 from lanky.prelude import Fin, Fn, Nat, Real
+
+try:
+    from lanky.known import one_more_block
+except ImportError as error:
+    raise ImportError(
+        "loopty.stdlib.attention needs lanky.known.one_more_block, "
+        "which lanky 0.6.0 lacks. Install a newer lanky."
+    ) from error
 
 __all__ = ["online_loop", "online_softmax"]
 

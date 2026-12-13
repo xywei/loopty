@@ -3,11 +3,11 @@
 The design idea, after Chassis (Herbie 2.x): a platform is a table of target
 operators, each tied to the real operation it implements, with a cost. Here
 the costs are *measured*, by kernels loopy compiles on the machine itself
-(:mod:`loopty.microbench`), and memory is first class: the rate of a stream
+(:mod:`benchmarks.experiments.microbench`), including the stream rate
 at each footprint, and of a gather from a table through an index array,
 which is what reading a precomputed table costs. A search reads one to
-order its candidates (:mod:`loopty.search`); the candidates are timed all the
-same, and a platform's numbers are measurements, never facts.
+order its candidates (:mod:`benchmarks.experiments.search`). The benchmark
+times each selected candidate independently.
 
 One JSON file per machine class and build, schema ``loopty-platform/1``::
 
@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib.metadata
 import json
 import math
 import os
@@ -51,6 +50,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from loopty.toolchain import libm, versions
 
 __all__ = [
     "SCHEMA",
@@ -79,10 +80,6 @@ _FEATURES = (
     "sve",
     "sve2",
 )
-
-#: The packages whose versions are part of a platform's identity.
-_PACKAGES = ("loopty", "loopy", "islpy", "pymbolic", "numpy", "lanky", "codepy")
-
 
 # {{{ the file
 
@@ -254,16 +251,6 @@ def c_toolchain(kernel: Any = None) -> dict[str, Any]:
     }
 
 
-def compiler_kind(version: str) -> str:
-    """``"clang"`` or ``"gcc"`` from a compiler's ``--version`` line; ``"cc"`` else."""
-    text = version.lower()
-    if "clang" in text:
-        return "clang"
-    if "gcc" in text or "free software foundation" in text or "(gcc)" in text:
-        return "gcc"
-    return "cc"
-
-
 def build_isa(cc: Sequence[str], flags: Sequence[str]) -> dict[str, Any]:
     """The ISA a build under ``flags`` uses, read off the compiler's macros.
 
@@ -328,20 +315,6 @@ def cpu_model() -> str:
             if line.startswith("model name"):
                 return line.split(":", 1)[1].strip()
     return _stdlib_platform.processor()
-
-
-def libm() -> str:
-    """The C library and its version, ``glibc 2.40``."""
-    name, version = _stdlib_platform.libc_ver()
-    return f"{name} {version}".strip() or "unknown"
-
-
-def versions() -> dict[str, str]:
-    out = {"python": _stdlib_platform.python_version()}
-    for name in _PACKAGES:
-        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
-            out[name] = importlib.metadata.version(name)
-    return out
 
 
 def identity(target: str = "c", threads: int = 1) -> dict[str, Any]:
@@ -415,7 +388,7 @@ def caches() -> list[dict[str, Any]]:
 def _timed_one(
     prepared: Mapping[str, Any], rounds: int, repeat: int, seed: int
 ) -> dict[str, Any]:
-    from loopty.timing import timed
+    from benchmarks.experiments.timing import timed
 
     return timed(prepared, warmup=3, rounds=rounds, repeat=repeat, seed=seed)
 
@@ -452,15 +425,15 @@ def measure(
     process and sets ``OMP_NUM_THREADS=1``; the affinity and the load before
     and after are recorded.
     """
-    from loopty.microbench import (
+    from benchmarks.experiments.microbench import (
         kernels,
         micro_copy,
         micro_gather,
         micro_stream,
         operators,
     )
+    from benchmarks.experiments.timing import machine_state, prepare
     from loopty.schedule import Schedule
-    from loopty.timing import machine_state, prepare
 
     say = progress or (lambda _text: None)
     rng = np.random.default_rng(seed)

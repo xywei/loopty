@@ -7,12 +7,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from benchmarks.experiments.search import Frontier, Point, dominated, spearman
+from benchmarks.experiments.timing import Timing, disjoint, timed
 from lanky.ledger import Fact, Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel
-from loopty.search import Frontier, Point, dominated, proof_gate, spearman
-from loopty.timing import Timing, disjoint, timed
+from loopty.proof_gate import proof_gate
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
@@ -175,11 +176,11 @@ def test_the_protocol_with_an_injected_clock() -> None:
 
 def test_a_real_search_of_the_example_at_a_small_budget() -> None:
     pytest.importorskip("mpmath")
+    from benchmarks.experiments.platform import synthetic
+    from benchmarks.experiments.search import search
     from lanky.check import import_path
 
     from loopty.math import exp
-    from loopty.platform import synthetic
-    from loopty.search import search
 
     if str(EXAMPLES) not in sys.path:
         sys.path.insert(0, str(EXAMPLES))
@@ -211,8 +212,7 @@ def test_a_real_search_of_the_example_at_a_small_budget() -> None:
 def test_shared_cache_does_not_reuse_accuracy_across_inputs() -> None:
     pytest.importorskip("mpmath")
     import numpy as np
-
-    from loopty.search import search
+    from benchmarks.experiments.search import search
 
     @kernel
     def cancellation(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821

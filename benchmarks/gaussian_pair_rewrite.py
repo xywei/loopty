@@ -25,11 +25,12 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Real
 
+from benchmarks.experiments.egraphs import RewriteSearch, propose
+from benchmarks.experiments.search import recipe_of
+from benchmarks.experiments.timing import timed
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.egraphs import RewriteSearch, propose
 from loopty.math import exp
-from loopty.search import proof_gate, recipe_of
-from loopty.timing import timed
+from loopty.proof_gate import proof_gate
 
 
 @claim

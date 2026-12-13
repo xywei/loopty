@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-from loopty.loopy_ext import Epilogue, Gemm, Mma, runtime
+from benchmarks.kernels import Epilogue, Gemm, Mma, runtime
 
 S = (
     Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=2, instruction="m16n8k8")

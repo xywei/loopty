@@ -6,7 +6,7 @@ m² n² summands. Keeping V = U Bᵀ uses n² cells and changes the work to
 this intermediate. Here the claim names both contractions and the schedule
 specifies which one to store.
 
-Run ``python benchmarks/sum_factorization.py`` to check both C schedules
+Run ``python -m benchmarks.sum_factorization`` to check both C schedules
 against NumPy and inspect the prerequisites of the generated Lean goal.
 Pass ``--search --size 32`` to discover the two-pass schedule automatically
 and report JSON for both C candidates. Search times square matrices and
@@ -21,10 +21,10 @@ import json
 
 import numpy as np
 from lanky import claim
-from lanky.prelude import Fn, Nat, Real
+from lanky.prelude import Fin, Fn, Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.search import proof_gate
+from loopty import Arr, Schedule, kernel, reduce_sum
+from loopty.proof_gate import proof_gate
 
 
 @claim
@@ -77,8 +77,8 @@ def fixture(m=3, n=4):
 
 def search_report(size, *, timing=None, clock=None):
     """Compare the dense kernel and the automatically retained contraction."""
-    from loopty.egraphs import ContractionSearch
-    from loopty.search import search
+    from benchmarks.experiments.egraphs import ContractionSearch
+    from benchmarks.experiments.search import search
 
     check = fixture()
     frontier = search(

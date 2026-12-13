@@ -12,7 +12,7 @@ outside Loopty's proof and scheduling machinery.
 
 To generate an executable smoke test for an SM80 device:
 
-    python -m loopty.loopy_ext.mma --sm 80 --smoke > check.cu
+    python -m benchmarks.kernels.mma --sm 80 --smoke > check.cu
     nvcc -arch=sm_80 check.cu -o check
     ./check
 """

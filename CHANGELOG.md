@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Breaking changes.** Separate checked primitives, opt-in recipes and
+  checkout-only benchmarks. Move the GEMM builders and matchers out of
+  `Schedule` and `loopty.loopy_ext`, move search and platform calibration to
+  `python -m benchmarks.experiments`, and relocate specialized CUDA examples.
+  See the [migration table](docs/layers.md) for replacement imports and commands.
+
 - Add `examples/attention.py`: attention with per-head sinks as the math says
   it, in single precision. Dense, causal (`j <= i`) and sliding-window
   (`i - WINDOW < j <= i`) masks are the domain of the score, and grouped-query
@@ -19,16 +25,15 @@ All notable changes to loopty are recorded here. The format follows
   each kernel with attention in float64 within a counted single-precision
   tolerance, and run C and OpenCL. They also cover the refusal, the pinned
   ledger rows and a search frontier that reproduces.
-- `loopty.known` adds FlashAttention's online softmax with an attention sink:
+- `loopty.stdlib.attention` adds FlashAttention's online softmax with an attention sink:
   `online_loop` (the loop over blocks, from `(sink, 1, 0)`) and
   `online_softmax`. After the blocks, `O / l` is attention over every key the
   blocks held, at any offsets. A block holds any number of keys, starting at
   any key (`first`, `width[t]`, `seen[t]`), so a window's partial first block
   and a row's partial last block are in the loop. Lean proves it, and each
-  step it rests on, with Mathlib (`lanky check src/loopty/known_attention.py`).
-  The claims are stated in `loopty.known_attention` and read from
-  `loopty.known` when asked for, so that `loopty.known` and `exp_as_exp2` still
-  import with the lanky 0.6.0 release, which has no `lanky.known.one_more_block`.
+  step it rests on, with Mathlib (`lanky check src/loopty/stdlib/attention.py`).
+  These claims need `lanky.known.one_more_block`. On lanky 0.6.0,
+  which lacks it, `loopty.stdlib.identities.exp_as_exp2` remains available.
 - `rewrite(..., by=claim, into=program)` accepts a claim that matches nowhere
   in what the array stores, such as a claim about the program's loop. The
   rewrite cites the claim and applies it nowhere, and nothing checks the
@@ -39,7 +44,7 @@ All notable changes to loopty are recorded here. The format follows
   loops of the schedule are named from the program: `window_stream.m`,
   `window_stream.window_blocks.h`.
 - A rewrite may cite a claim from another module, such as
-  `loopty.known.online_softmax`. `lanky check` then puts that claim and its
+  `loopty.stdlib.attention.online_softmax`. `lanky check` then puts that claim and its
   reading into the file's ledger, marked with the module, as lanky does for
   a written proof's citation. A rewrite by a claim that matches a term is then
   worth what the claim is, not an assumption, and the search's
@@ -70,7 +75,7 @@ All notable changes to loopty are recorded here. The format follows
   nothing. Each maximum has a `nonempty` row, `decided` by isl.
 - Add `loopty.math.exp2`, two to a real power: numpy's natively, the target's
   `exp2` compiled (`exp2f` of a `float32` on the C target).
-- Add `loopty.known.exp_as_exp2`, the identity `exp(x) == exp2(x *
+- Add `loopty.stdlib.identities.exp_as_exp2`, the identity `exp(x) == exp2(x *
   log2(exp(1)))`, which a schedule cites to compute an exponential as a GPU
   does: `Schedule(k).rewrite(k.p, by=exp_as_exp2)`. Lean proves the identity
   and the rewrite's row with Mathlib. A theorem states `exp2(y)` as `exp(y *
@@ -127,49 +132,15 @@ All notable changes to loopty are recorded here. The format follows
   running interpreter pushes it, below the function on Python 3.12 and above
   it on 3.13, so the refusal names the same spelling on both.
 
-- Add an experimental CUDA target, `loopty.cuda`, whose kernels may call a
-  Hopper tensor-core instruction through NVIDIA's CuTe for their tile step.
-  It is correct and checked, and not fast yet: its first kernel, a BF16
-  matrix product (`examples/cuda/gemm_bf16.py`), runs at 21 to 24% of
-  cuBLAS's speed on an H200, because its loads and its multiplications do not
-  overlap; the pipelined path (TMA loads and a pipeline of stages) is next.
-  `docs/cuda.md` has the details.
-  - `loopty.cuda.CudaTarget("sm_90a")`: loopy's CUDA target, unforked, with
-    the architecture it builds for and the half types as storage types.
-  - `@loopty.cuda.collective`: a step a group of threads takes together on
-    tiles, declared with the C++ function it calls, its contract and a
-    reference body in numpy, and written by loopy as one call per thread with
-    the tiles' addresses. The contract is checked when loopy writes the
-    kernel and refused in words: each tile's type, memory space, shape,
-    strides and the alignment of its start; the architecture; and who
-    reaches the call (a block of whole groups along one thread axis, no more
-    groups than the function has tiles for, which is two for the warpgroup
-    MMA, the call under no condition, loops every thread runs alike, decided with isl, and
-    the group passed as `tid // 128`), since a call some threads skip hangs
-    on the device. The first collective is `mma_bf16_64x128`, CuTe's
-    `SM90_64x128x16_F32BF16BF16_SS`.
-  - `loopty.cuda.accumulation_error_bound`: the tolerance the device tests
-    hold the tensor core to, a model of its accumulation in blocks of 16
-    products.
-  - `loopty.cuda.compiled(t_unit)`: a kernel built once and called by name on
-    device arrays, anything with `__cuda_array_interface__` or DLPack,
-    launched through NVIDIA's `cuda.core`, the new `cuda` extra. Nothing is
-    copied or converted: each array's type, shape, strides, alignment and
-    device are checked and refused in words. `cubin_sha256` names the cubin
-    launched.
-  - Builds by nvcc are kept by a key over the source, the flags, nvcc and the
-    flags it reads from the environment, the host compiler's version, the
-    digest of CUTLASS's headers and the commit loopty can show for them, and
-    loopty's headers, in the build cache's directory under its rules.
-  - CUTLASS is not shipped: `python -m loopty.cuda.cutlass` fetches the pinned
-    v4.9.0 and checks its archive's SHA-256, or `LOOPTY_CUTLASS_DIR` names a
-    checkout. A fetched copy is used only while it is yours alone and the
-    pinned headers, byte for byte, and is refused in words otherwise. Another
-    CUTLASS, named in `LOOPTY_CUTLASS_DIR`, is used and said once
-    (`OtherCutlass`).
-  - The tests of the code loopy writes, the refusals, the build's key and the
-    call's checks run in CI without nvcc or a device; the device tests skip
-    without a Hopper GPU.
+- Add an experimental CUDA target, `loopty.cuda`, for loopy translation
+  units. Specify the architecture with `CudaTarget(arch)`, declare checked
+  calls on groups of threads with `@collective` and provide header directories
+  to `compiled(t_unit, include_dirs=...)`. Builds hash the files in these
+  directories and the compiler inputs. The `cuda` extra provides launches
+  through NVIDIA's `cuda.core` on device arrays.
+  The Hopper BF16 product in `examples/cuda/gemm_bf16.py` defines its own
+  tensor-core collective, CuTe header, CUTLASS setup and hardware diagnostics
+  in `examples/cuda/hopper`. See `docs/cuda.md` for the example and results.
 
 - A compiled call of a kernel that indexes with arithmetic in a numpy integer,
   `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of
@@ -279,8 +250,8 @@ All notable changes to loopty are recorded here. The format follows
   and the row is assumed by construction), the bytes each fill expects, the
   arrivals each round of releases brings, that every warpgroup waits for and
   releases every tile once, and one kind of certain stall. A protocol is
-  written in a few lines (`mainloop(...)` and `attention(...)` write
-  CUTLASS's GEMM mainloop and FlashAttention-3's K and V pipelines), the
+  written in a few lines (`loopty.stdlib.pipeline` provides `mainloop(...)`
+  and `attention(...)` for CUTLASS's GEMM and FlashAttention-3's pipelines), the
   rows read as sentences, and a refusal is an `IllegalCast` naming the two
   instances it leaves unordered in the loop's own variable, at the smallest
   trip count that shows it: "consumer warpgroup 1's read of a at p = 0 from

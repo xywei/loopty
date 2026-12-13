@@ -6,9 +6,8 @@ from dataclasses import replace
 import numpy as np
 import pymbolic as pm
 import pytest
-
-from loopty.loopy_ext.async_cuda import source
-from loopty.loopy_ext.async_program import AsyncProgram
+from benchmarks.kernels.async_cuda import source
+from benchmarks.kernels.async_program import AsyncProgram
 
 
 @pytest.mark.parametrize("depth,stages", [(8, 1), (8, 2), (16, 3)])
