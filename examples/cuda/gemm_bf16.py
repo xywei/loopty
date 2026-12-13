@@ -30,7 +30,7 @@ addresses of the tiles.
 *The call has a contract, checked when loopy writes the kernel.* The tiles
 must be in shared memory, of shape (8, 128), row-major and 16-byte aligned;
 the kernel must be built for sm_90a; and every thread of each warpgroup must
-reach the call: a block that is a whole number of warpgroups, the call under
+reach the call: a block of one or two warpgroups, the call under
 no condition, and the warpgroup passed as ``tid // 128``. Break one and the
 kernel is refused with what to change, instead of hanging on the device.
 

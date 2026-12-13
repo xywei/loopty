@@ -14,7 +14,7 @@ declares one, in three parts::
         acc=registers("float32", 64, written=True),
         a=shared("uint4", (8, 128), align=16),
         b=shared("uint4", (8, 128), align=16),
-        wg=group_index(),
+        wg=group_index(count=2),
     )
     def mma_bf16_64x128(acc, a, b, wg):
         ...  # what the call computes, in numpy: the reference body
@@ -34,7 +34,9 @@ declares one, in three parts::
 Who reaches the call is checked when loopy writes it, because a call that
 only some threads of a group reach compiles, and hangs on the device. The
 kernel's block must be laid out along one thread axis (``l.0``) and be a whole
-number of groups; the call must be inside the loop over threads, under no
+number of groups, no more than the function has tiles for (two, for the
+warpgroup MMA: its A tile holds two warpgroups' 64 rows, and the call checks
+nothing); the call must be inside the loop over threads, under no
 condition, and in loops that every thread of the block runs alike (the loop
 over threads covers the whole block at every point of the loops around the
 call); and the group's index must be passed as it is, ``tid // 128``. What
@@ -113,6 +115,11 @@ class Operand:
     * ``strides``: the sub-array's strides, in elements, one per axis of
       ``shape``; row-major (C order) over ``shape`` when not given;
     * ``align``: the byte alignment its first element must have.
+
+    A ``"group index"`` may say ``count``, how many groups the function has
+    tiles for: the call reads the tile of group ``wg`` at an offset of its
+    own and checks nothing, so a block with more groups than that would read
+    outside the tiles.
     """
 
     name: str
@@ -122,6 +129,7 @@ class Operand:
     written: bool = False
     strides: tuple[int, ...] | None = None
     align: int = 1
+    count: int | None = None
 
     @property
     def expected_strides(self) -> tuple[int, ...]:
@@ -163,9 +171,13 @@ def value(dtype: str) -> Operand:
     return Operand("", dtype, "value")
 
 
-def group_index() -> Operand:
-    """The calling thread's group in the block: ``tid // threads``, as it is."""
-    return Operand("", "int32", "group index")
+def group_index(count: int | None = None) -> Operand:
+    """The calling thread's group in the block: ``tid // threads``, as it is.
+
+    ``count`` is the most groups a block may have, where the function has
+    tiles for that many and no more.
+    """
+    return Operand("", "int32", "group index", count=count)
 
 
 # }}}
@@ -345,6 +357,17 @@ class CollectiveCallable(ScalarCallable):
                 f"kernel's block of {block} threads is not a whole number of "
                 f"groups. Make the block a multiple of {group}"
             )
+        for operand in self.operands:
+            if (operand.space == "group index" and operand.count is not None
+                    and block // group > operand.count):
+                raise LoopyError(
+                    f"{name} has tiles for {operand.count} groups of {group} "
+                    f"threads and does not check which group's tile it reads; "
+                    f"this kernel's block of {block} threads is "
+                    f"{block // group} groups, and the threads past the first "
+                    f"{operand.count * group} would read outside the tiles. "
+                    f"Make the block {operand.count * group} threads or fewer"
+                )
         threads = sorted(
             iname for iname in insn.within_inames
             for tag in kernel.iname_tags_of_type(iname, LocalInameTag)
@@ -556,6 +579,13 @@ class Collective:
         given = []
         for operand, argument in zip(self.operands, arguments, strict=True):
             if operand.space in VALUES:
+                if (operand.space == "group index" and operand.count is not None
+                        and not 0 <= argument < operand.count):
+                    raise ValueError(
+                        f"{self.name} has tiles for {operand.count} groups; "
+                        f"{operand.name} is {argument}, and must be from 0 to "
+                        f"{operand.count - 1}"
+                    )
                 given.append(argument)
                 continue
             array = np.asarray(argument)
@@ -669,7 +699,7 @@ def _fragment() -> tuple[np.ndarray, np.ndarray]:
     acc=registers("float32", 64, written=True),
     a=shared("uint4", (8, 128), align=16),
     b=shared("uint4", (8, 128), align=16),
-    wg=group_index(),
+    wg=group_index(count=2),
 )
 def mma_bf16_64x128(acc: np.ndarray, a: np.ndarray, b: np.ndarray,
                     wg: int) -> np.ndarray:
@@ -688,8 +718,9 @@ def mma_bf16_64x128(acc: np.ndarray, a: np.ndarray, b: np.ndarray,
     * both tiles: row-major ``(8, 128)`` sub-arrays (strides ``(128, 1)``),
       starting on a 16-byte boundary (the shared-memory descriptor holds the
       start address in 16-byte units; this layout has no swizzle);
-    * ``wg``: the warpgroup, ``tid // 128``, whose rows ``64 wg`` to
-      ``64 wg + 63`` of ``a`` it multiplies.
+    * ``wg``: the warpgroup, ``tid // 128``, 0 or 1 (a block has at most two
+      warpgroups), whose rows ``64 wg`` to ``64 wg + 63`` of ``a`` it
+      multiplies.
 
     The function is ``loopty::sm90::mma_bf16_64x128`` of
     ``loopty/cuda/sm90.cuh``: CuTe's ``SM90_64x128x16_F32BF16BF16_SS``, four

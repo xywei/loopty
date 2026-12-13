@@ -201,6 +201,28 @@ def test_a_block_that_is_not_a_whole_number_of_groups_is_refused() -> None:
         lp.generate_code_v2(_tile_kernel(threads=192))
 
 
+@pytest.mark.parametrize("threads", [384, 512])
+def test_a_block_of_more_groups_than_the_tiles_hold_is_refused(threads: int) -> None:
+    # The A tile holds two warpgroups' 64 rows; a third would read past it.
+    with pytest.raises(LoopyError, match=(
+            rf"has tiles for 2 groups of 128 threads .* block of {threads} threads "
+            rf"is {threads // 128} groups.* Make the block 256 threads or fewer")):
+        lp.generate_code_v2(_tile_kernel(threads=threads))
+
+
+@pytest.mark.parametrize("threads", [128, 256])
+def test_a_block_of_as_many_groups_as_the_tiles_hold_is_accepted(threads: int) -> None:
+    assert len(_calls(_tile_kernel(threads=threads))) == 1
+
+
+def test_a_group_past_the_tiles_is_refused_by_the_reference_body() -> None:
+    acc = np.zeros((128, 64), np.float32)
+    tile = np.zeros((8, 128), vec.uint4)
+    for wg in (2, -1):
+        with pytest.raises(ValueError, match="has tiles for 2 groups"):
+            mma_bf16_64x128(acc, tile, tile, wg)
+
+
 def test_a_block_of_two_thread_axes_is_refused() -> None:
     t_unit = lp.add_inames_for_unused_hw_axes(
         _tile_kernel(around=("for u", "end"), tags={"u": "l.1"}))
