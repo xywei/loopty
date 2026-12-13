@@ -183,6 +183,7 @@ class StorageOracle:
             or checkpoint.request.placement != window.placement
             or checkpoint.request.extents != window.extents
             or checkpoint.request.private != window.private
+            or checkpoint.request.scratchpad != window.scratchpad
         ):
             return fact.with_status(
                 Status.REFUTED,

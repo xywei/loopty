@@ -80,10 +80,10 @@ fill before accepting the read. A placement that overwrites a live cell
 also fails, during contraction.
 
 The explicit transfer supports an immutable floating or complex input and
-a private destination. Multiple distinct cells of the same input in the
-selected expression are ambiguous. Shared workgroup memory, explicit
+a private or OpenCL local destination. Multiple distinct cells of the same input in the
+selected expression are ambiguous. Transfers between work items, explicit
 owners and asynchronous transfers need additional scheduling and
 synchronization checks. Unsupported controls appear in
 `plan.inspect()["lowering_limit"]` and block materialization.
 
-See [storage plans](storage-plans.md) for computed values and routing.
+See [memory spaces](hardware.md) for a scratchpad example and [storage plans](storage-plans.md) for computed values and routing.

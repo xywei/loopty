@@ -35,7 +35,17 @@ th{background:#e3efe8}
 button,summary,input{cursor:pointer;color:var(--green);max-width:100%}
 button{padding:9px;border:1px solid;border-radius:4px;background:white;margin:8px 6px 0 0;font-size:14px}
 button[aria-pressed=true]{background:var(--green);color:white}
-#report details,footer{border-top:1px solid var(--rule);padding:.5em 0}
+.recipes,.recipes ul{list-style:none;padding:0;margin:0 0 0 .6rem}
+.recipes{font-size:.94rem;margin-bottom:1rem;overflow:auto}
+.recipes li{position:relative;padding:.25em 0 .25em 1.2em;border-left:1px solid var(--rule)}
+.recipes li::before{content:"";position:absolute;top:1.15em;left:0;width:1em;border-top:1px solid var(--rule)}
+.recipes li:last-child{border-color:transparent}
+.recipes li:last-child::before{top:0;left:-1px;height:1.15em;border:solid var(--rule);border-width:0 0 1px 1px;border-radius:0 0 0 6px}
+.recipes button{margin:0;padding:.45em .7em}
+.recipes .refused,.recipes .blocked{color:#8b3f1c}
+.recipes .refused[aria-pressed=true],.recipes .blocked[aria-pressed=true]{background:#8b3f1c;color:white}
+.evidence{border-top:1px solid var(--rule);padding-top:.75em}
+.evidence details,footer{border-top:1px solid var(--rule);padding:.5em 0}
 footer{margin-top:3em;font:14px monospace}
 @media(max-width:800px){
 .layout,.paths,.paths a,nav summary{display:block}

@@ -29,6 +29,28 @@ The fill computes `T[i] = exp(x[i])`. The consumer computes
 `(T[i] + exp(z[i])) * w[j]`. Passing `blend.y` in place of `left` would
 select the whole sum because both exponentials depend only on `i`.
 
+## Select a larger expression
+
+Combine selectors from one writer using Python arithmetic. To fill one
+table with the sum of both exponentials, use the same `left` as above.
+
+```python
+right = blend.y.call(exp, reading=blend.z)
+pair = left + right
+sums = s.precompute(pair, over=blend.i, name="sums")
+```
+
+Loopty matches the whole pattern against the traced right-hand side.
+For this kernel, `right + left` fails because the operands are reversed.
+Likewise, `left + right * blend.y.read(blend.w)` has different grouping.
+The selector can use `+`, `-`, `*`, `/`, `**` and literal Python integers
+and floats. The matcher distinguishes `2` from `2.0`.
+
+The same pattern can identify a [library substitution](implementation.md).
+Each transformation checks its own requirements after matching. For
+example, `pair * blend.y.read(blend.w)` matches the whole expression, but
+storing it over `blend.i` alone fails because it also reads `w[j]`.
+
 ## Try a different lifetime
 
 Start from the same schedule and put just the selected value in private
@@ -55,6 +77,9 @@ constraints.
   inside nested expressions.
 - `y.read(x)` selects one distinct load. Repeated reads of `x[i]` share a
   table. A writer reading both `x[i]` and `x[j]` is ambiguous.
+- For arithmetic, one occurrence of the complete pattern must match.
+  An input can appear several times if the surrounding arithmetic
+  distinguishes the intended occurrence.
 - Resolution uses the current schedule when applying `part` or
   `precompute`. After storing `left`, trying to store it again in the
   same writer finds no match. Handles from another kernel are refused.

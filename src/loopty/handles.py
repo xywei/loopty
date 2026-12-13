@@ -745,7 +745,11 @@ def _call_statements(term: Term, labels: tuple[str, ...]) -> set[str]:
 
 
 class Expression(Handle):
-    """A selector resolved on the current term by part or precompute."""
+    """A selector resolved on the current term by part or precompute.
+
+    Compose selectors from the same writer with arithmetic. Operand order
+    and grouping follow the traced expression.
+    """
 
     def __init__(self, array: Array, function: str | None, reading: Array | None):
         super().__init__(array._index)
@@ -784,6 +788,60 @@ class Expression(Handle):
 
     def _key(self) -> tuple:
         return self.array, self.function, self.reading
+
+    def __add__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "+", self, other)
+
+    def __radd__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "+", other, self)
+
+    def __sub__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "-", self, other)
+
+    def __rsub__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "-", other, self)
+
+    def __mul__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "*", self, other)
+
+    def __rmul__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "*", other, self)
+
+    def __truediv__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "/", self, other)
+
+    def __rtruediv__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "/", other, self)
+
+    def __pow__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "**", self, other)
+
+    def __rpow__(self, other: Any) -> Expression:
+        return _Arithmetic(self.array, "**", other, self)
+
+
+class _Arithmetic(Expression):
+    def __init__(self, array: Array, op: str, left: Any, right: Any):
+        super().__init__(array, op, None)
+        for arg in (left, right):
+            if isinstance(arg, Expression):
+                if arg.array != array:
+                    raise ValueError(f"{arg} and {array} need the same writer")
+            elif type(arg) not in (int, float):
+                raise TypeError("expected an expression handle or int or float literal")
+        self.operands = (left, right)
+
+    @property
+    def path(self) -> str:
+        left, right = self.operands
+        return f"({left!r} {self.function} {right!r})"
+
+    def _key(self) -> tuple:
+        # Python considers 2 and 2.0 equal. Their traced types differ.
+        return self.function, tuple(
+            value if isinstance(value, Expression) else repr(value)
+            for value in self.operands
+        )
 
 
 class Statement(Handle):

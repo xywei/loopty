@@ -8,23 +8,23 @@ Loopty checks the affected accesses and dependencies. If a transformation
 would make a read run before its write, the diagnostic identifies the two
 iterations involved.
 
-## A periodic table for computation
+## Computations and schedules
 
-Our ambition is a periodic table for mathematics and computation. The
-**elements** are small, composable operations. Think of different ways to
-carry out the same computation as **isotopes**. A transpose can walk rows,
-walk columns or work in tiles. Each choice has obligations you can inspect.
+A kernel defines what to compute. A schedule specifies how to run it.
+For example, the same transpose can traverse rows, traverse columns or
+work in tiles. Each schedule retains its history and the checks for its steps.
 
-This extends to higher-order operations. A recipe can take another recipe
-and return a family of transformations. Today you can [compose recipes](docs/composing.md)
-and [check order laws](docs/laws.md) over symbolic domains. The longer-term
-goal is to reason about transformations of transformations just as directly
-as we reason about array accesses.
+A recipe is a Python function that takes a schedule and returns another one.
+You can [compose recipes](docs/composing.md), generate variants and
+[compare their iteration orders](docs/laws.md) over symbolic domains.
+The [interactive table](https://xywei.github.io/loopty/elements.html)
+groups operations by purpose and links each one to its implementation.
 
-The [core](docs/layers.md) supplies checked building blocks. Reusable recipes
-live in `loopty.stdlib`. Humans, agents and external optimizers decide what
-to try and measure. Explore the [interactive table](docs/elements.html)
-offline from a checkout or visit the [documentation](https://xywei.github.io/loopty/).
+Reusable recipes live in `loopty.stdlib`. Search and benchmarking run
+outside the [core package](docs/layers.md).
+
+See [memory spaces and layouts](docs/hardware.md) for an OpenCL scratchpad
+and a transfer adapter for a custom device.
 
 ## Install
 

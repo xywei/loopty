@@ -2430,6 +2430,11 @@ def _monotone_parts(
         for step in steps
         if step.window is not None and step.window.private
     }
+    scratch = {
+        step.window.array
+        for step in steps
+        if step.window is not None and step.window.scratchpad
+    }
     for found in _cast_classes(origin, steps):
         claim = Claim(term)
         claim.hypotheses.extend(assumed)
@@ -2544,12 +2549,14 @@ def _monotone_parts(
         # only storage conflicts (including WAR/WAW of the original cells)
         # are conditional on sharing. Match Schedule._per_work_item without
         # importing its computed relations into the independently stated claim.
-        private_conflict = found.first[1] in private and (
+        storage_conflict = (
             found.kind == "window"
             or not (found.first[0] == "write" and found.second[0] == "read")
         )
         cells = (found.first, found.second) if found.kind == "source" else None
-        if work is not None and private_conflict:
+        private_conflict = found.first[1] in private and storage_conflict
+        group_conflict = found.first[1] in scratch and storage_conflict
+        if work is not None and (private_conflict or group_conflict):
             claim.hypotheses.append(
                 _work_item_goal(
                     claim,
@@ -2557,6 +2564,7 @@ def _monotone_parts(
                     (a.id, found.first[3], chain_a[-1]),
                     (b.id, found.second[3], chain_b[-1]),
                     may_share=True,
+                    groups_only=group_conflict,
                     cells=cells,
                 )
             )
@@ -2601,6 +2609,7 @@ def _work_item_goal(
     other: tuple[str, str, Mapping[str, Any]],
     *,
     may_share: bool = False,
+    groups_only: bool = False,
     bound_parameters: dict[str, str] | None = None,
     cells: tuple[tuple, tuple] | None = None,
     body_values: dict[str, int] | None = None,
@@ -2675,6 +2684,8 @@ def _work_item_goal(
 
     equal = []
     for axis in work.axes:
+        if groups_only and not axis.startswith("g."):
+            continue
         first, second = at(one, axis, 0), at(other, axis, 1)
         if first is None or second is None:
             if may_share:

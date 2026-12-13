@@ -40,13 +40,12 @@ owner and reuse coordinates must belong to the fill context and cannot overlap.
 **The generic Burgers lowering accepts one window.**
 Inspection reports requested controls and a `lowering_limit`, not an inferred
 footprint or a proof of legality. For a selected input read, the generic lowering
-also supports a [global source and a private window](movement.md). The specialized
+also supports a [global source and a private or OpenCL local window](movement.md). The specialized
 hexahedron adapter below supports two stages on released Loopy. A single stage
 can name its consumers and explicitly
 serve them when their scopes cover every source read exactly once. Inspection
 identifies missing or overlapping scopes. For existing temporaries, fill contexts,
-reuse axes, partial consumer replacement and local memory still need a richer
-lowering. A part supports scoped fills as described below.
+reuse axes and partial consumer replacement still need a richer lowering. A part supports scoped fills as described below.
 `memory="private"` requests per-work-item storage. Register placement remains
 a separate option.
 
@@ -136,9 +135,9 @@ the third cell overwrites the first before the reader reaches it.
 
 The `at` loops must form the same ordered outer prefix of both the table axes
 and the statement that reads the table. The window follows `contract`'s
-`auto` or `private` memory rules, including target-specific size limits.
-The part still has a single residence. Explicit owner sets, reuse axes,
-local memory and consumer routing for parts remain unsupported.
+`auto`, `private` or [OpenCL local](hardware.md) memory rules, including
+target-specific size limits. The built-in lowering supports one destination.
+Explicit owner sets, reuse axes and consumer routing for parts remain unsupported.
 
 # Backend correspondence
 

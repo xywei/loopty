@@ -112,6 +112,7 @@ footer{font-size:13px;color:#47625e}
 ["schedule.Schedule.materialize","s.materialize(plan)","Turn a supported storage request into checked steps.","An unsupported plan must refuse without changing the source.","stage contract storage_facts"],
 ["schedule.Schedule.contract","s.contract(k.f, lambda j: j % 3)","Reuse slots after the last read of a value.","A live value must survive until every consumer has read it.","fuse storage_facts stage"],
 ["handles.Array.read","s.part(k.y.read(k.x), over=k.i)","Name the input load to stage in a private window.","All selected loads must use the same cell. The entire fill must be in bounds.","call part stage","Array.read"],
+["transfers.Space","Space('sram', 'cluster', 256)","Name an address space, owner scope and capacity in elements.","The transfer adapter checks a finite tile for one instance of the owner.","stage transfers layout"],
 ["schedule.Schedule.pack","s.pack(k.a)","Store only the cells of a supported polyhedral array.","Check the packed domain and the offset layout.","layout Sigma Where"]
 ]],
 ["Execution","#8b393c","#fae7e6",[
@@ -128,9 +129,11 @@ footer{font-size:13px;color:#47625e}
 ["pipeline.wait","wait('A')","Wait until the consumer can read the tile.","Check phase, slot and completion against the producer.","copy read check"],
 ["pipeline.read","read('A')","Model a consumer reading one tile.","The consumer must read the intended version after the wait.","wait retire check"],
 ["pipeline.retire","retire('A')","Mark completion of outstanding reads.","Release only after the reads that use this slot have retired.","read release check"],
+["transfers.transfers","transfers(plan, cells, layouts=layouts)","Resolve a tile through explicit memory stages and physical layouts.","Capacity and overlap checks cover only the supplied live cells.","Space stage copy"],
 ["pipeline.release","release('A')","Allow a producer to reuse storage.","Required consumers must all arrive before reuse.","acquire retire check"]
 ]],
 ["Recipes","#30613d","#e3f0df",[
+["stdlib.transforms.law","law(left, right, by=compare_order)(s)","Compare two recipes using a specified relation.","Conditions on the base schedule also apply to the result.","compose compare_order compare_slots"],
 ["stdlib.transforms.compose","compose(skew, tile)(base)","Turn an ordered sequence of transforms into one transform.","Empty composition is identity. Refusals propagate through the recipe.","variants tile skew"],
 ["stdlib.transforms.variants","variants(base, {'plain': compose(), 'tiled': tile})","Lift a family of named transforms over one source schedule lazily.","Each alternative starts from the same base. Iteration stops at a refusal.","compose facts register_tile"],
 ["stdlib.transforms.register_tile","register_tile(s, k.i, k.j, rows=2, cols=4)","Compose tiling with inner-loop tags.","Both primitive steps keep their own evidence.","tile tag compose"],
@@ -144,6 +147,7 @@ footer{font-size:13px;color:#47625e}
 ["schedule.Schedule.storage_facts","s.storage_facts(include_inputs=True)","Inspect the evidence for retained storage and input contracts.","These facts cover the supported storage phases.","contract materialize scheduled_facts"],
 ["schedule.Schedule.scheduled_facts","s.scheduled_facts(precise=True)","Inspect order in a linearized backend kernel.","Only supported sequential window fragments can supply this evidence.","storage_facts artifact_facts fuse"],
 ["schedule.Schedule.artifact_facts","s.artifact_facts()","Inspect a compiled C artifact on example inputs.","Compiler assumptions and declined inspections remain visible.","simd facts scheduled_facts"],
+["slots.compare_slots","compare_slots(a, b, array=p.f)","Compare slot coordinates at each active access.","The same slot index can have different physical addresses.","contract compare_order law"],
 ["order.compare_order","compare_order(left, right).witness","Compare two recipes on the same serial domain.","Equal statement order alone says nothing about reduction terms or numerical agreement.","compose interchange facts"],
 ["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
 ]]
@@ -342,7 +346,12 @@ byId('copy').onclick = async () => {
   }
 };
 byId('steps').firstChild.click();
-filter();
-select('compose');
+function fromHash() {
+  const name = location.hash.slice(1);
+  reset();
+  select(entries.has(name) ? name : 'compose', entries.has(name));
+}
+window.addEventListener('hashchange', fromHash);
+fromHash();
 </script>
 </html>

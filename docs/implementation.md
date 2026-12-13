@@ -1,8 +1,8 @@
 # Choose a target implementation
 
-Suppose a kernel computes `x[i] * y[i] + z[i]`. You want to try one fused
-multiply-add in C while keeping the kernel as the reference. Declare the
-target symbol and its Python meaning, then select the assignment to replace.
+Use `Schedule.implement` to lower a scalar expression to a target function.
+Here the Python kernel computes `x[i] * y[i] + z[i]`. One schedule uses a
+fused multiply-add in C. The kernel remains the reference for both.
 
 ```python
 from __future__ import annotations
@@ -37,9 +37,8 @@ for fact in candidate.facts():
     print(fact.status.value, fact.statement)
 ```
 
-The generated assignment calls `fma(x[i], y[i], z[i])`. The original
-schedule still compiles the original expression. Apply loop transformations
-after selecting an implementation.
+The generated assignment calls `fma(x[i], y[i], z[i])`. Apply loop
+transformations after selecting an implementation.
 
 ```python
 run = candidate.split(k.i, 2).compiled()
@@ -51,28 +50,64 @@ run(x=x, y=y, z=z, out=out)
 np.testing.assert_allclose(out, x * y + z, rtol=1e-14, atol=1e-14)
 ```
 
+## Select part of an assignment
+
+The same declaration applies inside a larger expression. In the following
+kernel, `x[i]` is an argument to the fused operation and `x[0]` scales
+the result. The [selector](selection.md) determines which reads supply
+the arguments.
+
+```python
+@kernel
+def weighted_combine(
+    x: Arr[Fin[n], Real],
+    y: Arr[Fin[n], Real],
+    z: Arr[Fin[n], Real],
+    out: Arr[Fin[n], Real],
+):
+    for i in x.dom:
+        out[i] = (x[i] * y[i] + z[i]) * x[0]
+
+
+k = weighted_combine
+region = k.out.read(k.x) * k.out.read(k.y) + k.out.read(k.z)
+weighted = Schedule(k).implement(
+    region, using=fused_combine, inputs=(k.x, k.y, k.z),
+)
+print(emit_code(weighted))
+print(weighted.facts()[-1].statement)
+```
+
+The generated code multiplies the result of `fma` by `x[0]`. Passing the
+whole output `k.out` would leave two distinct reads of `x` in the region,
+so Loopty would reject that selection.
+
 ## What the evidence covers
 
 - **Decided** — Loopty substitutes the actual indexed reads into the
   Python reference and checks structural equality with the selected
-  right-hand side. Swapping the first two inputs fails even though
+  expression. Swapping the first two inputs fails even though
   multiplication commutes. Use a separate rewrite for an algebraic step.
 - **Assumed** — The target symbol must agree with that reference on the
   inputs in use. The declared allowance is
   `abs(actual - reference) <= within * (abs(reference) + 1)`.
-  The proof gate rejects this new assumption against the original schedule.
+- **Assumed for a nested call** — The complete output must also agree with
+  the original kernel under its per-element tolerance. A later multiplication
+  or cancellation can amplify the error in the selected region. Loopty
+  records this separate obligation as `implementation-output`.
+
+The proof gate rejects new assumptions against the original schedule.
 
 A fused operation rounds once. With large products and cancellation, the
 separately rounded expression can differ from the fused result by more than
-the example allows. Check the contract for your input range. The small run
-above only checks those three cells. Inspect the generated machine code and
-measure on the intended target before claiming a speedup.
+the example allows. The numerical check above covers three cells. Test the
+contract on the intended input range and measure on the target device.
 
 ## Which regions can I select?
 
-Start with a final `Real` array written by one assignment and never read by
-another statement. Each array in `inputs` must supply one distinct scalar
-read in the expression. Repeated uses of the same read are fine. A reduction,
-a conditional expression, multiple different reads of a named input, or
-an exact output falls outside this first substitution rule. Retargeting
-replays the step and checks for a corresponding symbol on the new target.
+Choose a final `Real` array with one assignment and no readers. You can
+select the whole assignment or one expression inside it. Each array in
+`inputs` must supply one distinct scalar read in the selected expression.
+Repeated uses of that read are allowed. Reductions, conditional expressions,
+index replacements and exact outputs are unsupported. Retargeting replays
+the step and checks for a corresponding symbol on the new target.
