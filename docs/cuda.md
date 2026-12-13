@@ -1,5 +1,10 @@
 # The CUDA target (experimental)
 
+In the first example, neighboring workers swap numbers. CUDA calls each
+worker a thread and groups 32 threads into a warp. Within a warp, a
+shuffle lets one thread read a value supplied by another. See the
+[worker diagram](glossary.md#workers) for how threads fit into a launch.
+
 Use `loopty.cuda.CudaTarget(arch)` to generate CUDA through loopy.
 The target supplies device types and an architecture for nvcc. Use
 `@collective` to declare an external device function, its thread and

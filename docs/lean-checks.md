@@ -1,26 +1,29 @@
 # isl decides, Lean checks
 
-isl decides every fact loopty states about a kernel and every cast of a
-schedule, in milliseconds. isl produces verdicts, not proofs, so a fact it
-decided reads `decided`. Where lanky's Lean oracle is installed (`pip install
-"lanky[lean]"` and a Lean toolchain, see lanky's README), each of those facts
-is also stated as a Lean theorem and proved there, by `omega`, and then reads
-`proved`, by `lean`.
+Consider a loop over `0 <= i < n` that reads `x[i]` from a vector of
+length `n`. Is every read in bounds? The question is about integers, and
+the answer has to hold for every allowed length.
 
-That is worth something only because the Lean theorem does not come from isl. It is
-built from loopty's own description of the kernel: the loops' names, bounds
-and guards as loopty wrote them for isl, the subscripts as the trace recorded
-them, the source order as the 2d+1 vectors `loopty.flow` defines, and each
-schedule step's maps as the step wrote them. A set isl computed (a dependence
-relation, an image, a coalesced or simplified set) is never part of a
-statement. So a set isl simplified wrong, or a relation it composed wrong, is
-not what Lean proves, and isl's verdict and Lean's proof are two answers to
-one question.
+Loopty uses isl, a library for integer sets and relations, to answer
+questions like this. A fact marked `decided` records the result. With
+Lanky's optional Lean integration, Loopty can also turn supported facts
+into theorems. Lean's `omega` tactic constructs proofs about integer
+arithmetic. Lean checks the proofs. A successful check records `proved`
+with `lean` as the checker. See [evidence labels](glossary.md#checks-and-proofs).
+
+To try that path, run `pip install "lanky[lean]"` and install a Lean
+toolchain as described in Lanky's README.
+
+Loopty builds each theorem from its own description of the kernel.
+The inputs include loop names, bounds, guards, recorded array indices,
+the source order encoded by the `2d+1` vectors in `loopty.flow`, and
+the maps for each schedule step. Lean can therefore check the same
+question independently of how isl computed or simplified the answer.
 
 ## What it looks like
 
-Nothing to turn on. With Lean installed, the stencil's ledger, with the casts of
-its schedule, reads:
+With Lean installed, run the following command to inspect the ledger
+of checks for the stencil and its schedule changes.
 
 ```console
 $ lanky check examples/stencil_skew.py

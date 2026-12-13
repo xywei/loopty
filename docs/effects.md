@@ -85,3 +85,31 @@ does not establish that participants reach a barrier at runtime or that an
 instruction implements a declared guarantee. See the [cooperative launch
 checks](cooperative.md) for a backend example and the [pipeline
 checker](../src/loopty/pipeline.py) for symbolic iteration spaces.
+
+## Edit guarantees as a recipe
+
+Two guarantees between the same events can cover different resources.
+`coalesce` combines their coverage. `narrow` restricts resources or
+participants. `substitute` replaces a group of edges together or removes
+them when the replacement is empty.
+
+```python
+from loopty.effects import Event, Sync
+from loopty.execution import ExecutionPlan
+from loopty.stdlib.synchronization import coalesce, narrow, substitute
+
+a = Event("fill", "A", writes=("tile",))
+b = Event("read", "B", reads=("tile",))
+x = Sync("fill", "read", participants=("A", "B"), resources=("tile",))
+y = Sync("fill", "read", participants=("A", "B"), resources=("spare",))
+p = ExecutionPlan((a, b), (x, y))
+merged = p.transform(coalesce(x, y))
+slim = merged.transform(narrow(merged.syncs[0], resources=("tile",)))
+assert slim == p.transform(substitute((y,)))
+```
+
+Use `transform` to check each step. Calling a recipe directly produces a
+candidate you can inspect with `check()`, including a failing candidate.
+These operations change declared guarantees. A target still has to choose
+a legal instruction or reject the result. See [why two safe removals can
+conflict](invariants.md#do-independent-changes-commute).

@@ -119,3 +119,42 @@ def test_panel_transfers_reach_every_fragment(depth, swizzle):
         else:
             expected = logical[k0 + lane % 4 + 4 * r, j + 8 * x]
         np.testing.assert_array_equal(actual, expected)
+
+
+def test_realization_checks_emitted_protocol():
+    from benchmarks.kernels.async_cuda import check_realization
+
+    p = AsyncProgram(128, 64, 48, 16, 3, 16, 64, 2)
+    code = source(p)
+    wait = next(line for line in code.splitlines() if "cp.async.wait" in line)
+    barrier = "    __syncthreads();"
+    for bad in (
+        code.replace(wait, ""),
+        code.replace(wait, wait.replace('"n"(2)', '"n"(3)')),
+        code.replace(f"{wait}\n{barrier}", f"{barrier}\n{wait}"),
+        code.replace(barrier, "", 1),
+        code.replace(barrier, "    __syncwarp();"),
+        code.replace("q + 1", "q + 2"),
+        code.replace("m16n8k8", "m16n8k16"),
+        code.replace("f64.f64.f64.f64.rn", "f64.f64.f64.f64.rz"),
+        code.replace("[%1], 16;", "[%1], 8;"),
+        code.replace("transfer_pair(&sb", "transfer_pair(&sa"),
+        code.replace("steps + S - 1", "steps"),
+    ):
+        assert bad != code
+        with pytest.raises(ValueError, match="CUDA panel realization"):
+            check_realization(p, bad)
+
+
+def test_source_checks_renderer_even_when_program_is_valid(monkeypatch):
+    from benchmarks.kernels import async_cuda
+
+    p = AsyncProgram(128, 64, 48, 16, 3, 16, 64, 2)
+    action = async_cuda._action
+    monkeypatch.setattr(
+        async_cuda,
+        "_action",
+        lambda p, name: "" if name == "release" else action(p, name),
+    )
+    with pytest.raises(ValueError, match="copy-group order"):
+        source(p)

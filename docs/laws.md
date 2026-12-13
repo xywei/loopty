@@ -1,5 +1,10 @@
 # Comparing transformation recipes
 
+A recipe is a sequence of changes to a [schedule](glossary.md#schedules).
+For instance, you can break a grid into small tiles by splitting its rows
+first or its columns first. To see whether the order matters, decide what
+you want to stay the same.
+
 Two recipes can visit the same points in the same order and still use different storage. Choose the relation you want to check. Here are two examples you can run from a checkout.
 
 ## Does the order of two splits matter?

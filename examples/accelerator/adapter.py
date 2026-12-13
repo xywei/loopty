@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty import pipeline as pl
-from loopty.transfers import Space, transfers
+from loopty.transfers import Space, Transfer, transfers
 
 LANES = 8
 SLOTS = 2
@@ -66,6 +66,10 @@ class Program:
     size: int
     code: tuple[Instruction, ...]
     report: pl.PipelineReport
+    # The two storage edges per logical tile, before instruction scheduling.
+    moves: tuple[tuple[Transfer, Transfer], ...] = field(
+        default=(), repr=False, compare=False
+    )
 
     @property
     def tiles(self):
@@ -103,10 +107,12 @@ def lower(size: int, *, layout: Callable[[int], int] = swap_pairs) -> Program:
         rf: lambda i: (i + 1) % LANES,
     }
     code = []
+    moves = []
     previous = ()
     for t in range(count):
         cells = [(t * LANES + lane,) for lane in range(LANES)]
         dma, load = transfers(plan, cells, layouts=layouts)
+        moves.append((dma, load))
         # An injective layout can still reach into another live tile's bank.
         if any(offset // LANES != slot(t) for offset in dma.writes):
             raise ValueError("DMA crosses the selected bank")
@@ -118,7 +124,7 @@ def lower(size: int, *, layout: Callable[[int], int] = swap_pairs) -> Program:
             Instruction("square_store", t, load.writes, dma.reads),
         )
     code.extend(previous)
-    return Program(size, tuple(code), report)
+    return Program(size, tuple(code), report, tuple(moves))
 
 
 def execute(program: Program, x: np.ndarray) -> np.ndarray:

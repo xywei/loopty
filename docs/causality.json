@@ -1,0 +1,42 @@
+{
+  "wait": {
+    "orders": [
+      [
+        "write x",
+        "write y",
+        "add"
+      ],
+      [
+        "write y",
+        "write x",
+        "add"
+      ]
+    ],
+    "witness": null
+  },
+  "free": {
+    "orders": [
+      [
+        "write x",
+        "write y",
+        "add"
+      ],
+      [
+        "write x",
+        "add",
+        "write y"
+      ],
+      [
+        "write y",
+        "write x",
+        "add"
+      ]
+    ],
+    "witness": {
+      "before": "write y",
+      "after": "add",
+      "resource": "y",
+      "reason": "unordered read after write"
+    }
+  }
+}

@@ -63,3 +63,17 @@ header{gap:8px}
 .timeline .conflict{color:#8b3f1c}
 .timeline .conflict[aria-pressed=true]{background:#8b3f1c;color:white}
 .timeline p{margin:.4em 0}
+#walk{background:#fff;border:1px solid var(--rule);padding:clamp(8px,3vw,24px)}
+#walk .pair{display:flex;justify-content:space-evenly;gap:12px;margin:1em 0}
+#walk .pair>div>div{display:grid;gap:3px;font:1.15rem monospace;margin-top:.5em}
+#fromGrid{grid-template-columns:repeat(3,1fr)}
+#toGrid{grid-template-columns:repeat(2,1fr)}
+#walk .pair span{width:clamp(30px,10vw,68px);aspect-ratio:1;display:grid;place-items:center;background:#edf1ed}
+#walk .pair .now{background:#ffdb9c;outline:2px solid #794520}
+#walk input{vertical-align:middle;accent-color:var(--green)}
+#walk button:disabled{opacity:.55;cursor:default}
+#where{font: .92em/1.6 monospace;margin-bottom:0}
+.timings{padding:1em;background:white;border:1px solid var(--rule);font-size:.9em}
+.timings div{display:grid;grid-template-columns:6em 1fr 3em;align-items:center;gap:.5em;margin:.5em 0;font-variant-numeric:tabular-nums}
+.timings span{height:1em;background:#006557}
+.timings div:last-child span{background:#a85524}

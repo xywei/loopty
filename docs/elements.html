@@ -155,6 +155,13 @@ footer{font-size:13px;color:#47625e}
 ["effects.Sync","Sync('copy', 'read', participants=('io', 'worker'))","Declare an ordering guarantee between agents.","The adapter must realize visibility for the declared resources.","Event barrier ExecutionPlan"],
 ["effects.barrier","barrier(before, after, participants=group)","Order arrivals before departures.","Every participant must arrive and depart once.","Sync Event"],
 ["execution.ExecutionPlan","ExecutionPlan(events, syncs).check()","Check conflicting accesses across calls and transfers.","Keep the original reference when transforming the plan.","Event Sync launch_plan"],
+["instructions.Group","Group('pair', ('a', 'b'))","Name an ordered set of workers.","Membership permits overlapping groups and implies no synchronization.","Instruction Event"],
+["instructions.Instruction","Instruction('exchange', effects, collective=True)","Expand an operation into a plan for its participants.","Check the assembled plan and validate the implementation separately.","Group ExecutionPlan"],
+["stdlib.physical.View","View('tile', base=4).resources((0, 1))","Identify the elements shared by two views.","Use consistent allocation names and element units.","transfer_event Event"],
+["stdlib.physical.transfer_event","transfer_event('load', 'lane', move, bindings=views)","Derive effects from concrete transfer offsets.","Bind both spaces to the actual physical allocations.","View Event"],
+["stdlib.synchronization.narrow","p.transform(narrow(edge, resources=('tile',)))","Restrict visibility or participation.","All required handoffs must remain ordered.","coalesce sync.substitute Sync"],
+["stdlib.synchronization.coalesce","p.transform(coalesce(first, second))","Combine guarantees between the same events.","The participants and endpoint assignments must agree.","narrow sync.substitute Sync"],
+["stdlib.synchronization.substitute","p.transform(substitute((edge,)))","Remove or replace handoffs together.","Recheck all required paths after the edit.","narrow coalesce Sync","sync.substitute"],
 ["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
 ]]
 ]

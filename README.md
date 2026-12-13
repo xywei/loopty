@@ -10,6 +10,8 @@ Run a kernel on NumPy or compile it with Loopy for C or OpenCL. If a transformat
 
 [Execution plans](docs/execution.md) connect compiled kernels, transfers and library calls. The [synchronization checker](docs/effects.md) identifies missing handoffs between them.
 
+New to parallel computing? [Move six numbers](https://xywei.github.io/loopty/first.html) and [coordinate two workers](https://xywei.github.io/loopty/causality.html) directly in the browser.
+
 ## Computations and schedules
 
 A kernel defines what to compute. A schedule specifies how to run it.

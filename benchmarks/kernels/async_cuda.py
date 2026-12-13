@@ -30,7 +30,7 @@ def source(program: AsyncProgram) -> str:
     else:
         block_i, block_j = program.traversal.cuda_coords()
     warp_j = f"((t / 32) % {program.warp_cols})"
-    return _KERNEL.substitute(
+    code = _KERNEL.substitute(
         block_i=block_i,
         block_j=block_j,
         block_m=program.block_m,
@@ -52,6 +52,86 @@ def source(program: AsyncProgram) -> str:
         pitch_b=program.pitch_b,
         body=indent(body, "    "),
     )
+
+    check_realization(program, code)
+    return code
+
+
+def check_realization(program: AsyncProgram, code: str) -> None:
+    """Check this renderer's source shape against the validated action list.
+
+    This is a regression guard for a fixed template. It checks neither
+    arbitrary CUDA control flow nor compiled machine instructions.
+    """
+
+    def require(ok, part):
+        if not ok:
+            raise ValueError(f"CUDA panel realization differs at {part}")
+
+    p = program
+    header = "  for (int q = 0; q < steps + S - 1; q++) {\n"
+    prefix, _, rest = code.partition(header)
+    body, end, _ = rest.partition("\n  }\n")
+    require(end and code.count(header) == 1, "pipeline loop")
+    require(
+        f"constexpr int K = {p.k}, N = {p.n}, DEPTH = {p.depth}, S = {p.stages};"
+        in prefix
+        and "constexpr int steps = K / DEPTH;" in prefix,
+        "pipeline bounds",
+    )
+    require(
+        'asm volatile("cp.async.cg.shared.global [%0], [%1], 16;"' in prefix,
+        "copy instruction",
+    )
+
+    # Verify the unconditional operations at loop depth one, independently
+    # of _action. The copy guards are the only blocks before the commit.
+    top = []
+    for line in body.splitlines():
+        if "transfer_pair(" in line:
+            top.append(line.split("[row]", 1)[0])
+        elif line.startswith("    ") and line[4:5] not in (" ", "#"):
+            top.append(line[4:])
+    expected = []
+    for action in p.actions[:2]:
+        operand = action[-1]
+        threads = p.copy_threads(operand.upper())
+        guard = f" && t < {threads}" if threads < 128 else ""
+        expected.extend(
+            [
+                f"if (q < steps{guard}) {{",
+                f"        transfer_pair(&s{operand}[q % S]",
+                "}",
+            ]
+        )
+    expected.extend(
+        [
+            'asm volatile("cp.async.commit_group;" ::: "memory");',
+            "if (q < S - 1) continue;",
+            'asm volatile("cp.async.wait_group %0;" '
+            f':: "n"({p.wait_groups}) : "memory");',
+            "__syncthreads();",
+            f"int slot = (q + {p.slot_offset}) % S;",
+            "for (int k0 = 0; k0 < DEPTH; k0 += 8) {",
+            "}",
+            "__syncthreads();",
+        ]
+    )
+    require(
+        top == expected
+        and code.count("__syncthreads") == 2
+        and body.count("if (") == 3
+        and body.count("continue;") == 1,
+        "copy-group order",
+    )
+    compute = body.split("__syncthreads();")[1]
+    mma = 'asm volatile("mma.sync.aligned.m16n8k8.row.col.f64.f64.f64.f64.rn "'
+    loads, found, _ = compute.partition(mma)
+    require(
+        found and "= sa[slot]" in loads and "= sb[slot]" in loads,
+        "tensor step",
+    )
+    require(code.count("asm volatile") == 4, "instruction count")
 
 
 def _store(program, warp_j):
