@@ -7,7 +7,7 @@ Each output is a weighted mean of the values, ``sum_j p_j v[j]`` with the
 weights ``p_j`` positive and summing to at most one (the sink takes the rest),
 so its error is at most the weights' relative error times the largest value:
 
-* a score is a sum of ``d`` products, scaled: off by at most ``(d + 1) u S``,
+* a score is a sum of ``d`` products, scaled: off by ``(d + 1) u S`` to first order,
   ``S`` the largest ``scale * sum(|q| |k|)``;
 * its weight ``exp(s - m)`` is off relatively by the error of ``s`` and of
   ``m`` (twice the above), the subtraction's ``u`` and the exponential's few
@@ -35,6 +35,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from lanky import claim
+from lanky.prelude import Real
 
 pytest.importorskip("loopy")
 
@@ -42,7 +44,7 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
 
 def _needs_one_more_block() -> None:
-    """Skip where lanky has no ``one_more_block``, which the online softmax cites."""
+    """Skip where lanky has no ``one_more_block``, which the online softmax rests on."""
     known = pytest.importorskip("lanky.known")
     if not hasattr(known, "one_more_block"):
         pytest.skip("this lanky has no lanky.known.one_more_block for loopty.known")
@@ -214,6 +216,90 @@ def test_two_slots_keep_every_read(attention):
 # }}}
 
 
+# {{{ a claim cited into a program is not support
+
+
+def _decoys():
+    """A true claim and a false one, neither about attention: made here, not at the
+    top of the file, where lanky's pytest plugin would collect and refute the false
+    one."""
+
+    @claim
+    def times_one(x: Real) -> x * 1 == x:  # noqa: F821
+        """A true claim that has nothing to do with attention."""
+
+    @claim
+    def plus_one(x: Real) -> x + 1 == x:  # noqa: F821
+        """A false claim."""
+
+    return times_one, plus_one
+
+
+def _streamed_by(attention, cited):
+    from loopty import Schedule
+
+    return Schedule(attention.sliding_window, target="c").rewrite(
+        attention.sliding_window.o, by=cited, into=attention.window_stream
+    )
+
+
+def test_a_claim_cited_into_a_program_says_it_is_not_checked_against_it(attention):
+    """Whatever claim is cited, true or false, related or not, the row is the same:
+    it is worth the runs that test it, it names the claim only to say it is not
+    checked, and it does not rest on the claim."""
+    from lanky.known import one_more_term
+
+    from loopty.known import online_softmax
+
+    seen = set()
+    for cited in (online_softmax, one_more_term, *_decoys()):
+        schedule = _streamed_by(attention, cited)
+        (row,) = [fact for fact in schedule.facts() if fact.kind == "rewrite"]
+        words = " ".join(row.statement.split())
+        assert words.endswith(
+            "which rewrites no term of o and is not checked against window_stream"
+        )
+        assert " it cites " in words and "it rests on" not in words, words
+        assert cited.fact_id not in row.rests_on
+        assert row.status.value == "tested"
+        seen.add(row.status)
+    assert len(seen) == 1
+
+
+def test_the_search_gate_does_not_count_a_cited_claim_as_support(attention):
+    """A claim that is false is cited the same way and the gate neither counts it nor
+    refutes the row for it: the row is as strong as its runs."""
+    from loopty.search import proof_gate
+
+    for cited in _decoys():
+        schedule = _streamed_by(attention, cited)
+        reason, weakest, facts = proof_gate(schedule, [], minimum="tested")
+        assert cited.fact_id not in {fact.id for fact in facts}
+        assert (reason, weakest) == (None, "tested"), (reason, weakest)
+
+
+def test_loopty_known_imports_where_lanky_has_no_one_more_block(monkeypatch):
+    """``exp_as_exp2`` is there with the lanky release that lacks the library fact the
+    online softmax rests on, and the online softmax says what it needs."""
+    import lanky.known
+
+    import loopty
+
+    monkeypatch.delattr(lanky.known, "one_more_block", raising=False)
+    monkeypatch.delitem(sys.modules, "loopty.known_attention", raising=False)
+    monkeypatch.delattr(loopty, "known_attention", raising=False)
+    from loopty import known
+
+    assert known.exp_as_exp2.__name__ == "exp_as_exp2"
+    with pytest.raises(ImportError, match="one_more_block"):
+        known.online_softmax
+    with pytest.raises(AttributeError):
+        known.no_such_claim
+
+
+# }}}
+
+
 # {{{ the ledger, pinned
 
 
@@ -239,17 +325,17 @@ STORY = [
         "tested", "interpreter", "attention.py",
         "rewrite(o, by=online_softmax, into=window_stream): over the reals, "
         "window_stream leaves in o what sliding_window's statement says, unfolded "
-        "through its calls; it rests on online_softmax, which is cited and "
-        "rewrites no term of o",
+        "through its calls; it cites online_softmax, which rewrites no term of o "
+        "and is not checked against window_stream",
     ),
     (
-        "tested", "property-test", "loopty.known",
-        "under online_loop (start_with_the_sink, rescale_l, rescale_O): "
-        "O[T] / l[T] == sum(exp(s[j])*v[j] for j in Fin(B*T)) / "
-        "(exp(z) + sum(exp(s[j]) for j in Fin(B*T)))",
+        "tested", "property-test", "loopty.known_attention",
+        "under online_loop (start_with_the_sink, keys_seen, rescale_l, rescale_O): "
+        "O[T] / l[T] == sum(exp(s[first + j])*v[first + j] for j in Fin(seen[T])) / "
+        "(exp(z) + sum(exp(s[first + j]) for j in Fin(seen[T])))",
     ),
     (
-        "tested", "python", "loopty.known",
+        "tested", "python", "loopty.known_attention",
         "the term computes what the annotations compute",
     ),
     (
@@ -287,8 +373,8 @@ STORY = [
 ]
 
 #: How many rows the ledger has of each status, without Lean: every row
-#: decided or tested, none assumed, and the claim the rewrite rests on
-#: brought in from ``loopty.known``. Lean proves the claim in that file.
+#: decided or tested, none assumed, and the claim the rewrite cites brought in
+#: from ``loopty.known_attention``. Lean proves the claim in that file.
 COUNTS = {"decided": 105, "tested": 10}
 
 
@@ -352,8 +438,8 @@ def test_every_candidate_of_the_search_keeps_its_facts(attention):
     # than a tested claim, or an assumption the kernel as written does not make
     assert list(frontier.dropped) == []
     for point in frontier.points:
-        # the weakest of its own rows: the rewrite, tested on drawn inputs,
-        # resting on online_softmax, tested here and proved by Lean in its file
+        # the weakest of its own rows: the rewrite, tested on drawn inputs; it
+        # cites online_softmax, proved by Lean in its file, and does not rest on it
         assert point.weakest == "tested", (point.recipe, point.weakest)
         assert point.artifact == "decided", (point.recipe, point.artifact)
         assert point.error["max"] <= 1e-5, point.error

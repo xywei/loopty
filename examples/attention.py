@@ -29,12 +29,16 @@ two kernels, and the schedule says why it computes the same numbers::
     )
 
 ``online_softmax`` (from :mod:`loopty.known`) says that after the blocks
-``O / l`` is attention with the sink over every key seen, at any offsets, so
-the running maximum is exact over the reals; Lean proves it with Mathlib,
-``lanky check src/loopty/known.py``. The row of the rewrite says that
-``window_stream`` leaves in ``o`` what ``sliding_window`` says, and cites the
-claim; it is tested on drawn inputs, since what ties the claim's loop to the
-program's loop, row by row, is not proved yet.
+``O / l`` is attention with the sink over every key the blocks held, at any
+offsets, so the running maximum is exact over the reals. A block may hold any
+number of keys, so the window's partial first block and a row's partial last
+block are in it; Lean proves it with Mathlib, ``lanky check
+src/loopty/known_attention.py``. The row of the rewrite says that
+``window_stream`` leaves in ``o`` what ``sliding_window`` says, tested on
+drawn inputs, and cites the claim; it says plainly that the claim is not
+checked against ``window_stream``, so the row is worth the runs and not the
+claim. What would tie the claim's loop to the program's loop, row by row, is
+not proved yet.
 
 The kernels compute in single precision, ``Number = np.float32``, and are
 compared with attention computed in float64 by numpy (``reference``), within
@@ -218,7 +222,10 @@ def window_blocks(
     at its first output column, e == 0.
     """
     for b, h, i, t, e in O.dom:
+        # the offset m and the sum l are a row's, so they are computed once, at
+        # its first output column
         if e == 0:
+            # the row's first block starts it from the sink
             if t == 0 or BLOCK * t <= i - WINDOW + 1:
                 m[b, h, i, t] = sink[h]
                 l[b, h, i, t] = 1.0
@@ -346,7 +353,7 @@ def search_tiles(inputs=None, **options):
         inputs=inputs,
         accuracy_inputs=make_inputs(),
         precompute=False,
-        # a candidate whose streaming rests on less than a tested claim is dropped
+        # a candidate whose streaming is tested on less than the drawn runs is dropped
         minimum_rewrite="tested",
         schedules={
             "two slots": in_two_slots,
@@ -422,11 +429,11 @@ def reference(data: dict, mask: str) -> np.ndarray:
 
 
 def tolerance(data: dict) -> float:
-    """How far a single-precision run may be from the float64 reference, at most.
+    """How far a single-precision run may be from the float64 reference: a count.
 
-    With u = 2**-24, float32's unit roundoff: a score of d products, scaled,
-    is off by at most (d + 1) u times the sum of their sizes, S; its weight
-    exp(s - m) by twice that, relatively, and a few u more for the
+    A first-order count, with u = 2**-24, float32's unit roundoff: a score of
+    d products, scaled, is off by (d + 1) u times the sum of their sizes, S;
+    its weight exp(s - m) by twice that, relatively, and a few u more for the
     subtraction, the exponential and each rescale; the sums over at most n
     keys and n blocks add (2 n) u more. The output is a weighted mean of the
     values, so the error is that relative error times the largest value. A

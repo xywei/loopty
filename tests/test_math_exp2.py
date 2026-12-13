@@ -152,10 +152,8 @@ def test_the_identity_is_tested_or_proved_where_it_is_written() -> None:
 
     assert exp_as_exp2.__doc__.startswith("exp(x) is exp2(x * log2(e))")
     ledger = check_path(loopty.known.__file__)
-    # the file states the online softmax's claims too; this one is exp_as_exp2's
-    (claim,) = [
-        fact for fact in ledger if fact.kind == "claim" and fact.owner == "exp_as_exp2"
-    ]
+    (claim,) = [fact for fact in ledger if fact.kind == "claim"]
+    assert claim.owner == "exp_as_exp2"
     # sympy decides it (heuristic) where Lean is off, as in this test
     assert claim.status in (Status.TESTED, Status.DECIDED, Status.PROVED)
     assert all(fact.status is not Status.REFUTED for fact in ledger), ledger

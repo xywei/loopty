@@ -990,8 +990,9 @@ class Rewritten:
     #: The program ``into=`` names as the target, or ``None``.
     into: Any = None
     #: The claims ``by=`` names that match nowhere in what the array stores,
-    #: kept with ``into=`` as the claims the program rests on: cited by the
-    #: row, never applied (:func:`rewrite_term`).
+    #: kept with ``into=`` as claims the row cites: never applied, and not
+    #: checked against the program, so the row does not rest on them
+    #: (:func:`rewrite_term`).
     cited: tuple[Identity, ...] = ()
     #: The claim of a structural rewrite, for Lean: the kernel's statement as
     #: the postcondition of what the schedule compiles, proved by unfolding
@@ -1189,9 +1190,11 @@ def rewrite_term(
 
     With ``cite`` (a rewrite ``into=`` a program), a theorem whose left side
     is nowhere in what ``array`` stores is not refused: it is kept as a claim
-    the program rests on, cited by the row and applied nowhere. FlashAttention's
+    the row cites and applies nowhere. FlashAttention's
     ``rewrite(window.o, by=online_softmax, into=streaming)`` is one: the claim
-    is about the program's loop, not about what the kernel stores.
+    is about the program's loop, not about what the kernel stores. Nothing
+    checks the program against it, so the row does not rest on it: it says
+    the claim is not checked against the program.
 
     Raises:
         IllegalRewrite: If ``term`` stores nothing in ``array``, or a theorem's
@@ -3695,7 +3698,6 @@ def structural_proof(
     claims = statement_claims(rewritten.before, (rewritten.array,))
     post = _conjunction(claims)
     theorems = [step.identity.theorem for step in rewritten.steps]
-    theorems += [identity.theorem for identity in rewritten.cited]
     if rewritten.into is not None:
         theorems += [
             theorem
@@ -3789,8 +3791,12 @@ def _structural_words(rewritten: Rewritten) -> str:
     if rewritten.cited:
         names = _listed([identity.name for identity in rewritten.cited])
         one = len(rewritten.cited) == 1
-        which = "which is cited and rewrites" if one else "which are cited and rewrite"
-        cited = f"; it rests on {names}, {which} no term of {rewritten.array}"
+        which = "which rewrites" if one else "which rewrite"
+        unchecked = "is" if one else "are"
+        cited = (
+            f"; it cites {names}, {which} no term of {rewritten.array} and "
+            f"{unchecked} not checked against {rewritten.into.__name__}"
+        )
     if not rewritten.steps:
         over = _over_words(rewritten.before, rewritten.cited[0])
         return (
@@ -3864,6 +3870,9 @@ def structural_facts(
     isl (:func:`kept_facts`).
     """
     proof, assignment, detail_words = structural_proof(rewritten, owner, identifier)
+    # A claim cited into= a program rewrites no term of the statement, and nothing
+    # ties it to the program's loop: the row is worth the runs that test it and not
+    # the claim, so the claim is not among what the row rests on.
     conditions = _data_conditions(match.conditions for match in rewritten.matches)
     agreed, detail = _drawn_terms(
         rewritten.before,
@@ -3881,10 +3890,8 @@ def structural_facts(
         else Status.ASSUMED
     )
     provenance: dict[str, Any] = {
-        "theorems": [
-            *(step.identity.fact_id for step in rewritten.steps),
-            *(identity.fact_id for identity in rewritten.cited),
-        ],
+        "theorems": [step.identity.fact_id for step in rewritten.steps],
+        "cited": [identity.fact_id for identity in rewritten.cited],
         "detail": detail,
         "proof": detail_words,
     }
@@ -3901,7 +3908,6 @@ def structural_facts(
         dict.fromkeys(
             [
                 *(step.identity.fact_id for step in rewritten.steps),
-                *(identity.fact_id for identity in rewritten.cited),
                 *(getattr(proof, "rests_on", ()) or ()),
                 *condition_ids,
             ]

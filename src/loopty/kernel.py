@@ -1481,10 +1481,12 @@ def cited_claim_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> t
     A rewrite rests on the claims ``by=`` names, and a ledger counts an id it
     does not hold as an assumption. A claim of the kernel's own file is in
     its ledger already; one imported from another module, such as
-    ``loopty.known.online_softmax``, is put in it here, with its reading,
+    ``loopty.known.exp_as_exp2``, is put in it here, with its reading,
     marked with its module, as lanky puts a theorem a written proof cites
     (the design's foreign facts). ``lanky check`` then establishes it like
-    any row, and the rewrite's row is worth what the claim is.
+    any row, and the rewrite's row is worth what the claim is. A claim a
+    rewrite ``into=`` a program only cites is put in the ledger the same way,
+    to be read, and the row does not rest on it.
     """
     from pathlib import Path
 

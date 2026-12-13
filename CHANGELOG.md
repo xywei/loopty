@@ -15,26 +15,36 @@ All notable changes to loopty are recorded here. The format follows
   with the read that sees its slot overwritten. A CPU schedule uses threads,
   SIMD lanes and the host's instruction set, and `search_tiles` searches
   query tiles on C. Every candidate passes its facts first, and one whose
-  streaming rests on less than a tested claim is dropped. The tests compare
+  streaming is tested on less than the drawn runs is dropped. The tests compare
   each kernel with attention in float64 within a counted single-precision
   tolerance, and run C and OpenCL. They also cover the refusal, the pinned
   ledger rows and a search frontier that reproduces.
 - `loopty.known` adds FlashAttention's online softmax with an attention sink:
   `online_loop` (the loop over blocks, from `(sink, 1, 0)`) and
-  `online_softmax`. After the blocks, `O / l` is attention over every key
-  seen, at any offsets. Lean proves it, and each step it rests on, with
-  Mathlib (`lanky check src/loopty/known.py`).
+  `online_softmax`. After the blocks, `O / l` is attention over every key the
+  blocks held, at any offsets. A block holds any number of keys, starting at
+  any key (`first`, `width[t]`, `seen[t]`), so a window's partial first block
+  and a row's partial last block are in the loop. Lean proves it, and each
+  step it rests on, with Mathlib (`lanky check src/loopty/known_attention.py`).
+  The claims are stated in `loopty.known_attention` and read from
+  `loopty.known` when asked for, so that `loopty.known` and `exp_as_exp2` still
+  import with the lanky 0.6.0 release, which has no `lanky.known.one_more_block`.
 - `rewrite(..., by=claim, into=program)` accepts a claim that matches nowhere
   in what the array stores, such as a claim about the program's loop. The
-  rewrite cites the claim: the row names it, rests on it and applies it
-  nowhere. After such a rewrite, the arrays and loops of the schedule are
-  named from the program: `window_stream.m`, `window_stream.window_blocks.h`.
+  rewrite cites the claim and applies it nowhere, and nothing checks the
+  program against it, so the row says the claim is not checked against the
+  program, is worth the drawn runs that test it, and does not rest on the
+  claim: a claim that is false, or has nothing to do with the program, is
+  cited the same way and changes nothing. After such a rewrite, the arrays and
+  loops of the schedule are named from the program: `window_stream.m`,
+  `window_stream.window_blocks.h`.
 - A rewrite may cite a claim from another module, such as
   `loopty.known.online_softmax`. `lanky check` then puts that claim and its
   reading into the file's ledger, marked with the module, as lanky does for
-  a written proof's citation. The rewrite row is then worth what the claim
-  is, not an assumption. The search's `minimum_rewrite` counts these claims
-  too.
+  a written proof's citation. A rewrite by a claim that matches a term is then
+  worth what the claim is, not an assumption, and the search's
+  `minimum_rewrite` counts these claims too; one that only cites a claim into
+  a program is not.
 - A program whose calls give the same size as `GROUP * nkv` and
   `GROUP * nkv_0` equates `nkv` and `nkv_0`.
 - `parallel(...)` on the host keeps a temporary that a statement after the
