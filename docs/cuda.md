@@ -1,0 +1,247 @@
+# The CUDA target (experimental)
+
+`loopty.cuda` writes CUDA through loopy and lets a kernel's tile step be a
+Hopper tensor-core instruction, called through NVIDIA's CuTe. Its first kernel
+is a BF16 matrix product, `examples/cuda/gemm_bf16.py`.
+
+**Where it stands.** What it builds is correct and checked, and it is slow. The
+matrix product runs at 21 to 24% of cuBLAS's speed on an H200 (sizes 2048 to
+8192, one session, cuBLAS at its best of the default heuristic and cuBLASLt's
+fastest algorithm). The reason is known: each step of the loop over K loads two
+tiles into shared memory, waits for the loads, multiplies on the tensor cores
+and waits again, so loads and multiplications never overlap. The next step is
+the pipelined path: TMA loads and a pipeline of stages, so that the tensor
+cores work while the next tiles arrive. Until then, use this to read and check
+what a tensor-core kernel looks like in loopy, not to make one fast.
+
+## What you need
+
+- An NVIDIA Hopper GPU (compute capability 9.0, built for `sm_90a`).
+- The CUDA toolkit's `nvcc` on `PATH`; tested with CUDA 13.1. nvcc refuses a
+  host compiler newer than it knows: if your `g++` is too new, name an older
+  one in `LOOPTY_NVCC_CCBIN` (`g++-15`, say).
+- CUTLASS's headers, which loopty does not ship (below).
+- `pip install "loopty[cuda]"`: NVIDIA's `cuda.core`, which loads and launches
+  the kernel, over the machine's CUDA 13 toolkit, and `ml_dtypes`. For CUDA
+  12, install `loopty`, `"cuda-core[minimal-sysctk12]"` and `ml_dtypes`
+  instead.
+- Arrays on the device from any library that offers
+  `__cuda_array_interface__` or DLPack: CuPy, PyTorch, JAX, Numba. The example
+  uses CuPy.
+
+## A kernel with a tensor-core step
+
+Everything in the example's kernel but the tile step is ordinary loopy: the
+grid of 128 x 128 tiles of C, the loop over K in steps of 64, the 16-byte loads
+of A and B into shared memory, the zeroing of the accumulator and the stores of
+the result. The tile step is one statement:
+
+```
+[r2]: acc[r2] = mma_bf16_64x128([r2]: acc[r2],
+    [k1, m1]: sA[k1, m1], [k2, m2]: sB[k2, m2], tid // 128)
+```
+
+loopy writes it as one call per thread, with the addresses of the tiles:
+
+```c
+for (int kt = 0; kt <= -1 + nkt; ++kt)
+{
+  sA[...] = A4[...];   /* four 16-byte loads of A and four of B per thread */
+  ...
+  loopty::sm90::fence_shared_to_async();
+  __syncthreads() /* Barrier inserted due to loaded */;
+  loopty::sm90::mma_bf16_64x128(&(acc[0]), &(sA[0]), &(sB[0]), tIdx(x) / 128);
+  __syncthreads() /* Barrier inserted due to used */;
+}
+```
+
+`loopty::sm90::mma_bf16_64x128` is a function of loopty's header
+`loopty/cuda/sm90.cuh`, which runs CuTe's `SM90_64x128x16_F32BF16BF16_SS` over
+four k-blocks of 16 and waits for it. In the SASS of the built kernel the step
+is four `HGMMA.64x128x16.F32.BF16` instructions between a
+`WARPGROUP.ARRIVE` and a wait, and ptxas keeps them asynchronous (it says
+nothing of serializing them). The compiler unrolls the loop over K by two, so
+the SASS holds three copies of the step, twelve HGMMAs in all.
+
+Build and call it:
+
+```python
+import cupy
+import loopty.cuda
+from loopty.cuda import bfloat16_bits
+
+gemm = loopty.cuda.compiled(gemm_kernel())        # nvcc, once; kept on disk
+a = cupy.asarray(bfloat16_bits(a_host))           # (m, k) bfloat16 bits
+b = cupy.asarray(bfloat16_bits(b_host))           # (n, k)
+c = cupy.empty((m, n), dtype=cupy.float32)
+gemm(A4=a, B4=b, C=c)                              # C = A B^T
+```
+
+## Collectives
+
+A collective is a step a group of threads takes together. The warpgroup MMA is
+one: the 128 threads of a warpgroup multiply two tiles in shared memory into an
+accumulator spread over their registers, each thread calling it at the same
+point with the same tiles. It is declared with `@collective`, in three parts:
+
+```python
+from loopty.cuda import collective, group_index, registers, shared
+
+@collective(
+    "loopty::sm90::mma_bf16_64x128", header="loopty/cuda/sm90.cuh",
+    threads=128, archs=("sm_90a",),
+    acc=registers("float32", 64, written=True),
+    a=shared("uint4", (8, 128), align=16),
+    b=shared("uint4", (8, 128), align=16),
+    wg=group_index(),
+)
+def mma_bf16_64x128(acc, a, b, wg):
+    ...  # the reference body: what the call computes, in numpy
+```
+
+- **The function it calls**, here one of loopty's own over CuTe. What it
+  computes is assumed: it is the meaning of a CuTe primitive at a pinned
+  CUTLASS commit, and the device tests hold it to the reference body.
+- **The contract**, checked when loopy types the call, describes the arrays
+  and writes the code, and refused in words when it does not hold:
+  - each argument's element type and memory space (`registers`, `shared`);
+  - each tile's shape and strides: the function reads a tile from the address
+    of its first element with a layout of its own, so a transposed tile, or a
+    window into a wider array, is refused;
+  - the alignment of each tile's start (16 bytes for this layout), for every
+    value of the loops the start depends on, and the array's declared
+    alignment;
+  - the architecture: a target that is not `sm_90a` is refused;
+  - **who reaches the call**, below.
+- **The reference body**, the decorated function: the call's meaning over the
+  whole group, in numpy. `mma_bf16_64x128(acc, a, b, wg)` in Python runs it,
+  with `acc` every thread's registers, shape `(128, 64)`.
+  `mma_bf16_64x128.register(knl)` lets a loopy kernel call it.
+
+### Who reaches the call
+
+A collective that only some threads of a group reach compiles, and hangs on
+the device: the threads that arrive wait forever for the ones that skipped it.
+loopty refuses such a kernel when loopy writes it. Each rule, and its refusal:
+
+- The block is laid out along one thread axis (`l.0`): `mma_bf16_64x128 is
+  called by groups of 128 consecutive threads; lay the block out along one
+  thread axis (l.0)`.
+- The block is a whole number of groups: `this kernel's block of 192 threads
+  is not a whole number of groups. Make the block a multiple of 128`.
+- The call is inside the loop over threads, and under no condition: `this call
+  is under a condition (tid < 128); threads that skip it leave the others
+  waiting forever. Move the condition off the call`.
+- Every thread runs the loops around the call alike: the loop over threads
+  covers the whole block at every point of those loops. A loop whose trip count
+  depends on the thread is refused, with the threads it leaves out. This is
+  decided with isl, exactly, over the call's domain and the kernel's
+  assumptions.
+- The group's index is passed as it is: `takes wg, the calling thread's group,
+  as tid // 128; the call passes tid // 64`.
+
+### What is not checked yet
+
+- **The barriers and fences around the call.** The kernel writes them (the
+  fence that makes the threads' stores visible to the tensor cores, and a block
+  barrier before and after the call), and loopy places them where the kernel
+  says. Nothing checks yet that they are enough. `loopty.pipeline` decides
+  the barrier protocol of a TMA pipeline, the one the pipelined path will
+  run, and is not applied to this kernel's synchronous loop; until the
+  pipelined path calls it, kernels here are unchecked in that sense.
+- **The function's meaning** is tested, not proved: see the device tests.
+- **loopy's kind of callable.** loopy 2025.2 knows two kinds of callable, a
+  kernel and a scalar function, and refuses any other, so a collective is a
+  scalar function in loopy's eyes, with every method that would read its
+  arguments as scalars replaced. It works with loopy 2025.2 and loopy's main
+  branch; nothing in loopy promises it.
+
+## The tolerance
+
+The reference body sums each result's products exactly and rounds once. The
+tensor core does not: it adds the products of each 16-deep k-block together
+with the accumulator, in hardware that may truncate and align the addends
+before adding. loopty's model: each block's addition is off by at most `2^-22`
+of the block's magnitude and the accumulator's, so a result of depth `K` is
+within
+
+```
+(K / 16) * 2^-22 * sum_k |a_ik| |b_jk|
+```
+
+of the exact sum (`loopty.cuda.accumulation_error_bound`). It is a model of
+the hardware, not a guarantee: the device tests hold the device to it. On
+integer inputs whose partial sums stay below `2^24`, every sum is exact, and
+the result must equal the exact product bit for bit.
+
+## Calling a kernel
+
+`loopty.cuda.compiled(t_unit)` builds the kernel and returns a callable that
+takes its arguments by name. Nothing is copied and nothing is converted; each
+array is checked against the kernel's argument and refused in words where it
+differs:
+
+- the element type is the kernel's, with one reading allowed: an argument the
+  kernel reads as a CUDA vector type (`uint4`, 16 bytes) may be passed as an
+  array of narrower elements whose last axis packs into it, so an `(m, k)`
+  array of bfloat16 is the `(m, k / 8)` `uint4` array it is in memory;
+- the shape and the strides are the kernel's (a transposed array is refused,
+  not copied);
+- the start is aligned for the element type (16 bytes for `uint4`);
+- an array the kernel writes is not read-only, and every array is on the
+  device the kernel runs on.
+
+The sizes are read off the arrays where a shape names one (`128*nbi` rows of
+`A4` give `nbi`), or passed by name. The grid and the block are loopy's. A call
+returns once the kernel is queued, on the legacy default stream (the one CuPy
+and PyTorch use unless told otherwise) or on `stream=`, any object with
+`__cuda_stream__`. `kernel.cubin_sha256` is the SHA-256 of the cubin launched,
+for a run's record, and `kernel.build` has ptxas's log and the SASS.
+
+## Builds
+
+A build is kept on disk, in `cuda/` under the build cache's directory
+(`LOOPTY_BUILD_CACHE`, else `$XDG_CACHE_HOME/loopty/builds`), under a key over
+everything that decides the cubin and that loopty can read: the source; the
+flags; nvcc's path and version and the `NVCC_PREPEND_FLAGS` and
+`NVCC_APPEND_FLAGS` it reads; the host compiler's path and version (loopty
+always names it to nvcc); the digest of CUTLASS's headers and the commit
+loopty could show for them; and loopty's own headers. The rules are the build
+cache's: the directory is made for its owner alone, a build in a directory or
+a file another user owns or may write is not read, and
+`LOOPTY_BUILD_CACHE=off` builds in a temporary directory removed after.
+
+## CUTLASS
+
+loopty is tested with CUTLASS v4.9.0, commit `0383f97e16189dd5872503395e2f9be7dcf26c3f`,
+and names it in `loopty.cuda.cutlass`. Get the headers one of two ways:
+
+- `python -m loopty.cuda.cutlass` (or `loopty.cuda.cutlass.fetch()`) downloads
+  GitHub's archive of that commit, checks its SHA-256 against the pinned one,
+  and unpacks `include/` and `LICENSE.txt` into
+  `$XDG_CACHE_HOME/loopty/cutlass/<commit>/`. An archive that differs is
+  refused, and nothing is unpacked. `python -m loopty.cuda.cutlass ARCHIVE`
+  takes a copy already downloaded, checked the same way.
+- `LOOPTY_CUTLASS_DIR` names a CUTLASS checkout or unpacked archive.
+
+Which CUTLASS a build used is read from its headers, not taken on trust:
+loopty hashes every file under `include/`. Headers whose digest is the pinned
+commit's are that commit; otherwise a git checkout's commit is what git says,
+marked where git sees changes under `include/`; otherwise the commit is
+unknown, and the digest alone names the headers. A CUTLASS other than the
+pinned one is used, its builds are kept apart, and loopty says so once
+(`OtherCutlass`).
+
+## Tests
+
+- `tests/test_cuda_collective.py`, `tests/test_cuda_build.py` and
+  `tests/test_cuda_executor.py` need neither nvcc nor a device, and run in CI:
+  the code loopy writes, every refusal of the contract (who reaches the call
+  among them), the reference body, the build's key and kept builds, the
+  CUTLASS checks, and the checks on the arrays a call is given.
+- `tests/test_cuda_device.py` builds and runs on a Hopper GPU, and skips
+  without nvcc, CUTLASS, `cuda.core`, CuPy or such a device: ptxas keeps the
+  MMA asynchronous; the collective equals its reference body bit for bit on
+  integer tiles and is within the model on random ones; and the example's
+  product at 2048 is exact on integer inputs and within the model on random
+  ones.

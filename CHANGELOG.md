@@ -6,6 +6,46 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Add an experimental CUDA target, `loopty.cuda`, whose kernels may call a
+  Hopper tensor-core instruction through NVIDIA's CuTe for their tile step.
+  It is correct and checked, and not fast yet: its first kernel, a BF16
+  matrix product (`examples/cuda/gemm_bf16.py`), runs at 21 to 24% of
+  cuBLAS's speed on an H200, because its loads and its multiplications do not
+  overlap; the pipelined path (TMA loads and a pipeline of stages) is next.
+  `docs/cuda.md` has the details.
+  - `loopty.cuda.CudaTarget("sm_90a")`: loopy's CUDA target, unforked, with
+    the architecture it builds for and the half types as storage types.
+  - `@loopty.cuda.collective`: a step a group of threads takes together on
+    tiles, declared with the C++ function it calls, its contract and a
+    reference body in numpy, and written by loopy as one call per thread with
+    the tiles' addresses. The contract is checked when loopy writes the
+    kernel and refused in words: each tile's type, memory space, shape,
+    strides and the alignment of its start; the architecture; and who
+    reaches the call (a block of whole groups along one thread axis, the call
+    under no condition, loops every thread runs alike, decided with isl, and
+    the group passed as `tid // 128`), since a call some threads skip hangs
+    on the device. The first collective is `mma_bf16_64x128`, CuTe's
+    `SM90_64x128x16_F32BF16BF16_SS`.
+  - `loopty.cuda.accumulation_error_bound`: the tolerance the device tests
+    hold the tensor core to, a model of its accumulation in blocks of 16
+    products.
+  - `loopty.cuda.compiled(t_unit)`: a kernel built once and called by name on
+    device arrays, anything with `__cuda_array_interface__` or DLPack,
+    launched through NVIDIA's `cuda.core`, the new `cuda` extra. Nothing is
+    copied or converted: each array's type, shape, strides, alignment and
+    device are checked and refused in words. `cubin_sha256` names the cubin
+    launched.
+  - Builds by nvcc are kept by a key over the source, the flags, nvcc and the
+    flags it reads from the environment, the host compiler's version, the
+    digest of CUTLASS's headers and the commit loopty can show for them, and
+    loopty's headers, in the build cache's directory under its rules.
+  - CUTLASS is not shipped: `python -m loopty.cuda.cutlass` fetches the pinned
+    v4.9.0 and checks its archive's SHA-256, or `LOOPTY_CUTLASS_DIR` names a
+    checkout. Another CUTLASS is used and said once (`OtherCutlass`).
+  - The tests of the code loopy writes, the refusals, the build's key and the
+    call's checks run in CI without nvcc or a device; the device tests skip
+    without a Hopper GPU.
+
 - A compiled call is built once and called at any sizes. A call at sizes it had
   not seen walked the whole kernel again to find where the native run is
   refused, typing every operation with numpy's promotion: tens of milliseconds
