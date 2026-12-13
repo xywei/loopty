@@ -2572,11 +2572,14 @@ def _monotone_parts(
         if work is not None and not private_conflict:
             name = f"{found.name}_work_item"
             bindings.work[name] = {}
+            # A separate local-barriers prerequisite checks the launch.
+            exchange = steps[-1].exchange == found.first[1] and a.id != b.id
             together = _work_item_goal(
                 claim,
                 work,
                 (a.id, found.first[3], chain_a[-1]),
                 (b.id, found.second[3], chain_b[-1]),
+                groups_only=exchange,
                 bound_parameters=bindings.work[name],
                 cells=cells,
                 body_values=bindings.body_values.setdefault(name, {}),
@@ -2584,7 +2587,8 @@ def _monotone_parts(
             parts.append(
                 lanky.Part(
                     name,
-                    f"{found.label}, on one work item",
+                    f"{found.label}, on one work group" if exchange
+                    else f"{found.label}, on one work item",
                     claim.close(together),
                 )
             )

@@ -69,12 +69,16 @@ around it order everything else", and on a device they order nothing between
 two work items: ``jacobi`` with ``i`` on ``g.0`` reads at step ``t + 1`` what
 the neighbouring group wrote at step ``t``, with no barrier between them.
 
-So the second question has a second half, asked when the order passes: no
-dependence may join instances on two work items. An instance's work item
-along an axis is the value of its loop on that axis, counted from where loopy
-starts that loop (see :func:`_work_items`). A statement with no loop on an
-axis that a loop of another statement is on runs on every work item of it, as
-loopy would run it, so every dependence to or from it joins two work items.
+The second question has a second half, asked when the order passes. A
+dependence across work items requires synchronization. For a two-phase
+OpenCL scratchpad exchange within one group, :mod:`loopty.cooperative`
+checks a uniform local fence before reading and before any reuse in the
+actual launch. Other dependences must stay on a single work item.
+An instance's work item along an axis is the value of its loop on that axis,
+counted from where loopy starts that loop (see :func:`_work_items`).
+A statement with no loop on an axis that another statement uses runs on
+every work item of it, as loopy would run it, so every dependence to or
+from it joins two work items.
 The loop of a sum is not a loop of its statement here: the whole sum happens
 inside one instance. loopy runs a sum on a local axis as partial sums on every
 work item of the axis, combined through local memory with barriers between
@@ -92,8 +96,8 @@ u[t, i + 1]) / 2 (stencil_skew.py:62) at t=0, i=1 writes u[1, 1], read by the
 same statement at t=1, i=2 on another work item``, each instance by the
 statement as the source writes it (:func:`loopty.source.instances_text`).
 Lean is asked the same, from the work items each step records
-(:attr:`Step.work`): each dependence class's two instances on one work item
-of every axis (:func:`loopty.obligations.cast_obligation`).
+(:attr:`Step.work`): two instances on one work item, or in one work group
+for the checked exchange (:func:`loopty.obligations.cast_obligation`).
 
 A program zeroes each array it makes in a statement of its own, in loops the
 file never wrote. Those loops go on the axis of the loop that stores the
@@ -3454,6 +3458,8 @@ class Step:
     #: Where each instance runs on the launch grid after the step
     #: (:func:`_work_items`), or ``None`` when no loop is on a hardware axis.
     work: Any = None
+    #: A two-phase scratchpad exchange synchronized within one work group.
+    exchange: str | None = None
     #: Statement loops a prioritized reduction runs outside, which give no order.
     unordered: frozenset[str] = frozenset()
 
@@ -4686,8 +4692,8 @@ class Schedule:
         ones are the interesting case: they remove the loop from the order, so
         tagging a loop that carries a dependence is rejected here rather than
         producing a race at run time. A hardware axis (``g.*``, ``l.*``) is
-        the launch grid besides, and nothing orders two of its work items, so
-        a dependence between instances on two work items is rejected too,
+        the launch grid besides. Apart from a two-phase local scratchpad
+        exchange with checked fences, a dependence across items is rejected,
         whichever loop carries it: ``i`` on ``g.0`` in a stencil whose step
         ``t + 1`` reads the neighbours of step ``t``, and every dependence to
         or from a statement with no loop on the axis, which runs on every
@@ -7160,7 +7166,8 @@ class Schedule:
         number, is a global temporary on OpenCL, and a private one on C.
         With ``memory="local"``, an OpenCL work group shares a scratchpad.
         Map work items only after contraction. Every writer must cover
-        each local axis. Cross-item dependencies remain unsupported.
+        each local axis. A single fill and reader may exchange values
+        across a work group when the backend inserts uniform local fences.
 
         With ``memory="private"``, every work item owns its symbolic row.
         C uses the row's runtime extent. OpenCL needs a fixed physical array
@@ -9040,6 +9047,7 @@ class Schedule:
         other._steps = (*self._steps, recipe)
         other._steps_at = (*self._steps_at, _called_at())
         other._history = (*self._history, f"assume({shown})")
+        other._bind_exchange()
         return other
 
     def _condition_wanted(self, condition: str) -> str:
@@ -9306,7 +9314,7 @@ class Schedule:
         )
         if work is not None:
             # A missing local axis would duplicate a store across the group.
-            # Ordinary dependence checks below still exclude cross-item reads.
+            # A local fence can order a read but cannot repair a write race.
             for window in self._windows.values():
                 if window.scratchpad:
                     for axis in work.axes:
@@ -9385,8 +9393,8 @@ class Schedule:
         schedule = reindex.apply_range(time).intersect_domain(self._origin)
 
         # The order leaves the loops on hardware axes out, which is right for
-        # two instances on one work item; a dependence between two work items
-        # is refused whatever the order (see "Work items" in the module
+        # two instances on one work item. A dependence between two work items
+        # needs a separate barrier check (see "Work items" in the module
         # docstring). A window each work item keeps its own of orders only
         # the accesses on one work item.
         deps, total = self._per_work_item(reindex, work)
@@ -9408,12 +9416,39 @@ class Schedule:
             message = f"{text} illegal: {overall.detail}"
         else:
             message = ""
+        exchanges: set[str] = set()
         if not refused and work is not None:
-            crossing = self._first_crossing(text, reindex, work, deps, total)
+            crossing = self._first_crossing(
+                text, reindex, work, deps, total, exchanges=exchanges
+            )
             if crossing is not None:
                 refused = True
                 message, witness, detail, refusal = crossing
         within = "" if work is None else ", within one work item"
+        support = self._layout_ids
+        if exchanges and not refused:
+            from loopty.storage import UnsupportedStoragePlan
+
+            if len(exchanges) != 1:
+                raise UnsupportedStoragePlan("map one scratchpad exchange at a time")
+            (array,) = exchanges
+            record = dataclasses.replace(record, exchange=array)
+            records = (*self._records, record)
+            within = ", within a group for the exchange and one item otherwise"
+            # A candidate is never returned without checking and retaining
+            # its Loopy linearization in _bind_exchange below.
+            fence = self._fact(
+                "local-barriers",
+                f"the launch after {text} fences {array} before read and any reuse",
+                status="decided",
+                witness=None,
+                detail="two uniform phases in one linearized OpenCL launch",
+                step=recipe,
+                oracle="loopy-linearization",
+                rests_on=self._assumption_ids,
+            )
+            facts.append(fence)
+            support = (*support, fence.id)
         facts.append(
             self._fact(
                 "monotone",
@@ -9424,7 +9459,7 @@ class Schedule:
                 detail=detail,
                 step=recipe,
                 reason=message,
-                rests_on=self._layout_ids,
+                rests_on=support,
                 term=Cast(
                     self._first(),
                     records,
@@ -9531,7 +9566,15 @@ class Schedule:
         other._steps_at = (*self._steps_at, _called_at())
         other._records = records
         other._facts = (*earlier, *facts)
+        other._bind_exchange()
         return other
+
+    def _bind_exchange(self) -> None:
+        """Check the exact backend schedule passed to code generation."""
+        if self._records and (array := self._records[-1].exchange) is not None:
+            from loopty.cooperative import checked_exchange
+
+            self._hoisted = (self._code, checked_exchange(self, array))
 
     def _buildable_into(
         self,
@@ -10257,6 +10300,8 @@ class Schedule:
         work: _WorkItems,
         deps: Sequence[_Dep] | None = None,
         total: isl.Map | None = None,
+        *,
+        exchanges: set[str] | None = None,
     ) -> tuple[str, tuple, str, _WorkItemRefusal | None] | None:
         """A dependence the schedule puts on two work items, or ``None``.
 
@@ -10316,6 +10361,17 @@ class Schedule:
                     *work.placements(dep, axis),
                 )
                 if dep.relation.intersect(apart).is_empty():
+                    continue
+                # Defer only inter-statement, intra-group scratchpad
+                # communication. The backend must exhibit both fences.
+                window = self._windows.get(dep.array)
+                if (
+                    exchanges is not None
+                    and window is not None and window.scratchpad
+                    and axis == "l.0" and dep.source != dep.sink
+                    and not dep.source_part and not dep.sink_part
+                ):
+                    exchanges.add(dep.array)
                     continue
                 return self._render_crossing(text, dep, axis, reindex, work)
         if not crossed or total is None:
@@ -10638,7 +10694,7 @@ class Schedule:
                 "cast",
                 (*self._steps, step),
                 f"{kind}{suffix}",
-                target=kind == "buildable",
+                target=kind in ("buildable", "local-barriers"),
             ),
             kind=kind,
             statement=statement,
