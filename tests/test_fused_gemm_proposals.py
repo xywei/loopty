@@ -62,3 +62,33 @@ def test_split_suffix_only_on_additional_passes():
         *(f"{name}_split_before_{op}" for op in ("scale", "bias", "relu")),
     }
     assert len(plans) == 4
+
+
+def test_warp_grid_search_uses_actual_block_shape():
+    p = problem(1024, 1024, 16)
+    candidates = dict(bench.proposals(p, geometry=True, warp_grids=True))
+    assert {s.grid for s in candidates.values()} == {(1, 4), (2, 2), (4, 1)}
+    for s in candidates.values():
+        k = p.build(s)
+        assert (k.unit.block_m, k.unit.block_n) == s.block_shape
+        assert k.unit.pitch_b == s.block_shape[1] + s.movement.padding[1]
+    narrow = problem(128, 16, 8)
+    assert all(
+        s.grid == (4, 1)
+        for _, s in bench.proposals(narrow, geometry=True, warp_grids=True)
+    )
+    assert list(bench.proposals(narrow, geometry=True, warp_grids=True))
+
+
+def test_pipeline_pairs_change_only_the_unroll_hint():
+    from dataclasses import replace
+
+    p = problem(1024, 1024, 1024)
+    pairs = dict(bench.pipeline_pairs(p))
+    assert len(pairs) == 6
+    for name, factor in (("three", 3), ("large", 2), ("small", 8)):
+        before = pairs[f"k_{name}_u1"]
+        after = pairs[f"k_{name}_u{factor}"]
+        assert replace(after, movement=replace(after.movement, unroll=1)) == before
+        assert p.build(before).launch == p.build(after).launch
+    assert not dict(bench.pipeline_pairs(problem(65, 64, 8)))

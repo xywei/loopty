@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     import loopy as lp
 
     from .evolution import Evolution
+    from .execution import ExecutionPlan
     from .tuning import Selection
 
 
@@ -58,9 +59,16 @@ class AsyncCopy:
     padding: tuple[int, int] = (2, 8)
     bytes: int = 16
     swizzle: tuple[str, ...] = ()
+    unroll: int = 1
 
     def program(
-        self, problem: Gemm, *, group_rows: int = 1, tiles_m: int = 4, tiles_n: int = 4
+        self,
+        problem: Gemm,
+        *,
+        group_rows: int = 1,
+        tiles_m: int = 4,
+        tiles_n: int = 4,
+        warp_rows: int = 2,
     ) -> AsyncProgram:
         if type(self.bytes) is not int or self.bytes != 16:
             raise ValueError("asynchronous copies require 16 bytes per transfer")
@@ -74,17 +82,21 @@ class AsyncCopy:
             raise ValueError("padding must be two nonnegative even element counts")
         if problem.transpose_a or problem.transpose_b:
             raise ValueError("asynchronous copies require non-transposed A and B")
+        if type(warp_rows) is not int or warp_rows not in (1, 2, 4):
+            raise ValueError("warp_rows must be 1, 2 or 4")
         return AsyncProgram(
             *problem.shape,
             self.depth,
             self.stages,
             self.depth + self.padding[0],
-            16 * tiles_n + self.padding[1],
+            8 * (4 // warp_rows) * tiles_n + self.padding[1],
             self.stages - 1,
             swizzle=self.swizzle,
             group_rows=group_rows,
             tiles_m=tiles_m,
             tiles_n=tiles_n,
+            warp_rows=warp_rows,
+            unroll=self.unroll,
             epilogue=problem.epilogue,
         )
 
@@ -119,7 +131,7 @@ class Mma:
             type(self.sm) is int
             and self.sm >= 90
             and self.instruction == "m16n8k8"
-            and self.grid == (2, 2)
+            and self.grid in ((1, 4), (2, 2), (4, 1))
             and type(self.tiles_m) is type(self.tiles_n) is int
             and self.tiles_m in (2, 4)
             and self.tiles_n in (2, 4)
@@ -143,11 +155,14 @@ class Mma:
         )
         return replace(self, movement=movement)
 
-    def pipeline(self, *, stages: int) -> Mma:
-        """Choose the number of live panel pairs for asynchronous transfers."""
+    def pipeline(self, *, stages: int, unroll: int | None = None) -> Mma:
+        """Set live panel pairs and optionally the panel-loop unroll hint."""
         if self.movement is None:
             raise ValueError("call copy_async() before pipeline()")
-        return replace(self, movement=replace(self.movement, stages=stages))
+        factor = self.movement.unroll if unroll is None else unroll
+        return replace(
+            self, movement=replace(self.movement, stages=stages, unroll=factor)
+        )
 
     @property
     def grid(self) -> tuple[int, int]:
@@ -161,6 +176,15 @@ class Mma:
         ):
             raise ValueError("warps must be a count or (rows, cols) with 1 to 32 warps")
         return grid
+
+    @property
+    def block_shape(self) -> tuple[int, int]:
+        """Output rows and columns covered by the complete block of warps."""
+        from .fragments import instruction_shape
+
+        m, n, _ = instruction_shape(self.instruction)
+        rows, cols = self.grid
+        return m * self.tiles_m * rows, n * self.tiles_n * cols
 
     def stage(self, *operands: str) -> Mma:
         """Add shared-memory staging for A, B or both to this schedule."""
@@ -197,7 +221,7 @@ class Mma:
                 raise ValueError("movement must be an AsyncCopy")
             if not self.supports_async:
                 raise ValueError(
-                    "asynchronous copies need SM90+, m16n8k8, warps=(2, 2), "
+                    "asynchronous copies need SM90+, m16n8k8, four warps, "
                     "tiles_m and tiles_n each 2 or 4"
                 )
             if self.stage_a is not True or self.stage_b is not True:
@@ -205,6 +229,7 @@ class Mma:
             program = self.movement.program(
                 replace(problem, epilogue=prefix),
                 group_rows=self.group_rows,
+                warp_rows=self.grid[0],
                 tiles_m=self.tiles_m,
                 tiles_n=self.tiles_n,
             )
@@ -408,6 +433,8 @@ class Kernel:
                     f"{p.stages} stages ({p.shared_bytes} dynamic shared bytes, "
                     f"pitches {p.pitch_a}/{p.pitch_b}, 2 barriers per panel)"
                 )
+                if p.unroll > 1:
+                    lines.append(f"Panel loop unroll hint: {p.unroll}")
                 if p.group_rows > 1:
                     lines.append(f"Visit up to {p.group_rows} block rows per column")
                 if not p.epilogue.identity:
@@ -441,6 +468,12 @@ class Kernel:
         if not self.post.identity:
             raise ValueError("two launches required, use cuda_stages() or prepare()")
         return self._primary_source()
+
+    def plan(self, *, left="A", right="B", output="C", bias=None) -> ExecutionPlan:
+        """Start a checked CUDA plan with named inputs and a single writer."""
+        from .execution import ExecutionPlan, GemmStep
+
+        return ExecutionPlan((GemmStep(self, left, right, output, bias),))
 
     def cuda_stages(self):
         """Return ordered CUDA launches, including grid, block and argument names."""

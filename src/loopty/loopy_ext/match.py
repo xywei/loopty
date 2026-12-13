@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from .plan import Gemm, Mma, Simd
@@ -16,6 +15,7 @@ if TYPE_CHECKING:
     from loopty.term import Term
 
     from .evolution import Evolution
+    from .execution import ExecutionPlan
     from .tuning import Selection
 
 
@@ -106,6 +106,37 @@ class GemmChain(Sequence[Product]):
     def __len__(self):
         return len(self.products)
 
+    def _schedules(self, schedules):
+        if not isinstance(schedules, Mapping):
+            schedules = {p.output: schedules for p in self}
+        if set(schedules) != {p.output for p in self}:
+            raise ValueError("provide one schedule for each output")
+        gpu = isinstance(schedules[self[0].output], Mma)
+        if not all(isinstance(s, Mma if gpu else Simd) for s in schedules.values()):
+            raise ValueError("all passes must use the same backend")
+        return schedules, gpu
+
+    def plan(
+        self, schedules: Mma | Mapping[str, Mma], *, allow_mma: bool = False
+    ) -> ExecutionPlan:
+        """Build a named CUDA plan from matched products in term order."""
+        from .execution import ExecutionPlan, GemmStep
+
+        schedules, gpu = self._schedules(schedules)
+        if not gpu:
+            raise ValueError("a CUDA plan requires Mma schedules")
+        return ExecutionPlan(
+            tuple(
+                GemmStep(
+                    p._problem(False, allow_mma).build(schedules[p.output]),
+                    p.left,
+                    p.right,
+                    p.output,
+                )
+                for p in self
+            )
+        )
+
     def prepare(
         self,
         buffers: Mapping[str, Any],
@@ -120,39 +151,14 @@ class GemmChain(Sequence[Product]):
         Calling runs all passes in order and returns a read-only mapping of
         their output buffers. Keep arrays and their storage unchanged.
         """
-        from .runtime import _span
+        from .execution import _prepare_sequence
 
-        if not isinstance(schedules, Mapping):
-            schedules = {p.output: schedules for p in self}
-        if set(schedules) != {p.output for p in self}:
-            raise ValueError("provide one schedule for each output")
-        gpu = isinstance(schedules[self[0].output], Mma)
-        if not all(isinstance(s, Mma if gpu else Simd) for s in schedules.values()):
-            raise ValueError("all passes must use the same backend")
-        bound = dict(buffers)
-        calls = []
-        for p in self:
-            call, bound[p.output] = p._bind(
-                bound, schedules[p.output], allow_fma, allow_mma
-            )
-            calls.append(call)
-        # Per-pass validation already checked layout and device. Prevent a
-        # write from clobbering a differently named input to a later pass.
-        spans = []
-        for name in sorted({n for p in self for n in (p.left, p.right, p.output)}):
-            start, end = _span(bound[name], gpu)
-            for other, lo, hi in spans:
-                if start < hi and lo < end:
-                    raise ValueError(f"{name} and {other} must use disjoint buffers")
-            spans.append((name, start, end))
-        results = MappingProxyType({p.output: bound[p.output] for p in self})
+        schedules, gpu = self._schedules(schedules)
 
-        def run():
-            for fn in calls:
-                fn()
-            return results
+        def bind(p, bound):
+            return p._bind(bound, schedules[p.output], allow_fma, allow_mma)
 
-        return run
+        return _prepare_sequence(self, buffers, bind, gpu=gpu)
 
 
 def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
