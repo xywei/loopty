@@ -255,3 +255,10 @@ pinned one is used, its builds are kept apart, and loopty says so once
   integer tiles and is within the model on random ones; and the example's
   product at 2048 is exact on integer inputs and within the model on random
   ones.
+
+Last device run, 2026-12-13, on an H200 (CUDA 13.1, `cuda.core` 1.3.1, loopy
+2025.2, CUTLASS v4.9.0 from the pinned archive): the four device tests pass.
+The example's product is exact on integer inputs at 2048 and 4096, and its
+largest error on uniform random inputs is 0.013 of the model's bound at 2048
+and 0.010 at 4096. ptxas reports 126 registers, no spills, and twelve HGMMAs
+in the SASS.
