@@ -22,6 +22,7 @@ from lanky.plugins import registry
 from lanky.prelude import Fn, Int, Nat, Real
 from lanky.terms import render
 
+from conftest import close_lean
 from lines import named, where
 from loopty import Arr, Fin, kernel
 from loopty.dataflow import APPLIED, KIND, stores
@@ -908,9 +909,7 @@ def lean(tmp_path_factory: pytest.TempPathFactory) -> Any:
         _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
     oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
     yield oracle
-    for session in oracle._pool:
-        session.close()
-    oracle.session.close()
+    close_lean(oracle)
 
 
 @pytest.mark.lean

@@ -218,7 +218,7 @@ proved   proved     lean         spmv.py:81   scan           no cell of off is s
 proved   proved     lean         spmv.py:71   scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
 ...
 LEAN scan at spmv.py:71: off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])
-  proved by Lean (omega; omega, with the hypotheses taken at 1 point)
+  proved by Lean (1 part by omega; 1 part by omega, with the hypotheses taken at 1 point)
     set_option autoImplicit false in
     theorem Lanky.scan_conjunct_0 (off : Int → Int) (h0 : off 0 = 0) : off 0 = 0 := by
       omega
