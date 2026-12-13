@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import os
+import queue
 import re
 import sys
 from collections.abc import Iterator
@@ -58,6 +59,7 @@ from loopty.obligations import (  # noqa: E402
 )
 from loopty.oracle import decide  # noqa: E402
 from loopty.schedule import IllegalCast  # noqa: E402
+from loopty.typing import RestatedPostcondition  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
@@ -451,13 +453,69 @@ def test_a_cast_is_stated_one_part_per_dependence_class() -> None:
     bijective = schedule.facts()[-2]
     names = [part.name for part in bijective.term.lean_obligation().parts]
     assert names == ["S0_total", "S0_single_valued", "S0_injective"]
-    # isl's functional form of the tile is the witness of its totality
+    # isl's functional form of the tile is the witness of its totality, over
+    # the instance as the skew left it, which kept t (no copy t_a1 of it)
     (piece,) = bijective.term.lean_obligation().parts[0].hints.witness
     assert [render(value) for value in piece.values] == [
-        "t_a1 // 8",
-        "t_a1 + -8*(t_a1 // 8)",
+        "t_a // 8",
+        "t_a + -8*(t_a // 8)",
         "i_a1 // 8",
         "i_a1 + -8*(i_a1 // 8)",
+    ]
+
+
+def test_a_cast_states_no_copy_of_a_loop_a_step_keeps() -> None:
+    """A stage's loop that the step's map equates with a loop before it is that loop.
+
+    Every step gave each loop of a statement a fresh variable, and the
+    equation ``t_a1 = t_a`` for a loop it keeps, so a chain of eight steps
+    stated eight copies of every loop, and Lean elaborated each copy and
+    searched with it. The step's map as written still relates the stages:
+    only the copies it equates are gone, here the skew's ``t``.
+    """
+    from lanky.terms import Comparison, conjuncts
+
+    module = stencil()
+    schedule = module.skewed()
+    skew, _tile = schedule._records
+    assert skew.maps["S0"].constraints[0] == "b0 = a0"
+    monotone = schedule.facts()[-1]
+    for part in monotone.term.lean_obligation().parts:
+        names = {var.name for var, _ in part.term.binders}
+        # the skew keeps t and moves i
+        assert {"t_a", "i_a", "i_a1"} <= names, names
+        assert not names & {"t_a1", "t_b1"}, names
+        copies = [
+            render(hypothesis)
+            for hypothesis in conjuncts(part.term.guard)
+            if isinstance(hypothesis, Comparison)
+            and hypothesis.operator == "=="
+            and {render(hypothesis.left), render(hypothesis.right)} <= names
+            and {render(hypothesis.left)[:1], render(hypothesis.right)[:1]} == {"t"}
+        ]
+        assert not copies, copies
+
+
+def test_a_bound_stated_twice_is_one_hypothesis() -> None:
+    """``x >= 0`` beside ``0 <= x`` is one hypothesis, kept as first written."""
+    from lanky.terms import Comparison, conjuncts
+
+    from loopty.obligations import Claim
+
+    claim = Claim(None)
+    (x,) = claim.coordinates(["x"])
+    claim.hypotheses += [
+        Comparison(x, ">=", 0),
+        Comparison(0, "<=", x),
+        Comparison(x, ">", 1),
+        Comparison(1, "<", x),
+        Comparison(x, "<", 9),
+    ]
+    closed = claim.close(Comparison(x, ">=", 2))
+    assert [render(part) for part in conjuncts(closed.guard)] == [
+        "x >= 0",
+        "x > 1",
+        "x < 9",
     ]
 
 
@@ -511,9 +569,10 @@ def test_a_cast_on_a_hardware_axis_keeps_each_class_on_one_work_item() -> None:
         f"vs[q, e, k, j, i] written again by {stmt} after vs[q, e, k, j, i] is "
         "written by the same statement, on one work item"
     )
-    # each axis's loop, less where loopy starts it, is the work item
+    # each axis's loop, less where loopy starts it, is the work item; the
+    # step keeps every loop, so they are the instance's own, with no copy
     assert render(together.term.body) == (
-        "e_a1 == e_b1 and i_a1 == i_b1 and j_a1 == j_b1 and k_a1 == k_b1"
+        "e_a == e_b and i_a == i_b and j_a == j_b and k_a == k_b"
     )
 
 
@@ -1130,8 +1189,22 @@ def lean(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
     oracle.session.close()
 
 
+#: The facts of each file, collected once for the module: isl decides every
+#: fact of a file when it is collected, which for the examples and the test
+#: kernels together is minutes, and several tests here walk them all.
+_COLLECTED: dict[str, list[Any]] = {}
+
+
 def _isl_facts(path: Path) -> list[Any]:
     """Every fact of a file with a statement for Lean: kernels', programs', casts'."""
+    key = str(path)
+    if key not in _COLLECTED:
+        _COLLECTED[key] = _collect_isl_facts(path)
+    return list(_COLLECTED[key])
+
+
+def _collect_isl_facts(path: Path) -> list[Any]:
+    """:func:`_isl_facts`, collected afresh."""
     from loopty.cli import collect
     from loopty.kernel import Program
     from loopty.layout import Layout, SameLayout
@@ -1149,11 +1222,20 @@ def _isl_facts(path: Path) -> list[Any]:
     seen: dict[str, Any] = {}
     for fact in facts:
         seen.setdefault(fact.id, fact)
+    for fact in seen.values():
+        if isinstance(fact.term, RestatedPostcondition):
+            # left out below because Lean declines it, pointing at the callee
+            declined = fact.term.lean_obligation().declined
+            assert declined and fact.term.kernel in declined, (fact.id, declined)
     return [
         fact
         for fact in seen.values()
         if callable(getattr(fact.term, "lean_obligation", None))
         and fact.status is not Status.REFUTED
+        # a program's restatement of a callee's postcondition at its call
+        # (#366) is not isl's: its status is the callee's, and Lean declines
+        # it by design, pointing at the callee's row
+        and not isinstance(fact.term, RestatedPostcondition)
     ]
 
 
@@ -1463,7 +1545,9 @@ def test_lean_confirms_affine_update_collisions_in_time_and_on_work_items(lean) 
         ob = fact.term.lean_obligation()
         point = ob.counterexample.point
         assert point["r_a"] == point["r_b"]
-        assert point["j_inner_a2"] != point["j_inner_b2"]
+        # the tag keeps the split's j_inner: one variable through both steps
+        assert "j_inner_a2" not in point
+        assert point["j_inner_a1"] != point["j_inner_b1"]
         answer = lean.establish(fact).provenance["lean_counterexample"]
         assert "Lean confirmed" in answer
 
@@ -2198,6 +2282,53 @@ def _lean_value(name: str, kind: str, scalars: dict, tables: dict) -> str:
     return f"(fun {params} => {out} : {kind})"
 
 
+#: Theorems of the non-vacuity test sent to Lean in one command. One command
+#: per file was 541 theorems and 1.26 MB for attention.py: 450 s, past the
+#: command's timeout, and 3 GB more in the REPL, which keeps every command.
+VACUITY_CHUNK = 40
+
+
+def _core_sessions(lean: Any) -> tuple[list[Any], list[Any]]:
+    """Core Lean sessions for integer statements, and those of them this test opened.
+
+    The statements of integer arithmetic need no Mathlib, and a Mathlib REPL
+    maps six GB of library files to elaborate them. As many sessions as the
+    oracle checks parts with (``LANKY_LEAN_JOBS``, up to four).
+    """
+    from lanky.oracles.lean import LeanSession
+
+    text = os.environ.get("LANKY_LEAN_JOBS", "")
+    jobs = min(4, os.cpu_count() or 1)
+    if text.isdigit() and int(text) > 0:
+        jobs = int(text)
+    opened = []
+    first = lean.session
+    if first.mathlib is not None:
+        first = LeanSession(lean.session.timeout)
+        opened.append(first)
+        if not first.start():
+            _without_lean(f"no core Lean session could be started: {first.error}")
+    sessions = [first]
+    while len(sessions) < jobs:
+        twin = first.twin()
+        sessions.append(twin)
+        opened.append(twin)
+    return sessions, opened
+
+
+def _unproved(session: Any, chunk: list[tuple[str, str]]) -> list[tuple]:
+    """The theorems of ``chunk`` Lean does not prove, with why; one command first."""
+    closed, _detail = session.run("\n".join(source for _, source in chunk))
+    if closed:
+        return []
+    failed = []
+    for label, source in chunk:
+        closed, detail = session.run(source)
+        if not closed:
+            failed.append((label, source, detail))
+    return failed
+
+
 def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -> None:
     """Non-vacuity: at isl's sample, Lean proves every hypothesis of each part.
 
@@ -2208,14 +2339,21 @@ def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -
     of the values isl sampled: the hypotheses as Lean reads them hold
     somewhere. The parts that read arrays (a ragged row's length, a flat
     layout's offsets) are among them.
+
+    The statements of integer arithmetic go to core Lean sessions, in
+    commands of :data:`VACUITY_CHUNK` theorems, several at once, and a
+    command Lean does not close is asked again a theorem at a time, to name
+    the one that fails. A part about reals goes to the oracle's own session.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from lanky.obligations import part_statement
 
     checked = 0
     arrays = 0
+    integer: list[tuple[str, str]] = []
+    reals: list[tuple[str, str]] = []
     for path in [*sorted(EXAMPLES.glob("*.py")), *sorted(KERNELS.glob("*.py"))]:
-        # one Lean command per file, each theorem again alone to name a failure
-        sources: list[tuple[str, str]] = []
         for fact in _isl_facts(path):
             obligation = fact.term.lean_obligation()
             for part in obligation.parts:
@@ -2243,18 +2381,39 @@ def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -
                     f"theorem Lanky.nonvacuous_{checked} : ∃ {binders}, "
                     f"{hypotheses or 'True'} := ⟨{values}, by decide⟩\n"
                 )
-                sources.append((f"{fact.statement}: {part.name}", source))
+                label = f"{path.name}: {fact.statement}: {part.name}"
+                about_reals = bool(getattr(part, "mathlib", False))
+                (reals if about_reals else integer).append((label, source))
                 checked += 1
                 arrays += bool(tables)
-        if not sources:
-            continue
-        closed, _detail = lean.session.run("\n".join(source for _, source in sources))
-        if closed:
-            continue
-        for label, source in sources:
-            closed, detail = lean.session.run(source)
-            assert closed, (path.name, label, source, detail)
     assert checked > 300 and arrays > 20, (checked, arrays)
+    failed = []
+    for start in range(0, len(reals), VACUITY_CHUNK):
+        failed += _unproved(lean.session, reals[start : start + VACUITY_CHUNK])
+    sessions, opened = _core_sessions(lean)
+    chunks = [
+        integer[start : start + VACUITY_CHUNK]
+        for start in range(0, len(integer), VACUITY_CHUNK)
+    ]
+    free: queue.Queue[Any] = queue.Queue()
+    for session in sessions:
+        free.put(session)
+
+    def check(chunk: list[tuple[str, str]]) -> list[tuple]:
+        session = free.get()
+        try:
+            return _unproved(session, chunk)
+        finally:
+            free.put(session)
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(sessions)) as pool:
+            for found in pool.map(check, chunks):
+                failed += found
+    finally:
+        for session in opened:
+            session.close()
+    assert not failed, failed[:3]
 
 
 def test_the_printed_predicates_hold_where_isl_says_in_lean(lean: Any) -> None:

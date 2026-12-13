@@ -14,6 +14,28 @@ All notable changes to loopty are recorded here. The format follows
 - CUDA collectives can opt into x-fastest `thread_order="linear"` across
   two or three axes. Check the entire thread domain and refuse mismatched
   in-place outputs. See the [warp exchange example](examples/cuda/warp_exchange.py).
+- A cast's statement for Lean keeps one variable per loop where a step's map
+  equates a loop with one before it, a loop the step keeps or permutes,
+  instead of a fresh copy at every step and an equation. A conjunct stated
+  twice, `x >= 0` and `0 <= x`, is one hypothesis. The step's map as written
+  still relates the stages. On `examples/attention.py` the cast rows' parts
+  go from 43 to 75 variables to 11 to 15, and the rows after `parallel` and
+  `simd` print the same parts, which the proof cache answers once.
+- A precomputed table's row states what the statements store in the
+  theorems' spelling (`loopty.math.as_stated`), as its goal is: `exp` in the
+  table's equation is lanky's exponential, which Lean bound as a free
+  `Int → Int` beside the goal's `Real.exp`. A postcondition stated for Lean
+  from what the statements store (a table's row among them) also states that
+  an index parameter's values lie in its `Fin`, which the contract checks
+  when the call starts; an index array the kernel writes gets no such bound,
+  since it owes it through the element-sort facts of its writes. The rewrite
+  by the table's equation needs the bound. Both precompute rows of
+  `examples/gaussian_pairs.py` are proved with Mathlib.
+- The tests marked `lean`: a program's restatement of a callee's
+  postcondition, which Lean declines by design, is no longer counted as a
+  fact isl decides; the non-vacuity test checks integer statements in core
+  Lean sessions, 40 theorems a command, several at once. CI runs a small
+  part of them with core Lean (`lean-smoke`).
 
 - **Breaking changes.** Separate checked primitives, opt-in recipes and
   checkout-only benchmarks. Move the GEMM builders and matchers out of

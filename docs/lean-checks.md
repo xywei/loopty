@@ -383,6 +383,14 @@ project's toolchain and Mathlib revision, which lanky reads without starting
 one, so a warm check costs what a check without Lean does. `LANKY_LEAN_DISABLE=1` turns Lean off, and the ledger reads `decided` as
 before.
 
+The REPL keeps every command it is sent until it stops, so a session starts
+it again once it has grown by `LANKY_LEAN_SESSION_MEMORY` MiB (1024 by
+default). A cast is stated with one variable per loop that its steps keep or
+permute, not a copy per step, so such steps add no variables to Lean's goal
+(a split or a tile still adds the loops it makes), and two rows whose steps
+move nothing a class compares print the same parts, which the proof cache
+answers once.
+
 ## Coverage
 
 `scripts/lean_coverage.py` offers every fact isl decides about every example

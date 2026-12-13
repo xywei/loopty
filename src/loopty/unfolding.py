@@ -714,6 +714,18 @@ class Unfolded:
             for name, typ in (*self.term.params, *self.term.temporaries)
             if _real_sort(typ)
         }
+        written = {stmt.assignee.array for stmt in self.term.stmts}
+        for name, typ in self.term.params:
+            element = getattr(typ, "dtype", None)
+            if isinstance(element, FinType) and name not in {*sorts, *written}:
+                # an index array's values are points of its Fin, which the
+                # contract checks when the call starts and nothing writes
+                # after; lanky states the bound after the family. An array
+                # the kernel writes owes it through the element-sort facts
+                # of its writes, which the row does not rest on, so it gets
+                # no bound: one assumed here would let a write outside the
+                # Fin make the hypotheses contradict each other.
+                sorts[name] = element
         parts = []
         for k, plan_ in enumerate(self.plans):
             claim = Claim(self.term, sorts=sorts)

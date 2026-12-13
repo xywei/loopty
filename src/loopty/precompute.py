@@ -1401,13 +1401,21 @@ def _lean_term(before: Term, after: Term, array: str, owner: str, identifier: An
     and words for the provenance.
     """
     from loopty.dataflow import _stored
+    from loopty.math import as_stated
     from loopty.rewriting import _conjunction, statement_claims
     from loopty.unfolding import unfolded
 
     try:
         stored = _stored(after, owner)
         post = _conjunction(statement_claims(before, (array,)))
-        found = unfolded(dataclasses.replace(after, post=post), stored.equations, [])
+        # what the statements store, in the theorems' spelling as the goal is
+        # (statement_claims): exp is lanky's exponential, not a call Lean
+        # would bind as a function of the integers of its own
+        equations = [
+            dataclasses.replace(hypothesis, claim=as_stated(hypothesis.claim))
+            for hypothesis in stored.equations
+        ]
+        found = unfolded(dataclasses.replace(after, post=post), equations, [])
     except Exception as exc:  # noqa: BLE001 - said as the reason
         return None, (), f"not stated for Lean: {exc}"
     if isinstance(found, str):
