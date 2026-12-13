@@ -9,6 +9,8 @@ A value may also be a part of a statement's value, which lives nowhere until
 a stage gives it one (:meth:`loopty.schedule.Schedule.part`). An unscoped
 stage precomputes a table. A stage at a shared prefix of the table and
 consumer loops fuses the fill there and contracts the table to a window.
+For an input read, a global source stage names the existing residence and
+a scoped private stage copies it into a window.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from loopty.handles import Call
+from loopty.handles import Call, Expression
 from loopty.window import Placement, placement_of
 
 
@@ -123,6 +125,8 @@ class StoragePlan:
         A single ``private`` stage gives every work item its own storage.
         For a part, ``at=(i,)`` requests a window filled per iteration of i.
         Its placement takes one index per axis of the part, including i.
+        For a selected input read, a global stage can serve as the explicit
+        source of that private window. Its name labels the existing input.
         """
         if not isinstance(name, str) or not name.isidentifier():
             raise ValueError("a stage name must be a Python identifier")
@@ -263,10 +267,31 @@ class StoragePlan:
 
     def _part_limit(self) -> str | None:
         """What a part's plan asks that a table cannot give, or ``None``."""
-        if len(self._stages) != 1:
-            return "a part is stored in one table, by exactly one stage"
-        stage = self._stages[0]
-        if stage.source is not None or stage.per or stage.reuse_over:
+        if len(self._stages) == 2:
+            source, stage = self._stages
+            where = self._part.where
+            if stage.source is not source:
+                return "connect the destination to its input with source="
+            if (
+                not isinstance(where, Expression)
+                or where.function is not None
+                or where.reading.name not in dict(self._schedule.term.params)
+            ):
+                return "a source stage requires a selected input read, e.g. y.read(x)"
+            if (
+                source.memory != "global"
+                or source.at
+                or source.uses is not None
+                or source.registers is not None
+            ):
+                return "the input already lives in an unscoped global stage"
+            if stage.memory != "private" or not stage.at:
+                return "an explicit copy needs a private destination with at="
+        elif len(self._stages) == 1:
+            stage = self._stages[0]
+        else:
+            return "a part needs one destination and at most one source stage"
+        if stage.per or stage.reuse_over:
             return "explicit storage owners and reuse axes need a richer backend"
         if stage.uses is not None or self._routes:
             return "a table is read by the statement it was taken from, unrouted"
@@ -294,7 +319,7 @@ class StoragePlan:
         if self._part.over[:depth] != stage.at:
             return "at must be an ordered prefix of the part's over axes"
         where = self._part.where
-        array = self._schedule._array(where, "storage")
+        array = self._schedule._part_array(where, "storage")
         reader = statement_of(self._schedule.term, array, "storage", repr(where))
         if tuple(h.binder.name for h in stage.at) != reader.inames[:depth]:
             return f"at must be an ordered prefix of the loops writing {where!r}"
@@ -308,7 +333,9 @@ class StoragePlan:
         reason = self._limit()
         if reason is not None:
             raise UnsupportedStoragePlan(reason)
-        stage = self._stages[0]
+        # The optional source is the existing input selected by the part.
+        # Only the destination needs allocation and a fill.
+        stage = self._stages[-1]
         value = self._value
         if self._part is not None:
             schedule = schedule.precompute(
