@@ -4,7 +4,9 @@
 # ///
 """Build the site with uv run --script scripts/build_docs.py."""
 
+import json
 import re
+from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -33,6 +35,7 @@ GROUPS = {
         "array-expressions": "Array expressions",
         "selection": "Select expressions",
         "movement": "Move data",
+        "hardware": "Memory spaces and layouts",
         "storage-plans": "Storage plans",
         "implementation": "Target implementations",
     },
@@ -90,7 +93,18 @@ def render(slug, title):
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="demo">{data}</script>'
-        body += '<script src="inspect.js"></script>'
+        # A target extension may record a step outside the operation table.
+        elements = (DOCS / "elements.html").read_text()
+        marker = '<script id="data" type="application/json">'
+        groups = json.loads(elements.split(marker)[1].split("</script>")[0])
+        operations = [
+            path.split(".")[-1]
+            for _, _, _, rows in groups
+            for path, *_ in rows
+            if path.startswith("schedule.Schedule.")
+        ]
+        names = escape(" ".join(operations))
+        body += f'<script src="inspect.js" data-operations="{names}"></script>'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
