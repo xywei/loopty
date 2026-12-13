@@ -24,10 +24,13 @@ All notable changes to loopty are recorded here. The format follows
 - A precomputed table's row states what the statements store in the
   theorems' spelling (`loopty.math.as_stated`), as its goal is: `exp` in the
   table's equation is lanky's exponential, which Lean bound as a free
-  `Int → Int` beside the goal's `Real.exp`. The row also states that an
-  index array's values lie in its `Fin`, which the rewrite by the table's
-  equation needs. Both precompute rows of `examples/gaussian_pairs.py` are
-  proved with Mathlib.
+  `Int → Int` beside the goal's `Real.exp`. A postcondition stated for Lean
+  from what the statements store (a table's row among them) also states that
+  an index parameter's values lie in its `Fin`, which the contract checks
+  when the call starts; an index array the kernel writes gets no such bound,
+  since it owes it through the element-sort facts of its writes. The rewrite
+  by the table's equation needs the bound. Both precompute rows of
+  `examples/gaussian_pairs.py` are proved with Mathlib.
 - The tests marked `lean`: a program's restatement of a callee's
   postcondition, which Lean declines by design, is no longer counted as a
   fact isl decides; the non-vacuity test checks integer statements in core

@@ -352,8 +352,8 @@ def test_a_tables_row_bounds_the_values_of_the_index_array_it_reads() -> None:
     That premise holds because ``cls``'s values are points of ``Fin[nc]``,
     its sort, which the contract checks; the statement takes it as a
     hypothesis after the family (``lanky.lean.codomain_bound``). Without it
-    the row's statement is weaker than the claim the code makes, and Lean
-    cannot rewrite by the table.
+    the row's statement is stronger than the claim the code makes, a claim
+    about any values of ``cls``, and Lean cannot rewrite by the table.
     """
     from lanky.obligations import part_statement
 
@@ -362,6 +362,50 @@ def test_a_tables_row_bounds_the_values_of_the_index_array_it_reads() -> None:
     (part,) = row.term.lean_obligation().parts
     source = part_statement(part, "table_row").source("sorry")
     assert "(cls cls_arg : Int) < nc" in source, source
+
+
+def _row_source(unfolded) -> str:
+    from lanky.obligations import part_statement
+
+    (part,) = unfolded.lean_obligation().parts
+    return part_statement(part, "table_row").source("sorry")
+
+
+def test_a_rows_bound_is_on_no_index_array_the_kernel_writes() -> None:
+    """Only an array the contract checks and the run keeps gets its ``Fin``'s bound.
+
+    The bound is a hypothesis of the row's statement. For a parameter the
+    kernel only reads, the contract checks it when the call starts, and it
+    holds for the whole run. An array the kernel writes, a temporary or a
+    parameter, owes it through the element-sort facts of its writes, which
+    the row does not rest on: a write of a value outside the ``Fin`` would
+    make the hypotheses contradict each other, and Lean would prove the row
+    from them whatever the kernel computes. So such an array's values are
+    stated with no bound.
+    """
+    fast = per_class()
+    (row,) = rows(fast)["rewrite"]
+    unfolded = row.term
+    term = unfolded.term
+    (cls_type,) = [typ for name, typ in term.params if name == "cls"]
+
+    as_temporary = dataclasses.replace(
+        term,
+        params=tuple((name, typ) for name, typ in term.params if name != "cls"),
+        temporaries=(*term.temporaries, ("cls", cls_type)),
+    )
+    source = _row_source(dataclasses.replace(unfolded, term=as_temporary))
+    assert "(cls cls_arg : Int) < nc" not in source, source
+
+    fill = term.stmts[0]
+    writes_cls = dataclasses.replace(
+        fill,
+        id=f"{fill.id}_cls",
+        assignee=dataclasses.replace(fill.assignee, array="cls"),
+    )
+    as_written = dataclasses.replace(term, stmts=(*term.stmts, writes_cls))
+    source = _row_source(dataclasses.replace(unfolded, term=as_written))
+    assert "(cls cls_arg : Int) < nc" not in source, source
 
 
 def test_the_converse_row_is_decided_and_rests_on_the_tables() -> None:
