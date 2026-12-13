@@ -8205,6 +8205,23 @@ def _run_every_path(
             raise refusal from exc
         except SymbolicBoolError:
             raise
+        except ValueError as exc:
+            # numpy re-raises what a traced value's __bool__ raised, from its
+            # own code (numpy.where(c, s, t)), as a ValueError of its own
+            # ("setting an array element with a sequence"); the refusal is
+            # the cause, and the message that says what to write.
+            inner = exc.__cause__
+            if not isinstance(inner, TraceError):
+                path = tracer.path_text()
+                if not path or _numbers_message(exc) is not None:
+                    raise
+                raise TraceError(_branch_message(name, exc, path)) from exc
+            path = tracer.path_text()
+            if not path or getattr(inner, "branch", None) is not None:
+                raise inner from None
+            refusal = TraceError(f"{inner} (on the branch where {path})")
+            refusal.branch = path
+            raise refusal from inner
         except Exception as exc:
             path = tracer.path_text()
             if not path or _numbers_message(exc) is not None:

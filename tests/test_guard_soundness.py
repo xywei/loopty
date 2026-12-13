@@ -425,7 +425,7 @@ def test_numpy_where_on_an_array_element_is_refused_at_trace():
     @kernel
     def chosen(
         s: np.int8, t: np.int16, m: Arr[Fin[n], Int],  # noqa: F821
-        x: Arr[Fin[300], Real], y: Arr[Fin[n], Real],
+        x: Arr[Fin[300], Real], y: Arr[Fin[n], Real],  # noqa: F821
     ):
         for i in y.dom:
             y[i] = x[np.where(m[i], s, t) + 1]
@@ -439,12 +439,19 @@ def test_numpy_where_on_an_array_element_is_refused_at_trace():
 
 def test_loopty_where_on_a_number_runs_as_natively():
     @kernel
-    def chosen(c: Int, s: np.int8, t: np.int16, y: Arr[Fin[n], Real]):  # noqa: F821
+    def chosen(
+        c: Int, s: np.int8, t: np.int16,
+        x: Arr[Fin[300], Real], y: Arr[Fin[n], Real],  # noqa: F821
+    ):
         for i in y.dom:
-            y[i] = where(c != 0, s, t) + 1
+            y[i] = x[where(c != 0, s, t) + 1]
 
-    arrays = {"c": 1, "s": np.int8(127), "t": np.int16(0), "y": np.zeros(2)}
-    _agrees_or_refuses(chosen, arrays)
+    x = np.arange(300.0)
+    wraps = {"c": 1, "s": np.int8(127), "t": np.int16(0), "x": x, "y": np.zeros(2)}
+    assert isinstance(_native(chosen, wraps), IndexError)
+    _agrees_or_refuses(chosen, wraps)
+    fits = {"c": 0, "s": np.int8(127), "t": np.int16(3), "x": x, "y": np.zeros(2)}
+    _agrees_or_refuses(chosen, fits)
 
 
 # }}}
