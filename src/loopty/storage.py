@@ -6,10 +6,9 @@ released backend realizes the single-window subset; richer requests can be
 inspected but cannot silently degrade to contraction.
 
 A value may also be a part of a statement's value, which lives nowhere until
-a stage gives it one (:meth:`loopty.schedule.Schedule.part`): one stage of
-global memory with a name is a table over the part's axes, and materializing
-it is :meth:`loopty.schedule.Schedule.precompute`. Any other stage of a part
-is refused as unsupported.
+a stage gives it one (:meth:`loopty.schedule.Schedule.part`). An unscoped
+stage precomputes a table. A stage at a shared prefix of the table and
+consumer loops fuses the fill there and contracts the table to a window.
 """
 
 from __future__ import annotations
@@ -122,6 +121,8 @@ class StoragePlan:
         those uses; an intermediate stage may instead supply another stage.
         ``auto`` retains current contraction's target-dependent memory choice.
         A single ``private`` stage gives every work item its own storage.
+        For a part, ``at=(i,)`` requests a window filled per iteration of i.
+        Its placement takes one index per axis of the part, including i.
         """
         if not isinstance(name, str) or not name.isidentifier():
             raise ValueError("a stage name must be a Python identifier")
@@ -143,23 +144,21 @@ class StoragePlan:
                 "a coordinate cannot both distinguish owners and reuse storage"
             )
         uses = self._uses(uses)
-        if self._part is not None:
-            if placement is not None:
-                raise ValueError(
-                    "a part is stored over its axes, in a table; a placement is "
-                    "for a window of an array"
-                )
-            placed = None
-        else:
-            typ = self._schedule.term.array_types[self._array]
-            rank = len(typ.axes) if typ.domain is None else typ.domain.ndim
-            placed = (
-                None
-                if placement is None
-                else placement_of(
-                    placement, rank, self._array, f"storage stage {name}"
-                )
-            )
+        placed = None
+        if placement is not None:
+            if self._part is not None:
+                if not at:
+                    raise ValueError(
+                        "a placement needs a window of the table. Give at= the "
+                        "outer loops shared by the part and its reader"
+                    )
+                rank = len(self._part.over)
+                array = name
+            else:
+                typ = self._schedule.term.array_types[self._array]
+                rank = len(typ.axes) if typ.domain is None else typ.domain.ndim
+                array = self._array
+            placed = placement_of(placement, rank, array, f"storage stage {name}")
         stage = Stage(
             name,
             self._value,
@@ -197,6 +196,7 @@ class StoragePlan:
                 {
                     "name": s.name,
                     "memory": s.memory,
+                    "registers": s.registers,
                     "source": None if s.source is None else s.source.name,
                     "uses": None if s.uses is None else [repr(u) for u in s.uses],
                     "at": [repr(h) for h in s.at],
@@ -266,18 +266,38 @@ class StoragePlan:
         if len(self._stages) != 1:
             return "a part is stored in one table, by exactly one stage"
         stage = self._stages[0]
-        if stage.source is not None or stage.at or stage.per or stage.reuse_over:
-            return (
-                "a table is filled once over the part's axes; fill contexts and "
-                "storage owners need a richer backend"
-            )
+        if stage.source is not None or stage.per or stage.reuse_over:
+            return "explicit storage owners and reuse axes need a richer backend"
         if stage.uses is not None or self._routes:
             return "a table is read by the statement it was taken from, unrouted"
-        if stage.memory not in {"auto", "global"}:
-            return (
-                "a table lives in global memory in this pass; local and private "
-                "tables are not yet implemented"
-            )
+        if not stage.at:
+            if stage.memory not in {"auto", "global"}:
+                return (
+                    "an unscoped table lives in global memory. Give at= the "
+                    "outer loops shared by the part and its reader for a window"
+                )
+            if stage.registers is not None:
+                return "registers needs a window. Give a fill context with at="
+            return None
+
+        from loopty.precompute import statement_of
+
+        if stage.memory not in {"auto", "private"}:
+            return "a scoped table window supports memory='auto' or 'private'"
+        if (
+            stage.name.startswith("_")
+            or stage.name in vars(self._schedule)
+            or hasattr(type(self._schedule), stage.name)
+        ):
+            return f"{stage.name!r} is unavailable as a public table name"
+        depth = len(stage.at)
+        if self._part.over[:depth] != stage.at:
+            return "at must be an ordered prefix of the part's over axes"
+        where = self._part.where
+        array = self._schedule._array(where, "storage")
+        reader = statement_of(self._schedule.term, array, "storage", repr(where))
+        if tuple(h.binder.name for h in stage.at) != reader.inames[:depth]:
+            return f"at must be an ordered prefix of the loops writing {where!r}"
         return None
 
     def apply(self, schedule: Any) -> Any:
@@ -289,10 +309,19 @@ class StoragePlan:
         if reason is not None:
             raise UnsupportedStoragePlan(reason)
         stage = self._stages[0]
+        value = self._value
         if self._part is not None:
-            return schedule.precompute(
+            schedule = schedule.precompute(
                 self._part.where, over=self._part.over, name=stage.name
             )
+            if not stage.at:
+                return schedule
+            # Fuse includes every outer loop. The prefix check above ensures
+            # this introduces precisely the requested fill context.
+            value = getattr(schedule, stage.name)
+            inner = stage.at[-1]
+            fill = getattr(value.loops, inner.binder.binder)
+            schedule = schedule.fuse(fill, inner)
         return schedule.contract(
-            self._value, stage.placement, registers=stage.registers, memory=stage.memory
+            value, stage.placement, registers=stage.registers, memory=stage.memory
         )

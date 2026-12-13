@@ -17,8 +17,12 @@ tiled = base.tile(mm.i, mm.j, 2, 3).tag({mm.i.inner: "ilp", mm.j.inner: "ilp"})
 ```
 
 The optional `loopty.stdlib.transforms.register_tile` wraps the same steps.
-For workload-specific experiments,
-inspect the operand mapping and arithmetic requirements separately.
+Use [compose and variants](../../../docs/composing.md) to reuse steps and
+apply a named family lazily to a fixed base. Keep the original refusal and
+witness when a candidate fails. The [element guide](../../../docs/elements.html)
+lists related operations and their limits.
+
+For workload-specific experiments, inspect the operand mapping and arithmetic requirements separately.
 Check the [extension guide](../../../docs/loopy-extensions.md) for supported
 layouts, dtypes and target capabilities. Test nonmultiples of the tile and
 keep a fallback for shapes a specialized path refuses.
@@ -37,7 +41,7 @@ keep a fallback for shapes a specialized path refuses.
 | Expensive part reused often | `precompute(where, over=..., name=...)` with every varying axis |
 | Cheap value read randomly from a large table | `substitute(table)` |
 | Explicit storage lifetime | `part(...)`, `storage(part).stage(...)`, then `materialize(plan)` |
-| Only a slice fits in cache | Precompute, `fuse` the fill, then `contract` the table |
+| Only a slice fits in cache | Request a private stage with `at=` the shared outer loops. Check the resulting fill, fusion and window |
 | Approximation allowed over a justified interval | `tabulate(where, f, domain=..., within=...)` and check the sampled bound |
 
 Precompute can store a whole subterm or a leading product such as

@@ -158,7 +158,8 @@ class Part:
     A value that lives nowhere is computed where it is used. Given to
     :meth:`~loopty.schedule.Schedule.storage`, a stage gives it a residence:
     ``plan.stage(name="G")`` and ``schedule.materialize(plan)`` are
-    :meth:`~loopty.schedule.Schedule.precompute` with ``name="G"``.
+    :meth:`~loopty.schedule.Schedule.precompute` with ``name="G"``. With an
+    explicit fill context ``at=``, the stage also fuses and contracts the table.
     """
 
     def __init__(self, schedule: Any, where: Any, over: tuple[Any, ...]) -> None:

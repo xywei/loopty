@@ -8,10 +8,12 @@ The C++ implementation is trusted and must be verified by its author.
 
 Who reaches the call is checked when loopy writes it, because a call that
 only some threads of a group reach compiles, and hangs on the device. The
-kernel's block must be laid out along one thread axis (``l.0``) and be a whole
-number of groups within any declared group count. The call must be inside
-the loop over threads, under no condition, and in loops every thread of
-the block runs alike. The group index must be passed as ``tid // threads``.
+block must be a whole number of groups within any declared group count.
+The default uses one thread axis (``l.0``). A collective opting into linear
+thread order can use up to three thread axes, with x varying fastest.
+The call must be inside the loop over threads, under no condition, and in
+loops every thread of the block runs alike. The group index must be passed
+as ``tid // threads``.
 The caller is responsible for the barriers and fences around the call, which the
 kernel writes and loopy places (the block's threads must finish writing a
 tile before the call reads it, and the call must finish before the tile is
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import math
 import numbers
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -208,6 +211,7 @@ class CollectiveCallable(ScalarCallable):
     group: int
     operands: tuple[Operand, ...]
     archs: tuple[str, ...]
+    thread_order: str
 
     def __init__(
         self,
@@ -218,8 +222,9 @@ class CollectiveCallable(ScalarCallable):
         operands: tuple[Operand, ...],
         arg_id_to_dtype: Mapping | None = None,
         arg_id_to_descr: Mapping | None = None,
-        *, archs: tuple[str, ...],
+        *, archs: tuple[str, ...], thread_order: str = "x",
     ) -> None:
+        _check_group(group, thread_order)
         if not archs:
             raise ValueError("provide the architectures supported by the collective")
         super().__init__(name, arg_id_to_dtype=arg_id_to_dtype,
@@ -229,6 +234,7 @@ class CollectiveCallable(ScalarCallable):
         object.__setattr__(self, "group", group)
         object.__setattr__(self, "operands", tuple(operands))
         object.__setattr__(self, "archs", tuple(archs))
+        object.__setattr__(self, "thread_order", thread_order)
 
     # {{{ the contract
 
@@ -288,7 +294,12 @@ class CollectiveCallable(ScalarCallable):
                 strides = tuple(int(s) if isinstance(s, numbers.Integral) else s
                                 for s in strides)
             want = operand.expected_strides
-            if strides != want:
+            # Loopy infers zero stride when the swept index is constant.
+            # A singleton axis contributes only coordinate zero to the address.
+            if strides is None or len(strides) != len(want) or any(
+                stride != expected and extent != 1
+                for stride, expected, extent in zip(strides, want, shape, strict=True)
+            ):
                 raise LoopyError(
                     f"{self.name} reads {operand.name} from the address of its "
                     f"first element, as a {tuple(operand.shape)} tile with "
@@ -314,13 +325,15 @@ class CollectiveCallable(ScalarCallable):
                 "the block's size must be a number loopy knows when it writes "
                 f"the kernel; this kernel's block is {tuple(lsize)}"
             )
-        if any(extent != 1 for extent in sizes[1:]):
+        if len(sizes) > 3 or any(extent <= 0 for extent in sizes):
+            raise LoopyError(f"{name} needs a valid CUDA block, got {tuple(sizes)}")
+        if self.thread_order == "x" and any(extent != 1 for extent in sizes[1:]):
             raise LoopyError(
                 f"{name} is called by groups of {group} consecutive threads; "
                 f"lay the block out along one thread axis (l.0). This kernel's "
                 f"block is {tuple(sizes)}"
             )
-        block = sizes[0]
+        block = math.prod(sizes)
         if block % group:
             raise LoopyError(
                 f"{name} is called by groups of {group} threads together; this "
@@ -338,18 +351,21 @@ class CollectiveCallable(ScalarCallable):
                     f"{operand.count * group} would read outside the tiles. "
                     f"Make the block {operand.count * group} threads or fewer"
                 )
-        threads = sorted(
-            iname for iname in insn.within_inames
-            for tag in kernel.iname_tags_of_type(iname, LocalInameTag)
-            if tag.axis == 0
-        )
-        if len(threads) != 1:
-            raise LoopyError(
-                f"{name} must be reached by every thread of its group, each "
-                "calling it once; put the call inside the loop over the "
-                "block's threads (the iname tagged l.0)"
-            )
-        thread = threads[0]
+        # Recover the physical axes from hardware tags, independently of
+        # the order of the loop nest. CUDA enumerates x, then y, then z.
+        axes = {}
+        for iname in sorted(insn.within_inames):
+            for tag in kernel.iname_tags_of_type(iname, LocalInameTag):
+                if (tag.axis in axes or iname in axes.values()
+                        or not 0 <= tag.axis < len(sizes)):
+                    raise LoopyError(f"{name} needs one loop per thread axis")
+                axes[tag.axis] = iname
+        for axis, extent in enumerate(sizes):
+            if axis not in axes and (axis == 0 or extent != 1):
+                raise LoopyError(
+                    f"{name} must be reached by every thread of its group, each "
+                    f"calling it once; put the call inside the loop tagged l.{axis}"
+                )
         if insn.predicates:
             conditions = " and ".join(str(p) for p in insn.predicates)
             raise LoopyError(
@@ -365,42 +381,46 @@ class CollectiveCallable(ScalarCallable):
             if names[position] not in within:
                 domain = domain.project_out(isl.dim_type.set, position, 1)
         names = domain.get_var_names(isl.dim_type.set)
-        t = names.index(thread)
-        every = domain.eliminate(isl.dim_type.set, t, 1)
+        # For each point of the other loops require the *product* of all
+        # thread ranges. Checking the projection on each axis misses holes.
+        every = domain
+        for thread in axes.values():
+            every = every.eliminate(isl.dim_type.set, names.index(thread), 1)
         space = every.get_space()
-        every = (every
-                 .add_constraint(isl.Constraint.ineq_from_names(space, {thread: 1}))
-                 .add_constraint(isl.Constraint.ineq_from_names(
-                     space, {1: block - 1, thread: -1})))
-        if not every.is_subset(domain):
-            missing = every.subtract(domain)
+        for axis, thread in axes.items():
+            every = (every
+                     .add_constraint(isl.Constraint.ineq_from_names(space, {thread: 1}))
+                     .add_constraint(isl.Constraint.ineq_from_names(
+                         space, {1: sizes[axis] - 1, thread: -1})))
+        if not every.is_equal(domain):
+            threads = ", ".join(axes.values())
             raise LoopyError(
                 f"{name} must be reached by every thread of its group; in this "
-                f"kernel the loop over threads ({thread}) does not cover the "
+                f"kernel the loop over threads ({threads}) does not cover the "
                 f"whole block of {block} at every point of the loops around the "
-                "call, so some threads skip it and the others wait forever "
-                f"(the threads left out: {missing}). Let {thread} run over the "
-                "whole block, with no bound that depends on another loop"
+                f"call (missing: {every.subtract(domain)}, outside the block: "
+                f"{domain.subtract(every)}). Use the full block at each iteration"
             )
         for operand, parameter in zip(self.operands, insn.expression.parameters,
                                       strict=False):
             if operand.space != "group index":
                 continue
-            if not self._is_group_index(parameter, thread, block):
+            from pymbolic import var
+
+            # Match the spelling exactly. Algebraic simplification could
+            # accept a larger intermediate that overflows before division.
+            linear = var(axes[0])
+            for axis in range(1, len(sizes)):
+                if axis in axes and sizes[axis] > 1:
+                    linear = linear + math.prod(sizes[:axis]) * var(axes[axis])
+            expected = linear // group
+            if block == group and _number(parameter) == 0:
+                continue
+            if parameter != expected:
                 raise LoopyError(
                     f"{name} takes {operand.name}, the calling thread's group, "
-                    f"as {thread} // {group}; the call passes {parameter}"
+                    f"as {expected}; the call passes {parameter}"
                 )
-
-    def _is_group_index(self, expr: Any, thread: str, block: int) -> bool:
-        from pymbolic.primitives import FloorDiv, Variable
-
-        if block == self.group and _number(expr) == 0:
-            return True
-        return (isinstance(expr, FloorDiv)
-                and isinstance(expr.numerator, Variable)
-                and expr.numerator.name == thread
-                and _number(expr.denominator) == self.group)
 
     # }}}
 
@@ -447,6 +467,18 @@ class CollectiveCallable(ScalarCallable):
                 f"{self.name} takes {len(self.operands)} arguments; the call "
                 f"passes {len(parameters)}"
             )
+        # The native function mutates its inputs. Loopy tracks writes using
+        # the assignees, so even a different slice of the same array would
+        # make the dependency analysis describe a different operation.
+        outputs = self._written()
+        if len(insn.assignees) != len(outputs):
+            raise LoopyError(f"{self.name} needs {len(outputs)} in-place outputs")
+        for dest, position in zip(insn.assignees, outputs, strict=True):
+            if dest != parameters[position]:
+                raise LoopyError(
+                    f"{self.name} updates {self.operands[position].name} in place; "
+                    f"assign to exactly {parameters[position]}, got {dest}"
+                )
         kernel = ecm.kernel
         self._check_who_reaches(kernel, insn, ecm.codegen_state.callables_table)
         for operand, parameter in zip(self.operands, parameters, strict=True):
@@ -519,11 +551,13 @@ class Collective:
     operands: tuple[Operand, ...]
     archs: tuple[str, ...]
     reference: Callable[..., Any]
+    thread_order: str = "x"
 
     def callable(self) -> CollectiveCallable:
         """The loopy callable a kernel's call statement resolves to."""
         return CollectiveCallable(self.name, self.function, self.header,
-                                  self.threads, self.operands, archs=self.archs)
+                                  self.threads, self.operands, archs=self.archs,
+                                  thread_order=self.thread_order)
 
     def register(self, t_unit: Any) -> Any:
         """``t_unit`` with this collective callable by its name."""
@@ -571,16 +605,26 @@ class Collective:
         return self.reference(*given)
 
 
+def _check_group(threads: int, thread_order: str) -> None:
+    if type(threads) is not int or threads <= 0:
+        raise ValueError("collective threads must be a positive integer")
+    if thread_order not in ("x", "linear"):
+        raise ValueError("thread_order must be 'x' or 'linear'")
+
+
 def collective(function: str, *, header: str, threads: int,
-               archs: tuple[str, ...],
+               archs: tuple[str, ...], thread_order: str = "x",
                **operands: Operand) -> Callable[[Callable[..., Any]], Collective]:
     """Declare a collective: ``function`` of ``header``, called by ``threads`` at once.
 
     Each keyword names one argument of the decorated function, the reference
     body, and says what it is: :func:`registers`, :func:`shared`,
     :func:`value` or :func:`group_index`. The arguments come in the reference
-    body's order, which is the call's.
+    body's order, which is the call's. Set ``thread_order="linear"`` only for
+    functions that group threads by ``x + nx*y + nx*ny*z`` across a block.
+    The default ``"x"`` requires one-dimensional blocks.
     """
+    _check_group(threads, thread_order)
 
     def declare(reference: Callable[..., Any]) -> Collective:
         names = list(inspect.signature(reference).parameters)
@@ -592,7 +636,7 @@ def collective(function: str, *, header: str, threads: int,
             )
         ordered = tuple(dataclasses.replace(operands[n], name=n) for n in names)
         return Collective(reference.__name__, function, header, threads,
-                          ordered, tuple(archs), reference)
+                          ordered, tuple(archs), reference, thread_order)
 
     return declare
 

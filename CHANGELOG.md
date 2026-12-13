@@ -6,6 +6,15 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Compose schedule functions with `loopty.stdlib.transforms.compose` and
+  apply named `variants` lazily. The [element guide](docs/elements.html)
+  includes runnable examples and checks for related operations.
+- Materialize a part over a shared loop prefix as a checked table window.
+  See [storage plans](docs/storage-plans.md).
+- CUDA collectives can opt into x-fastest `thread_order="linear"` across
+  two or three axes. Check the entire thread domain and refuse mismatched
+  in-place outputs. See the [warp exchange example](examples/cuda/warp_exchange.py).
+
 - **Breaking changes.** Separate checked primitives, opt-in recipes and
   checkout-only benchmarks. Move the GEMM builders and matchers out of
   `Schedule` and `loopty.loopy_ext`, move search and platform calibration to

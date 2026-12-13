@@ -754,12 +754,15 @@ def candidates(
         terms.append(("precompute", label, [step]))
         if middle and over and _outermost(base, array, over):
 
-            def fused(schedule: Any, array=array, over=over, name=name) -> Any:
-                return _middle(
-                    schedule.precompute(arrays[array], over=over, name=name),
-                    array,
-                    over,
-                )
+            def fused(schedule: Any, step=step, over=over) -> Any:
+                stored = step(schedule)
+                added = stored.precomputed[len(schedule.precomputed) :]
+                if len(added) != 1:
+                    raise ValueError("a scoped fill requires a single new table")
+                (table,) = added
+                value = getattr(stored, table.name)
+                fill = getattr(value.loops, table.spelled[0])
+                return stored.fuse(fill, over[0]).contract(value)
 
             terms.append(
                 ("precompute+middle", label + ", per outer iteration", [fused])
@@ -863,21 +866,6 @@ def _outermost(base: Any, array: str, over: Sequence[Any]) -> bool:
         if stmt.assignee.array == array and stmt.inames:
             return stmt.inames[0] == binder.name
     return False
-
-
-def _middle(schedule: Any, array: str, over: Sequence[Any]) -> Any:
-    """A precompute's table filled per iteration of the outermost loop, in a window.
-
-    The fill's outer loop is fused with the statement's, and the table is
-    kept in the cells one iteration uses (:meth:`Schedule.fuse`,
-    :meth:`Schedule.contract`).
-    """
-    precomputed = schedule.__dict__.get("_precomputes", ())[-1]
-    (table,) = precomputed.tables
-    handle = getattr(schedule, table.name)
-    loop = getattr(handle, table.spelled[0])
-    fused = schedule.fuse(loop, over[0])
-    return fused.contract(getattr(fused, table.name))
 
 
 # }}}

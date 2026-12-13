@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loopty · Elements of computation</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.5 system-ui,sans-serif;color:#1c302f;background:#fafaf6;--line:#d5dcd6;--ink:#183734}
+body{margin:0 auto;padding:26px 4% 45px;max-width:1640px}
+header,.row,nav,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header{border-bottom:1px solid var(--line);padding-bottom:17px;justify-content:space-between}
+header b{font:bold 22px monospace;letter-spacing:-1px}
+footer{padding-top:12px}
+a{color:#09665d;text-underline-offset:4px}
+header a,button,input,select{font:500 14px system-ui}
+button,select,input{color:inherit;background:white;border:1px solid var(--line);border-radius:6px;padding:9px 13px}
+button,select{cursor:pointer}
+button:hover,select:hover{border-color:#16665e}
+:focus-visible{outline:3px solid #138476;outline-offset:3px}
+h1{font:500 clamp(30px,4vw,56px)/1.15 Georgia,serif;letter-spacing:-.035em;margin:25px 0 8px}
+p{margin:0 0 12px}
+.tools{margin:20px 0 15px}
+input{width:min(380px,100%);flex-grow:1}
+#count{font:13px monospace;color:#536967}
+#grid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px}
+.group{display:flex;flex-direction:column;gap:6px}
+.group h2,.eyebrow{font:600 11px/1.4 system-ui;letter-spacing:.12em;text-transform:uppercase;margin:0 0 5px;color:#49605c}
+.group h2{border-top:3px solid var(--tone);padding-top:8px;color:var(--tone)}
+.cell{background:var(--tint);color:var(--tone);border:1px solid transparent;min-height:59px;padding:6px 9px;display:flex;flex-direction:column;justify-content:space-between;text-align:left;font:600 clamp(11px,1vw,15px)/1.25 monospace;overflow-wrap:anywhere}
+.cell small{display:flex;justify-content:space-between;width:100%;font:11px monospace;opacity:.8}
+.cell:hover{border-color:currentColor}
+.cell[aria-pressed=true]{background:var(--tone);color:white}
+.cell[hidden],.group[hidden]{display:none}
+#grid.filtered{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}
+section{border-top:1px solid var(--line);margin-top:22px;padding:20px 0}
+#focus{border-radius:10px;border:1px solid var(--line);background:white;padding:22px;display:grid;grid-template-columns:1fr 1fr;gap:22px}
+#focus h2{font:600 28px monospace;margin:4px 0 10px;overflow-wrap:anywhere}
+#focus button{padding:5px 9px;font:13px monospace}
+pre,code{font:14px/1.6 ui-monospace,monospace}
+pre{background:#173532;color:#ecfff5;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;margin:8px 0 14px;border-radius:6px}
+h2{font:normal 28px Georgia,serif;margin:0 0 10px}
+#focus>div{min-width:0}
+#related{gap:6px}
+#steps button[aria-pressed=true]{background:#1c403c;color:white}
+footer{font-size:13px;color:#47625e}
+@media(max-width:1120px){#grid{grid-template-columns:repeat(5,minmax(0,1fr));row-gap:16px}.cell{font-size:13px}}
+@media(max-width:740px){#grid{grid-template-columns:repeat(3,minmax(0,1fr))}#focus{grid-template-columns:1fr;gap:8px;padding:14px}.cell{min-height:53px;font-size:12px}body{padding:16px 3%}.tools{gap:7px}nav{gap:8px}.group h2{font-size:10px}}
+@media(max-width:400px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<header><b>loopty / elements</b><nav><a href="#walk">Worked examples</a><a href="https://github.com/xywei/loopty/blob/main/docs/layers.md">Design guide ↗</a></nav></header>
+<h1>Elements of computation</h1>
+<p>Choose an operation to see how it fits into a computation, what it checks and what can follow.</p>
+<div class="tools">
+<input id="query" type="search" placeholder="Find a name or intent, e.g. reuse, reorder, warp" aria-label="Filter elements">
+<select id="scope" aria-label="Layer"><option value="">All layers</option><option>Core</option><option>Standard library</option><option>CUDA</option></select>
+<button id="clear">Reset</button><span id="count" role="status"></span></div>
+<div id="grid"></div>
+<section id="focus" aria-live="polite">
+<div><div class="eyebrow" id="family"></div><h2 id="name"></h2><p id="purpose"></p>
+<div class="eyebrow">Check or limit</div><p id="check"></p><a id="source" target="_blank" rel="noopener">View Python source ↗</a></div>
+<div><div class="eyebrow">Usage fragment</div><pre id="usage"></pre>
+<div class="eyebrow">Explore alongside</div><div class="row" id="related"></div></div>
+</section>
+<footer>Numbers locate entries in this guide. C = core · S = standard library · G = CUDA. Fragments use local names such as s for a schedule and k for a kernel. Related operations are suggestions. Legality depends on the actual program.</footer>
+<section id="walk">
+<h2>How one step changes the next</h2>
+<p>Pick a recipe. These are examples checked by the repository tests. Copy the Python into a Loopty checkout to inspect the result.</p>
+<div class="row"><div id="steps" class="row"></div><button id="copy">Copy Python</button></div>
+<pre id="snippet"></pre>
+<p id="outcome"></p>
+</section>
+<script id="data" type="application/json">
+[
+["Domains","#175d67","#e0f1f1",[
+["idx.Fin","Fin[n]","Describe an index from zero up to n.","An access must stay within its extent.","Arr Sigma Where"],
+["domain.Where","Where[i: Fin[n], j: Fin[n], i <= j]","Restrict an iteration space with a predicate.","The domain must translate to supported integer constraints.","Sigma pack layout"],
+["domain.Sigma","Sigma[i: Fin[n], Fin[i + 1]]","Give each outer index its own inner extent.","The fiber can only depend on available indices and parameters.","Where pack Arr"],
+["idx.Distinct","Distinct[Fin[n]]","Declare a uniqueness requirement for indirect indices.","The caller must satisfy the distinctness contract.","Fin Arr atomic"],
+["arr.Arr","Arr[Fin[m], Fin[n], Real]","Specify the axes and scalar type of an array.","Shared extents must agree across arguments.","kernel layout Fin"],
+["layout.layout","layout(address)","Describe how logical cells map to physical addresses.","Inspect the layout facts and domain before reusing storage.","pack Arr facts"]
+]],
+["Expressions","#245c92","#e5effa",[
+["kernel.kernel","@kernel\ndef f(x: Arr[Fin[n], Real]):\n    for i in x.dom:\n        x[i] = x[i] + 1","Trace typed Python while keeping the native body runnable.","Only supported expressions admit a faithful trace.","program Schedule reduce_sum"],
+["kernel.program","@program\ndef pipeline(x: Arr[Fin[n], Real]):\n    f(x)","Compose calls into a single computation.","Reads and writes across calls introduce dependencies.","kernel fuse substitute"],
+["reduction.reduce_sum","reduce_sum(x[t] for t in x.dom)","Accumulate over a domain.","Changing floating-point order requires permission.","reduce_max realize atomic"],
+["reduction.reduce_max","reduce_max(x[t] for t in x.dom)","Take a maximum over a domain.","Each evaluated reduction needs a nonempty fiber.","reduce_min reduce_sum where"],
+["reduction.reduce_min","reduce_min(x[t] for t in x.dom)","Take a minimum over a domain.","Each evaluated reduction needs a nonempty fiber.","reduce_max reduce_sum where"],
+["math.where","where(x < 0.0, 0.0, x)","Select a scalar using a condition.","Python evaluates both arguments before the call. Guard unsafe reads with an if.","relu kernel Where"]
+]],
+["Algebra","#56499a","#edeafa",[
+["schedule.Schedule","Schedule(k, target='c')","Start with a typed computation and a target.","Check each step and inspect buildability separately.","rewrite tile facts"],
+["schedule.Schedule.rewrite","s.rewrite(k.y, by=claim)","Apply a named mathematical identity.","Read the actual evidence and dependencies of the rewritten row.","proof_gate facts substitute"],
+["schedule.Schedule.part","s.part(k.y, over=(k.i,))","Identify a subexpression over selected axes without allocating it.","The value belongs to this schedule snapshot.","storage precompute stage"],
+["schedule.Schedule.precompute","s.precompute(k.y, over=(k.i,), name='T')","Store a reusable expression in a table.","Recheck the fill and every replacement read.","part substitute fuse"],
+["schedule.Schedule.substitute","s.substitute(s.T)","Inline a stored computation at its uses.","The defining expression must still be available at each read.","precompute rewrite facts"],
+["schedule.Schedule.tabulate","s.tabulate(k.y, exp, domain=(-2.0, 0.0), within=1e-8)","Approximate a function over an interval with a table.","A sampled error bound covers the tested points. Check domain coverage separately.","precompute proof_gate facts"]
+]],
+["Iteration","#78457b","#f3e7f4",[
+["schedule.Schedule.split","s.split(k.i, 8)","Replace one loop with outer and inner coordinates.","Boundary tiles must cover each original point once.","tile tag on_items"],
+["schedule.Schedule.interchange","s.interchange(k.i, k.j)","Reorder loops.","No required dependence may reverse.","skew tile facts"],
+["schedule.Schedule.tile","s.tile(k.i, k.j, 2, 4)","Group two axes into rectangular blocks for reuse.","A stencil can require skewing before tiling is legal.","skew tag register_tile"],
+["schedule.Schedule.skew","s.skew(k.i, by=k.t)","Shift one coordinate by a multiple of another.","The map must preserve point coverage and execution order.","affine tile interchange"],
+["schedule.Schedule.affine","s.affine({k.loops.a: k.t + k.i, k.loops.b: k.t - k.i})","Change coordinates by an affine map.","The mapping must be injective on the domain and respect dependencies.","skew tile facts"],
+["schedule.Schedule.fuse","s.fuse(producer.i, consumer.i)","Bring producer and consumer loops into a common nest.","A consumer must still see the intended write.","precompute contract storage"]
+]],
+["Storage","#964d2a","#fbeadb",[
+["schedule.Schedule.storage","s.storage(value)","Start a plan for one logical value.","A plan is bound to a specific schedule snapshot.","part stage materialize"],
+["storage.StoragePlan.stage","plan.stage(name='T', memory='global')","Request a residence, fill scope and memory space.","A request may be inspectable before a backend can lower it.","serve materialize contract"],
+["storage.StoragePlan.serve","plan.serve(consumer, from_=stage)","Choose the supplier for a consumer.","Routes must agree with the requested footprint and plan ownership.","stage materialize storage_facts"],
+["schedule.Schedule.materialize","s.materialize(plan)","Turn a supported storage request into checked steps.","An unsupported plan must refuse without changing the source.","stage contract storage_facts"],
+["schedule.Schedule.contract","s.contract(k.f, lambda j: j % 3)","Reuse slots after the last read of a value.","A live value must survive until every consumer has read it.","fuse storage_facts stage"],
+["schedule.Schedule.pack","s.pack(k.a)","Store only the cells of a supported polyhedral array.","Check the packed domain and the offset layout.","layout Sigma Where"]
+]],
+["Execution","#8b393c","#fae7e6",[
+["schedule.Schedule.tag","s.tag(k.i.inner, 'ilp')","Assign a target execution tag to a loop.","Unordered lanes cannot carry a required sequential dependence.","parallel simd on_groups"],
+["schedule.Schedule.parallel","s.parallel(k.i)","Map independent iterations to CPU threads.","Check shared writes and the absence of cross-iteration dependencies.","simd tag atomic"],
+["schedule.Schedule.simd","s.simd(k.j)","Request CPU vector lanes for a loop.","The compiler chooses the physical vector instructions.","parallel tag artifact_facts"],
+["schedule.Schedule.on_groups","s.on_groups(k.i.outer)","Assign iterations to device work groups.","A workgroup barrier cannot synchronize different groups.","split on_items tag"],
+["schedule.Schedule.on_items","s.on_items(k.i.inner)","Map a loop to work items inside a group.","Local communication requires compatible ordering and memory.","on_groups collective stage"],
+["cuda.collectives.collective","collective(symbol, header=header, threads=32, archs=archs, x=operand)","Declare a group operation such as a warp shuffle with a reference body.","Validate target architecture, operand layout and group participation. The reference still needs testing.","on_items tag facts"]
+]],
+["Movement","#746019","#f7f0d5",[
+["pipeline.acquire","acquire('A')","Reserve a pipeline slot before filling it.","Check that the previous reader has released the slot.","copy release check"],
+["pipeline.copy","copy('A')","Model a transfer into a pipeline slot.","The expected byte count must match the transfers. A protocol describes ordering separately from code generation.","acquire wait check"],
+["pipeline.wait","wait('A')","Wait until the consumer can read the tile.","Check phase, slot and completion against the producer.","copy read check"],
+["pipeline.read","read('A')","Model a consumer reading one tile.","The consumer must read the intended version after the wait.","wait retire check"],
+["pipeline.retire","retire('A')","Mark completion of outstanding reads.","Release only after the reads that use this slot have retired.","read release check"],
+["pipeline.release","release('A')","Allow a producer to reuse storage.","Required consumers must all arrive before reuse.","acquire retire check"]
+]],
+["Recipes","#30613d","#e3f0df",[
+["stdlib.transforms.compose","compose(skew, tile)(base)","Turn an ordered sequence of transforms into one transform.","Empty composition is identity. Refusals propagate through the recipe.","variants tile skew"],
+["stdlib.transforms.variants","variants(base, {'plain': compose(), 'tiled': tile})","Lift a family of named transforms over one source schedule lazily.","Each alternative starts from the same base. Iteration stops at a refusal.","compose facts register_tile"],
+["stdlib.transforms.register_tile","register_tile(s, k.i, k.j, rows=2, cols=4)","Compose tiling with inner-loop tags.","Both primitive steps keep their own evidence.","tile tag compose"],
+["stdlib.activations.relu","relu(x)","Clamp strictly negative values to positive zero.","The comparison preserves signed zero and NaN.","where kernel reduce_max"],
+["schedule.Schedule.realize","s.realize(k.y, tree=True)","Choose a reduction implementation.","Floating-point trees can change rounding. Check the reassociation contract.","reduce_sum atomic facts"],
+["schedule.Schedule.atomic","s.atomic(k.y)","Protect concurrent additions to a cell.","Atomicity does not promise source order for floating-point updates.","realize parallel reduce_sum"]
+]],
+["Evidence","#355764","#e4edf0",[
+["schedule.Schedule.facts","s.facts()","Inspect evidence attached to transformations.","Distinguish tested agreement, decisions and proofs. Inspect assumptions too.","proof_gate storage_facts artifact_facts"],
+["proof_gate.proof_gate","proof_gate(candidate, base.facts(), minimum='tested')","Check a rewrite against its baseline and evidence threshold.","A theorem cannot upgrade a weaker prerequisite or an unchecked application.","rewrite facts tabulate"],
+["schedule.Schedule.storage_facts","s.storage_facts(include_inputs=True)","Inspect the evidence for retained storage and input contracts.","These facts cover the supported storage phases.","contract materialize scheduled_facts"],
+["schedule.Schedule.scheduled_facts","s.scheduled_facts(precise=True)","Inspect order in a linearized backend kernel.","Only supported sequential window fragments can supply this evidence.","storage_facts artifact_facts fuse"],
+["schedule.Schedule.artifact_facts","s.artifact_facts()","Inspect a compiled C artifact on example inputs.","Compiler assumptions and declined inspections remain visible.","simd facts scheduled_facts"],
+["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
+]]
+]
+</script>
+<script id="recipes" type="application/json">
+[
+["One recipe, two kernels","The same two steps apply to unrelated computations. Each result records a tile followed by a tag.",[
+"from examples.typed_gemm import matmul",
+"from examples.reshape_layouts import transpose",
+"from loopty import Schedule",
+"from loopty.stdlib.transforms import compose",
+"",
+"def block(i, j):",
+"    return compose(",
+"        lambda s: s.tile(i, j, 2, 4),",
+"        lambda s: s.tag({i.inner: 'ilp', j.inner: 'ilp'}),",
+"    )",
+"",
+"for k in (transpose, matmul):",
+"    result = block(k.i, k.j)(Schedule(k))",
+"    assert len(result.history) == 2",
+"    print(result.history)"
+]],
+["Three variants","The alternatives share their original schedule. Their labels add no evidence and imply no ranking.",[
+"from examples.typed_gemm import matmul as k",
+"from loopty import Schedule",
+"from loopty.stdlib.transforms import compose, variants",
+"",
+"base = Schedule(k)",
+"options = {",
+"    'identity': compose(),",
+"    'tall': lambda s: s.tile(k.i, k.j, 8, 2),",
+"    'wide': lambda s: s.tile(k.i, k.j, 2, 8),",
+"}",
+"for name, result in variants(base, options):",
+"    print(name, result.history, [(f.kind, f.status.value) for f in result.facts()])",
+"assert base.history == ()"
+]],
+["A refusal and a repair","Tiling Jacobi directly breaks a read dependence. Skewing space by time first makes the same tile legal.",[
+"from examples.stencil_skew import jacobi as k",
+"from loopty import IllegalCast, Schedule",
+"from loopty.stdlib.transforms import compose",
+"",
+"base = Schedule(k, sizes={'nt': 16, 'nx': 16})",
+"def tile(s):",
+"    return s.tile(k.t, k.i, 8, 8)",
+"",
+"try:",
+"    tile(base)",
+"except IllegalCast as refusal:",
+"    print(refusal.instances)",
+"else:",
+"    raise AssertionError('expected an illegal tiling')",
+"fixed = compose(lambda s: s.skew(k.i, by=k.t), tile)(base)",
+"print(fixed.history)"
+]],
+["Scope a temporary","The shorter prefix keeps one row. The longer prefix reduces storage to a single element. Both recipes check the original expression, fill order and reuse.",[
+"from __future__ import annotations",
+"from lanky.prelude import Real",
+"from loopty import Arr, Fin, Schedule, kernel",
+"",
+"@kernel",
+"def weighted(x: Arr[Fin[m], Fin[n], Real], w: Arr[Fin[k], Real],",
+"             y: Arr[Fin[m], Fin[n], Fin[k], Real]):",
+"    for i, t, j in y.dom:",
+"        y[i, t, j] = (x[i, t] * x[i, t] + x[i, t]) * w[j]",
+"",
+"s = Schedule(weighted)",
+"axes = (weighted.i, weighted.t)",
+"value = s.part(weighted.y, over=axes)",
+"for prefix in (axes[:1], axes):",
+"    plan = s.storage(value)",
+"    plan.stage(name='T', at=prefix, memory='private')",
+"    result = s.materialize(plan)",
+"    print(result.windows['T'].extents, result.history)"
+]]
+]
+</script>
+<script>
+const byId = id => document.getElementById(id);
+const groups = JSON.parse(byId('data').textContent);
+const entries = new Map();
+const query = byId('query'), scope = byId('scope');
+function button(label, target, action) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  target.append(b);
+  b.onclick = action;
+  return b;
+}
+function select(name, reveal = false) {
+  const e = entries.get(name);
+  for (const x of entries.values()) x.b.setAttribute('aria-pressed', x === e);
+  byId('family').textContent = e.family + '  /  ' + e.layer;
+  byId('name').textContent = name;
+  byId('name').style.color = e.tone;
+  byId('purpose').textContent = e.purpose;
+  byId('check').textContent = e.check;
+
+  const parts = e.path.split('.');
+  const end = ['cuda','stdlib'].includes(parts[0]) ? 2 : 1;
+  const owner = parts[end];
+  const module = ['idx','arr','domain','layout','kernel','reduction','schedule'].includes(parts[0]) ?
+    'loopty' : 'loopty.' + parts.slice(0,end).join('.');
+  const path = owner === name ? '' : '\n# ' + owner + '.' + name;
+  byId('usage').textContent = 'from ' + module + ' import ' + owner + path + '\n\n' + e.use;
+  byId('source').href = 'https://github.com/xywei/loopty/blob/main/src/loopty/' +
+    parts.slice(0,end).join('/') + '.py';
+  byId('related').replaceChildren();
+  for (const link of e.links.split(' ')) {
+    button(link, byId('related'), () => {
+      reset();
+      select(link, true);
+      entries.get(link).b.focus({preventScroll:true});
+    });
+  }
+  if (reveal) byId('focus').scrollIntoView({block:'nearest'});
+}
+for (const [family,tone,tint,rows] of groups) {
+  const col = document.createElement('div');
+  col.className = 'group';
+  col.style.setProperty('--tone', tone);
+  col.style.setProperty('--tint', tint);
+  const title = document.createElement('h2');
+  title.textContent = family;
+  col.append(title);
+  byId('grid').append(col);
+  for (const [path,use,purpose,check,links] of rows) {
+    const name = path.split('.').at(-1);
+    const layer = path.startsWith('stdlib.') ? 'Standard library' :
+                  path.startsWith('cuda.') ? 'CUDA' : 'Core';
+    const b = button(name,col,() => select(name,true));
+    b.className = 'cell';
+    b.title = purpose;
+    b.setAttribute('aria-label',name + ' · ' + layer);
+    const small = document.createElement('small');
+    small.append(String(entries.size + 1).padStart(2,'0'));
+    const mark = document.createElement('span');
+    mark.textContent = {Core:'C',CUDA:'G','Standard library':'S'}[layer];
+    small.append(mark);
+    b.prepend(small);
+    entries.set(name,{path,b,layer,family,tone,use,purpose,check,links});
+  }
+}
+function filter() {
+  const words = query.value.toLowerCase().trim().split(/\s+/);
+  const visible = [];
+  for (const [name,e] of entries) {
+    const haystack = [e.family,e.path,e.purpose,e.check,e.use].join(' ').toLowerCase();
+    e.b.hidden = (scope.value && scope.value !== e.layer) || !words.every(w => haystack.includes(w));
+    if (!e.b.hidden) visible.push(name);
+  }
+  for (const g of byId('grid').children) g.hidden = !g.querySelector('.cell:not([hidden])');
+  byId('grid').classList.toggle('filtered',visible.length !== entries.size);
+  byId('count').textContent = visible.length ? visible.length + ' / ' + entries.size + ' operations' : 'No matches. Try a shorter query.';
+  byId('focus').style.display = visible.length ? '' : 'none';
+  if (visible.length && !visible.includes(byId('name').textContent)) select(visible[0]);
+}
+function reset(){query.value = scope.value = ''; filter();}
+query.oninput = scope.onchange = filter;
+byId('clear').onclick = () => { reset(); select('compose'); query.focus(); };
+document.addEventListener('keydown',e => {
+  if (e.key === '/' && document.activeElement !== query) {e.preventDefault();query.focus();}
+  if (e.key === 'Escape') reset();
+});
+for (const [label,note,lines] of JSON.parse(byId('recipes').textContent)) {
+  const b = button(label,byId('steps'),() => {
+    for (const tab of byId('steps').children) tab.setAttribute('aria-pressed', tab === b);
+    byId('copy').textContent = 'Copy Python';
+    byId('snippet').textContent = lines.join('\n');
+    byId('outcome').textContent = note;
+  });
+}
+byId('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(byId('snippet').textContent);
+    byId('copy').textContent = 'Copied';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(byId('snippet'));
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    byId('copy').textContent = 'Selected · press Ctrl/Cmd+C';
+  }
+};
+byId('steps').firstChild.click();
+filter();
+select('compose');
+</script>
+</html>

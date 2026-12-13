@@ -6,7 +6,11 @@ Loopty checks the affected accesses and dependencies. If a transformation
 would make a read run before its write, the diagnostic identifies the two
 iterations involved.
 
-[How Loopty fits together](docs/layers.md) describes the checked primitives,
+Open [Elements of computation](docs/elements.html) in a browser from a
+checkout to explore operations, checks and runnable examples offline.
+[Compose transformations](docs/composing.md) shows how to build recipes
+and compare their effects. [How Loopty fits together](docs/layers.md)
+describes the checked primitives,
 optional recipes in `loopty.stdlib`, and checkout-only experiments.
 
 ## Install
