@@ -98,7 +98,7 @@ from loopty.cuda import collective, group_index, registers, shared
     acc=registers("float32", 64, written=True),
     a=shared("uint4", (8, 128), align=16),
     b=shared("uint4", (8, 128), align=16),
-    wg=group_index(),
+    wg=group_index(count=2),
 )
 def mma_bf16_64x128(acc, a, b, wg):
     ...  # the reference body: what the call computes, in numpy
@@ -134,6 +134,14 @@ loopty refuses such a kernel when loopy writes it. Each rule, and its refusal:
   thread axis (l.0)`.
 - The block is a whole number of groups: `this kernel's block of 192 threads
   is not a whole number of groups. Make the block a multiple of 128`.
+- The block has no more groups than the function has tiles for. The warpgroup
+  MMA reads the tile of group `wg` at an offset of its own and checks nothing,
+  and its A tile holds two warpgroups' 64 rows, so a block is 128 or 256
+  threads: `has tiles for 2 groups of 128 threads ... this kernel's block of
+  384 threads is 3 groups, and the threads past the first 256 would read outside
+  the tiles. Make the block 256 threads or fewer`. A collective says how many
+  with `group_index(count=2)`; its reference body refuses a group past that
+  with a `ValueError`.
 - The call is inside the loop over threads, and under no condition: `this call
   is under a condition (tid < 128); threads that skip it leave the others
   waiting forever. Move the condition off the call`.
@@ -216,8 +224,8 @@ cache's: the directory is made for its owner alone, a build in a directory or
 a file another user owns or may write is not read, and
 `LOOPTY_BUILD_CACHE=off` builds in a temporary directory removed after.
 
-nvcc does not write the same cubin twice: two builds from the same key, even
-on one machine, differ in their bytes. A kept build is therefore what makes a
+Two builds from the same key can differ in their bytes (seen with nvcc, on one
+machine, from one source). A kept build is therefore what makes a
 run repeatable, and a run's record names the cubin it launched by its SHA-256
 (`kernel.cubin_sha256`), not by the key alone.
 
@@ -231,7 +239,13 @@ and names it in `loopty.cuda.cutlass`. Get the headers one of two ways:
   and unpacks `include/` and `LICENSE.txt` into
   `$XDG_CACHE_HOME/loopty/cutlass/<commit>/`. An archive that differs is
   refused, and nothing is unpacked. `python -m loopty.cuda.cutlass ARCHIVE`
-  takes a copy already downloaded, checked the same way.
+  takes a copy already downloaded, checked the same way. The headers are
+  compiled into device code, so loopty uses the fetched copy only while it is
+  still what it made: the directory, the one above it and every file in it
+  belong to you and no one else can write them (the build cache's rule), and
+  the headers are the pinned commit's, byte for byte. Otherwise it is refused,
+  in words, with what to do: remove the directory and run
+  `python -m loopty.cuda.cutlass` again.
 - `LOOPTY_CUTLASS_DIR` names a CUTLASS checkout or unpacked archive.
 
 Which CUTLASS a build used is read from its headers, not taken on trust:
@@ -239,8 +253,8 @@ loopty hashes every file under `include/`. Headers whose digest is the pinned
 commit's are that commit; otherwise a git checkout's commit is what git says,
 marked where git sees changes under `include/`; otherwise the commit is
 unknown, and the digest alone names the headers. A CUTLASS other than the
-pinned one is used, its builds are kept apart, and loopty says so once
-(`OtherCutlass`).
+pinned one, named in `LOOPTY_CUTLASS_DIR`, is used, its builds are kept apart,
+and loopty says so once (`OtherCutlass`); its directory is yours to look after.
 
 ## Tests
 
@@ -256,7 +270,7 @@ pinned one is used, its builds are kept apart, and loopty says so once
   product at 2048 is exact on integer inputs and within the model on random
   ones.
 
-Last device run, 2026-12-13, on an H200 (CUDA 13.1, `cuda.core` 1.3.1, loopy
+Last device run, 2026-12-13 (UTC), on an H200 (CUDA 13.1, `cuda.core` 1.3.1, loopy
 2025.2, CUTLASS v4.9.0 from the pinned archive): the four device tests pass.
 The example's product is exact on integer inputs at 2048 and 4096, and its
 largest error on uniform random inputs is 0.013 of the model's bound at 2048

@@ -21,8 +21,9 @@ All notable changes to loopty are recorded here. The format follows
     the tiles' addresses. The contract is checked when loopy writes the
     kernel and refused in words: each tile's type, memory space, shape,
     strides and the alignment of its start; the architecture; and who
-    reaches the call (a block of whole groups along one thread axis, the call
-    under no condition, loops every thread runs alike, decided with isl, and
+    reaches the call (a block of whole groups along one thread axis, no more
+    groups than the function has tiles for, which is two for the warpgroup
+    MMA, the call under no condition, loops every thread runs alike, decided with isl, and
     the group passed as `tid // 128`), since a call some threads skip hangs
     on the device. The first collective is `mma_bf16_64x128`, CuTe's
     `SM90_64x128x16_F32BF16BF16_SS`.
@@ -41,7 +42,10 @@ All notable changes to loopty are recorded here. The format follows
     loopty's headers, in the build cache's directory under its rules.
   - CUTLASS is not shipped: `python -m loopty.cuda.cutlass` fetches the pinned
     v4.9.0 and checks its archive's SHA-256, or `LOOPTY_CUTLASS_DIR` names a
-    checkout. Another CUTLASS is used and said once (`OtherCutlass`).
+    checkout. A fetched copy is used only while it is yours alone and the
+    pinned headers, byte for byte, and is refused in words otherwise. Another
+    CUTLASS, named in `LOOPTY_CUTLASS_DIR`, is used and said once
+    (`OtherCutlass`).
   - The tests of the code loopy writes, the refusals, the build's key and the
     call's checks run in CI without nvcc or a device; the device tests skip
     without a Hopper GPU.
