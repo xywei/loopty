@@ -1340,7 +1340,9 @@ class MathRewrite(RewriteTerm):
                 if guard in read_indices
             )
             rewrites = (lanky.Rewrite(position),)
-            instances = _instances(step, stmt_id, theorem_term)
+            # a guard that aliases two reads is rewritten with the theorem by
+            # simp, together; only a theorem alone is rewritten place by place
+            instances = [] if aliases else _instances(step, stmt_id, theorem_term)
             if instances:
                 rewrites = tuple(
                     lanky.Rewrite(position, arguments) for arguments in instances

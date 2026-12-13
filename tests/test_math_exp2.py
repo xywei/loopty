@@ -168,10 +168,11 @@ def test_the_identity_is_not_assumed_for_its_reading_being_declined() -> None:
 
     import loopty.known
 
-    lanky_copied = faithful._package_code(
+    package_code = getattr(faithful, "_package_code", None)
+    if package_code is None or package_code(
         {"__name__": "lanky.terms", "__file__": "terms.py"}
-    )
-    if lanky_copied:
+    ):
+        # lanky 0.6.0 has no _package_code and copies its own functions too.
         pytest.skip("this lanky copies its own functions, which read state it cannot")
     ledger = check_path(loopty.known.__file__)
     (claim,) = [fact for fact in ledger if fact.kind == "claim"]
