@@ -23,6 +23,9 @@ groups operations by purpose and links each one to its implementation.
 Reusable recipes live in `loopty.stdlib`. Search and benchmarking run
 outside the [core package](docs/layers.md).
 
+Use the [compilation guide](docs/compilation.md) to inspect how a kernel or
+program maps to device launches.
+
 See [memory spaces and layouts](docs/hardware.md) for an OpenCL scratchpad
 and a transfer adapter for a custom device.
 

@@ -81,7 +81,7 @@ also fails, during contraction.
 
 The explicit transfer supports an immutable floating or complex input and
 a private or OpenCL local destination. Multiple distinct cells of the same input in the
-selected expression are ambiguous. Transfers between work items, explicit
+selected expression are ambiguous. Transfers between work items with [checked barriers](cooperative.md) support two uniform phases. Explicit
 owners and asynchronous transfers need additional scheduling and
 synchronization checks. Unsupported controls appear in
 `plan.inspect()["lowering_limit"]` and block materialization.

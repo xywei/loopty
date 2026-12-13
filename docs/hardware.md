@@ -46,7 +46,7 @@ print(emit_code(mapped))
 
 The generated kernel declares `__local double cache_window[8]`. Each group owns a separate array. Within a group, mapping 16 concurrent writers onto those eight slots would overwrite live values. Loopty refuses that mapping. Try `staged.split(scale.t, 16).on_items(scale.t.inner)`.
 
-The allocation needs constant bounds. Apply local-axis mappings after contraction. Each writer must cover the local axes. The current lowering rejects communication that needs a barrier between producers and consumers. A private scalar may be cheaper for this particular kernel.
+The allocation needs constant bounds. Apply local-axis mappings after contraction. Each writer must cover the local axes. For cross-lane reads, see [cooperative scratchpad exchange](cooperative.md). A private scalar may be cheaper for this particular kernel.
 
 ## Describe another memory hierarchy
 
@@ -89,6 +89,8 @@ program = [emit(move) for move in moves]
 print(program)
 ```
 
-The [simulator test](../tests/test_transfers.py) follows both edges and checks the final values. This finite check covers the supplied tile. It does not derive the full footprint, establish synchronization, or prove that an instruction implements its reference. `s.materialize(p)` refuses custom spaces so the default backend cannot silently choose another allocation.
+The [simulator test](../tests/test_transfers.py) follows both edges and checks the final values. This finite check covers the supplied tile. [Symbolic footprints](footprints.md) can derive the input cells for a tile from its schedule. It does not derive the full footprint, establish synchronization, or prove that an instruction implements its reference. `s.materialize(p)` refuses custom spaces so the default backend cannot silently choose another allocation.
 
 For arithmetic instructions, use [scalar implementation substitution](implementation.md) or [CUDA collectives](cuda.md) where supported. For symbolic address maps and whole-buffer properties, see [checked layouts](../examples/storage_layouts.py).
+
+See the [simulated accelerator](adapter.md) for a complete example with two DMA buffers, explicit waits and a vector register.

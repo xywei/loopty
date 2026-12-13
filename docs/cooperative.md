@@ -1,0 +1,93 @@
+# Exchange values within a work group
+
+One lane can consume a value another lane wrote to an OpenCL scratchpad.
+A local barrier separates those phases. If the group reuses the same
+slots for another tile, it also needs a barrier before the next fill.
+
+## Two computations, one launch
+
+This program doubles each input, then reverses the eight values in each row.
+The kernel bodies have no device-specific operations.
+
+```python
+from __future__ import annotations
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel, program
+
+@kernel
+def fill(x: Arr[Fin[n], Fin[8], Real], buf: Arr[Fin[n], Fin[8], Real]):
+    for i, j in x.dom:
+        buf[i, j] = x[i, j] * 2
+
+@kernel
+def consume(buf: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
+    for i, t in y.dom:
+        y[i, t] = buf[i, 7 - t]
+
+@program
+def reverse_rows(x, y):
+    buf = Arr.zeros_like(x)
+    fill(x, buf)
+    consume(buf, y)
+```
+
+Fuse the row loops so the temporary only has to hold one row. Map both
+column loops to the same local axis in one step.
+
+```python
+k = reverse_rows
+s = Schedule(k, target="opencl").fuse(k.fill.i, k.consume.i)
+row = s.contract(k.buf, lambda i, j: j, memory="local")
+exchange = row.tag({k.fill.j: "l.0", k.consume.t: "l.0"})
+```
+
+Lane 0 writes slot 0 and reads slot 7. It must wait for lane 7 to finish
+writing. It must also finish reading slot 7 before lane 7 starts the next
+row. In this schedule a single group processes every row.
+
+## Give each row its own group
+
+```python
+from loopty.launches import launch_plan
+
+parallel = exchange.on_groups(k.fill.i)
+for plan in (exchange, parallel):
+    print(launch_plan(plan).launches)
+```
+
+| Schedule | Device launches | Barriers |
+| --- | --- | --- |
+| `exchange` | One | Two per row, separating phases and protecting reuse |
+| `parallel` | One | One per group, between fill and read |
+
+Each group now has its own eight-element allocation. The reuse barrier is
+unnecessary. A scratchpad cannot communicate between groups.
+
+## What gets checked
+
+The [checker](../src/loopty/cooperative.py) examines Loopy's linearized launch
+and keeps that verified order for code generation. The `local-barriers` fact
+records the check and the scheduling decision cites it as a prerequisite.
+The ordinary slot and dependence checks still apply. The proof obligations
+for an exchange require both phases to run in one group. The barrier check
+is a backend decision, separate from the symbolic ordering claim.
+
+The supported exchange has one unconditional writer, one unconditional
+reader, a common serial nest and a single full local axis of equal width.
+It requires a local memory fence between phases and another at the boundary
+of repeated rounds. [Tests](../tests/test_cooperative.py) exercise both
+schedules and reject missing fences, private storage and cross-group reads.
+For independent lanes and custom layouts see [memory spaces](hardware.md).
+
+## Measure the effect
+
+The [scratchpad benchmark](../benchmarks/scratchpad.py) emits OpenCL for a
+scale kernel, a permutation within a row and a matrix transpose. It checks
+every result against NumPy and reports kernel event time separately for the
+first launch and warm repeats.
+
+For the transpose, compare the direct and tiled schedules before adding
+the cooperative copy. The cooperative versions explicitly author a fill
+and a drain in a program. The padded version changes the scratchpad slot
+from `t` to `t + t // 16`. The benchmark measures complete implementations,
+so timing differences alone cannot identify bank conflicts.
