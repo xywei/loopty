@@ -661,11 +661,14 @@ def _block_extent(blocks: isl.Set, t: str) -> Any:
     """How many cells a state needs along ``t``: past the largest block, plus one."""
     from loopy.symbolic import pw_aff_to_expr
 
+    from loopty.named import to_named
+
     position = blocks.find_dim_by_name(isl.dim_type.set, t)
     largest = blocks.dim_max(position)
     pieces = largest.get_pieces()
     if len(pieces) == 1:
-        expr = pw_aff_to_expr(largest)
+        # loopy's main branch takes namedisl objects only (loopty.named)
+        expr = pw_aff_to_expr(to_named(largest))
         return prim.Sum((expr, 2))
     return None
 
