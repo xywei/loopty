@@ -7001,9 +7001,9 @@ class Schedule:
     def storage(self, value: Any) -> Any:
         """Build an experimental scoped storage plan without changing this schedule.
 
-        The current backend lowers its single-window subset. Richer stage graphs
-        are inspectable requests and explicitly refused until supported; see
-        :mod:`loopty.storage`.
+        For a part, a stage can request a full table or a private window
+        scoped to a prefix of its axes. Inspect the plan to see which
+        controls are supported before calling :meth:`materialize`.
         """
         from loopty.storage import StoragePlan
 
@@ -8689,7 +8689,8 @@ class Schedule:
 
         A value that lives nowhere is computed where it is used; given to
         :meth:`storage`, a stage gives it a residence, and
-        ``materialize(plan)`` is :meth:`precompute` with the stage's name.
+        a global stage lowers to :meth:`precompute`. A scoped stage can
+        also fuse the fill with its reader and contract the table to a window.
         Refused here as :meth:`precompute` refuses it.
         """
         from loopty.precompute import Part, precompute_term

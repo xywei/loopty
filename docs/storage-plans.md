@@ -42,8 +42,9 @@ Inspection reports requested controls and a `lowering_limit`, not an inferred
 footprint or a proof of legality. The generic lowering supports the single-window subset. The specialized
 hexahedron adapter below also supports two stages on released Loopy. A single stage can name its consumers and explicitly
 serve them when their scopes cover every source read exactly once. Inspection
-identifies missing or overlapping scopes. Fill contexts, reuse axes, partial
-consumer replacement and local memory still need a richer lowering.
+identifies missing or overlapping scopes. For existing arrays, fill contexts,
+reuse axes, partial consumer replacement and local memory still need a richer
+lowering. A part supports scoped fills as described below.
 `memory="private"` requests per-work-item storage. Register placement remains
 a separate option.
 
@@ -88,13 +89,54 @@ plan.stage(name="G")
 fast = schedule.materialize(plan)
 ```
 
-A stage gives it a residence: a table over the part's axes in global memory,
-filled once before its reader, which is `schedule.precompute(pairs.y,
-over=(...), name="G")`. That is the "precompute a cache or compute online"
-choice as one storage question; [Precompute, recompute,
-tabulate](precompute-search.md) has the account of the step, its facts and how
-to search the choice per machine. A local or private table, a fill context and
-routed consumers are refused for a part in this pass.
+This stage fills a global table once before its reader, just as
+`schedule.precompute(pairs.y, over=(...), name="G")` does.
+[Precompute, recompute, tabulate](precompute-search.md) describes the
+evidence for the rewrite.
+
+## Move the fill inside the consumer loop
+
+Consider a [weighted array](../tests/test_storage_plans.py) whose statement is
+`y[i, t, j] = (x[i, t] * x[i, t] + x[i, t]) * w[j]`. The part in parentheses
+varies with `i` and `t` and is reused over `j`. Choose which values need to
+live together by naming the outer loops where the fill should run.
+
+```python
+s = Schedule(weighted, target="c")
+axes = (weighted.i, weighted.t)
+part = s.part(weighted.y, over=axes)
+
+def store_at(*loops):
+    plan = s.storage(part)
+    plan.stage(name="T", at=loops, memory="private")
+    return s.materialize(plan)
+
+row = store_at(weighted.i)
+cell = store_at(weighted.i, weighted.t)
+print(row.history)
+print(row.windows["T"].extents, cell.windows["T"].extents)  # (n,) (1,)
+```
+
+Both variants keep the original mathematical definition. Materialization
+composes three checked steps. For the row variant the steps are equivalent to
+
+```python
+table = s.precompute(weighted.y, over=axes, name="T")
+fused = table.fuse(table.T.i, weighted.i)
+row = fused.contract(fused.T, memory="private")
+```
+
+Each step appears separately in the history and retains its checks. For an
+explicit window placement, name all the axes in `over`, including the outer
+ones. For example, `placement=lambda i, t: t` keeps a row. At the same fill
+depth, `lambda i, t: t % 2` fails the no-clobber check for general `n` because
+the third cell overwrites the first before the reader reaches it.
+
+The `at` loops must form the same ordered outer prefix of both the table axes
+and the statement that reads the table. The window follows `contract`'s
+`auto` or `private` memory rules, including target-specific size limits.
+The part still has a single residence. Explicit owner sets, reuse axes,
+local memory and consumer routing for parts remain unsupported.
 
 # Backend correspondence
 
