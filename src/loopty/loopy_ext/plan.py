@@ -13,7 +13,6 @@ if TYPE_CHECKING:
 
     import loopy as lp
 
-    from .evolution import Evolution
     from .execution import ExecutionPlan
     from .tuning import Selection
 
@@ -41,7 +40,7 @@ class Simd:
         if self.contract and not problem.allow_fma:
             raise ValueError(
                 "FMA may change rounding. Use Simd(contract=False) or "
-                "permit contraction with Gemm(..., allow_fma=True)"
+                "permit contraction with allow_fma=True"
             )
         opts = asdict(self)
         native = opts.pop("native")
@@ -207,7 +206,7 @@ class Mma:
         if not problem.allow_mma:
             raise ValueError(
                 "MMA changes rounding. Use Simd or explicitly permit "
-                "Tensor Core arithmetic with Gemm(..., allow_mma=True)"
+                "Tensor Core arithmetic with allow_mma=True"
             )
         if type(self.group_rows) is not int or self.group_rows < 1:
             raise ValueError("group_rows must be a positive integer")
@@ -271,6 +270,7 @@ class Gemm:
     k: int
     transpose_a: bool = field(default=False, kw_only=True)
     transpose_b: bool = field(default=False, kw_only=True)
+    exact: bool = field(default=False, kw_only=True)
     allow_fma: bool = field(default=False, kw_only=True)
     allow_mma: bool = field(default=False, kw_only=True)
     epilogue: Epilogue = field(default=Epilogue(), kw_only=True)
@@ -286,6 +286,10 @@ class Gemm:
             raise ValueError("allow_fma must be a boolean")
         if type(self.allow_mma) is not bool:
             raise ValueError("allow_mma must be a boolean")
+        if type(self.exact) is not bool:
+            raise ValueError("exact must be a boolean")
+        if self.exact and (self.allow_fma or self.allow_mma):
+            raise ValueError("product requires exact accumulation")
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -318,7 +322,7 @@ class Gemm:
 
     def tune(
         self,
-        proposals: Iterable[Simd | Mma] | Evolution,
+        proposals: Iterable[Simd | Mma],
         a,
         b,
         *,

@@ -13,13 +13,13 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 from lanky.prelude import Real
-from lanky.terms import evaluate_annotations
+from lanky.terms import Var, evaluate_annotations, structurally_equal
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.executor import LoopyExecutor, emit_code
 from loopty.faithful import KIND
 from loopty.interpret import interpret
-from loopty.math import exp, fmax, sqrt, where
+from loopty.math import exp, fmax, relu, sqrt, where
 from loopty.trace import (
     Chosen,
     Masked,
@@ -56,6 +56,15 @@ def snapped(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
     for i in y.dom:
         offset = where(x[i] > 0.0, x[i] - 1.0, x[i] + 1.0)
         y[i] = where(abs(offset) < 1e-14, 0.0, 2.0 * offset)
+
+
+def test_relu_is_a_select() -> None:
+    x = Var("x")
+    assert structurally_equal(relu(x), where(x < 0.0, 0.0, x))
+    assert relu(-2.5) == 0.0
+    assert relu(2.5) == 2.5
+    assert np.signbit(relu(-0.0))
+    assert np.isnan(relu(np.nan))
 
 
 def test_natively_it_chooses() -> None:

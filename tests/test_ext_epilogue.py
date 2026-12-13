@@ -6,7 +6,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from loopty.loopy_ext import Epilogue, Evolution, Gemm, Mma, Refusal, Simd, runtime
+from loopty.loopy_ext import Epilogue, Gemm, Mma, Refusal, Simd, runtime
+from loopty.loopy_ext.tuning import schedules_from_report
 
 TILE = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
 GROUPED = TILE.stage("A", "B").copy_async().group_blocks(rows=4)
@@ -59,7 +60,7 @@ def test_vendor_measures_whole_problem_and_observes_changed_bias():
     np.testing.assert_array_equal(sel.run(), expected)
     bias += 100
     np.testing.assert_array_equal(sel.run(), np.maximum(-0.5 * (a @ b) + bias, 0.0))
-    assert Evolution.from_report(json.loads(json.dumps(sel.to_json()))).initial == ()
+    assert schedules_from_report(json.loads(json.dumps(sel.to_json()))) == ()
 
 
 def test_bias_is_an_explicit_disjoint_input():

@@ -56,6 +56,7 @@ NAMES = (
     "hexahedra",
     "advection",
     "gaussian_pairs",
+    "typed_gemm",
 )
 
 _RESULTS: dict[tuple[str, str], tuple[Any, list[dict]]] = {}
@@ -224,6 +225,7 @@ KERNELS = {
         "volume_and_lift",
     },
     "gaussian_pairs": {"pairs", "pairs_irregular"},
+    "typed_gemm": {"matmul", "linear"},
     "travel": {
         "number",
         "number_quiet",

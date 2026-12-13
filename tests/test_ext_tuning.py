@@ -68,3 +68,35 @@ def test_bad_reference_and_no_winner():
         p.tune([], x, y, reference=x, include_blas=1)
     with pytest.raises(ValueError, match="rounds"):
         p.tune([], x, y, reference=x, rounds=0)
+
+
+def test_caller_controls_batches_and_survivors_are_remeasured(monkeypatch):
+    from loopty.loopy_ext import Kernel
+
+    prepared = []
+    prepare = Kernel.prepare
+
+    def track(kernel, *args, **kwargs):
+        prepared.append(kernel.schedule)
+        return prepare(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(Kernel, "prepare", track)
+    a, b = np.eye(3), np.eye(3)
+    first, second = Simd(rows=2), Simd(rows=4)
+    measure = tuning.measurement_session(Gemm(3, 3, 3), a, b, reference=a, rounds=1)
+    initial = measure([first])
+    assert initial.best.samples_s == (1,)
+    # Bind only the newcomer. The first recipe's old sample would beat it,
+    # but the shared timing round shows the newcomer is faster.
+    monkeypatch.setattr(tuning, "perf_counter", iter([0, 1, 1, 3, 3, 9]).__next__)
+    result = measure([first, second])
+    assert prepared == [first, second]
+    assert [(t.schedule, t.generation, t.samples_s) for t in result.trials] == [
+        (second, 1, (2,)),
+        (first, 0, (6,)),
+    ]
+    assert tuning.schedules_from_report(result.to_json()) == (second, first)
+    monkeypatch.setattr(tuning, "perf_counter", count().__next__)
+    assert [t.samples_s for t in measure([]).trials] == [(1,), (1,)]
+    assert prepared == [first, second]
+    assert initial.best.samples_s == (1,)

@@ -98,8 +98,8 @@ __all__ = [
     "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
     "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
     "expm1", "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log",
-    "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan", "tanh",
-    "where",
+    "log1p", "log2", "log10", "pow", "real", "relu", "sin", "sinh", "sqrt", "tan",
+    "tanh", "where",
 ]
 
 def integer_power(x: Any, n: Any) -> Any:
@@ -545,3 +545,11 @@ def where(condition: Any, then: Any, otherwise: Any) -> Any:
 
         return Chosen(condition, then, otherwise)
     return then if condition else otherwise
+
+
+def relu(x: Any) -> Any:
+    """Clamp a negative real scalar to zero, preserving NaN and signed zero.
+
+    Tracing records the same select as writing ``where(x < 0.0, 0.0, x)``.
+    """
+    return where(x < 0.0, 0.0, x)

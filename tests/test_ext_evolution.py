@@ -6,7 +6,8 @@ from itertools import count
 import numpy as np
 import pytest
 
-from loopty.loopy_ext import Evolution, Gemm, Mma, Simd, tuning
+from evolution_driver import Evolution
+from loopty.loopy_ext import Gemm, Mma, Simd, tuning
 
 
 @pytest.fixture(autouse=True)
@@ -19,15 +20,13 @@ def test_evolve_and_resume_without_trusting_timings():
     a = np.arange(6, dtype=float).reshape(3, 2)
     b = np.arange(8, dtype=float).reshape(2, 4)
     policy = Evolution([Simd(rows=2), Simd().packed()], population=2)
-    result = p.tune(
-        policy, a, b, reference=a @ b, budget=5, rounds=1, include_blas=True
-    )
+    result = policy.run(p, a, b, reference=a @ b, budget=5, rounds=1, include_blas=True)
     assert [t.generation for t in result.trials] == [0, 0, 0, 1, 1, 2]
     np.testing.assert_array_equal(result.run(), a @ b)
     report = json.loads(json.dumps(result.to_json(), allow_nan=False))
     report["trials"][1]["samples_s"] = [-42]
-    replay = p.tune(
-        Evolution.from_report(report), a, b, reference=a @ b, budget=2, rounds=2
+    replay = Evolution.from_report(report).run(
+        p, a, b, reference=a @ b, budget=2, rounds=2
     )
     assert [t.schedule for t in replay.trials] == [
         t.schedule for t in result.trials[1:3]
@@ -46,7 +45,7 @@ def test_proposals_have_no_arithmetic_permission():
 
     x, y = np.eye(3), np.eye(3)
     policy = Evolution([Simd()], population=4, propose=propose)
-    result = Gemm(3, 3, 3).tune(policy, x, y, reference=x, budget=3, include_blas=True)
+    result = policy.run(Gemm(3, 3, 3), x, y, reference=x, budget=3, include_blas=True)
     assert parents_seen == [Simd()]
     assert len(result.refused) == 2
     assert "allow_fma" in result.refused[0].reason
@@ -93,8 +92,8 @@ def test_retry_rejected_seed_batches_and_save_report(vendor):
     policy = Evolution(
         [Simd(width=np.int64(4)), Simd(width=float("nan")), Simd()], population=1
     )
-    result = Gemm(3, 3, 3).tune(
-        policy, a, b, reference=a, budget=3, rounds=1, include_blas=vendor
+    result = policy.run(
+        Gemm(3, 3, 3), a, b, reference=a, budget=3, rounds=1, include_blas=vendor
     )
     assert len(result.refused) == 2
     report = json.loads(json.dumps(result.to_json(), allow_nan=False))
