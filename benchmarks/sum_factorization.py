@@ -21,9 +21,9 @@ import json
 
 import numpy as np
 from lanky import claim
-from lanky.prelude import Fn, Nat, Real
+from lanky.prelude import Fin, Fn, Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty import Arr, Schedule, kernel, reduce_sum
 from loopty.proof_gate import proof_gate
 
 
