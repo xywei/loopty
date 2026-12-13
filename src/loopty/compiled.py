@@ -216,9 +216,15 @@ class Compiled:
         from loopty.device_contract import CallContract
         from loopty.executor import ArgumentPlan, _entry_offsets, _resolve, for_device
         from loopty.isl_reading import declining
+        from loopty.launches import LaunchPlan
 
+        plan = obj if isinstance(obj, LaunchPlan) else None
+        if plan is not None:
+            obj = plan.schedule
         with declining():
             term, kernel, lowering, target = _resolve(obj)
+            if plan is not None:
+                kernel = plan._unit
         names = [name for name, _ in term.params]
         if "wait_for" in names:
             raise TypeError(
