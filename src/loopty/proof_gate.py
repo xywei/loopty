@@ -6,6 +6,10 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
+#: The rows of a derivation step (:mod:`loopty.streaming`), which the gate
+#: weighs as it weighs a rewrite's: its equality and what isl decides for it.
+_DERIVATION_KINDS = ("derivation", "derivation-decided")
+
 
 def proof_gate(
     schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
@@ -74,17 +78,23 @@ def proof_gate(
                 facts,
             )
     for fact in facts:
-        own = fact.kind in ("rewrite", "tabulation-bound", "tabulation-table")
+        own = fact.kind in (
+            "rewrite",
+            "tabulation-bound",
+            "tabulation-table",
+            *_DERIVATION_KINDS,
+        )
         if not own:
             continue
         support = ledger.support(fact)
         effective = support.effective
         if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
             weakest = effective
-        if minimum is not None and fact.kind == "rewrite":
+        if minimum is not None and fact.kind in ("rewrite", *_DERIVATION_KINDS):
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
+                word = "rewrite" if fact.kind == "rewrite" else "derivation"
                 reason = (
-                    f"rewrite evidence {effective.value} below {minimum}: "
+                    f"{word} evidence {effective.value} below {minimum}: "
                     f"{fact.statement}"
                 )
                 if fact.status is not effective:

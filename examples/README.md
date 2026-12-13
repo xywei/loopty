@@ -38,7 +38,7 @@ marked with `...` is an excerpt and the lines it keeps are checked verbatim.
 | `gaussian_pairs.py` | a Gaussian pair sum whose transcendental factor depends only on a pair's class and two nodes: the factor precomputed into a table per class, `precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s))`, its equality over the reals decided by a structural check, the converse step giving the kernel back, `exp` read from a piecewise polynomial table with a sampled bound, and the irregular kernel's factor stored per pair; `python -m benchmarks.experiments search` finds which pays on a machine |
 | `hexahedra.py` | grudge #418's weak gradient and weak divergence on hexahedra, the kernels for every order: each operator as the math says it, a dense kernel, with its passes derived from it by the Kronecker claim; the metric product, a pass per reference axis and the three directions summed, each a kernel and together a program, written by hand; the Kronecker claim the passes rest on, for every `n`; the DOFArray's layout at every order, the same as #418's `dim_tags` `N3,N0,N1,N2` and as the kernels' row-major arrays; the passes fused as deep as each pair allows, one loop deeper refused with its pair, and what passes between them kept a row and a slab at a time; and the three launches a device runs, every node on a work item, which `benchmarks/hexahedra.py` times |
 | `advection.py` | grudge #418's weak advection right-hand side on hexahedra, from grudge's own geometry: the upwind flux at every face node, the neighbor's value gathered through the face maps and in bounds by type; the volume term and the lift derived from grudge's dense operator by the two claims that push the inverse mass inward, under the condition on the tables that `M^-1 M` is the identity, tested at their digits, with `M^-1 S^T` and the lift's columns computed once; a third claim that the lift onto the face nodes is the face gather's transpose; the kernels fused on the element and one loop deeper refused with its pair, the fluxes kept an element at a time; every split a device runs (libParanumal's volume and surface, the fluxes first, three launches, one, one from the metric terms) checked before it runs; and libParanumal's lift onto the face nodes, refused without its barriers with the edge node two faces update, and accepted atomic. `benchmarks/advection.py` times them |
-| `attention.py` | attention with per-head sinks as the math says it, in single precision: dense, causal and sliding-window masks as the domain of the score, grouped-query attention as `h // GROUP`; FlashAttention's loop derived from the window by `rewrite(sliding_window.o, by=online_softmax, into=window_stream)`, citing the online softmax that Lean proves in `loopty.stdlib.attention`; the running state kept in two slots per head, one slot refused with the read that sees its slot overwritten; a CPU schedule on threads, lanes and the host's instruction set; and a search over query tiles on C whose every candidate passes its facts first |
+| `attention.py` | attention with per-head sinks as the math says it, in single precision: dense, causal and sliding-window masks as the domain of the score, grouped-query attention as `h // GROUP`; FlashAttention's loop derived from each mask by three schedule steps, `split` of o's sums into blocks, `running` and `offset` by the running max, with no streaming kernel written by hand and the derived loop printed; the running state kept in two slots per head, one slot refused with the read that sees its slot overwritten; a CPU schedule on threads, lanes and the host's instruction set; and a search over query tiles on C whose every candidate passes its facts first |
 
 Run them with `uv run` from the repository root:
 
@@ -3951,22 +3951,22 @@ attention is `h // GROUP`. The kernels compute in single precision and are
 compared with attention computed in float64 by numpy, within `tolerance`,
 which counts the roundings one output goes through.
 
-`window_stream` is FlashAttention's loop as a program. It walks the keys
-`BLOCK` at a time from the sink, `(m, l, O) = (sink, 1, 0)`, and keeps a
-running offset, sum and weighted sum. The schedule
-`rewrite(sliding_window.o, by=online_softmax, into=window_stream)` cites
-`loopty.stdlib.attention.online_softmax`: after the blocks, `O / l` is attention with the
-sink over every key the blocks held, at any offsets, and a block holds any
-number of keys, so the window's partial first block and a row's partial last
-block are in the claim. Lean proves that claim with Mathlib (`lanky check
-src/loopty/stdlib/attention.py`). The ledger below brings the claim in from that
-module. The rewrite's row is tested on drawn inputs and says plainly that the
-claim is not checked against `window_stream`: nothing proves yet that the
-program's loop, row by row, is the claim's loop, so the row is worth the runs
-and not the claim. `contract` keeps the state in
-two slots per head. One slot is refused with the read that sees its slot
-overwritten. `cpu` runs the heads on the host's threads and a row's scores in
-its vector lanes. `search_tiles` tries query tiles of 2, 4 and 8 rows on C.
+FlashAttention's loop is not written in the file. Three schedule steps derive
+it from each kernel, and the file prints the result:
+`split(sliding_window.o.j, BLOCK)` splits o's sums over the keys into sums over
+blocks; `running(sliding_window.o.j.outer, keep=("O", "l"))` keeps each sum over
+the blocks as a running state, starting from what is added beside it (the
+sink's `exp(sink[h])` for `l`); and `offset(sliding_window.s, by=running_max,
+keep="m")` takes the running maximum of the scores out of every exponential,
+which puts the rescale `exp(m_old - m_new)` into the states. Each step's row
+is tested on drawn inputs and names the library fact it is an instance of
+(`fiber_exchange`, `running_sum`, `rescaled_running_sum`; lanky proves each
+with Mathlib). isl decides where each step applies: every block has a key, a
+row's blocks come one after another. The same three steps derive `dense` and
+`causal`. `contract` keeps the state in two slots per head. One slot is
+refused with the read that sees its slot overwritten. `cpu` runs the heads on
+the host's threads and a row's scores in its vector lanes. `search_tiles`
+tries query tiles of 2, 4 and 8 rows on C.
 
 Each kernel's single-precision run is off the float64 reference by two to
 four unit roundoffs, 1.3e-07 to 2.0e-07 on the machines it has run on. The
@@ -3980,15 +3980,43 @@ elide those lines (`...`).
 $ uv run python examples/attention.py
 float32's unit roundoff is 6.0e-08
 ...
-refused: contract(window_stream.m, lambda b, h, i, t: h) illegal: l[b, h, i, t] = ... (attention.py:239) at b=0, h=0, i=8, t=2, e=0 reads m[0, 0, 8, 1], which m[b, h, i, t] = fmax(...) (attention.py:233) at b=0, h=0, i=8, t=1, e=0 stored in slot 0, after the same statement at b=0, h=0, i=8, t=2, e=0 stored m[0, 0, 8, 2] there (at d=1, n=13, nb=2, nkv=1, isl's choice); contract(window_stream.m) finds the smallest window that keeps every read, lambda b, h, i, t: t % 2
 
-schedule: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream)
+Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m')
+
+for b, h, i, j in {0 <= b < nb and 0 <= h < 2nkv and 0 <= i < n and j >= -5 + i and 0 <= j <= i and j < n}:
+    s[b, h, i, j] = scale*reduce_sum(q[b, h, i, e]*k[b, h // 2, j, e] for e if 0 <= e < d)
+        # attention.py:170
+for b, h, i, t, e in {0 <= b < nb and 0 <= h < 2nkv and i < n and t >= 0 and -8 + i <= 4t <= i and 0 <= e < d}:
+    m[b, h, i, t] = sink[h]
+        # the cell before the row's first block; offset
+    O[b, h, i, t, e] = 0.0
+        # the cell before the row's first block; running, offset
+    l[b, h, i, t] = 1.0
+        # the cell before the row's first block; running, offset
+    m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(s[b, h, i, j] for j if j >= -5 + i and 4t <= j <= 3 + 4t and j <= i))
+        # each block t of the row, after the one before; offset
+    O[b, h, i, t + 1, e] = exp(m[b, h, i, t] - m[b, h, i, t + 1])*O[b, h, i, t, e] + reduce_sum(exp(s[b, h, i, j] - m[b, h, i, t + 1])*v[b, h // 2, j, e] for j if j >= -5 + i and 4t <= j <= 3 + 4t and j <= i)
+        # each block t of the row, after the one before; running, offset
+    l[b, h, i, t + 1] = exp(m[b, h, i, t] - m[b, h, i, t + 1])*l[b, h, i, t] + reduce_sum(exp(s[b, h, i, j] - m[b, h, i, t + 1]) for j if j >= -5 + i and 4t <= j <= 3 + 4t and j <= i)
+        # each block t of the row, after the one before; running, offset
+    o[b, h, i, e] = O[b, h, i, t + 1, e] / l[b, h, i, t + 1]
+        # after the row's last block; split, running
+
+refused: contract(sliding_window.m, lambda b, h, i, t: h) illegal: O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:190) at b=0, h=0, i=12, t=1, e=1 reads m[0, 0, 12, 1], which m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start) at b=0, h=0, i=12, t=1, e=0 stored in slot 0, after m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191) at b=0, h=0, i=12, t=1, e=0 stored m[0, 0, 12, 2] there (at d=3, n=17, nb=2, nkv=1, isl's choice); contract(sliding_window.m) finds the smallest window that keeps every read, lambda b, h, i, t: t % 2
+
+schedule: Schedule(dense, target='c').split(dense.o.j, 4).running(dense.o.j.outer, keep=('O', 'l')).offset(dense.s, by=running_max, keep='m')
   s: difference 0 within 1e-06 of each value (approx) -> tested
   o: difference within 1e-06 of each value (approx) -> tested
-schedule: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream).contract(window_stream.m, lambda b, h, i, t: (h, t % 2)).contract(window_stream.l, lambda b, h, i, t: (h, t % 2)).contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e))
+schedule: Schedule(causal, target='c').split(causal.o.j, 4).running(causal.o.j.outer, keep=('O', 'l')).offset(causal.s, by=running_max, keep='m')
   s: difference 0 within 1e-06 of each value (approx) -> tested
   o: difference within 1e-06 of each value (approx) -> tested
-schedule: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream).contract(window_stream.m, lambda b, h, i, t: (h, t % 2)).contract(window_stream.l, lambda b, h, i, t: (h, t % 2)).contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e)).parallel(window_stream.window_scores.h).simd(window_stream.window_scores.j).parallel(window_stream.window_blocks.h).with_host_isa()
+schedule: Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m')
+  s: difference 0 within 1e-06 of each value (approx) -> tested
+  o: difference within 1e-06 of each value (approx) -> tested
+schedule: Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m').contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e))
+  s: difference 0 within 1e-06 of each value (approx) -> tested
+  o: difference within 1e-06 of each value (approx) -> tested
+schedule: Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m').contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e)).parallel(sliding_window.s.h).simd(sliding_window.s.j).parallel(sliding_window.o.h).with_host_isa()
   s: difference 0 within 1e-06 of each value (approx) -> tested
   o: difference within 1e-06 of each value (approx) -> tested
 ```
@@ -3997,215 +4025,196 @@ schedule: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=onli
 
 ```console
 $ uv run lanky check examples/attention.py
-STATUS   BY             WHERE                    OWNER           STATEMENT
--------  -------------  -----------------------  --------------  ----------------------------------------------------------------------------------------------------
-decided  isl            attention.py:124         dense           s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:124)
-decided  isl            attention.py:124         dense           q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:124)
-decided  isl            attention.py:124         dense           k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:124)
-decided  isl            attention.py:128         dense           o[b_0, h_0, i_0, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:128)
-decided  isl            attention.py:128         dense           sink[h_0] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:128)
-decided  isl            attention.py:128         dense           s[b_0, h_0, i_0, j] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:128)
-decided  isl            attention.py:128         dense           v[b_0, h_0 // 2, j, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:128)
-decided  isl            attention.py:124         dense           distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:124) write
-                                                                   distinct cells of s
-decided  isl            attention.py:128         dense           distinct instances of o[b, h, i, e] = ... (attention.py:128) write distinct cells of o
-decided  isl            attention.py:128         dense           every cell of s that o[b, h, i, e] = ...
-                                                                   (attention.py:128) reads was written before the read,
-                                                                   by s[b, h, i, j] = scale * reduce_sum(...) (attention.py:124)
-decided  isl            attention.py:112         dense           the source order runs every dependence forward in time
-decided  type           attention.py:124         dense           the accumulation into s[b, h, i, j] over e is approx
-decided  type           attention.py:128         dense           the accumulation into o[b_0, h_0, i_0, e] over j is approx
-decided  type           attention.py:128         dense           the accumulation into o[b_0, h_0, i_0, e] over j is approx
-tested   interpreter    attention.py:112         dense           the traced term computes what the body computes
-decided  isl            attention.py:146         causal          s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:146)
-decided  isl            attention.py:146         causal          q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:146)
-decided  isl            attention.py:146         causal          k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:146)
-decided  isl            attention.py:150         causal          o[b_0, h_0, i_0, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:150)
-decided  isl            attention.py:150         causal          sink[h_0] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:150)
-decided  isl            attention.py:150         causal          s[b_0, h_0, i_0, j] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:150)
-decided  isl            attention.py:150         causal          v[b_0, h_0 // 2, j, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:150)
-decided  isl            attention.py:146         causal          distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:146) write
-                                                                   distinct cells of s
-decided  isl            attention.py:150         causal          distinct instances of o[b, h, i, e] = ... (attention.py:150) write distinct cells of o
-decided  isl            attention.py:150         causal          every cell of s that o[b, h, i, e] = ...
-                                                                   (attention.py:150) reads was written before the read,
-                                                                   by s[b, h, i, j] = scale * reduce_sum(...) (attention.py:146)
-decided  isl            attention.py:133         causal          the source order runs every dependence forward in time
-decided  type           attention.py:146         causal          the accumulation into s[b, h, i, j] over e is approx
-decided  type           attention.py:150         causal          the accumulation into o[b_0, h_0, i_0, e] over j is approx
-decided  type           attention.py:150         causal          the accumulation into o[b_0, h_0, i_0, e] over j is approx
-tested   interpreter    attention.py:133         causal          the traced term computes what the body computes
-decided  isl            attention.py:169         sliding_window  s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:169)
-decided  isl            attention.py:169         sliding_window  q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:169)
-decided  isl            attention.py:169         sliding_window  k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:169)
-decided  isl            attention.py:173         sliding_window  o[b_0, h_0, i_0, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:173)
-decided  isl            attention.py:173         sliding_window  sink[h_0] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:173)
-decided  isl            attention.py:173         sliding_window  s[b_0, h_0, i_0, j] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:173)
-decided  isl            attention.py:173         sliding_window  v[b_0, h_0 // 2, j, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:173)
-decided  isl            attention.py:169         sliding_window  distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:169) write
-                                                                   distinct cells of s
-decided  isl            attention.py:173         sliding_window  distinct instances of o[b, h, i, e] = ... (attention.py:173) write distinct cells of o
-decided  isl            attention.py:173         sliding_window  every cell of s that o[b, h, i, e] = ...
-                                                                   (attention.py:173) reads was written before the read,
-                                                                   by s[b, h, i, j] = scale * reduce_sum(...) (attention.py:169)
-decided  isl            attention.py:155         sliding_window  the source order runs every dependence forward in time
-decided  type           attention.py:169         sliding_window  the accumulation into s[b, h, i, j] over e is approx
-decided  type           attention.py:173         sliding_window  the accumulation into o[b_0, h_0, i_0, e] over j is approx
-decided  type           attention.py:173         sliding_window  the accumulation into o[b_0, h_0, i_0, e] over j is approx
-tested   interpreter    attention.py:155         sliding_window  the traced term computes what the body computes
-tested   interpreter    attention.py:289         sliding_window  rewrite(o, by=online_softmax, into=window_stream):
-                                                                   over the reals, window_stream leaves in o what sliding_window's statement says,
-                                                                   unfolded through its calls; it cites online_softmax, which rewrites no term of o
-                                                                   and is not checked against window_stream
-decided  isl            attention.py:194         sliding_window  window_scores stores no cell of s twice, and reads none before its store
-decided  type           attention.py:289         sliding_window  after rewrite(o, ...), o is compared at approx (it was approx)
-tested   run            attention.py:289         sliding_window  the compiled streamed agrees with the native sliding_window in o at approx,
-                                                                   within 1e-06 of each value, on its example inputs and 3 drawn ones; note:
-                                                                   with the inputs scaled by 1.84467e+19, o[0, 0, 0, 0] is -2.6129614558143185e+19 compiled
-                                                                   and nan natively, beyond approx
-decided  isl            attention.py:276         window_stream   every cell of window_stream.m that window_stream reads,
-                                                                   window_stream.window_blocks has stored by the time it is read,
-                                                                   so window_stream runs without the zeros window_stream.m is made with
-decided  isl            attention.py:277         window_stream   every cell of window_stream.l that window_stream reads,
-                                                                   window_stream.window_blocks has stored by the time it is read,
-                                                                   so window_stream runs without the zeros window_stream.l is made with
-decided  isl            attention.py:278         window_stream   every cell of window_stream.O that window_stream reads,
-                                                                   window_stream.window_blocks has stored by the time it is read,
-                                                                   so window_stream runs without the zeros window_stream.O is made with
-decided  isl            attention.py:297         window_stream   no read of window_stream.m sees its slot overwritten after
-                                                                   contract(window_stream.m, lambda b, h, i, t: (h, t % 2)):
-                                                                   window_stream.m kept in 2*nkv*2 cells, m[b, h, i, t] in slot (h, t % 2)
-decided  isl            attention.py:298         window_stream   no read of window_stream.l sees its slot overwritten after
-                                                                   contract(window_stream.l, lambda b, h, i, t: (h, t % 2)):
-                                                                   window_stream.l kept in 2*nkv*2 cells, l[b, h, i, t] in slot (h, t % 2)
-decided  isl            attention.py:299         window_stream   no read of window_stream.O sees its slot overwritten after
-                                                                   contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e)):
-                                                                   window_stream.O kept in 2*nkv*2*d cells, O[b, h, i, t, e] in slot (h, t % 2, e)
-decided  isl            attention.py:314         window_stream   parallel(window_stream.window_scores.h) renames the instances of window_stream one for one
-decided  isl            attention.py:314         window_stream   the order after parallel(window_stream.window_scores.h) runs every dependence of
-                                                                   window_stream forward
-decided  isl            attention.py:315         window_stream   simd(window_stream.window_scores.j) renames the instances of window_stream one for one
-decided  isl            attention.py:315         window_stream   the order after simd(window_stream.window_scores.j) runs every dependence of window_stream forward
-decided  isl            attention.py:316         window_stream   parallel(window_stream.window_blocks.h) renames the instances of window_stream one for one
-decided  isl            attention.py:316         window_stream   the order after parallel(window_stream.window_blocks.h) runs every dependence of
-                                                                   window_stream forward
-tested   python         loopty.stdlib.attention  online_softmax  the term computes what the annotations compute
-tested   property-test  loopty.stdlib.attention  online_softmax  under online_loop (start_with_the_sink, keys_seen, rescale_l, rescale_O):
-                                                                 |- O[T] / l[T] == sum(exp(s[first + j])*v[first + j] for j in Fin(seen[T])) /
-                                                                     (exp(z) + sum(exp(s[first + j]) for j in Fin(seen[T])))
-decided  isl            attention.py:194         window_scores   s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:194)
-decided  isl            attention.py:194         window_scores   q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:194)
-decided  isl            attention.py:194         window_scores   k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
-                                                                   (attention.py:194)
-decided  isl            attention.py:194         window_scores   distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:194) write
-                                                                   distinct cells of s
-decided  isl            attention.py:184         window_scores   the source order runs every dependence forward in time
-decided  type           attention.py:194         window_scores   the accumulation into s[b, h, i, j] over e is approx
-tested   interpreter    attention.py:184         window_scores   the traced term computes what the body computes
-decided  isl            attention.py:230         window_blocks   m[b, h, i, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
-                                                                   (attention.py:230, window_blocks.S0)
-decided  isl            attention.py:230         window_blocks   sink[h] is in bounds for every instance of m[b, h, i, t] = sink[h]
-                                                                   (attention.py:230, window_blocks.S0)
-decided  isl            attention.py:231         window_blocks   l[b, h, i, t] is in bounds for every instance of l[b, h, i, t] = 1.0
-                                                                   (attention.py:231, window_blocks.S1)
-decided  isl            attention.py:248         window_blocks   O[b, h, i, t, e] is in bounds for every instance of O[b, h, i, t, e] = 0.0
-                                                                   (attention.py:248, window_blocks.S2)
-decided  isl            attention.py:230         window_blocks   m[b, h, i, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
-                                                                   (attention.py:230, window_blocks.S3)
-decided  isl            attention.py:230         window_blocks   sink[h] is in bounds for every instance of m[b, h, i, t] = sink[h]
-                                                                   (attention.py:230, window_blocks.S3)
-decided  isl            attention.py:231         window_blocks   l[b, h, i, t] is in bounds for every instance of l[b, h, i, t] = 1.0
-                                                                   (attention.py:231, window_blocks.S4)
-decided  isl            attention.py:248         window_blocks   O[b, h, i, t, e] is in bounds for every instance of O[b, h, i, t, e] = 0.0
-                                                                   (attention.py:248, window_blocks.S5)
-decided  isl            attention.py:233         window_blocks   m[b, h, i, t] is in bounds for every instance of m[b, h, i, t] = fmax(...) (attention.py:233)
-decided  isl            attention.py:233         window_blocks   m[b, h, i, t - 1] is in bounds for every instance of m[b, h, i, t] = fmax(...) (attention.py:233)
-decided  isl            attention.py:233         window_blocks   s[b, h, i, j] is in bounds for every instance of m[b, h, i, t] = fmax(...) (attention.py:233)
-decided  isl            attention.py:239         window_blocks   l[b, h, i, t] is in bounds for every instance of l[b, h, i, t] = ... (attention.py:239)
-decided  isl            attention.py:239         window_blocks   m[b, h, i, t - 1] is in bounds for every instance of l[b, h, i, t] = ... (attention.py:239)
-decided  isl            attention.py:239         window_blocks   m[b, h, i, t] is in bounds for every instance of l[b, h, i, t] = ... (attention.py:239)
-decided  isl            attention.py:239         window_blocks   l[b, h, i, t - 1] is in bounds for every instance of l[b, h, i, t] = ... (attention.py:239)
-decided  isl            attention.py:239         window_blocks   s[b, h, i, j] is in bounds for every instance of l[b, h, i, t] = ... (attention.py:239)
-decided  isl            attention.py:250         window_blocks   O[b, h, i, t, e] is in bounds for every instance of O[b, h, i, t, e] = ... (attention.py:250)
-decided  isl            attention.py:250         window_blocks   m[b, h, i, t - 1] is in bounds for every instance of O[b, h, i, t, e] = ... (attention.py:250)
-decided  isl            attention.py:250         window_blocks   m[b, h, i, t] is in bounds for every instance of O[b, h, i, t, e] = ... (attention.py:250)
-decided  isl            attention.py:250         window_blocks   O[b, h, i, t - 1, e] is in bounds for every instance of O[b, h, i, t, e] = ... (attention.py:250)
-decided  isl            attention.py:250         window_blocks   s[b, h, i, j] is in bounds for every instance of O[b, h, i, t, e] = ... (attention.py:250)
-decided  isl            attention.py:250         window_blocks   v[b, h // 2, j, e] is in bounds for every instance of O[b, h, i, t, e] = ... (attention.py:250)
-decided  isl            attention.py:259         window_blocks   o[b, h, i, e] is in bounds for every instance of o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t]
-                                                                   (attention.py:259)
-decided  isl            attention.py:259         window_blocks   O[b, h, i, t, e] is in bounds for every instance of o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t]
-                                                                   (attention.py:259)
-decided  isl            attention.py:259         window_blocks   l[b, h, i, t] is in bounds for every instance of o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t]
-                                                                   (attention.py:259)
-decided  isl            attention.py:230         window_blocks   distinct instances of m[b, h, i, t] = sink[h] (attention.py:230, window_blocks.S0) write
-                                                                   distinct cells of m
-decided  isl            attention.py:231         window_blocks   distinct instances of l[b, h, i, t] = 1.0 (attention.py:231, window_blocks.S1) write
-                                                                   distinct cells of l
-decided  isl            attention.py:248         window_blocks   distinct instances of O[b, h, i, t, e] = 0.0 (attention.py:248, window_blocks.S2) write
-                                                                   distinct cells of O
-decided  isl            attention.py:230         window_blocks   distinct instances of m[b, h, i, t] = sink[h] (attention.py:230, window_blocks.S3) write
-                                                                   distinct cells of m
-decided  isl            attention.py:231         window_blocks   distinct instances of l[b, h, i, t] = 1.0 (attention.py:231, window_blocks.S4) write
-                                                                   distinct cells of l
-decided  isl            attention.py:248         window_blocks   distinct instances of O[b, h, i, t, e] = 0.0 (attention.py:248, window_blocks.S5) write
-                                                                   distinct cells of O
-decided  isl            attention.py:233         window_blocks   distinct instances of m[b, h, i, t] = fmax(...) (attention.py:233) write distinct cells of m
-decided  isl            attention.py:239         window_blocks   distinct instances of l[b, h, i, t] = ... (attention.py:239) write distinct cells of l
-decided  isl            attention.py:250         window_blocks   distinct instances of O[b, h, i, t, e] = ... (attention.py:250) write distinct cells of O
-decided  isl            attention.py:259         window_blocks   distinct instances of o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t] (attention.py:259) write
-                                                                   distinct cells of o
-decided  isl            attention.py:233         window_blocks   every cell of m that m[b, h, i, t] = fmax(...) (attention.py:233), l[b, h, i, t] = ...
-                                                                   (attention.py:239) and O[b, h, i, t, e] = ...
-                                                                   (attention.py:250) read was written before the read,
-                                                                   by m[b, h, i, t] = sink[h] (attention.py:230, window_blocks.S0),
-                                                                   m[b, h, i, t] = sink[h] (attention.py:230, window_blocks.S3)
-                                                                   or m[b, h, i, t] = fmax(...) (attention.py:233)
-decided  isl            attention.py:239         window_blocks   every cell of l that l[b, h, i, t] = ... (attention.py:239)
-                                                                   and o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t] (attention.py:259) read was written before
-                                                                   the read, by l[b, h, i, t] = 1.0 (attention.py:231, window_blocks.S1),
-                                                                   l[b, h, i, t] = 1.0 (attention.py:231, window_blocks.S4) or l[b, h, i, t] = ... (attention.py:239)
-decided  isl            attention.py:250         window_blocks   every cell of O that O[b, h, i, t, e] = ... (attention.py:250)
-                                                                   and o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t] (attention.py:259) read was written before
-                                                                   the read, by O[b, h, i, t, e] = 0.0 (attention.py:248, window_blocks.S2),
-                                                                   O[b, h, i, t, e] = 0.0 (attention.py:248, window_blocks.S5) or O[b, h, i, t, e] = ...
-                                                                   (attention.py:250)
-decided  isl            attention.py:199         window_blocks   the source order runs every dependence forward in time
-decided  type           attention.py:233         window_blocks   the maximum stored in m[b, h, i, t] over j is exact
-decided  isl            attention.py:233         window_blocks   the maximum stored in m[b, h, i, t] over j has a term at every instance, so it has a value
-decided  type           attention.py:239         window_blocks   the accumulation into l[b, h, i, t] over j is approx
-decided  type           attention.py:250         window_blocks   the accumulation into O[b, h, i, t, e] over j is approx
-tested   interpreter    attention.py:199         window_blocks   the traced term computes what the body computes
-tested   interpreter    attention.py:272         window_stream   the traced term computes what the body computes
+STATUS   BY           WHERE             OWNER           STATEMENT
+-------  -----------  ----------------  --------------  ----------------------------------------------------------------------------------------------------
+decided  isl          attention.py:125  dense           s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:125)
+decided  isl          attention.py:125  dense           q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:125)
+decided  isl          attention.py:125  dense           k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:125)
+decided  isl          attention.py:129  dense           o[b_0, h_0, i_0, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:129)
+decided  isl          attention.py:129  dense           sink[h_0] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:129)
+decided  isl          attention.py:129  dense           s[b_0, h_0, i_0, j] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:129)
+decided  isl          attention.py:129  dense           v[b_0, h_0 // 2, j, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:129)
+decided  isl          attention.py:125  dense           distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:125) write
+                                                          distinct cells of s
+decided  isl          attention.py:129  dense           distinct instances of o[b, h, i, e] = ... (attention.py:129) write distinct cells of o
+decided  isl          attention.py:129  dense           every cell of s that o[b, h, i, e] = ...
+                                                          (attention.py:129) reads was written before the read,
+                                                          by s[b, h, i, j] = scale * reduce_sum(...) (attention.py:125)
+decided  isl          attention.py:113  dense           the source order runs every dependence forward in time
+decided  type         attention.py:125  dense           the accumulation into s[b, h, i, j] over e is approx
+decided  type         attention.py:129  dense           the accumulation into o[b_0, h_0, i_0, e] over j is approx
+decided  type         attention.py:129  dense           the accumulation into o[b_0, h_0, i_0, e] over j is approx
+tested   interpreter  attention.py:113  dense           the traced term computes what the body computes
+decided  isl          attention.py:147  causal          s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:147)
+decided  isl          attention.py:147  causal          q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:147)
+decided  isl          attention.py:147  causal          k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:147)
+decided  isl          attention.py:151  causal          o[b_0, h_0, i_0, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:151)
+decided  isl          attention.py:151  causal          sink[h_0] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:151)
+decided  isl          attention.py:151  causal          s[b_0, h_0, i_0, j] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:151)
+decided  isl          attention.py:151  causal          v[b_0, h_0 // 2, j, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:151)
+decided  isl          attention.py:147  causal          distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:147) write
+                                                          distinct cells of s
+decided  isl          attention.py:151  causal          distinct instances of o[b, h, i, e] = ... (attention.py:151) write distinct cells of o
+decided  isl          attention.py:151  causal          every cell of s that o[b, h, i, e] = ...
+                                                          (attention.py:151) reads was written before the read,
+                                                          by s[b, h, i, j] = scale * reduce_sum(...) (attention.py:147)
+decided  isl          attention.py:134  causal          the source order runs every dependence forward in time
+decided  type         attention.py:147  causal          the accumulation into s[b, h, i, j] over e is approx
+decided  type         attention.py:151  causal          the accumulation into o[b_0, h_0, i_0, e] over j is approx
+decided  type         attention.py:151  causal          the accumulation into o[b_0, h_0, i_0, e] over j is approx
+tested   interpreter  attention.py:134  causal          the traced term computes what the body computes
+decided  isl          attention.py:170  sliding_window  s[b, h, i, j] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:170)
+decided  isl          attention.py:170  sliding_window  q[b, h, i, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:170)
+decided  isl          attention.py:170  sliding_window  k[b, h // 2, j, e] is in bounds for every instance of s[b, h, i, j] = scale * reduce_sum(...)
+                                                          (attention.py:170)
+decided  isl          attention.py:174  sliding_window  o[b_0, h_0, i_0, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:174  sliding_window  sink[h_0] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:174  sliding_window  s[b_0, h_0, i_0, j] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:174  sliding_window  v[b_0, h_0 // 2, j, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:170  sliding_window  distinct instances of s[b, h, i, j] = scale * reduce_sum(...) (attention.py:170) write
+                                                          distinct cells of s
+decided  isl          attention.py:174  sliding_window  distinct instances of o[b, h, i, e] = ... (attention.py:174) write distinct cells of o
+decided  isl          attention.py:174  sliding_window  every cell of s that o[b, h, i, e] = ...
+                                                          (attention.py:174) reads was written before the read,
+                                                          by s[b, h, i, j] = scale * reduce_sum(...) (attention.py:170)
+decided  isl          attention.py:156  sliding_window  the source order runs every dependence forward in time
+decided  type         attention.py:170  sliding_window  the accumulation into s[b, h, i, j] over e is approx
+decided  type         attention.py:174  sliding_window  the accumulation into o[b_0, h_0, i_0, e] over j is approx
+decided  type         attention.py:174  sliding_window  the accumulation into o[b_0, h_0, i_0, e] over j is approx
+tested   interpreter  attention.py:156  sliding_window  the traced term computes what the body computes
+tested   interpreter  attention.py:189  sliding_window  split(sliding_window.o.j, 4): over the reals,
+                                                          each of sliding_window.o's sums over j is the sum over its blocks t of the sum over the j of block
+                                                          t, j // 4 == t; each j is in one block (fiber_exchange)
+decided  isl          attention.py:189  sliding_window  split(sliding_window.o.j, 4): every block t of sliding_window.o's sums over j has a key, j // 4 == t
+decided  type         attention.py:189  sliding_window  after split(sliding_window.o.j, 4), o is compared at approx (it was approx)
+tested   run          attention.py:189  sliding_window  the compiled sliding_window after split(sliding_window.o.j, 4) agrees with the native sliding_window
+                                                          in o at approx, within 1e-06 of each value, on its example inputs and 3 drawn ones
+tested   interpreter  attention.py:190  sliding_window  running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                          over the reals, after a row's last block each state holds its start
+                                                          and the sum over the row's blocks, O from 0, l from exp(sink[h]),
+                                                          as sliding_window.o's statement adds them (running_sum)
+decided  isl          attention.py:190  sliding_window  running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                          the blocks of each row (b, h, i) are one after another,
+                                                          so every cell but the first is stored by the block before it
+decided  isl          attention.py:190  sliding_window  running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                          every instance of sliding_window.o's statement has a block, so a running state reaches it
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t, e] is in bounds
+                                                          for every instance of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start)
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t, e] is in bounds
+                                                          for every instance of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start_0)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t] is in bounds for every instance of l[b, h, i, t] = exp(sink[h])
+                                                          (attention.py:190, sliding_window.l_start)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t] is in bounds for every instance of l[b, h, i, t] = exp(sink[h])
+                                                          (attention.py:190, sliding_window.l_start_0)
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t + 1, e] is in bounds
+                                                          for every instance of O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t, e] is in bounds
+                                                          for every instance of O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t + 1] is in bounds
+                                                          for every instance of l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t] is in bounds for every instance of l[b, h, i, t + 1] = l[b, h, i, t] +
+                                                          reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:174  sliding_window  O[b_0, h_0, i_0, t + 1, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:174  sliding_window  l[b_0, h_0, i_0, t + 1] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:190  sliding_window  distinct instances of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start) write
+                                                          distinct cells of O
+decided  isl          attention.py:190  sliding_window  distinct instances of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start_0) write
+                                                          distinct cells of O
+decided  isl          attention.py:190  sliding_window  distinct instances of l[b, h, i, t] = exp(sink[h]) (attention.py:190, sliding_window.l_start) write
+                                                          distinct cells of l
+decided  isl          attention.py:190  sliding_window  distinct instances of l[b, h, i, t] = exp(sink[h]) (attention.py:190, sliding_window.l_start_0)
+                                                          write distinct cells of l
+decided  isl          attention.py:190  sliding_window  distinct instances of O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:190)
+                                                          write distinct cells of O
+decided  isl          attention.py:190  sliding_window  distinct instances of l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:190) write
+                                                          distinct cells of l
+decided  type         attention.py:190  sliding_window  after running(sliding_window.o.j.outer, keep=('O', 'l')), o is compared at approx (it was approx)
+tested   run          attention.py:190  sliding_window  the compiled sliding_window after running(sliding_window.o.j.outer, keep=('O', 'l')) agrees with the
+                                                          native sliding_window in o at approx, within 1e-06 of each value, on its example inputs
+                                                          and 3 drawn ones
+tested   interpreter  attention.py:191  sliding_window  offset(sliding_window.s, by=running_max, keep='m'):
+                                                          over the reals, sliding_window.o after the last block is unchanged when O
+                                                          and l are kept scaled by exp(-m[t]),
+                                                          whatever m holds (rescaled_running_sum, exp_of_a_sum, distribute)
+decided  structure    attention.py:191  sliding_window  offset(sliding_window.s, by=running_max, keep='m'): sliding_window.o reads O
+                                                          and l as a ratio, so the factor exp(-m) cancels
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
+                                                          (attention.py:191, sliding_window.m_start)
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
+                                                          (attention.py:191, sliding_window.m_start_0)
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t + 1] is in bounds
+                                                          for every instance of m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191)
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t + 1] =
+                                                          fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191)
+decided  isl          attention.py:191  sliding_window  distinct instances of m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start) write
+                                                          distinct cells of m
+decided  isl          attention.py:191  sliding_window  distinct instances of m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start_0) write
+                                                          distinct cells of m
+decided  isl          attention.py:191  sliding_window  distinct instances of m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191)
+                                                          write distinct cells of m
+decided  type         attention.py:191  sliding_window  after offset(sliding_window.s, by=running_max, keep='m'), o is compared at approx (it was approx)
+tested   run          attention.py:191  sliding_window  the compiled streamed agrees with the native sliding_window in o at approx,
+                                                          within 1e-06 of each value, on its example inputs and 3 drawn ones; note:
+                                                          with the inputs scaled by 1.84467e+19, o[0, 0, 0, 0] is -2.6129614558143185e+19 compiled
+                                                          and nan natively, beyond approx
+decided  isl          attention.py:202  sliding_window  for contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)),
+                                                          every cell of sliding_window.m that sliding_window reads,
+                                                          m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start),
+                                                          m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start_0)
+                                                          or m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191) has stored by
+                                                          the time it is read
+decided  isl          attention.py:202  sliding_window  no read of sliding_window.m sees its slot overwritten after
+                                                          contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)):
+                                                          sliding_window.m kept in 2*nkv*2 cells, m[b, h, i, t] in slot (h, t % 2)
+decided  isl          attention.py:203  sliding_window  for contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)),
+                                                          every cell of sliding_window.l that sliding_window reads,
+                                                          l[b, h, i, t] = 1.0 (attention.py:190, sliding_window.l_start),
+                                                          l[b, h, i, t] = 1.0 (attention.py:190, sliding_window.l_start_0)
+                                                          or l[b, h, i, t + 1] = exp(...) * l[b, h, i, t] + reduce_sum(...) (attention.py:190) has stored by
+                                                          the time it is read
+decided  isl          attention.py:203  sliding_window  no read of sliding_window.l sees its slot overwritten after
+                                                          contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)):
+                                                          sliding_window.l kept in 2*nkv*2 cells, l[b, h, i, t] in slot (h, t % 2)
+decided  isl          attention.py:204  sliding_window  for contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e)),
+                                                          every cell of sliding_window.O that sliding_window reads,
+                                                          O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start),
+                                                          O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start_0)
+                                                          or O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:190) has
+                                                          stored by the time it is read
+decided  isl          attention.py:204  sliding_window  no read of sliding_window.O sees its slot overwritten after
+                                                          contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e)):
+                                                          sliding_window.O kept in 2*nkv*2*d cells, O[b, h, i, t, e] in slot (h, t % 2, e)
+decided  isl          attention.py:219  sliding_window  parallel(sliding_window.s.h) renames the instances of sliding_window one for one
+decided  isl          attention.py:219  sliding_window  the order after parallel(sliding_window.s.h) runs every dependence of sliding_window forward
+decided  isl          attention.py:220  sliding_window  simd(sliding_window.s.j) renames the instances of sliding_window one for one
+decided  isl          attention.py:220  sliding_window  the order after simd(sliding_window.s.j) runs every dependence of sliding_window forward
+decided  isl          attention.py:221  sliding_window  parallel(sliding_window.o.h) renames the instances of sliding_window one for one
+decided  isl          attention.py:221  sliding_window  the order after parallel(sliding_window.o.h) runs every dependence of sliding_window forward
 
-115 facts: 105 decided, 10 tested
+93 facts: 84 decided, 9 tested
 
-WITHOUT LEAN: online_softmax and 91 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
-WITHOUT MATHLIB: online_softmax and 1 more row are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+WITHOUT LEAN: 36 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 ```
 
 ### loopty run examples/attention.py
 
 ```console
 $ uv run loopty run examples/attention.py
-window_stream: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream)
+sliding_window: Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m')
   s: difference 0 within 1e-06 of each value (approx) -> tested
   o: difference within 1e-06 of each value (approx) -> tested
-window_stream: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream).contract(window_stream.m, lambda b, h, i, t: (h, t % 2)).contract(window_stream.l, lambda b, h, i, t: (h, t % 2)).contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e))
+sliding_window: Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m').contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e))
   s: difference 0 within 1e-06 of each value (approx) -> tested
   o: difference within 1e-06 of each value (approx) -> tested
-window_stream: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream).contract(window_stream.m, lambda b, h, i, t: (h, t % 2)).contract(window_stream.l, lambda b, h, i, t: (h, t % 2)).contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e)).parallel(window_stream.window_scores.h).simd(window_stream.window_scores.j).parallel(window_stream.window_blocks.h).with_host_isa()
+sliding_window: Schedule(sliding_window, target='c').split(sliding_window.o.j, 4).running(sliding_window.o.j.outer, keep=('O', 'l')).offset(sliding_window.s, by=running_max, keep='m').contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)).contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e)).parallel(sliding_window.s.h).simd(sliding_window.s.j).parallel(sliding_window.o.h).with_host_isa()
   s: difference 0 within 1e-06 of each value (approx) -> tested
   o: difference within 1e-06 of each value (approx) -> tested
 dense: Schedule(dense, target='c')
@@ -4214,70 +4223,124 @@ dense: Schedule(dense, target='c')
 causal: Schedule(causal, target='c')
   s: difference 0 within 1e-06 of each value (approx) -> tested
 ...
-window_scores: Schedule(window_scores, target='c')
-  no example inputs for window_scores; add example_inputs()
-window_blocks: Schedule(window_blocks, target='c')
-  no example inputs for window_blocks; add example_inputs()
-window_stream: Schedule(window_stream, target='c')
-  s: difference 0 within 1e-06 of each value (approx) -> tested
-...
 
 STATUS   BY           WHERE             OWNER           STATEMENT
--------  -----------  ----------------  --------------  --------------------------------------------------------------------------------------------------
-tested   interpreter  attention.py:289  sliding_window  rewrite(o, by=online_softmax, into=window_stream):
-                                                          over the reals, window_stream leaves in o what sliding_window's statement says,
-                                                          unfolded through its calls; it cites online_softmax, which rewrites no term of o
-                                                          and is not checked against window_stream
-decided  isl          attention.py:194  sliding_window  window_scores stores no cell of s twice, and reads none before its store
-decided  type         attention.py:289  sliding_window  after rewrite(o, ...), o is compared at approx (it was approx)
-tested   run          attention.py:289  sliding_window  the compiled streamed agrees with the native sliding_window in o at approx,
+-------  -----------  ----------------  --------------  ----------------------------------------------------------------------------------------------------
+tested   interpreter  attention.py:189  sliding_window  split(sliding_window.o.j, 4): over the reals,
+                                                          each of sliding_window.o's sums over j is the sum over its blocks t of the sum over the j of block
+                                                          t, j // 4 == t; each j is in one block (fiber_exchange)
+decided  isl          attention.py:189  sliding_window  split(sliding_window.o.j, 4): every block t of sliding_window.o's sums over j has a key, j // 4 == t
+decided  type         attention.py:189  sliding_window  after split(sliding_window.o.j, 4), o is compared at approx (it was approx)
+tested   run          attention.py:189  sliding_window  the compiled sliding_window after split(sliding_window.o.j, 4) agrees with the native sliding_window
+                                                          in o at approx, within 1e-06 of each value, on its example inputs and 3 drawn ones
+tested   interpreter  attention.py:190  sliding_window  running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                          over the reals, after a row's last block each state holds its start
+                                                          and the sum over the row's blocks, O from 0, l from exp(sink[h]),
+                                                          as sliding_window.o's statement adds them (running_sum)
+decided  isl          attention.py:190  sliding_window  running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                          the blocks of each row (b, h, i) are one after another,
+                                                          so every cell but the first is stored by the block before it
+decided  isl          attention.py:190  sliding_window  running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                          every instance of sliding_window.o's statement has a block, so a running state reaches it
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t, e] is in bounds
+                                                          for every instance of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start)
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t, e] is in bounds
+                                                          for every instance of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start_0)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t] is in bounds for every instance of l[b, h, i, t] = exp(sink[h])
+                                                          (attention.py:190, sliding_window.l_start)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t] is in bounds for every instance of l[b, h, i, t] = exp(sink[h])
+                                                          (attention.py:190, sliding_window.l_start_0)
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t + 1, e] is in bounds
+                                                          for every instance of O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:190  sliding_window  O[b_0, h_0, i_0, t, e] is in bounds
+                                                          for every instance of O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t + 1] is in bounds
+                                                          for every instance of l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:190  sliding_window  l[b_0, h_0, i_0, t] is in bounds for every instance of l[b, h, i, t + 1] = l[b, h, i, t] +
+                                                          reduce_sum(...) (attention.py:190)
+decided  isl          attention.py:174  sliding_window  O[b_0, h_0, i_0, t + 1, e] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:174  sliding_window  l[b_0, h_0, i_0, t + 1] is in bounds for every instance of o[b, h, i, e] = ... (attention.py:174)
+decided  isl          attention.py:190  sliding_window  distinct instances of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start) write
+                                                          distinct cells of O
+decided  isl          attention.py:190  sliding_window  distinct instances of O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start_0) write
+                                                          distinct cells of O
+decided  isl          attention.py:190  sliding_window  distinct instances of l[b, h, i, t] = exp(sink[h]) (attention.py:190, sliding_window.l_start) write
+                                                          distinct cells of l
+decided  isl          attention.py:190  sliding_window  distinct instances of l[b, h, i, t] = exp(sink[h]) (attention.py:190, sliding_window.l_start_0)
+                                                          write distinct cells of l
+decided  isl          attention.py:190  sliding_window  distinct instances of O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:190)
+                                                          write distinct cells of O
+decided  isl          attention.py:190  sliding_window  distinct instances of l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:190) write
+                                                          distinct cells of l
+decided  type         attention.py:190  sliding_window  after running(sliding_window.o.j.outer, keep=('O', 'l')), o is compared at approx (it was approx)
+tested   run          attention.py:190  sliding_window  the compiled sliding_window after running(sliding_window.o.j.outer, keep=('O', 'l')) agrees with the
+                                                          native sliding_window in o at approx, within 1e-06 of each value, on its example inputs
+                                                          and 3 drawn ones
+tested   interpreter  attention.py:191  sliding_window  offset(sliding_window.s, by=running_max, keep='m'):
+                                                          over the reals, sliding_window.o after the last block is unchanged when O
+                                                          and l are kept scaled by exp(-m[t]),
+                                                          whatever m holds (rescaled_running_sum, exp_of_a_sum, distribute)
+decided  structure    attention.py:191  sliding_window  offset(sliding_window.s, by=running_max, keep='m'): sliding_window.o reads O
+                                                          and l as a ratio, so the factor exp(-m) cancels
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
+                                                          (attention.py:191, sliding_window.m_start)
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
+                                                          (attention.py:191, sliding_window.m_start_0)
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t + 1] is in bounds
+                                                          for every instance of m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191)
+decided  isl          attention.py:191  sliding_window  m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t + 1] =
+                                                          fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191)
+decided  isl          attention.py:191  sliding_window  distinct instances of m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start) write
+                                                          distinct cells of m
+decided  isl          attention.py:191  sliding_window  distinct instances of m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start_0) write
+                                                          distinct cells of m
+decided  isl          attention.py:191  sliding_window  distinct instances of m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191)
+                                                          write distinct cells of m
+decided  type         attention.py:191  sliding_window  after offset(sliding_window.s, by=running_max, keep='m'), o is compared at approx (it was approx)
+tested   run          attention.py:191  sliding_window  the compiled streamed agrees with the native sliding_window in o at approx,
                                                           within 1e-06 of each value, on its example inputs and 3 drawn ones; note:
                                                           with the inputs scaled by 1.84467e+19, o[0, 0, 0, 0] is -2.6129614558143185e+19 compiled
                                                           and nan natively, beyond approx
-decided  isl          attention.py:276  window_stream   every cell of window_stream.m that window_stream reads,
-                                                          window_stream.window_blocks has stored by the time it is read,
-                                                          so window_stream runs without the zeros window_stream.m is made with
-decided  isl          attention.py:277  window_stream   every cell of window_stream.l that window_stream reads,
-                                                          window_stream.window_blocks has stored by the time it is read,
-                                                          so window_stream runs without the zeros window_stream.l is made with
-decided  isl          attention.py:278  window_stream   every cell of window_stream.O that window_stream reads,
-                                                          window_stream.window_blocks has stored by the time it is read,
-                                                          so window_stream runs without the zeros window_stream.O is made with
-tested   loopy        attention.py:289  window_stream   the scheduled run of window_stream agrees with the native run to the accuracy its types state
-decided  isl          attention.py:297  window_stream   no read of window_stream.m sees its slot overwritten after
-                                                          contract(window_stream.m, lambda b, h, i, t: (h, t % 2)):
-                                                          window_stream.m kept in 2*nkv*2 cells, m[b, h, i, t] in slot (h, t % 2)
-decided  isl          attention.py:298  window_stream   no read of window_stream.l sees its slot overwritten after
-                                                          contract(window_stream.l, lambda b, h, i, t: (h, t % 2)):
-                                                          window_stream.l kept in 2*nkv*2 cells, l[b, h, i, t] in slot (h, t % 2)
-decided  isl          attention.py:299  window_stream   no read of window_stream.O sees its slot overwritten after
-                                                          contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e)):
-                                                          window_stream.O kept in 2*nkv*2*d cells, O[b, h, i, t, e] in slot (h, t % 2, e)
-tested   loopy        attention.py:299  window_stream   the scheduled run of window_stream agrees with the native run to the accuracy its types state
-decided  isl          attention.py:314  window_stream   parallel(window_stream.window_scores.h) renames the instances of window_stream one for one
-decided  isl          attention.py:314  window_stream   the order after parallel(window_stream.window_scores.h) runs every dependence of
-                                                          window_stream forward
-decided  isl          attention.py:315  window_stream   simd(window_stream.window_scores.j) renames the instances of window_stream one for one
-decided  isl          attention.py:315  window_stream   the order after simd(window_stream.window_scores.j) runs every dependence of window_stream forward
-decided  isl          attention.py:316  window_stream   parallel(window_stream.window_blocks.h) renames the instances of window_stream one for one
-decided  isl          attention.py:316  window_stream   the order after parallel(window_stream.window_blocks.h) runs every dependence of
-                                                          window_stream forward
-tested   loopy        attention.py:317  window_stream   the scheduled run of window_stream agrees with the native run to the accuracy its types state
-tested   loopy        attention.py:112  dense           the scheduled run of dense agrees with the native run to the accuracy its types state
-tested   loopy        attention.py:133  causal          the scheduled run of causal agrees with the native run to the accuracy its types state
-decided  isl          attention.py:276  window_stream   every cell of window_stream.m that window_stream reads,
-                                                          window_stream.window_blocks has stored by the time it is read,
-                                                          so window_stream runs without the zeros window_stream.m is made with
-decided  isl          attention.py:277  window_stream   every cell of window_stream.l that window_stream reads,
-                                                          window_stream.window_blocks has stored by the time it is read,
-                                                          so window_stream runs without the zeros window_stream.l is made with
-decided  isl          attention.py:278  window_stream   every cell of window_stream.O that window_stream reads,
-                                                          window_stream.window_blocks has stored by the time it is read,
-                                                          so window_stream runs without the zeros window_stream.O is made with
-tested   loopy        attention.py:272  window_stream   the scheduled run of window_stream agrees with the native run to the accuracy its types state
+tested   loopy        attention.py:191  sliding_window  the scheduled run of sliding_window agrees with the native run to the accuracy its types state
+decided  isl          attention.py:202  sliding_window  for contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)),
+                                                          every cell of sliding_window.m that sliding_window reads,
+                                                          m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start),
+                                                          m[b, h, i, t] = sink[h] (attention.py:191, sliding_window.m_start_0)
+                                                          or m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:191) has stored by
+                                                          the time it is read
+decided  isl          attention.py:202  sliding_window  no read of sliding_window.m sees its slot overwritten after
+                                                          contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)):
+                                                          sliding_window.m kept in 2*nkv*2 cells, m[b, h, i, t] in slot (h, t % 2)
+decided  isl          attention.py:203  sliding_window  for contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)),
+                                                          every cell of sliding_window.l that sliding_window reads,
+                                                          l[b, h, i, t] = 1.0 (attention.py:190, sliding_window.l_start),
+                                                          l[b, h, i, t] = 1.0 (attention.py:190, sliding_window.l_start_0)
+                                                          or l[b, h, i, t + 1] = exp(...) * l[b, h, i, t] + reduce_sum(...) (attention.py:190) has stored by
+                                                          the time it is read
+decided  isl          attention.py:203  sliding_window  no read of sliding_window.l sees its slot overwritten after
+                                                          contract(sliding_window.l, lambda b, h, i, t: (h, t % 2)):
+                                                          sliding_window.l kept in 2*nkv*2 cells, l[b, h, i, t] in slot (h, t % 2)
+decided  isl          attention.py:204  sliding_window  for contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e)),
+                                                          every cell of sliding_window.O that sliding_window reads,
+                                                          O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start),
+                                                          O[b, h, i, t, e] = 0.0 (attention.py:190, sliding_window.O_start_0)
+                                                          or O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:190) has
+                                                          stored by the time it is read
+decided  isl          attention.py:204  sliding_window  no read of sliding_window.O sees its slot overwritten after
+                                                          contract(sliding_window.O, lambda b, h, i, t, e: (h, t % 2, e)):
+                                                          sliding_window.O kept in 2*nkv*2*d cells, O[b, h, i, t, e] in slot (h, t % 2, e)
+tested   loopy        attention.py:204  sliding_window  the scheduled run of sliding_window agrees with the native run to the accuracy its types state
+decided  isl          attention.py:219  sliding_window  parallel(sliding_window.s.h) renames the instances of sliding_window one for one
+decided  isl          attention.py:219  sliding_window  the order after parallel(sliding_window.s.h) runs every dependence of sliding_window forward
+decided  isl          attention.py:220  sliding_window  simd(sliding_window.s.j) renames the instances of sliding_window one for one
+decided  isl          attention.py:220  sliding_window  the order after simd(sliding_window.s.j) runs every dependence of sliding_window forward
+decided  isl          attention.py:221  sliding_window  parallel(sliding_window.o.h) renames the instances of sliding_window one for one
+decided  isl          attention.py:221  sliding_window  the order after parallel(sliding_window.o.h) runs every dependence of sliding_window forward
+tested   loopy        attention.py:222  sliding_window  the scheduled run of sliding_window agrees with the native run to the accuracy its types state
+tested   loopy        attention.py:113  dense           the scheduled run of dense agrees with the native run to the accuracy its types state
+tested   loopy        attention.py:134  causal          the scheduled run of causal agrees with the native run to the accuracy its types state
 
-25 facts: 17 decided, 8 tested
+53 facts: 42 decided, 11 tested
 
-WITHOUT LEAN: 17 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
-WITHOUT MATHLIB: one row is not proved, since only Lean with Mathlib can state it. To have Lean prove it: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+WITHOUT LEAN: 3 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 ```

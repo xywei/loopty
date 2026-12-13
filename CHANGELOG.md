@@ -46,16 +46,50 @@ All notable changes to loopty are recorded here. The format follows
 - Add `examples/attention.py`: attention with per-head sinks as the math says
   it, in single precision. Dense, causal (`j <= i`) and sliding-window
   (`i - WINDOW < j <= i`) masks are the domain of the score, and grouped-query
-  attention is `h // GROUP`. Then FlashAttention's loop is derived from it:
-  `rewrite(sliding_window.o, by=online_softmax, into=window_stream)`. The
-  state `(m, l, O)` is kept in two slots per head, and one slot is refused
-  with the read that sees its slot overwritten. A CPU schedule uses threads,
-  SIMD lanes and the host's instruction set, and `search_tiles` searches
-  query tiles on C. Every candidate passes its facts first, and one whose
-  streaming is tested on less than the drawn runs is dropped. The tests compare
-  each kernel with attention in float64 within a counted single-precision
-  tolerance, and run C and OpenCL. They also cover the refusal, the pinned
-  ledger rows and a search frontier that reproduces.
+  attention is `h // GROUP`. FlashAttention's loop is derived from each of
+  them by three schedule steps, and no streaming kernel is written by hand:
+  `split(sliding_window.o.j, BLOCK)`, `running(sliding_window.o.j.outer,
+  keep=("O", "l"))`, `offset(sliding_window.s, by=running_max, keep="m")`.
+  `python examples/attention.py` prints the derived loop. The state
+  `(m, l, O)` is kept in two slots per head, and one slot is refused with the
+  read that sees its slot overwritten. A CPU schedule uses threads, SIMD lanes
+  and the host's instruction set, and `search_tiles` searches query tiles on
+  C. Every candidate passes its facts first. The tests compare each kernel,
+  and each derived loop, with attention in float64 within a counted
+  single-precision tolerance, and run C and OpenCL. They also cover the
+  refusal, the pinned ledger rows and a search frontier that reproduces.
+- Streaming, derived (`docs/streaming.md`, `loopty.streaming`). Three math
+  steps of a schedule, each general and each with its own reason:
+  - `split(f.o.j, B)` on an array's sums splits each sum over `j` into a sum
+    over blocks of a sum within a block, with isl's image of the domain as the
+    blocks, so partial blocks are just the domain. Over the reals each key is
+    in one block (`lanky.known.fiber_exchange`). isl decides that no block is
+    empty. An `exact` output is refused. `split` of a loop handle is
+    unchanged.
+  - `running(f.o.j.outer, keep=...)` keeps each sum over blocks as a running
+    state, one cell per block, in an array of the schedule's own. What is
+    added beside the sum is the start, so a sink is the start of its state.
+    isl decides that a row's blocks come one after another, and a gap is
+    refused with isl's witness. Over the reals the last cell holds the start
+    plus every block (`lanky.known.running_sum`). A row with no block stores
+    what is added beside its sums.
+  - `offset(f.s, by=running_max, keep="m")` takes the running maximum of the
+    exponent out of every exponential of the running states, rescaling them
+    by `exp(m_old - m_new)`. The output must read the states as a ratio. Any
+    offset is exact over the reals (`lanky.known.rescaled_running_sum`), so
+    the running maximum needs no reason of its own.
+  Each step's equality is a row tested on drawn inputs of the terms before
+  and after it, naming the library fact it is an instance of. isl's rows
+  decide its index conditions, and the compiled schedule is compared with the
+  native kernel. Each refusal says what is missing.
+- `Schedule.listing()` prints the term a schedule compiles as loops and
+  statements, each statement with the step that made it, so a derived loop
+  can be read.
+- Handles reach a statement's loops and sums through the array it stores:
+  `f.o.h` is the loop `h` of `o`'s statement, `f.o.j` the sums over `j` in it,
+  and `f.o.loops.j` and `f.o.sums.j` are the long forms. A loop reached this
+  way is printed as written.
+- `loopty.running_max` and `loopty.IllegalStreaming` are exported.
 - `loopty.stdlib.attention` adds FlashAttention's online softmax with an attention sink:
   `online_loop` (the loop over blocks, from `(sink, 1, 0)`) and
   `online_softmax`. After the blocks, `O / l` is attention over every key the
@@ -72,8 +106,8 @@ All notable changes to loopty are recorded here. The format follows
   program, is worth the drawn runs that test it, and does not rest on the
   claim: a claim that is false, or has nothing to do with the program, is
   cited the same way and changes nothing. After such a rewrite, the arrays and
-  loops of the schedule are named from the program: `window_stream.m`,
-  `window_stream.window_blocks.h`.
+  loops of the schedule are named from the program: `passes.m`,
+  `passes.second.h`.
 - A rewrite may cite a claim from another module, such as
   `loopty.stdlib.attention.online_softmax`. `lanky check` then puts that claim and its
   reading into the file's ledger, marked with the module, as lanky does for

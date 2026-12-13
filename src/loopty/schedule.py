@@ -3380,6 +3380,33 @@ def _names_index(source: Any, term: Term) -> _Index:
     return index if index.term is term else _Index(term, source)
 
 
+def _keep_text(names: Sequence[str]) -> str:
+    """``("O", "l")`` or ``"m"``: ``keep=`` as a step's text writes it."""
+    if len(names) == 1:
+        return repr(names[0])
+    return "(" + ", ".join(repr(name) for name in names) + ")"
+
+
+def _streaming_top(expr: Any) -> list[Any]:
+    from loopty.streaming import _top_reductions
+
+    return _top_reductions(expr)
+
+
+def _streaming_shown(expr: Any, spelled: Mapping[str, str]) -> str:
+    from loopty.streaming import _shown
+
+    return _shown(expr, spelled)
+
+
+def _streaming_project(domain: isl.Set, t: str, inames: Sequence[str]) -> isl.Set:
+    """The blocks a nested sum has a key in: its domain, the keys projected out."""
+    from loopty.streaming import _dims, _over
+
+    names = [name for name in _dims(domain) if name not in inames]
+    return _over(domain, (*names, t))
+
+
 class _MadeLoops:
     """The loops the maps of a schedule's steps named: :attr:`Schedule.loops`."""
 
@@ -3843,7 +3870,7 @@ class Schedule:
         #: of the kernel each loop of the source is now, by its handle's key:
         #: a tuple of names, or what became of it (see :meth:`_loop_names`).
         #: After ``rewrite(..., into=program)`` the term is the program's, and
-        #: its arrays and loops are named from it: ``window_stream.m``, not
+        #: its arrays and loops are named from it: ``passes.m``, not
         #: the kernel's name, which has no array ``m``.
         self._names_from = _names_from
         named = kernel if _names_from is None else _names_from
@@ -4375,6 +4402,8 @@ class Schedule:
         self._own(handle, text)
         key = (handle.binder, handle.made, handle.part)
         found = self._loops.get(key)
+        if found is None and handle.sums and not handle.part:
+            found = self._array_sums(handle.binder) or None
         if isinstance(found, tuple):
             return found
         if isinstance(found, _Gone):
@@ -5052,6 +5081,11 @@ class Schedule:
         it before tagging the loops it makes (see :meth:`_refuse_tagged`).
         loopty 0.3's ``inner=`` and ``outer=`` are a ``TypeError``: the two
         loops are the handle's.
+
+        A sum named through the array it is in, ``split(f.o.j, 4)``, is split
+        in the math instead: each sum over ``j`` in ``o``'s statement becomes
+        a sum over blocks of a sum within a block, which :meth:`running` then
+        keeps as it runs (:mod:`loopty.streaming`).
         """
         if names:
             shown = (
@@ -5067,6 +5101,8 @@ class Schedule:
                 f"split() takes no {given}: the loops a split makes are the "
                 f"handle's, {path}.outer and {path}.inner"
             )
+        if isinstance(loop, Loop) and loop.sums and not loop.part:
+            return self._split_sums(loop, factor)
         text = f"split({loop!r}, {factor})"
         recipe = ("split", (loop, factor), {})
         iname = self._loop(loop, text)
@@ -8659,6 +8695,9 @@ class Schedule:
         out._tabulates = self.__dict__.get("_tabulates", ())
         out._implementations = self.__dict__.get("_implementations", ())
         out._term_steps = len(out._steps)
+        for name in ("_blocks", "_walk", "_made_by"):
+            if name in self.__dict__:
+                out.__dict__[name] = self.__dict__[name]
         return out
 
     def _axis_items(
@@ -8691,6 +8730,440 @@ class Schedule:
     def _part_array(self, where: Any, text: str) -> str:
         array = where.array if isinstance(where, Expression) else where
         return self._array(array, text)
+
+    # {{{ streaming, derived: split a sum, keep it running, offset it
+
+    def _array_sums(self, key: Any) -> tuple[str, ...]:
+        """The loops of the sums ``f.o.j`` names, before a step made others of them."""
+        from loopty.handles import binders_of
+
+        arrays = self._handles.arrays(key.labels)
+        array = arrays.get(key.array, key.array)
+        spelled = {
+            binder.name: binder.binder
+            for binder in binders_of(self._term)
+            if binder.sum
+        }
+        found: list[str] = []
+        for stmt in self._term.stmts:
+            if stmt.assignee.array != array:
+                continue
+            for position, (reduction, _enclosing) in enumerate(
+                _reduction_nesting(stmt.expr)
+            ):
+                lowered = self._lowering.reduction_inames.get(
+                    f"{stmt.id}:{position}", reduction.inames
+                )
+                for name, low in zip(reduction.inames, lowered, strict=False):
+                    if spelled.get(name, name) == key.binder and low not in found:
+                        found.append(low)
+        return tuple(found)
+
+    def _derivation_order(self, text: str, put: str) -> None:
+        """Refuse a derivation step after a cast, as a math step is refused."""
+        from loopty.streaming import IllegalStreaming
+
+        taken = self._history[self.__dict__.get("_term_steps", 0) :]
+        if taken:
+            raise IllegalStreaming(
+                f"{text} comes after {taken[0]}: a math step changes what the "
+                "instances compute, and the steps after it are checked on what it "
+                f"leaves, so it comes before the loops; put {put} before {taken[0]}"
+            )
+
+    def _derive(
+        self,
+        after: Term,
+        text: str,
+        recipe: tuple[str, tuple, dict],
+        array: str,
+        step: Any,
+        kept: tuple[Any, ...] = (),
+    ) -> Schedule:
+        """The schedule built again from the term a derivation step left, rows too."""
+        from loopty.rewriting import Rewritten
+        from loopty.streaming import Derived
+
+        out = self._from_term(after, text, recipe)
+        rewritten = Rewritten(
+            array=array,
+            shown=self._shown_array(array),
+            text=text,
+            before=self._term,
+            after=after,
+            steps=(),
+            kept=tuple(kept),
+        )
+        steps = out._steps
+
+        def identifier(detail: str) -> str:
+            return out._fact_id("math", steps, detail, target=False)
+
+        rows = Derived(
+            rewritten,
+            step,
+            out,
+            self._source,
+            out._steps_at[-1] or self._kernel_where(),
+            identifier,
+            out._fact_id("math", steps, "compared"),
+        )
+        out._rewrites = (*out._rewrites, rows)
+        return out
+
+    def _sums_loops(self, blocks: Any, walk: Any) -> None:
+        """Name the loops the derivation made by the sums' handle: ``f.o.j.outer``.
+
+        After a split the outer sums are the blocks and the inner ones the
+        keys; after ``running`` the outer is the walk's loop.
+        """
+        from loopty.handles import SumsKey
+
+        key = SumsKey((), blocks.array, blocks.spelled)
+        outer: list[str] = []
+        inner: list[str] = []
+        for stmt in self._term.stmts:
+            for position, (reduction, _enclosing) in enumerate(
+                _reduction_nesting(stmt.expr)
+            ):
+                lowered = self._lowering.reduction_inames.get(
+                    f"{stmt.id}:{position}", reduction.inames
+                )
+                for name, low in zip(reduction.inames, lowered, strict=False):
+                    if name == blocks.t and low not in outer:
+                        outer.append(low)
+                    if name in blocks.j and low not in inner:
+                        inner.append(low)
+        if walk is not None:
+            outer = [walk.t]
+        root = Loop(self._handles, key)
+        self._loops[(key, None, ())] = _Gone(
+            f"split({root!r}, {blocks.factor})", (root.outer, root.inner)
+        )
+        if outer:
+            self._loops[(key, None, ("outer",))] = tuple(outer)
+        if inner:
+            self._loops[(key, None, ("inner",))] = tuple(inner)
+
+    def _split_sums(self, loop: Loop, factor: int) -> Schedule:
+        """``split(f.o.j, 4)``: o's sums over j, a block at a time, in the math."""
+        from loopty.streaming import IllegalStreaming, Step, split_sums
+        from loopty.tolerance import output_class
+
+        text = f"split({loop!r}, {factor})"
+        recipe = ("split", (loop, factor), {})
+        self._own(loop, text)
+        key = loop.binder
+        array = self._handles.arrays(key.labels).get(key.array, key.array)
+        self._derivation_order(text, text)
+        if self.__dict__.get("_blocks") is not None:
+            raise IllegalStreaming(
+                f"{text}: {self.__dict__['_blocks'].array}'s sums are split already; "
+                "a schedule derives one walk"
+            )
+        was = output_class(self._term, array, self._reassoc)
+        shown = self._shown_array(array)
+        if was == "exact":
+            raise IllegalStreaming(
+                f"{text}: {shown} is compared exact, bit for bit, and splitting its "
+                "sums into block sums adds them in another order; a split in the "
+                "math is for an output whose class allows it, approx, as "
+                "realize(...) is for one whose sum may be reordered"
+            )
+        after, blocks = split_sums(self._term, array, key.binder, factor, text)
+        stmt = after.stmt(blocks.stmt)
+        reductions = [
+            node
+            for node in _reduction_nesting(stmt.expr)
+            if node[0].inames == (blocks.t,)
+        ]
+        decided = []
+        for reduction, _enclosing in reductions:
+            inner = reduction.body
+            seen = _streaming_project(inner.domain, blocks.t, inner.inames)
+            decided.append(
+                (
+                    f"{text}: every block t of {shown}'s sums over {key.binder} "
+                    f"has a key, {key.binder} // {factor} == t",
+                    reduction.domain.subtract(
+                        seen.align_params(reduction.domain.get_space())
+                    ),
+                )
+            )
+        step = Step(
+            kind="split",
+            words=(
+                f"{text}: over the reals, each of {shown}'s sums over {key.binder} is "
+                f"the sum over its blocks t of the sum over the {key.binder} of "
+                f"block t, {key.binder} // {factor} == t; each {key.binder} is in "
+                "one block (fiber_exchange)"
+            ),
+            reason="lanky.known.fiber_exchange",
+            decided=tuple(decided[:1]),
+        )
+        out = self._derive(after, text, recipe, array, step)
+        out._blocks = blocks
+        out._walk = None
+        out._made_by = {blocks.stmt: "split"}
+        out._sums_loops(blocks, None)
+        return out
+
+    def running(self, sums: Any, *, keep: Any) -> Schedule:
+        """Keep each sum ``sums`` names running, one cell per block, in ``keep``.
+
+        ``running(f.o.j.outer, keep=("O", "l"))`` reads "keep o's sums over
+        the blocks running, in O and l". Each sum becomes a state: what is
+        added beside the sum is its start, stored in the cell before a row's
+        first block, each block's cell is the cell before plus the block, and
+        the statement reads the cell after its row's last block. A sink,
+        ``exp(sink[h]) + reduce_sum(...)``, is just the start of its state.
+        All of a statement's states share one walk over the blocks, inside
+        the loops every state reads, and are the schedule's own arrays,
+        ``streamed.O``, which ``contract`` takes.
+
+        isl decides that the blocks of every row are consecutive, so each
+        cell but the first is stored by the block before it, and that every
+        row has a block; a sum whose blocks have a gap is refused with isl's
+        witness. Over the reals the last cell holds the start plus every
+        block (lanky's ``running_sum``), tested on drawn inputs.
+
+        ``running(f.o.j, keep=...)`` keeps the sums over the keys
+        themselves running, one cell per key.
+        """
+        from loopty.streaming import IllegalStreaming, Step, running_term
+
+        names = (keep,) if isinstance(keep, str) else tuple(keep)
+        text = f"running({sums!r}, keep={_keep_text(names)})"
+        recipe = ("running", (sums,), {"keep": keep})
+        if not isinstance(sums, Loop) or not sums.sums:
+            raise IllegalStreaming(
+                f"{text}: running keeps an array's sums running, named through the "
+                "array, f.o.j, or after a split, the sums over its blocks, "
+                f"f.o.j.outer; {sums!r} is no array's sums"
+            )
+        self._own(sums, text)
+        self._derivation_order(text, text)
+        key = sums.binder
+        array = self._handles.arrays(key.labels).get(key.array, key.array)
+        blocks = self.__dict__.get("_blocks")
+        if self.__dict__.get("_walk") is not None:
+            raise IllegalStreaming(
+                f"{text}: {array}'s sums are kept running already; a schedule "
+                "derives one walk"
+            )
+        if sums.part == ("outer",):
+            if blocks is None or blocks.spelled != key.binder:
+                raise IllegalStreaming(
+                    f"{text}: {sums!r} is the sums over the blocks a split makes, and "
+                    f"{key.binder} is not split; split it first, "
+                    f"split({Loop(self._handles, key)!r}, ...)"
+                )
+            wanted = blocks.t
+
+            def targets(stmt: Stmt) -> list[Any]:
+                return [
+                    reduction
+                    for reduction in _streaming_top(stmt.expr)
+                    if reduction.inames == (wanted,)
+                ]
+
+        elif not sums.part:
+            if blocks is not None and blocks.spelled == key.binder:
+                raise IllegalStreaming(
+                    f"{text}: {sums!r} is split into blocks; keep the sums over the "
+                    f"blocks running, running({sums!r}.outer, ...)"
+                )
+            from loopty.handles import binders_of
+
+            spelled = {
+                binder.name: binder.binder
+                for binder in binders_of(self._term)
+                if binder.sum
+            }
+
+            def targets(stmt: Stmt) -> list[Any]:
+                return [
+                    reduction
+                    for reduction in _streaming_top(stmt.expr)
+                    if len(reduction.inames) == 1
+                    and spelled.get(reduction.inames[0], reduction.inames[0])
+                    == key.binder
+                ]
+
+        else:
+            raise IllegalStreaming(
+                f"{text}: running keeps the sums over the blocks running, "
+                f"{Loop(self._handles, key)!r}.outer, and not {sums!r}"
+            )
+        at = _called_at() or self._kernel_where()
+        after, walk, kept = running_term(
+            self._term, array, targets, names, text, at, "running"
+        )
+        shown = self._shown_array(array)
+        loops = walk.loops
+        spelled_rows = ", ".join(
+            dict(zip(after.stmt(walk.stmts[0]).inames,
+                     after.stmt(walk.stmts[0]).spelled, strict=False)).get(n, n)
+            for n in walk.rows
+        )
+        made = dict(self.__dict__.get("_made_by", {}))
+        made.update(dict(walk.made))
+        for identifier in walk.stmts:
+            made[identifier] = "split, running" if blocks is not None else "running"
+        output = after.stmt(walk.stmts[0])
+        named = dict(zip(output.inames, output.spelled, strict=False))
+        starts = ", ".join(
+            f"{state.name} from "
+            + (
+                "0"
+                if state.start_value is None
+                else _streaming_shown(state.start_value, named)
+            )
+            for state in walk.states
+        )
+        step = Step(
+            kind="running",
+            words=(
+                f"{text}: over the reals, after a row's last block each state holds "
+                f"its start and the sum over the row's blocks, {starts}, as "
+                f"{shown}'s statement adds them (running_sum)"
+            ),
+            reason="lanky.known.running_sum",
+            decided=(
+                (
+                    f"{text}: the blocks of each row ({spelled_rows}) are one after "
+                    "another, so every cell but the first is stored by the block "
+                    "before it",
+                    None,
+                ),
+                (
+                    (
+                        f"{text}: every instance of {shown}'s statement has a block, "
+                        "so a running state reaches it"
+                    )
+                    if not walk.empty
+                    else (
+                        f"{text}: an instance of {shown}'s statement with no block "
+                        "stores what is added beside its sums, a sum over nothing "
+                        "being 0, and every other has a block"
+                    ),
+                    None,
+                ),
+            ),
+            kept=kept,
+            stmts=tuple(
+                identifier
+                for state in walk.states
+                for identifier in (*state.start, state.step)
+            )
+            + walk.stmts,
+        )
+        del loops
+        out = self._derive(after, text, recipe, array, step, kept)
+        out._blocks = blocks
+        out._walk = walk
+        out._made_by = made
+        if blocks is not None:
+            out._sums_loops(blocks, walk)
+        return out
+
+    def offset(self, where: Any, *, by: Any, keep: Any) -> Schedule:
+        """Take an offset of ``where`` out of every exponential of the running states.
+
+        ``offset(f.s, by=running_max, keep="m")`` reads "offset the scores s
+        by their running max, kept in m". Each running state whose block adds
+        ``exp(x) * f``, ``x`` reading ``s``, is kept scaled by ``exp(-m)``:
+        the running maximum ``m`` starts at the exponent of the states' start
+        (a sink's ``sink[h]``) and moves to the largest ``x`` of each block,
+        and each block rescales what came before by ``exp(m_old - m_new)``.
+        The output reads the states as a ratio, where the factor cancels;
+        an output that reads them otherwise is refused.
+
+        Over the reals this holds for every offset, since ``exp`` is never
+        zero (lanky's ``rescaled_running_sum``): the running maximum needs
+        no reason of its own, and only the float range depends on it. Every
+        weight is then at most one.
+        """
+        from loopty.streaming import IllegalStreaming, RunningMax, Step, offset_term
+
+        text = f"offset({where!r}, by={by!r}, keep={keep!r})"
+        recipe = ("offset", (where,), {"by": by, "keep": keep})
+        x_array = self._array(where, text)
+        self._derivation_order(text, text)
+        if not isinstance(by, RunningMax):
+            raise IllegalStreaming(
+                f"{text}: by= is the offset to take, and the one loopty takes is the "
+                "running maximum, by=running_max (from loopty import running_max)"
+            )
+        walk = self.__dict__.get("_walk")
+        if walk is None:
+            raise IllegalStreaming(
+                f"{text}: no running sum holds exp({self._shown_array(x_array)}) yet; "
+                "keep the sums running first, running(...)"
+            )
+        at = _called_at() or self._kernel_where()
+        after, walk2, kept = offset_term(
+            self._term, walk, x_array, keep, text, at, "offset"
+        )
+        made = dict(self.__dict__.get("_made_by", {}))
+        made.update(dict(walk2.made))
+        for state in walk2.states:
+            made[state.step] = f"{made.get(state.step, '')}, offset".strip(", ")
+            for identifier in state.start:
+                made[identifier] = f"{made.get(identifier, '')}, offset".strip(", ")
+        shown = self._shown_array(walk.array)
+        states = " and ".join(state.name for state in walk.states)
+        step = Step(
+            kind="offset",
+            words=(
+                f"{text}: over the reals, {shown} after the last block is unchanged "
+                f"when {states} are kept scaled by exp(-{keep}[t]), whatever {keep} "
+                "holds (rescaled_running_sum, exp_of_a_sum, distribute)"
+            ),
+            reason="lanky.known.rescaled_running_sum",
+            decided=(
+                (
+                    f"{text}: {shown} reads {states} as a ratio, so the factor "
+                    f"exp(-{keep}) cancels",
+                    None,
+                    "structure",
+                ),
+            ),
+            kept=kept,
+            stmts=(*walk2.offset.start, walk2.offset.step),
+        )
+        out = self._derive(after, text, recipe, walk.array, step, kept)
+        out._blocks = self.__dict__.get("_blocks")
+        out._walk = walk2
+        out._made_by = made
+        if out._blocks is not None:
+            out._sums_loops(out._blocks, walk2)
+        return out
+
+    def listing(self) -> str:
+        """The program the schedule compiles, as loops and statements.
+
+        After ``split``, ``running`` and ``offset`` it is the loop they
+        derived, each statement with the step that made it, so a reader sees
+        the state FlashAttention keeps without writing it.
+        """
+        from loopty.streaming import listing
+
+        roles: dict[str, str] = {}
+        walk = self.__dict__.get("_walk")
+        if walk is not None:
+            states = [*walk.states, *([walk.offset] if walk.offset else [])]
+            for state in states:
+                for identifier in state.start:
+                    roles[identifier] = "the cell before the row's first block"
+                roles[state.step] = "each block t of the row, after the one before"
+            for identifier in walk.stmts:
+                roles[identifier] = "after the row's last block"
+        return listing(
+            self._term, self.__dict__.get("_made_by", {}), repr(self), roles
+        )
+
+    # }}}
 
     def precompute(self, where: Any, *, over: Any, name: Any = None) -> Schedule:
         """Store a part of what ``where`` stores in a table over ``over``, once.
