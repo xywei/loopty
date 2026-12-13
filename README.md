@@ -80,6 +80,7 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 | Trace a NumPy-style expression into an inspectable program | [Array expressions](https://github.com/xywei/loopty/blob/main/docs/array-expressions.md) |
 | Choose where an intermediate lives and check which write each read observes | [Storage plans](https://github.com/xywei/loopty/blob/main/docs/storage-plans.md) |
 | Explore equivalent expressions with named claims and check the resulting schedules | [Experimental equality saturation](docs/egraphs.md) |
+| Write a typed kernel and run agent-led experiments | [Kernel skills](.agents/skills/loopty-kernels/SKILL.md) · [Evolution driver](.agents/skills/loopty-evolution/SKILL.md) |
 | Inspect CPU and CUDA prototypes on stock Loopy | [Loopy extensions and priorities](docs/loopy-extensions.md) |
 | Decide per machine whether to precompute a table, recompute a value or tabulate a special function | [Precompute and search](https://github.com/xywei/loopty/blob/main/docs/precompute-search.md) · [Gaussian pair example](https://github.com/xywei/loopty/blob/main/examples/gaussian_pairs.py) |
 | Call a Hopper tensor core from a loopy kernel, with its contract checked (experimental, not fast yet) | [CUDA target](https://github.com/xywei/loopty/blob/main/docs/cuda.md) · [BF16 matrix product](https://github.com/xywei/loopty/blob/main/examples/cuda/gemm_bf16.py) |

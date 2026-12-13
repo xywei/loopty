@@ -6,7 +6,8 @@ from random import Random
 
 import pytest
 
-from loopty.loopy_ext import Evolution, Gemm, Mma, tuning
+from evolution_driver import Evolution
+from loopty.loopy_ext import Gemm, Mma, tuning
 from loopty.loopy_ext.plan import AsyncCopy
 
 DIRECT = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")

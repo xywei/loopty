@@ -337,6 +337,7 @@ from loopty.typing import layout_fact_ids
 if TYPE_CHECKING:
     from loopty.compiled import Compiled
     from loopty.loopy_ext.match import GemmChain
+    from loopty.loopy_ext.plan import Gemm
 
 __all__ = [
     "IllegalCast",
@@ -4082,6 +4083,20 @@ class Schedule:
             made = (self._code, hoist_invariants(self._code))
             self._hoisted = made
         return made[1]
+
+    def specialize(
+        self, *, allow_fma: bool = False, allow_mma: bool = False,
+        minimum_rewrite: str = "tested", **sizes: int
+    ) -> Gemm:
+        """Infer a single dense product and its output operations for SIMD or MMA.
+
+        Supply concrete extents and only the arithmetic permissions the
+        application allows. Use gemms() for named bindings or multiple passes.
+        """
+        chain = self.gemms(minimum_rewrite=minimum_rewrite, **sizes)
+        if len(chain) != 1:
+            raise ValueError("use gemms() for multiple products")
+        return chain[0]._problem(allow_fma, allow_mma)
 
     def gemms(self, *, minimum_rewrite: str = "tested", **sizes: int) -> GemmChain:
         """Specialize dense FP64 products in term order before scheduling loops.

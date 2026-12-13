@@ -195,6 +195,8 @@ def test_egraph_chain_order_and_reuse():
     buffers = dict(A=a, B=b, U=u, Y=y)
     with pytest.raises(ValueError, match="example"):
         staged.example(A=a, B=b, U=u).gemms(m=3, n=5)
+    with pytest.raises(ValueError, match="multiple products"):
+        staged.example(**buffers).specialize(m=3, n=5)
     chain = staged.example(**buffers).gemms(m=3, n=5)
     assert [p.output for p in chain] == ["V", "Y"]
     schedules = dict(V=Simd(pack=True, block_k=2), Y=Simd(rows=2))
@@ -231,6 +233,9 @@ def test_exact_sum_permission_and_dependence_refusals():
         product.prepare(buffers, Simd(contract=True), allow_fma=True)
     with pytest.raises(ValueError, match="exact accumulation"):
         product.tune(buffers, [], reference=np.ones((2, 3)), include_blas=True)
+    with pytest.raises(ValueError, match="exact accumulation"):
+        product.problem.tune([], buffers["A"], buffers["B"], reference=np.ones((2, 3)),
+                             include_blas=True)
     schedule._deps_total = isl.Map("{[0,0,0] -> [0,0,1]}")
     with pytest.raises(ValueError, match="dependence"):
         schedule.gemms(m=2, n=3, k=4)

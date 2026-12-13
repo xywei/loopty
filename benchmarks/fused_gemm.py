@@ -6,12 +6,15 @@ import argparse
 import json
 from dataclasses import replace
 from itertools import product
+from pathlib import Path
 from random import Random
 from statistics import median
 from time import perf_counter
 
 import numpy as np
+from lanky.check import import_path
 
+from loopty import Schedule
 from loopty.loopy_ext import Epilogue, Gemm, Mma
 from loopty.loopy_ext.tuning import warm_samples
 
@@ -108,6 +111,18 @@ def compare(shape, *, cuda_graph=False, **options):
     return _compare(shape, cuda_graph=False, **options)
 
 
+def specialize(shape, *, scale, relu):
+    if relu and scale == 1.0:
+        source = Path(__file__).resolve().parents[1] / "examples/typed_gemm.py"
+        m, n, k = shape
+        return Schedule(import_path(str(source)).linear).specialize(
+            m=m, n=n, k=k, allow_mma=True
+        )
+    return Gemm(
+        *shape, allow_mma=True, epilogue=Epilogue(scale=scale, bias=True, relu=relu)
+    )
+
+
 def _compare(
     shape,
     *,
@@ -126,7 +141,9 @@ def _compare(
 
     m, n, k = shape
     op = Epilogue(scale=scale, bias=True, relu=relu)
-    problem = Gemm(m, n, k, allow_mma=True, epilogue=op)
+    problem = specialize(shape, scale=scale, relu=relu)
+    if problem.epilogue != op:
+        raise ValueError("typed output operations disagree with benchmark reference")
     if pairs and (geometry or placements or warp_grids):
         raise ValueError("pipeline pairs are a standalone schedule set")
     proposals_for_shape = (

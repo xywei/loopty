@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from loopty.loopy_ext import Evolution, Gemm, Mma, tuning
+from evolution_driver import Evolution
+from loopty.loopy_ext import Gemm, Mma, tuning
 from loopty.loopy_ext.resources import inspect_launch
 
 S = (
@@ -51,7 +52,7 @@ def test_grid_capacity_and_replay():
     report = json.loads(json.dumps(selection.to_json()))
     assert report["trials"][0]["resources"][0]["registers_per_thread"] == 245
     assert report["execution"] == "cuda_graph"
-    assert Evolution.from_report(report).initial == (S,)
+    assert tuning.schedules_from_report(report) == (S,)
     with pytest.raises(ValueError, match="resident"):
         observe(0)
 

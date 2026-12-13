@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from itertools import islice
 from statistics import median
@@ -13,8 +13,7 @@ from time import perf_counter
 
 import numpy as np
 
-from .evolution import Evolution
-from .plan import Mma, Refusal, Simd
+from .plan import AsyncCopy, Mma, Refusal, Simd
 from .resources import LaunchResources, inspect_launch
 from .runtime import _bind, _buffers, _cupy
 
@@ -98,31 +97,78 @@ def warm_samples(calls, sync, *, rounds, batch, seed, clock):
     return samples
 
 
-def tune(
+def schedules_from_report(report: dict) -> tuple[Simd | Mma, ...]:
+    """Read generated recipes in report order. Discard all measurements.
+
+    Vendor calls have no portable schedule. Build each recipe against the
+    intended problem to check geometry and arithmetic permissions again.
+    """
+    if report.get("version") != 1:
+        raise ValueError("unsupported tuning report version")
+    seeds = []
+    for row in report["trials"]:
+        if row["kind"] == "vendor":
+            continue
+        params = dict(row["schedule"])
+        if row["kind"] == "Mma":
+            if isinstance(params.get("warps"), list):
+                params["warps"] = tuple(params["warps"])
+            if params.get("movement") is not None:
+                if not isinstance(params["movement"], dict):
+                    raise ValueError("expected an async copy recipe in report")
+                movement = dict(params["movement"])
+                for field in ("padding", "swizzle"):
+                    if isinstance(movement.get(field), list):
+                        movement[field] = tuple(movement[field])
+                params["movement"] = AsyncCopy(**movement)
+            seeds.append(Mma(**params))
+        elif row["kind"] == "Simd":
+            seeds.append(Simd(**params))
+        else:
+            raise ValueError("unknown schedule in tuning report")
+    return tuple(seeds)
+
+
+def tune(problem, proposals, a, b, *, budget, **options):
+    """Measure one bounded sequence of caller-supplied schedules."""
+    if type(budget) is not int or budget < 1:
+        raise ValueError("budget must be a positive integer")
+    measure = measurement_session(problem, a, b, **options)
+    return measure(islice(proposals, budget))
+
+
+def measurement_session(
     problem,
-    proposals,
     a,
     b,
     *,
     reference,
     bias=None,
-    budget,
-    rounds,
-    batch,
-    rtol,
-    atol,
-    include_blas,
-    seed,
+    rounds=5,
+    batch=1,
+    rtol=0.0,
+    atol=0.0,
+    include_blas=False,
+    seed=0,
     execution="eager",
     resources=False,
-):
-    for name, value in (("budget", budget), ("rounds", rounds), ("batch", batch)):
+) -> Callable[[Iterable[Simd | Mma]], Selection]:
+    """Bind one experiment and return a function that measures finite batches.
+
+    Each call checks new schedules and times all accepted bindings together.
+    An empty batch remeasures the current set. The caller controls the number
+    and size of batches. Keep inputs, reference, and device unchanged between
+    calls. Results share one output buffer, overwritten by subsequent calls.
+    """
+    for name, value in (("rounds", rounds), ("batch", batch)):
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be a positive integer")
     if type(seed) is not int:
         raise ValueError("seed must be an integer")
     if type(include_blas) is not bool:
         raise ValueError("include_blas must be a boolean")
+    if include_blas and problem.exact:
+        raise ValueError("product requires exact accumulation")
     if any(
         type(v) not in (int, float) or not math.isfinite(v) or v < 0
         for v in (rtol, atol)
@@ -214,7 +260,7 @@ def tune(
         else:
             accept(name, matmul, ())
 
-    def measure(generation):
+    def snapshot(generation):
         samples = warm_samples(
             calls,
             sync,
@@ -230,23 +276,16 @@ def tune(
         trials.sort(key=lambda item: item.median_s)
         return tuple(trials)
 
-    policy = proposals if isinstance(proposals, Evolution) else None
-    initial = iter(policy.initial if policy else proposals)
-    limit = min(policy.population, budget) if policy else budget
-    candidates = islice(initial, limit)
-    remaining = budget
     generation = 0
-    rng = random.Random(seed)
-    seen = []
-    while True:
-        for schedule in candidates:
-            remaining -= 1
+
+    def measure(proposals):
+        nonlocal generation
+        for schedule in proposals:
             if not isinstance(schedule, (Simd, Mma)):
                 raise TypeError("expected Simd(...) or Mma(...)")
             if isinstance(schedule, Mma) != gpu:
                 refused.append(Refusal(schedule, "schedule and array backends differ"))
                 continue
-            seen.append(schedule)
             try:
                 kernel = problem.build(schedule)
                 if schedule in calls:
@@ -260,17 +299,9 @@ def tune(
                 refused.append(Refusal(schedule, str(exc)))
                 continue
             accept(schedule, call, kernel.checks, generation, compiled)
-        trials = measure(generation)
-        if not policy or not remaining:
-            break
-        limit = min(remaining, policy.population)
-        if any(isinstance(t.schedule, (Simd, Mma)) for t in trials):
-            candidates = policy.children(trials, seen, rng, limit)
-        else:
-            candidates = tuple(islice(initial, limit))
-        if not candidates:
-            break
+        trials = snapshot(generation)
         generation += 1
-    return Selection(
-        trials, tuple(refused), calls[trials[0].schedule] if trials else None, execution
-    )
+        winner = calls[trials[0].schedule] if trials else None
+        return Selection(trials, tuple(refused), winner, execution)
+
+    return measure
