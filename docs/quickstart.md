@@ -376,12 +376,36 @@ the kernel again on the same arrays with no checks at all. The promise is
 `checking_once`'s, for every argument: the index arrays, counts and offsets
 keep their values.
 
+A compiled call takes any sizes, and a new size costs a call little more
+than a size it has seen. What the build can find for every size it finds
+when it is compiled: the types of every operation, the accesses whose
+bounds the sizes leave open, and the code. A call at new sizes asks only
+what those sizes decide, such as whether loop arithmetic beside an `int8`
+array leaves it, and a program with an array of its own reuses its build.
+A workload whose sizes change with its input (an active set that shrinks
+every step, rows whose lengths the data decides) pays the build once.
+
 A call whose kernel has an access the facts leave undecided at its sizes, an
 index read from an array whose element type is longer than the axis, say,
 checks it by running the body in Python on the arguments first, at every
 call. That can cost thousands of times the kernel, so the call says it once,
 with a `loopty.compiled.SlowCall` warning naming the access and the fix:
 declare the index array's element type as the axis's, or a shorter one.
+
+An index computed in a numpy integer, `x[i + k]` with an `Int` scalar `k` or
+`x[idx[i] + 1]`, is decided at the call's sizes and scalars: the call bounds
+each operation of the index in the dtype numpy computes it in, and where none
+can wrap, the in-bounds facts apply and nothing is replayed. Where one may,
+`b[i] + 1` with `b` of `np.int8` elements, the call replays, and the warning
+names the operation and the fix: declare `b`'s elements `Fin[m]` or `Int`,
+which a call reads in int64.
+
+An access that reads its index from an array the same kernel writes,
+`x[idx[i]]` after `idx[i] = ...`, is checked on the values at every call:
+the contract checks `idx`'s element type when the call starts, and the body
+can change `idx` before the access reads it. The warning says so; compute
+`idx` in another kernel and pass it in, and the access is checked once, when
+the kernel is built.
 
 ## The stencil, and a transformation that is refused
 

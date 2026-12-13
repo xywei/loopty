@@ -79,6 +79,8 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 | Follow a Taylor reconstruction from its mathematical claim to its compiled schedule | [Laplace local-to-particle example](https://github.com/xywei/loopty/blob/main/examples/l2p.py) |
 | Trace a NumPy-style expression into an inspectable program | [Array expressions](https://github.com/xywei/loopty/blob/main/docs/array-expressions.md) |
 | Choose where an intermediate lives and check which write each read observes | [Storage plans](https://github.com/xywei/loopty/blob/main/docs/storage-plans.md) |
+| Explore equivalent expressions with named claims and check the resulting schedules | [Experimental equality saturation](docs/egraphs.md) |
+| Inspect CPU and CUDA prototypes on stock Loopy | [Loopy extensions and priorities](docs/loopy-extensions.md) |
 | Decide per machine whether to precompute a table, recompute a value or tabulate a special function | [Precompute and search](https://github.com/xywei/loopty/blob/main/docs/precompute-search.md) · [Gaussian pair example](https://github.com/xywei/loopty/blob/main/examples/gaussian_pairs.py) |
 | Understand which checks use isl, Lean, or a numerical comparison | [Lean and proof coverage](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md) · [Device runs](https://github.com/xywei/loopty/blob/main/docs/device-runs.md) |
 

@@ -292,7 +292,7 @@ import pymbolic.primitives as prim
 from lanky.ledger import fact_id
 from pymbolic.mapper.substitutor import substitute
 
-from loopty import idx
+from loopty import build_cache, idx
 from loopty import oracle as isl_oracle
 from loopty.description import MapText, Unstatable, describe, map_text, map_text_of
 from loopty.flow import bounds_dimension, independent_fibers
@@ -336,6 +336,7 @@ from loopty.typing import layout_fact_ids
 
 if TYPE_CHECKING:
     from loopty.compiled import Compiled
+    from loopty.loopy_ext.match import GemmChain
 
 __all__ = [
     "IllegalCast",
@@ -359,7 +360,9 @@ _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 #: (:meth:`Schedule.parallel`), and ``"lanes"``, in vector lanes
 #: (:meth:`Schedule.simd`). loopy runs the loop in sequence, and loopty's C
 #: code puts the pragma before it (:class:`loopty.lower.HostThreads`).
-_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes}
+# omp_simd requests the same code generation as simd(), with an additional
+# full-width split requirement checked on every subsequent schedule step.
+_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes, "omp_simd": HostLanes}
 
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
@@ -631,6 +634,16 @@ def _nests(
         )
         for stmt_id, coords in layout.coords.items()
     }
+
+
+def _codegen_nests(layout, draft):
+    """Keep host loops in physical order even when semantics are unordered.
+
+    OpenMP annotates ordinary C loops. Dropping a lane loop from Loopy's
+    priorities can put a split's outer loop inside its vector loop.
+    """
+    tags = {k: v for k, v in draft.tags.items() if v not in _HOST_TAGS}
+    return _nests(layout, draft.order, tags)
 
 
 def _time_map(
@@ -2578,7 +2591,7 @@ def _nest_reason(draft: _Draft) -> str | None:
     show = draft.show
     around = _enclosing_loops(draft.kernel, show)
     layout = _Layout(stmt_ids=tuple(draft.coords), coords=dict(draft.coords))
-    for nest in _nests(layout, draft.order, draft.tags).values():
+    for nest in _codegen_nests(layout, draft).values():
         for position, loop in enumerate(nest):
             for inner in nest[position + 1 :]:
                 why = around.get(loop, {}).get(inner)
@@ -3740,7 +3753,19 @@ class Schedule:
         #: The layout of each array over a domain that is not boxed; only
         #: :meth:`pack` sets it, so that the steps say how every array is kept.
         self._layouts = dict(_layouts or {})
-        self._lowering: Lowering = lower_generic(self._term, target, self._layouts)
+        # The lowering, the dependences and their cross-check are a function
+        # of the term, the target and the layouts: read back from the build
+        # cache where a process built them before (loopty.build_cache).
+        entry = build_cache.key(self._term, target, self._layouts)
+        kept = build_cache.read(entry, self._term) if entry is not None else None
+        #: Whether the lowering, dependences and cross-check were read back
+        #: from the build cache (:attr:`cached`).
+        self._cached = kept is not None
+        self._lowering: Lowering = (
+            kept["lowering"]
+            if kept is not None
+            else lower_generic(self._term, target, self._layouts)
+        )
         self._kernel = self._lowering.kernel
         #: The kernel code is generated from: :attr:`_kernel`, which the steps
         #: transform, with its loops over a lattice counted (see
@@ -3849,13 +3874,17 @@ class Schedule:
         self._gone: frozenset[str] = frozenset()
         #: The arrays :meth:`contract` keeps in a window, and each window.
         self._windows: dict[str, Window] = {}
-        self._deps = _dependences(
-            self._term, self._layout, self._instances, before, params
+        self._deps = (
+            kept["deps"]
+            if kept is not None
+            else _dependences(self._term, self._layout, self._instances, before, params)
         )
         #: The pairs of updates of one cell, which need no order but may not
         #: run at the same time unless atomic (see :func:`_updates`).
-        self._updates = _updates(
-            self._term, self._layout, self._instances, before, params
+        self._updates = (
+            kept["updates"]
+            if kept is not None
+            else _updates(self._term, self._layout, self._instances, before, params)
         )
         #: The arrays whose updates :meth:`atomic` made atomic.
         self._atomic: frozenset[str] = frozenset()
@@ -3864,12 +3893,29 @@ class Schedule:
         #: :meth:`_example_logs`).
         self._logged: dict[str, Any] = {}
         #: Pairs that only work items can separate (see :func:`_work_items`).
-        self._within = _within_instances(
-            self._term, self._layout, self._instances, params
+        self._within = (
+            kept["within"]
+            if kept is not None
+            else _within_instances(self._term, self._layout, self._instances, params)
         )
-        self._deps_total, self._flow_note = _cross_check(
-            self._term, _union(dep.relation for dep in self._deps)
-        )
+        if kept is not None:
+            self._deps_total, self._flow_note = kept["checked"]
+        else:
+            self._deps_total, self._flow_note = _cross_check(
+                self._term, _union(dep.relation for dep in self._deps)
+            )
+            if entry is not None:
+                build_cache.write(
+                    entry,
+                    self._term,
+                    {
+                        "lowering": self._lowering,
+                        "deps": self._deps,
+                        "updates": self._updates,
+                        "within": self._within,
+                        "checked": (self._deps_total, self._flow_note),
+                    },
+                )
         self._reindex = isl.Map.identity(
             self._instances.get_space().map_from_set()
         ).intersect_domain(self._instances)
@@ -4037,6 +4083,43 @@ class Schedule:
             self._hoisted = made
         return made[1]
 
+    def gemms(self, *, minimum_rewrite: str = "tested", **sizes: int) -> GemmChain:
+        """Specialize dense FP64 products in term order before scheduling loops.
+
+        Sizes override the hints on this schedule. As in search, rewrites must
+        pass the proof gate. Give a rewritten schedule an example including
+        output arrays for the comparison. The returned chain can be unpacked
+        into individual products or bound as a whole with its prepare method.
+        """
+        from loopty.loopy_ext.match import GemmChain, match_gemms
+
+        if minimum_rewrite not in ("tested", "decided", "proved", "certified"):
+            raise ValueError("invalid minimum_rewrite evidence level")
+        if len(self.history) != len(self.rewrites) or self.assumptions:
+            raise ValueError("call gemms() after rewriting and before other steps")
+        term = self.term
+        if term.calls or term.evaluations or term.requirements or term.tables:
+            raise ValueError("gemms() requires standalone matrix assignments")
+        products = match_gemms(term, **(self.sizes | sizes))
+        # Coordinate zero is the statement number. Executing whole products
+        # in source order must preserve every dependence between instances.
+        deps = self._deps_total
+        if (
+            deps is not None
+            and not deps.order_ge(isl.dim_type.in_, 0, isl.dim_type.out, 0).is_empty()
+        ):
+            raise ValueError("GEMM pass order would violate a dependence")
+        if self.rewrites:
+            from loopty.search import proof_gate
+
+            reason, _, _ = proof_gate(self, (), minimum=minimum_rewrite)
+            if reason:
+                raise ValueError(
+                    f"cannot specialize rewrite: {reason}. For comparisons give "
+                    ".example(...) all input and output arrays"
+                )
+        return GemmChain(products)
+
     def compiled(self, queue: Any = None) -> Compiled:
         """The schedule built once, as a call on arrays where they are.
 
@@ -4062,6 +4145,18 @@ class Schedule:
         from loopty.compiled import Compiled
 
         return Compiled(self, queue)
+
+    @property
+    def cached(self) -> bool:
+        """Whether the schedule's start was read back from the build cache.
+
+        The lowering of the term, its dependences and their cross-check with
+        :mod:`loopty.flow`, which a process that built a schedule of the same
+        term, target and layouts wrote to the cache (:mod:`loopty.build_cache`):
+        checked then, and read back now. The trace and every step are made
+        and checked again; ``False`` where they were all computed here.
+        """
+        return self.__dict__.get("_cached", False)
 
     @property
     def strides(self) -> dict[str, str]:
@@ -4609,6 +4704,10 @@ class Schedule:
         ``tag({h.outer: "g.0", h.inner: "l.0"})``. :meth:`on_groups` and
         :meth:`on_items` are the same step, for the two hardware axes.
 
+        On C, ``tag(h.inner, "omp_simd")`` requests OpenMP SIMD on the
+        inner loop of a fixed-width split. Each active block must contain
+        every lane. Use :meth:`simd` when partial blocks are allowed.
+
         A tag is a coordinate in the target's execution type, and the parallel
         ones are the interesting case: they remove the loop from the order, so
         tagging a loop that carries a dependence is rejected here rather than
@@ -4754,13 +4853,20 @@ class Schedule:
                     f"{self._shown(name)}: {exc}"
                 ) from exc
         for name, value in inames.items():
+            previous = draft.tags.get(name)
+            if (previous is not None and previous != value
+                    and (previous in _HOST_TAGS or value in _HOST_TAGS)):
+                raise ValueError(
+                    f"{text}: {self._shown(name)} already has tag {previous!r}; "
+                    "apply one host tag to an untagged loop"
+                )
             if value in _HOST_TAGS and draft.target not in _C_TARGETS:
                 raise ValueError(
                     f"{text}: the host's threads and lanes are the C target's; "
                     f"on {draft.target!r} put {self._shown(name)} on a hardware "
                     f"axis, on_groups({given[name]!r})"
                 )
-            if value == "threads" and self._atomic and draft.target in _C_TARGETS:
+            if value in _HOST_TAGS and self._atomic and draft.target in _C_TARGETS:
                 raise ValueError(
                     f"{text}: the C target makes updates atomic in one thread "
                     f"only, and {', '.join(sorted(self._atomic))} is updated "
@@ -4826,7 +4932,7 @@ class Schedule:
         draft.kernel = _transformed(
             draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
-        if any(value in _C_SIMD_TAGS or value.split(".")[0] in ("ilp", "vec")
+        if any(value == "c_vec" or value.split(".")[0] in ("ilp", "vec")
                for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
@@ -5466,6 +5572,21 @@ class Schedule:
                         f"{', '.join(show(name) for name in sorted(missing))} only "
                         f"where {show(outer)} does; name {show(outer)} first"
                     )
+
+    def register_tile(
+        self, first: Any, second: Any, rows: int = 4, cols: int = 4
+    ) -> Schedule:
+        """Tile two independent output loops and tag their inner loops for ILP.
+
+        For example, ``s.register_tile(mm.i, mm.j, rows=4, cols=8)`` keeps
+        the reduction axis intact. The ordinary tile and tag steps appear
+        separately in recipes and undergo their usual dependence checks.
+        The compiler chooses whether the private values fit in registers.
+        """
+        if any(type(n) is not int or n < 1 for n in (rows, cols)):
+            raise ValueError("register_tile expects positive integer rows and cols")
+        tiled = self.tile(first, second, rows, cols)
+        return tiled.tag({first.inner: "ilp", second.inner: "ilp"})
 
     def tile(
         self,
@@ -7810,7 +7931,7 @@ class Schedule:
             draft.kernel,
             _with_priority,
             [
-                *_nests(self._layout, draft.order, draft.tags).values(),
+                *_codegen_nests(self._layout, draft).values(),
                 *_sum_priorities(draft),
             ],
         )
@@ -8326,7 +8447,13 @@ class Schedule:
     # {{{ math steps
 
     def rewrite(
-        self, where: Any, by: Any, *, keep: Any = None, into: Any = None
+        self,
+        where: Any,
+        by: Any,
+        *,
+        keep: Any = None,
+        into: Any = None,
+        equal_reads: bool = False,
     ) -> Schedule:
         """Compute what ``where`` stores by a theorem: its left side becomes its right.
 
@@ -8345,6 +8472,10 @@ class Schedule:
         and the reference (:attr:`traced`); the schedule compiles the
         rewritten term (:attr:`term`), lowered as any other.
 
+        With ``equal_reads=True``, repeated scalar variables can bind reads
+        at different indices if isl establishes equality on this statement's
+        domain. Each such index equality becomes a rewrite prerequisite.
+
         Each theorem's step is a row, proved by Lean over the reals or the
         complex numbers where Mathlib is, and tested on drawn inputs
         otherwise; each condition the theorem needs at the kernel is a row,
@@ -8358,6 +8489,10 @@ class Schedule:
 
         theorems = tuple(by) if isinstance(by, tuple | list) else (by,)
         kwargs: dict[str, Any] = {"by": by}
+        if equal_reads:
+            if keep is not None or into is not None:
+                raise IllegalRewrite("equal_reads requires a scalar rewrite")
+            kwargs["equal_reads"] = True
         if keep is not None:
             kwargs["keep"] = keep
         if into is not None:
@@ -8387,7 +8522,9 @@ class Schedule:
                 "realize(...) is for one whose sum may be reordered"
             )
         identities = [identity_of(theorem, text) for theorem in theorems]
-        rewritten = rewrite_term(self._term, array, identities, text, shown)
+        rewritten = rewrite_term(
+            self._term, array, identities, text, shown, equal_reads=equal_reads
+        )
         if keep is not None or into is not None:
             from loopty.rewriting import structural
 
@@ -9044,12 +9181,12 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
-        threads = sorted(name for name, tag in draft.tags.items() if tag == "threads")
-        if threads and draft.target in _C_TARGETS:
+        host = sorted(name for name, tag in draft.tags.items() if tag in _HOST_TAGS)
+        if host and draft.target in _C_TARGETS:
             raise ValueError(
                 f"{text}: the C target's updates are atomic in one thread only, "
-                f"and {', '.join(map(self._shown, threads))} runs on the host's "
-                "threads; leave that loop in sequence, or update distinct cells"
+                f"and {', '.join(map(self._shown, host))} runs on the host's "
+                "threads or lanes. Run in sequence or update distinct cells"
             )
         draft.atomic.add(array)
         if draft.target not in _C_TARGETS:
@@ -9314,7 +9451,7 @@ class Schedule:
             draft.kernel,
             _with_priority,
             [
-                *_nests(layout, draft.order, draft.tags).values(),
+                *_codegen_nests(layout, draft).values(),
                 *_sum_priorities(draft),
             ],
         )
@@ -9398,8 +9535,10 @@ class Schedule:
                     if inner == iname:
                         width = args[1]
                         break
-                if draft.target != "c" or width is None:
+                if draft.target not in _C_TARGETS or width is None:
                     reason = f"{tag} needs the inner half of a fixed-width split on C"
+                elif tag == "omp_simd" and width == 1:
+                    reason = "omp_simd needs at least two lanes"
                 elif not _full_simd_lanes(
                     draft.kernel.default_entrypoint, iname, width
                 ):

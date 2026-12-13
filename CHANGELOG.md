@@ -27,6 +27,141 @@ All notable changes to loopty are recorded here. The format follows
   computed in the statement's precision, so a single precision statement
   stays single precision.
 
+- A compiled call of a kernel that indexes with arithmetic in a numpy integer,
+  `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of
+  `Fin[m]` elements, no longer runs the body in Python on its arguments at every
+  call. isl counts exactly, so such an access's in-bounds fact holds natively
+  only where numpy computes the index without wrapping, and that was checked by
+  replaying the body, about 30 us per loop point at every call. Each operation
+  of a subscript, and of a condition that narrows its loops, is now bounded at
+  the call's sizes and scalars in each dtype numpy may compute it in: a loop
+  variable over its loop, a scalar at its value, a cell of an index array over
+  its element sort (its dtype for an array the kernel writes). Where every one
+  fits, the facts apply and the call runs the kernel alone; where one may not,
+  `b[i] + 1` of an `np.int8` `b` say, the call replays as before. An access that
+  adds to a cell of an index array, `x[idx[i] + 1]`, is now decided by isl with
+  the cell over its sort's range, where it was left to the values. The
+  `SlowCall` warning names the cause it found (an access left open at these
+  sizes, index arithmetic that may wrap, an access that reads its index from an
+  array the kernel writes, or a conversion or store the values decide) and the
+  fix, where it named "a conversion" for every replay.
+
+- Search now measures accuracy again when a caller reuses a cache across
+  calls. Same-shaped inputs can have different rounding errors (#508).
+
+- A compiled call is built once and called at any sizes. A call at sizes it had
+  not seen walked the whole kernel again to find where the native run is
+  refused, typing every operation with numpy's promotion: tens of milliseconds
+  for a kernel of a few hundred operations, at every new size, and a workload
+  whose sizes change with its input paid it at nearly every call. The typing is
+  done once per term now, when the call is compiled (`loopty.refusal.walk_of`),
+  and a new size asks only what the sizes decide: loop arithmetic beside a
+  narrow or unsigned integer, loop arithmetic that may leave its compiled
+  integer, a store, a scalar a call converts or a row it is passed. The answers
+  are the walk's, and a refusal is never kept. On a Newton-type kernel with
+  twelve sums through two levels of index arrays, a call at a new size took 140
+  ms and takes 1.6 ms, against 1.0 ms at a size seen before. The first call in a
+  process took 1.6 s and takes 2 ms, since the in-bounds facts the sizes leave
+  open are found when the call is compiled too: `compiled()` takes 2.1 s where
+  it took 0.5 s, once (one pinned thread of a 2014 server CPU;
+  `benchmarks/size_generic_calls.py`).
+- A C program with an array of its own builds its kernel with that array on the
+  heap once, not once per size, and keeps it while the kernel lives: the code is
+  the same at every size at which the same arrays are moved. A call at a new
+  size cost 4.2 ms more than one at a size seen before, in loopy cache lookups
+  and a compiler version query, and costs 0.5 ms more. A run through
+  `LoopyExecutor.run` reuses it too, where it made a new executor at every call.
+- A compiled call keeps what it made for at most 1024 sets of sizes, where it
+  kept every one, each with its own executor.
+- Add `benchmarks/size_generic_calls.py`: what a compiled call costs at a new
+  set of sizes beside one it has seen, and what a process pays to build.
+
+- Builds are kept across processes. After the trace, `Schedule(k)` lowers
+  the term to a loopy kernel, finds its dependences and cross-checks them
+  with `loopty.flow`: a function of the term, the target and the layouts,
+  paid again in every process, and most of the build of a larger kernel. The
+  build cache (`loopty.build_cache`) keeps it on disk under a digest of the
+  term's content, the target and the loopy target it makes here (`"opencl"`
+  is checked and not run where pyopencl is not installed), the layouts, the
+  `@library` functions, and the code a build runs: the source files of
+  loopty, lanky, loopy, pymbolic and pytools (a checkout installs lanky from
+  its sources, at one version across every change), numpy and islpy by
+  version where they came from a package index, Python's version, the
+  platform and the machine. A schedule of the same term in another process
+  reads it back, and `schedule.cached` says so. The trace and every step are
+  made and checked again. Five kernels, among them a Newton-type step with
+  twelve sums through two levels of index arrays, took 18.7 s to build in a
+  process and take 7.4 s in the next, 6.2 s of it the trace; the process
+  that writes the cache pays 0.4 s more (one pinned thread of a 2014 server
+  CPU). The cache is kept in `$XDG_CACHE_HOME/loopty/builds`, or in the
+  directory `LOOPTY_BUILD_CACHE` names; `LOOPTY_BUILD_CACHE=off` turns it
+  off, and `loopty.build_cache.clear()` empties it. An entry is a pickle, so
+  loopty uses only a directory that is its user's alone, and warns once
+  (`UnsafeBuildCache`) where it is not. A user's processes may share it. The
+  test suite runs against a directory of its own. `docs/setup.md` has the
+  details.
+
+- A checkout's `uv sync` compiles the bytecode of what it installs
+  (`[tool.uv] compile-bytecode = true`), as pip does and uv does not by
+  default. Without it every process compiled numpy, islpy, pymbolic, loopy
+  and lanky from source on import wherever it could not write the bytecode
+  beside them: under `PYTHONDONTWRITEBYTECODE=1`, or in an environment it
+  cannot write. There, the imports of a kernel file (numpy, `lanky.prelude`,
+  loopty with the names a kernel uses) took 1.56 s and take 1.02 s, and
+  0.46 s once the editable sources of loopty and lanky are compiled too (one
+  pinned thread of a 2014 server CPU, medians of seven fresh processes, all
+  with `PYTHONDONTWRITEBYTECODE=1`). Where Python may write the bytecode, the
+  first process after `uv sync` writes it and later ones start as fast with
+  or without this setting: the gain is that first process's. `docs/setup.md`
+  has a section on start-up time.
+
+- `loopty.pipeline` checks the barrier protocol of an asynchronous copy
+  pipeline, the one CuTe's TMA pipeline runs: a producer acquires a stage and
+  copies a tile into its slot, each consumer warpgroup waits for the copy,
+  reads, and releases the slot. There is no single order to check against, so
+  the question is race freedom under happens-before: program order within
+  each role, and one edge per barrier hand-off (a copy's landing to each wait
+  for it, each release to the acquire of the tile that next uses the slot).
+  isl composes the hand-offs exactly, without a transitive closure, until one
+  more adds nothing (two, for one producer and its consumer warpgroups), and
+  decides that every read waits for the copy that filled it, that no tile is
+  overwritten before every warpgroup has read it, that copies into a slot do
+  not overlap, that no two accesses to a slot race, and the window question
+  of `window.clobbers` under that order, each for every trip count at once
+  (the smallest case of a refusal is the least point of the bad set over
+  the trip count, so a defect that first shows at a late tile is found).
+  Beside them it decides the stage and phase bit of each barrier call a
+  protocol writes out (left out, they are CuTe's canonical `PipelineState`,
+  and the row is assumed by construction), the bytes each fill expects, the
+  arrivals each round of releases brings, that every warpgroup waits for and
+  releases every tile once, and one kind of certain stall. A protocol is
+  written in a few lines (`mainloop(...)` and `attention(...)` write
+  CUTLASS's GEMM mainloop and FlashAttention-3's K and V pipelines), the
+  rows read as sentences, and a refusal is an `IllegalCast` naming the two
+  instances it leaves unordered in the loop's own variable, at the smallest
+  trip count that shows it: "consumer warpgroup 1's read of a at p = 0 from
+  slot 0 and the copy of a at p = 4 into slot 0 are not ordered". Liveness
+  is not claimed.
+
+- `loopty.proofs.pipeline_protocol` is a lanky file of the theorem a
+  pipelined schedule cites: on each slot, the producer is never more than one
+  round ahead of the slowest consumer warpgroup, so a wait on one phase bit
+  means "the copy I want has landed", proved by induction over the steps of
+  any interleaving with core Lean, for one and for two consumer warpgroups.
+  `pipeline.check(..., prove=True)` runs `lanky check` on it and writes the
+  ledger's row `proved` when Lean proves it.
+
+- Exact loop arithmetic that the compiled run's integer range check could not
+  bound is refused, not accepted. It took a loop whose bound no size fixes, the
+  length of a ragged row, and a value it found no bound of, `abs` of loop
+  arithmetic, to fit: `1.0 * j ** 5` over a row of 6210 and `1.0 * abs(i - 3)
+  ** 5` at 6213 points wrapped round in the compiled run and returned a value
+  the native run does not compute. A row length, or another parameter no size
+  fixes, now ranges over the `int32` the sizes are passed in, `abs`, `min`,
+  `max`, a conditional expression and a truth value are bounded, and the
+  refusal says what it could not show and the fix. Arithmetic that fits over
+  every row length, `j * j + i`, still runs.
+
 - The C target declares its loop counters as 64-bit integers (`for (int64_t i
   = 0; ...)`). Every C kernel is built with `-fwrapv`, and a 32-bit counter in a
   subscript such as `O[n * ro[t] + i]` may wrap round, so GCC could not prove

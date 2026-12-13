@@ -61,6 +61,7 @@ import os
 import re
 import shutil
 import tempfile
+import weakref
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -519,12 +520,20 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     temporaries = set(kernel.temporary_variables)
     inside: set[str] = set()
     outside: set[str] = set()
+    reads_outside: set[str] = set()
     for insn in kernel.instructions:
         written = set(insn.assignee_var_names()) & temporaries
         if iname in insn.within_inames:
             inside |= written
         else:
             outside |= written
+            reads_outside.update(insn.read_dependency_names())
+    shared = inside & (outside | reads_outside)
+    if head == "omp simd" and shared:
+        raise ValueError(
+            f"cannot privatize {', '.join(sorted(shared))} for SIMD on {iname}: "
+            "the temporary is also used outside the loop"
+        )
     clauses = []
     if inside - outside:
         clauses.append(f"private({', '.join(sorted(inside - outside))})")
@@ -743,11 +752,31 @@ class _ProcessCompiler(CCompiler):
 
 @functools.cache
 def _process_compiler() -> _ProcessCompiler:
-    """The compiler every :class:`InProcessCTarget` of this process builds with."""
+    """The default C compiler shared by this process."""
     return _ProcessCompiler()
 
 
-class InProcessCTarget(_ReadDeclining, lp.ExecutableCTarget):
+class _ProcessCTarget(lp.ExecutableCTarget):
+    """Ordinary Loopy code generation with Loopty's process-local compiler.
+
+    Put kernel-specific flags in Loopy build_options. They survive pickling
+    and participate in the compiler cache key without mutating the toolchain.
+    """
+
+    def __init__(self, compiler: Any = None, fortran_abi: bool = False) -> None:
+        if compiler is None:
+            compiler = _process_compiler()
+        super().__init__(compiler=compiler, fortran_abi=fortran_abi)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {key: value for key, value in self.__dict__.items() if key != "compiler"}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self.compiler = _process_compiler()
+
+
+class InProcessCTarget(_ReadDeclining, _ProcessCTarget):
     """``lp.ExecutableCTarget``, with every condition in the code that runs.
 
     loopy hoists a condition shared by every instruction of a kernel as far out
@@ -778,18 +807,6 @@ class InProcessCTarget(_ReadDeclining, lp.ExecutableCTarget):
 
     hash_fields = (*lp.ExecutableCTarget.hash_fields, "arithmetic")
     arithmetic = CODE_DIGEST
-
-    def __init__(self, compiler: Any = None, fortran_abi: bool = False) -> None:
-        if compiler is None:
-            compiler = _process_compiler()
-        super().__init__(compiler=compiler, fortran_abi=fortran_abi)
-
-    def __getstate__(self) -> dict[str, Any]:
-        return {key: value for key, value in self.__dict__.items() if key != "compiler"}
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self.compiler = _process_compiler()
 
     def get_host_ast_builder(self) -> Any:
         return _HostCodeWithoutConditionals(self)
@@ -4550,7 +4567,20 @@ def lower_generic(
     for stmt in term.stmts:
         if not isinstance(stmt, Stmt):  # pragma: no cover - defensive
             raise LoweringError(f"not a statement: {stmt!r}")
-        mine = _statement_domains(stmt, ragged_bounds, cuts[stmt.id])
+        # A scalar introduced by a guard can be far outside the array's
+        # extent. For 0 <= i + k < m, a piecewise loopy bound on an empty
+        # domain can start at -k and run through n-1 even when k is near
+        # INT64_MAX. Keep the traced loop limits and apply the original
+        # guard as an instruction predicate, including on shared sums.
+        loop_stmt = stmt
+        if stmt.path and stmt.guard is not None and stmt.loop_domain is not None:
+            if any(
+                _names_param(stmt.domain, name)
+                and not _names_param(stmt.loop_domain, name)
+                for name in builder.scalar_types
+            ):
+                loop_stmt = dataclasses.replace(stmt, domain=stmt.loop_domain)
+        mine = _statement_domains(loop_stmt, ragged_bounds, cuts[stmt.id])
         target_name = stmt.assignee.array
         target_type = builder.arr_types.get(target_name)
         zeroes_union = (
@@ -5776,29 +5806,17 @@ def heap_temporaries(
     takes none: loopy's C invoker cannot pass an empty array (note 3 in
     ``docs/loopy-notes.md``). Returns the kernel and, with ``sizes``, each
     argument added, with the shape and the dtype to allocate it in.
+
+    The kernel is made once for each set of arrays moved and kept, so that
+    calls at any sizes that move the same arrays share one translation unit,
+    whose code is the same at every size: its shapes stay symbolic.
     """
     from pymbolic import evaluate
 
-    flags = dict(term.checks)
-    entry = kernel.default_entrypoint
-    touched: set[str] = set()
-    for insn in entry.instructions:
-        touched |= insn.dependency_names()
-        touched |= set(insn.assignee_var_names())
-    moved: dict[str, Any] = {}
+    _kernel, _term, movable, made = _heap_entry(kernel, term)
+    moving: list[str] = []
     allocations: dict[str, tuple[tuple[int, ...], np.dtype]] = {}
-    for name, _typ in term.temporaries:
-        temporary = entry.temporary_variables.get(name)
-        if (
-            name in flags
-            or name not in touched
-            or temporary is None
-            or temporary.address_space != lp.AddressSpace.PRIVATE
-            or not temporary.shape
-            or getattr(temporary.dtype, "numpy_dtype", None) is None
-        ):
-            continue
-        dtype = temporary.dtype.numpy_dtype
+    for name, temporary in movable:
         if sizes is not None:
             try:
                 shape = tuple(
@@ -5808,17 +5826,93 @@ def heap_temporaries(
                 continue
             if not all(extent > 0 for extent in shape):
                 continue
-            allocations[name] = (shape, dtype)
-        moved[name] = lp.GlobalArg(
+            allocations[name] = (shape, temporary.dtype.numpy_dtype)
+        moving.append(name)
+    if not moving:
+        return kernel, allocations
+    key = tuple(moving)
+    heaped = made.get(key)
+    if heaped is None:
+        heaped = _moved_off_the_stack(kernel, dict(movable), key)
+        made[key] = heaped
+    return heaped, allocations
+
+
+#: For a kernel and a term, by their ids: each by a weak reference, so that
+#: an id is told apart from a later object's and the entry goes with the
+#: kernel; the temporaries :func:`heap_temporaries` may move; and the kernel
+#: with each set of them moved.
+_HEAP: dict[tuple[int, int], tuple[Any, Any, tuple[tuple[str, Any], ...], dict]] = {}
+
+
+def _heap_entry(
+    kernel: Any, term: Term
+) -> tuple[Any, Any, tuple[tuple[str, Any], ...], dict]:
+    """The kept :data:`_HEAP` entry of ``kernel`` and ``term``, made if need be."""
+    key = (id(kernel), id(term))
+    entry = _HEAP.get(key)
+    if entry is not None and entry[0]() is kernel and entry[1]() is term:
+        return entry
+    flags = dict(term.checks)
+    kernel_entry = kernel.default_entrypoint
+    touched: set[str] = set()
+    for insn in kernel_entry.instructions:
+        touched |= insn.dependency_names()
+        touched |= set(insn.assignee_var_names())
+    movable: list[tuple[str, Any]] = []
+    for name, _typ in term.temporaries:
+        temporary = kernel_entry.temporary_variables.get(name)
+        if (
+            name in flags
+            or name not in touched
+            or temporary is None
+            or temporary.address_space != lp.AddressSpace.PRIVATE
+            or not temporary.shape
+            or getattr(temporary.dtype, "numpy_dtype", None) is None
+        ):
+            continue
+        movable.append((name, temporary))
+    if len(_HEAP) >= 256:
+        _HEAP.clear()
+    entry = (_referent(kernel), _referent(term), tuple(movable), {})
+    _HEAP[key] = entry
+    try:
+        # The kernels made from this one are its own: they go with it.
+        weakref.finalize(kernel, _HEAP.pop, key, None)
+    except TypeError:
+        pass
+    return entry
+
+
+def _referent(obj: Any) -> Any:
+    """A weak reference to ``obj``; a strong one where it takes none."""
+    try:
+        return weakref.ref(obj)
+    except TypeError:
+        return lambda: obj
+
+
+def movable_temporaries(kernel: Any, term: Term) -> tuple[str, ...]:
+    """The arrays :func:`heap_temporaries` moves off the stack where none is empty."""
+    return tuple(name for name, _temporary in _heap_entry(kernel, term)[2])
+
+
+def _moved_off_the_stack(
+    kernel: Any, temporaries: Mapping[str, Any], names: Sequence[str]
+) -> Any:
+    """``kernel`` with the private temporaries ``names`` made arguments."""
+    entry = kernel.default_entrypoint
+    moved = {
+        name: lp.GlobalArg(
             name,
-            dtype,
-            shape=temporary.shape,
-            dim_tags=temporary.dim_tags,
+            temporaries[name].dtype.numpy_dtype,
+            shape=temporaries[name].shape,
+            dim_tags=temporaries[name].dim_tags,
             is_input=True,
             is_output=False,
         )
-    if not moved:
-        return kernel, allocations
+        for name in names
+    }
     entry = entry.copy(
         args=[*entry.args, *moved.values()],
         temporary_variables={
@@ -5827,7 +5921,7 @@ def heap_temporaries(
             if name not in moved
         },
     )
-    return kernel.with_kernel(entry), allocations
+    return kernel.with_kernel(entry)
 
 
 def _names_in(expr: Any) -> set[str]:

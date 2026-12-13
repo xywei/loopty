@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 from lanky.ledger import Fact, Status
+from lanky.prelude import Real
 
+from loopty import Arr, Fin, kernel
 from loopty.search import Frontier, Point, dominated, proof_gate, spearman
 from loopty.timing import Timing, disjoint, timed
 
@@ -204,3 +206,42 @@ def test_a_real_search_of_the_example_at_a_small_budget() -> None:
 
 
 # }}}
+
+
+def test_shared_cache_does_not_reuse_accuracy_across_inputs() -> None:
+    pytest.importorskip("mpmath")
+    import numpy as np
+
+    from loopty.search import search
+
+    @kernel
+    def cancellation(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+        for i in y.dom:
+            y[i] = (x[i] + 1.0) - x[i]
+
+    def fixture(value):
+        return {"x": np.full(4, value), "y": np.zeros(4)}
+
+    def run(value, cache):
+        return search(
+            cancellation,
+            inputs=fixture(1.0),
+            accuracy_inputs=fixture(value),
+            schedules={"split": lambda s: s.split(cancellation.i, 2)},
+            precompute=False,
+            within=1e-12,
+            cache=cache,
+            timing={"warmup": 0, "rounds": 1, "repeat": 2},
+        )
+
+    shared = {}
+    good = run(1.0, shared)
+    (candidate,) = [p for p in good.points if not p.baseline]
+    assert candidate.error["max"] == 0
+    reused = run(2.0**54, shared)
+    fresh = run(2.0**54, {})
+    for result in (fresh, reused):
+        assert not any(p.recipe == candidate.recipe for p in result.points)
+        (dropped,) = [d for d in result.dropped if d.recipe == candidate.recipe]
+        assert dropped.gate == "accuracy"
+        assert dropped.error["max"] == 1

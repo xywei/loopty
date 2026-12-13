@@ -69,9 +69,8 @@ dependencies = [
     # @claim(cite=...) where 0.5 had @theorem and @axiom, @condition and
     # `with` for the conditions several claims share, and proofs written as
     # loops over a conclusion's points with assert steps, all of which 0.5
-    # cannot read. It is the next lanky release and not on PyPI yet: until it
-    # is, the released-lanky CI job says so and skips, and the release PR
-    # relocks uv.lock against the published lanky.
+    # cannot read. Optional rewrite search also needs lanky.derivation,
+    # which is absent from the released 0.6.0 wheel (see docs/egraphs.md).
     "lanky>=0.6.0",
 ]
 
@@ -141,6 +140,15 @@ include = [
 # scipy is the reference of loopty.math's Bessel functions, which the tests
 # compare the compiled ones with.
 dev = ["pytest", "ruff", "lanky[cas]", "scipy>=1.13"]
+
+# uv installs no bytecode unless asked, so every process of a checkout compiled
+# numpy, islpy, pymbolic, loopy and lanky from source on import, most of what
+# an import of loopty with a kernel's names took, wherever the environment
+# cannot write bytecode beside the sources (a read-only install, or
+# PYTHONDONTWRITEBYTECODE=1). `uv sync` compiles it once at install now, as
+# pip does. docs/setup.md has the rest.
+[tool.uv]
+compile-bytecode = true
 
 # Development only: uv resolves lanky from a sibling checkout, which is what CI
 # lays out too. A built sdist or wheel carries the requirement above instead.
