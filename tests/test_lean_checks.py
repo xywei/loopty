@@ -98,13 +98,23 @@ def load(path: Path) -> Any:
 
     A file that cites ``lanky.known`` is skipped where the lanky installed has
     no library of known facts, as the released lanky CI also tests against,
-    and one that tabulates where mpmath, the search extra, is not installed.
+    one that cites the online softmax where that lanky has no
+    ``lanky.known.one_more_block``, which the claim rests on, and one that
+    tabulates where mpmath, the search extra, is not installed.
     """
     text = path.read_text(encoding="utf-8")
     if "from lanky.known import" in text and (
         importlib.util.find_spec("lanky.known") is None
     ):
         pytest.skip(f"{path.name} cites lanky.known, which this lanky does not have")
+    if "online_softmax" in text and "from loopty.known import" in text:
+        import lanky.known
+
+        if not hasattr(lanky.known, "one_more_block"):
+            pytest.skip(
+                f"{path.name} cites the online softmax, which needs "
+                "lanky.known.one_more_block, which this lanky does not have"
+            )
     if ".tabulate(" in text and importlib.util.find_spec("mpmath") is None:
         pytest.skip(
             f"{path.name} tabulates, which needs mpmath (loopty's search extra)"

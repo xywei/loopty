@@ -3968,19 +3968,18 @@ two slots per head. One slot is refused with the read that sees its slot
 overwritten. `cpu` runs the heads on the host's threads and a row's scores in
 its vector lanes. `search_tiles` tries query tiles of 2, 4 and 8 rows on C.
 
+Each kernel's single-precision run is off the float64 reference by two to
+four unit roundoffs, 1.3e-07 to 2.0e-07 on the machines it has run on. The
+digits depend on the vector instructions numpy sums with, and so does whether
+a compiled run matches the native one to the last bit, so the blocks below
+elide those lines (`...`).
+
 ### python examples/attention.py
 
 ```console
 $ uv run python examples/attention.py
 float32's unit roundoff is 6.0e-08
-dense          with sinks: off the reference by 1.7e-07
-dense          no   sinks: off the reference by 1.9e-07
-causal         with sinks: off the reference by 1.4e-07
-causal         no   sinks: off the reference by 1.3e-07
-sliding_window with sinks: off the reference by 1.4e-07
-sliding_window no   sinks: off the reference by 1.5e-07
-window_stream           : off the reference by 1.3e-07
-
+...
 refused: contract(window_stream.m, lambda b, h, i, t: h) illegal: l[b, h, i, t] = ... (attention.py:239) at b=0, h=0, i=8, t=2, e=0 reads m[0, 0, 8, 1], which m[b, h, i, t] = fmax(...) (attention.py:233) at b=0, h=0, i=8, t=1, e=0 stored in slot 0, after the same statement at b=0, h=0, i=8, t=2, e=0 stored m[0, 0, 8, 2] there (at d=1, n=13, nb=2, nkv=1, isl's choice); contract(window_stream.m) finds the smallest window that keeps every read, lambda b, h, i, t: t % 2
 
 schedule: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by=online_softmax, into=window_stream)
@@ -4211,17 +4210,17 @@ window_stream: Schedule(sliding_window, target='c').rewrite(sliding_window.o, by
   o: difference within 1e-06 of each value (approx) -> tested
 dense: Schedule(dense, target='c')
   s: difference 0 within 1e-06 of each value (approx) -> tested
-  o: difference 0 within 1e-06 of each value (approx) -> tested
+...
 causal: Schedule(causal, target='c')
   s: difference 0 within 1e-06 of each value (approx) -> tested
-  o: difference 0 within 1e-06 of each value (approx) -> tested
+...
 window_scores: Schedule(window_scores, target='c')
   no example inputs for window_scores; add example_inputs()
 window_blocks: Schedule(window_blocks, target='c')
   no example inputs for window_blocks; add example_inputs()
 window_stream: Schedule(window_stream, target='c')
   s: difference 0 within 1e-06 of each value (approx) -> tested
-  o: difference 0 within 1e-06 of each value (approx) -> tested
+...
 
 STATUS   BY           WHERE             OWNER           STATEMENT
 -------  -----------  ----------------  --------------  --------------------------------------------------------------------------------------------------
