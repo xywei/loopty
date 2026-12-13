@@ -39,7 +39,42 @@ import pytest
 
 pytest.importorskip("loopy")
 
+from loopty import Arr, Fin, Where, kernel, reduce_sum  # noqa: E402
+from loopty.math import exp  # noqa: E402
+
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
+
+#: Query heads per key and value head, as in the example.
+GROUP = 2
+
+
+@kernel
+def causal_softmax(
+    q: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+    k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+    v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+    scale: np.float32,
+    s: Arr[
+        Where[
+            b : Fin[nb],  # noqa: F821
+            h : Fin[GROUP * nkv],  # noqa: F821
+            i : Fin[n],  # noqa: F821
+            j : Fin[n],  # noqa: F821
+            j <= i,  # noqa: F821
+        ],
+        np.float32,
+    ],
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+):
+    """Causal attention with no sink: the softmax as most models have it."""
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // GROUP, j, e] for j in s.dom[b, h, i]
+        ) / reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i])
 
 
 @pytest.fixture(scope="module")
@@ -150,6 +185,23 @@ def test_every_mask_derives_its_streaming_loop_by_the_same_three_steps(attention
         assert worst <= attention.tolerance(data), (mask, sinks, worst)
 
 
+def test_attention_without_a_sink_derives_by_the_same_three_steps(attention):
+    """A kernel with no sink states no start for the running maximum, and its math
+    is not changed to give it one: the maximum starts at the row's first block."""
+    assert attention.GROUP == GROUP
+    schedule = attention.streaming(causal_softmax)
+    listing = schedule.listing()
+    assert "m[b, h, i, t] = reduce_max(s[b, h, i, j] for j if" in listing
+    assert "l[b, h, i, t] = 0.0" in listing
+    for n, seed in ((9, 12), (13, 11)):
+        data = attention.make_inputs("causal", n=n, seed=seed, sinks=False)
+        expected = attention.reference(data, "causal")
+        del data["sink"]
+        out = _compiled(schedule, data)
+        worst = np.abs(out - expected).max()
+        assert worst <= attention.tolerance(data), (n, worst)
+
+
 def test_the_cpu_schedule_is_threads_lanes_and_the_host_isa(attention):
     from loopty.executor import emit_code
 
@@ -201,8 +253,14 @@ def test_the_derived_loop_is_flashattentions(attention):
         "l[b, h, i, t + 1] = exp(m[b, h, i, t] - m[b, h, i, t + 1])*l[b, h, i, t]"
         " + reduce_sum(exp(s[b, h, i, j] - m[b, h, i, t + 1]) for j",
         "o[b, h, i, e] = O[b, h, i, t + 1, e] / l[b, h, i, t + 1]",
-        "# the cell before the row's first block; offset",
-        "# after the row's last block; split, running",
+        # m and l do not vary along the output column e: stored at e = 0, and the
+        # row's first block of the window is t = 0 or the one 4t <= i - 5 starts
+        "# if (e = 0 and t > 0 and 4t <= -5 + i) or (t = 0 and e = 0): the cell "
+        "before the row's first block; offset",
+        "# if (t > 0 and 4t <= -5 + i) or (t = 0): the cell before the row's first "
+        "block; running, offset",
+        "# if e = 0: each block of the row, after the one before; running, offset",
+        "# if 4t >= -3 + i: after the row's last block; split, running",
     ):
         assert line in listing, line
     # the blocks of a row of the window: from max(0, (i - 5) // 4) to i // 4
@@ -358,7 +416,7 @@ STORY = [
 
 #: How many rows the ledger has of each status, without Lean: every row
 #: decided or tested, none assumed, nothing cited beside a program.
-COUNTS = {"decided": 84, "tested": 9}
+COUNTS = {"decided": 88, "tested": 9}
 
 
 def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
@@ -378,7 +436,7 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
     assert statuses == COUNTS, statuses
     # nothing rests on a fact of another file that this ledger does not hold
     assert "UNRESOLVED" not in printed
-    assert "93 facts: 84 decided, 9 tested" in printed
+    assert "97 facts: 88 decided, 9 tested" in printed
     assert "online_softmax" not in printed and "window_stream" not in printed
 
 

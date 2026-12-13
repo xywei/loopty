@@ -48,7 +48,7 @@ through its array is split in the math, and later steps work on that term.
   is tested on drawn inputs of the terms before and after the step.
 - isl decides that every block has a key.
 - In floats the block sums are added in another order. An output compared
-  `exact` is refused, and the refusal says why.
+  `exact` is refused, and the refusal says why. `running` refuses one too.
 - Like every math step, it comes before the casts. A split after a cast is
   refused, naming where to put it.
 
@@ -86,24 +86,31 @@ Read: "offset the scores s by their running max, kept in m". Each running
 state's block must add `exp(x) * f`, with `x` reading `s` and `f` not. The
 step keeps the running maximum `m` of `x`:
 
-- `m` starts at the exponent of the states' start (`sink[h]`).
+- `m` starts at the exponent of the states' start (`sink[h]`). A softmax with
+  no start, `reduce_sum(exp(s) * v) / reduce_sum(exp(s))`, needs no change to
+  its math: `m` then starts at the largest `x` of the row's first block.
+  Starts that differ start `m` at the larger.
 - After each block, `m` moves to the largest `x` in it, `fmax(m, reduce_max(...))`.
 - Each state is kept scaled by `exp(-m)`. Its start becomes the factor beside
-  the exponential (`1` for `l`, `0` for `O`), and each block rescales what
-  came before by `exp(m_old - m_new)`.
+  the exponential (`1` for `l`, `0` for `O`), or `exp(x0 - m)` times it when
+  `m` starts elsewhere, and each block rescales what came before by
+  `exp(m_old - m_new)`.
 
-The output must read the states as a ratio, where the common factor cancels.
+The output must read the states as a ratio, where the common factor cancels,
+or through their log: a log-sum-exp, `log(exp(z) + reduce_sum(exp(s)))`,
+becomes `m + log(l)`.
 
 - Over the reals this holds for every offset, since a running sum rescaled at
   each step by any `r[t]` with `r[t] * w[t] == w[t + 1]` is the running sum
   times its last scale (lanky's `rescaled_running_sum`, proved once with
-  Mathlib). So the running maximum needs no reason of its own. It is a
-  schedule's choice, and only the float range depends on it: every weight is
-  then at most one. The row is tested on drawn inputs.
-- The ratio is read off the term the step left.
+  Mathlib). The scale cancels in a ratio and comes out of a log
+  (`log_of_a_product`). So the running maximum needs no reason of its own.
+  It is a schedule's choice, and only the float range depends on it: every
+  weight of a block is then at most one. The row is tested on drawn inputs.
+- The ratio or the log is read off the term the step left.
 - Refused, each with the reason: a block that reads `s` outside one
-  exponential; states with no exponential start; an output that reads the
-  states otherwise than as a ratio; `offset` before `running`.
+  exponential; an output that reads the states otherwise than as a ratio or
+  through a log; `offset` before `running`.
 
 ## What stays tested, and why
 

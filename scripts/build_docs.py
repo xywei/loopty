@@ -43,6 +43,7 @@ GROUPS = {
         "cooperative": "Cooperative loads",
         "storage-plans": "Storage plans",
         "implementation": "Target implementations",
+        "streaming": "Streaming, derived",
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",

@@ -35,17 +35,20 @@ block, starting from what is added to it: the sink's ``exp(sink[h])`` for
 ``l``, nothing for ``O``. ``offset`` takes the running maximum of the scores
 out of every exponential, which puts the rescale into the running sums. Each
 step carries its own reason (a sum regrouped by blocks, a running sum, a
-running sum rescaled by any factor that is never zero), and isl decides where
-it applies (the blocks of a row are one after another, no block is empty).
+running sum kept at any scale, which cancels in the ratio), and isl decides
+where it applies (the blocks of a row are one after another, no block is
+empty).
 The running maximum needs no reason of its own: any offset gives the same
 numbers over the reals, so which one is a schedule's choice.
 ``streamed.listing()`` prints the loop the steps derived, and ``python
 examples/attention.py`` prints it.
 
 The same three steps derive ``dense`` and ``causal``; only the blocks a row
-visits differ. The scores are still stored in full here, since ``s`` is an
-argument of the kernel, and the weights ``exp(s - m)`` are computed once for
-``l`` and once per output column for ``O``.
+visits differ. A kernel with no sink term at all derives by them too: the
+running maximum then starts at the largest score of the row's first block.
+The scores are still stored in full here, since ``s`` is an argument of the
+kernel, and the weights ``exp(s - m)`` are computed once for ``l`` and once
+per output column for ``O``.
 
 The kernels compute in single precision, ``Number = np.float32``, and are
 compared with attention computed in float64 by numpy (``reference``), within

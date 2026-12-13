@@ -27,11 +27,14 @@ sum, and none of them is about attention::
 * :func:`offset_term` takes a per-block offset out of every exponential of
   the running states: with ``by=running_max`` it keeps the running maximum
   of the exponent as a state ``m`` and rescales each state by ``exp(m_old -
-  m_new)`` when ``m`` moves. The output reads the states as a ratio, where the
-  common factor cancels. Over the reals this holds for every offset, since
-  ``exp`` is never zero (lanky's ``rescaled_running_sum``), so the running
-  maximum needs no reason of its own: it is a schedule's choice, and only the
-  float range depends on it.
+  m_new)`` when ``m`` moves. ``m`` starts at the exponent of the states'
+  start, a sink's, or with no start at the largest exponent of the row's
+  first block. The output reads the states as a ratio, where the common
+  factor cancels, or through a log, out of which it comes as ``+ m``. Over
+  the reals a running sum kept at any scale is the running sum times its
+  last scale (lanky's ``rescaled_running_sum``), so every offset gives the
+  same output and the running maximum needs no reason of its own: it is a
+  schedule's choice, and only the float range depends on it.
 
 Each step builds a new term, which the schedule compiles, and rows, made when
 :meth:`loopty.schedule.Schedule.facts` is first asked: the step's equality,
@@ -44,6 +47,7 @@ reader sees the loop the steps derived.
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -77,7 +81,7 @@ class RunningMax:
     """The offset ``offset(..., by=running_max)`` takes: the running maximum.
 
     Each block's exponents less the largest seen up to that block, so every
-    weight is at most one. Any offset gives the same numbers over the reals,
+    weight of a block is at most one. Any offset gives the same numbers over the reals,
     so it needs no reason of its own: which one is a schedule's choice.
     """
 
@@ -179,14 +183,16 @@ def _pieces(domain: isl.Set) -> list[isl.Set]:
     return [isl.Set.from_basic_set(piece) for piece in disjoint.get_basic_sets()]
 
 
+#: A name in isl's text of a set; a coefficient before it, ``3t``, is no part of it.
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def _constraints_text(domain: isl.Set, spelled: Mapping[str, str]) -> str:
     """The constraints of a set on its loops, as isl writes them, by the source's names.
 
     A constraint on the sizes alone (``n >= 0``) is left out, and the pieces
     of a set of several are joined by ``or``.
     """
-    import re
-
     dims = _dims(domain)
     pieces: list[str] = []
     for piece in domain.coalesce().get_basic_sets():
@@ -203,10 +209,8 @@ def _constraints_text(domain: isl.Set, spelled: Mapping[str, str]) -> str:
                 conjuncts.append(item.strip().replace(" = ", " == ", 1))
         for part in re.split(r"\band\b", body):
             part = part.strip()
-            if part and any(
-                re.search(rf"(?<![A-Za-z0-9_]){re.escape(dim)}(?![A-Za-z0-9_])", part)
-                for dim in dims
-            ):
+            # names, not their coefficients: "3t < nk" is about t
+            if part and set(_NAME.findall(part)) & set(dims):
                 conjuncts.append(part)
         words = " and ".join(conjuncts)
         for old, new in sorted(spelled.items(), key=lambda item: -len(item[0])):
@@ -220,9 +224,7 @@ def _constraints_text(domain: isl.Set, spelled: Mapping[str, str]) -> str:
 
 
 def _renamed_words(text: str, old: str, new: str) -> str:
-    import re
-
-    return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?![A-Za-z0-9_])", new, text)
+    return _NAME.sub(lambda found: new if found.group() == old else found.group(), text)
 
 
 # }}}
@@ -481,6 +483,7 @@ class Walk:
     offset: State | None = None
     made: tuple[tuple[str, str], ...] = ()
     empty: tuple[str, ...] = ()
+    read_as: str = "ratio"
 
     @property
     def loops(self) -> tuple[str, ...]:
@@ -628,6 +631,12 @@ def _addends(expr: Any, targets: Sequence[Reduction]) -> tuple[dict[int, Any], A
             if all(a is b for a, b in zip(items, args, strict=True)):
                 return node
             return type(node)(*items)
+        if isinstance(node, tuple):
+            # a call's arguments: log(exp(z) + reduce_sum(...)) starts from exp(z)
+            items = tuple(visit(item) for item in node)
+            if all(a is b for a, b in zip(items, node, strict=True)):
+                return node
+            return items
         return node
 
     return addends, visit(expr)
@@ -1092,22 +1101,67 @@ def _degree(expr: Any, states: set[str]) -> int | None:
     return None
 
 
+def _is_log(node: Any) -> bool:
+    return (
+        isinstance(node, prim.Call)
+        and isinstance(node.function, prim.Variable)
+        and node.function.name == "log"
+        and len(node.parameters) == 1
+    )
+
+
+def _logged(expr: Any, states: set[str], offset: Any) -> tuple[Any, bool] | None:
+    """``expr`` with each ``log(S)``, ``S`` of degree one in the states, as
+    ``offset + log(S)``, and whether there was one; ``None`` if the states are
+    read otherwise than through such logs and as ratios.
+
+    With every state kept scaled by ``exp(-offset)``, a ratio of them is
+    unchanged and ``log(S)`` is ``offset + log`` of the scaled ``S``.
+    """
+    found = False
+
+    def visit(node: Any, hole: bool) -> Any:
+        nonlocal found
+        if _is_log(node) and _degree(node.parameters[0], states) == 1:
+            found = True
+            return Var("_log_") if hole else prim.Sum((offset, node))
+        if isinstance(node, Reduction):
+            return node
+        if isinstance(node, prim.ExpressionNode):
+            args = init_args(node)
+            items = tuple(visit(arg, hole) for arg in args)
+            if all(a is b for a, b in zip(items, args, strict=True)):
+                return node
+            return type(node)(*items)
+        return node
+
+    if _degree(visit(expr, True), states) != 0:
+        return None
+    return visit(expr, False), found
+
+
 def offset_term(
     term: Term, walk: Walk, array: str, keep: str, text: str, where: str, made_by: str
 ) -> tuple[Term, Walk, tuple[Kept, ...]]:
     """``term`` with the running maximum of ``exp``'s argument taken out of the states.
 
-    Each state's block adds ``exp(x) * f``, ``x`` reading ``array``, and
-    starts from ``exp(x0) * c`` or nothing. The running maximum ``m`` starts
-    at ``x0`` and moves to ``fmax(m, max of x over the block)``; each state
-    is kept scaled by ``exp(-m)``: its start becomes ``c``, and each block
-    ``exp(m_old - m_new) * state + sum(exp(x - m_new) * f)``. The output
-    reads the states as a ratio, and is unchanged.
+    Each state's block adds ``exp(x) * f``, ``x`` reading ``array``. The
+    running maximum ``m`` starts at the exponent of the states' starts, where
+    each state that has a start starts from ``exp(x0) * c`` with ``x0`` the
+    same for every row of the walk (a sink's ``sink[h]``; the larger of them,
+    if they differ), and otherwise at the largest ``x`` of the row's first
+    block. It then moves to ``fmax(m, max of x over the block)``. Each state
+    is kept scaled by ``exp(-m)``: its start becomes ``exp(x0 - m) * c`` (just
+    ``c`` when ``m`` starts at ``x0``), ``v * exp(-m)`` for any other start
+    ``v``, or stays 0, and each block ``exp(m_old - m_new) * state + sum(exp(x
+    - m_new) * f)``. Any start is exact over the reals; the choice only keeps
+    the weights in range. The output reads the states as a ratio, which is
+    unchanged, or through ``log(S)``, which becomes ``m + log(S)``.
 
     Raises:
-        IllegalStreaming: If a block or a start is not of that shape, the
-            states do not share ``x`` or ``x0``, or the output reads the
-            states otherwise than as a ratio.
+        IllegalStreaming: If a block is not of that shape, the states do not
+            share ``x``, or the output reads the states otherwise than as a
+            ratio or through a log.
     """
     if walk.offset is not None:
         raise IllegalStreaming(
@@ -1128,8 +1182,9 @@ def offset_term(
     exponent = None
     block_domain = None
     reduced: list[tuple[State, Any, Any, Any]] = []
-    starts: list[tuple[State, Any]] = []
-    start_exponent = None
+    # what each state starts from: ("zero", None, 0), ("exp", x0, c) for
+    # exp(x0) * c, or ("plain", None, v)
+    found_starts: list[tuple[str, Any, Any]] = []
     for state in walk.states:
         step = stmts[state.step]
         increment = step.expr.children[1]
@@ -1150,40 +1205,14 @@ def offset_term(
         reduced.append((state, increment, x, f))
         value = state.start_value
         if value is None or _is_number(value, 0):
-            starts.append((state, 0.0))
+            found_starts.append(("zero", None, 0.0))
             continue
         exps = [factor for factor in _factors(value) if _is_exp(factor)]
         if len(exps) != 1:
-            raise IllegalStreaming(
-                f"{text}: {state.name} starts from {render(value)}, which is no "
-                "exponential times a factor, so the offset has no start to take "
-                "out of it"
-            )
-        x0 = exps[0].parameters[0]
-        if start_exponent is None:
-            start_exponent = x0
-        elif not _same(start_exponent, x0):
-            raise IllegalStreaming(
-                f"{text}: the running states start from exp of different terms, "
-                f"{render(start_exponent)} and {render(x0)}"
-            )
+            found_starts.append(("plain", None, value))
+            continue
         rest = [factor for factor in _factors(value) if factor is not exps[0]]
-        starts.append((state, _product(rest) if rest else 1.0))
-    if start_exponent is None:
-        raise IllegalStreaming(
-            f"{text}: no running state starts from an exponential, so the running "
-            "maximum has no start; add the start as a term beside the sum, as a "
-            "sink is added"
-        )
-    names = {state.name for state in walk.states}
-    for output in walk.stmts:
-        expr = stmts[output].expr
-        if _degree(expr, names) != 0:
-            raise IllegalStreaming(
-                f"{text}: {stmts[output].text or output} reads the running states "
-                "otherwise than as a ratio of them, so the factor the offset puts in "
-                "them does not cancel; offset a ratio, as a softmax's output is"
-            )
+        found_starts.append(("exp", exps[0].parameters[0], _product(rest)))
     rows = walk.rows
     pins = walk.rest
     index = (*rows, t)
@@ -1205,6 +1234,60 @@ def offset_term(
     )
     m_old = _sub(keep, cell)
     m_new = _sub(keep, after_cell)
+    names = {state.name for state in walk.states}
+    outputs_now: dict[str, Any] = {}
+    read_as = "ratio"
+    for output in walk.stmts:
+        read = _logged(stmts[output].expr, names, m_new)
+        if read is None:
+            raise IllegalStreaming(
+                f"{text}: {stmts[output].text or output} reads the running states "
+                "otherwise than as a ratio of them or through their log, so the "
+                "factor the offset puts in them neither cancels nor comes out of a "
+                "log; offset a ratio, as a softmax's output is, or a log, as a "
+                "log-sum-exp is"
+            )
+        if read[1]:
+            outputs_now[output] = read[0]
+            read_as = "log"
+    # where m starts: at the states' own start exponent when every start is
+    # exp(x0) * c with x0 the same along the loops inside the walk, else at the
+    # largest exponent of the row's first block; over the reals any start is
+    # exact, and either keeps every weight of a block at most one
+    exponents = [x0 for kind, x0, _value in found_starts if kind == "exp"]
+    pinned_loops = set(pins)
+    own_start = (
+        bool(exponents)
+        and all(kind != "plain" for kind, _x0, _value in found_starts)
+        and not any(_free(x0) & pinned_loops for x0 in exponents)
+    )
+    distinct: list[Any] = []
+    for x0 in exponents:
+        if not any(_same(x0, other) for other in distinct):
+            distinct.append(x0)
+    if own_start:
+        start_exponent: Any = distinct[0]
+        for other in distinct[1:]:
+            start_exponent = prim.Call(Var("fmax"), (start_exponent, other))
+    elif block_domain is not None:
+        inames, domain = block_domain
+        names_m = (*walk.loops, *inames)
+        domain = _meet(_over(domain, names_m), _over(at_first, names_m))
+        start_exponent = Reduction(
+            "max", tuple(inames), domain, exponent, "exact", outer=at_first
+        )
+    else:
+        start_exponent = exponent
+    starts: list[tuple[State, Any]] = []
+    for state, (kind, x0, value) in zip(walk.states, found_starts, strict=True):
+        if kind == "zero":
+            starts.append((state, 0.0))
+        elif kind == "exp" and own_start and len(distinct) == 1:
+            starts.append((state, 1.0 if _is_number(value, 1) else value))
+        elif kind == "exp":
+            starts.append((state, _product([_exp(_minus(x0, m_old)), value])))
+        else:
+            starts.append((state, _product([value, _exp(prim.Product((-1, m_old)))])))
     new_starts: list[Stmt] = []
     made: list[tuple[str, str]] = list(walk.made)
     m_start_ids: list[str] = []
@@ -1221,7 +1304,11 @@ def offset_term(
                 kind="assign",
                 guard=None,
                 where=where,
-                text=f"{keep}[{shown_index}] = {_shown(start_exponent, spelled)}",
+                text=(
+                    f"{keep}[{shown_index}] = {_shown(start_exponent, spelled)}"
+                    if own_start
+                    else f"{keep}[{shown_index}] = reduce_max(...)"
+                ),
                 spelled=first_any.spelled,
             )
         )
@@ -1280,7 +1367,12 @@ def offset_term(
         replaced[identifier] for state in walk.states for identifier in state.start
     ]
     steps_now = [replaced[state.step] for state in walk.states]
-    outputs = [stmts[identifier] for identifier in walk.stmts]
+    outputs = [
+        dataclasses.replace(stmts[identifier], expr=outputs_now[identifier])
+        if identifier in outputs_now
+        else stmts[identifier]
+        for identifier in walk.stmts
+    ]
     new = [*new_starts, *starts_now, m_step, *steps_now, *outputs]
     block = old[0].order[0] if old and old[0].order else 0
     placed = [
@@ -1319,7 +1411,7 @@ def offset_term(
     state = State(
         keep, index, tuple(m_start_ids), step_id, start_exponent, exponent, pins
     )
-    info = dataclasses.replace(walk, offset=state, made=tuple(made))
+    info = dataclasses.replace(walk, offset=state, made=tuple(made), read_as=read_as)
     return after, info, kept
 
 
@@ -1379,6 +1471,21 @@ def _expr_text(expr: Any, spelled: Mapping[str, str], around: isl.Set | None) ->
     return text
 
 
+def _hull(union: isl.Set) -> isl.Set:
+    """One set holding ``union``, with every bound the pieces share.
+
+    isl's polyhedral hull keeps each bound that holds for all pieces, as the
+    walk's ``t <= ...`` does; the simple hull keeps only the constraints the
+    pieces have in common and may drop it.
+    """
+    if union.n_basic_set() <= 1:
+        return union
+    try:
+        return isl.Set.from_basic_set(union.polyhedral_hull())
+    except Exception:  # noqa: BLE001 - the simple hull holds the union too
+        return isl.Set.from_basic_set(union.simple_hull())
+
+
 def listing(
     term: Term,
     made: Mapping[str, str] | None = None,
@@ -1389,9 +1496,9 @@ def listing(
 
     Each nest is a ``for`` over its loops, as the source names them, with
     the set isl keeps; each statement says where in the nest it runs, when
-    that is less than the whole nest (``roles`` says it in words), and which
-    step made it (``made``). A statement stored in pieces, as a row's first
-    block is, is printed once.
+    that is less than the whole nest (its own conditions, then ``roles`` in
+    words), and which step made it (``made``). A statement stored in pieces,
+    as a row's first block is, is printed once.
     """
     made = dict(made or {})
     roles = dict(roles or {})
@@ -1414,12 +1521,7 @@ def listing(
         union = head.domain
         for stmt in group[1:]:
             union = union.union(stmt.domain.align_params(union.get_space()))
-        union = union.coalesce()
-        nest = (
-            isl.Set.from_basic_set(union.simple_hull())
-            if union.n_basic_set() > 1
-            else union
-        )
+        nest = _hull(union.coalesce())
         loops = ", ".join(spelled.get(name, name) for name in head.inames)
         lines.append(f"for {loops} in {{{_constraints_text(nest, spelled)}}}:")
         printed: list[tuple[Stmt, isl.Set]] = []
@@ -1440,7 +1542,12 @@ def listing(
         for stmt, domain in printed:
             mine = _spelled_of(stmt)
             gist = domain.coalesce().gist(nest.align_params(domain.get_space()))
-            where = roles.get(stmt.id) or _constraints_text(gist, mine)
+            condition = _constraints_text(gist, mine)
+            role = roles.get(stmt.id)
+            if condition and role:
+                where = f"if {condition}: {role}"
+            else:
+                where = role or (f"if {condition}" if condition else "")
             cell = _shown(
                 prim.Subscript(Var(stmt.assignee.array), stmt.assignee.indices)
                 if stmt.assignee.indices
@@ -1565,9 +1672,12 @@ class Derived(Rows):
                     provenance=(
                         {
                             "detail": (
-                                "isl finds no instance that breaks it"
-                                if decider == "isl"
-                                else "read off the term the step left"
+                                "read off the term the step left"
+                                if decider != "isl"
+                                else "checked by isl when the step was taken, which "
+                                "refuses the step otherwise"
+                                if refuting is None
+                                else "isl finds no instance that breaks it"
                             )
                         }
                         if empty

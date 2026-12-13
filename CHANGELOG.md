@@ -64,7 +64,7 @@ All notable changes to loopty are recorded here. The format follows
     over blocks of a sum within a block, with isl's image of the domain as the
     blocks, so partial blocks are just the domain. Over the reals each key is
     in one block (`lanky.known.fiber_exchange`). isl decides that no block is
-    empty. An `exact` output is refused. `split` of a loop handle is
+    empty. An `exact` output is refused, by `running` too. `split` of a loop handle is
     unchanged.
   - `running(f.o.j.outer, keep=...)` keeps each sum over blocks as a running
     state, one cell per block, in an array of the schedule's own. What is
@@ -75,16 +75,21 @@ All notable changes to loopty are recorded here. The format follows
     what is added beside its sums.
   - `offset(f.s, by=running_max, keep="m")` takes the running maximum of the
     exponent out of every exponential of the running states, rescaling them
-    by `exp(m_old - m_new)`. The output must read the states as a ratio. Any
-    offset is exact over the reals (`lanky.known.rescaled_running_sum`), so
-    the running maximum needs no reason of its own.
+    by `exp(m_old - m_new)`. `m` starts at the states' start exponent (a
+    sink's), or with no start at the largest exponent of the row's first
+    block, so a softmax with no sink derives unchanged. The output must read
+    the states as a ratio, or through their log (a log-sum-exp reads
+    `m + log(l)`). Any offset is exact over the reals
+    (`lanky.known.rescaled_running_sum`), so the running maximum needs no
+    reason of its own.
   Each step's equality is a row tested on drawn inputs of the terms before
   and after it, naming the library fact it is an instance of. isl's rows
   decide its index conditions, and the compiled schedule is compared with the
   native kernel. Each refusal says what is missing.
 - `Schedule.listing()` prints the term a schedule compiles as loops and
-  statements, each statement with the step that made it, so a derived loop
-  can be read.
+  statements, each statement with its own conditions (`e = 0` for a state
+  stored once per row) and the step that made it, so a derived loop can be
+  read.
 - Handles reach a statement's loops and sums through the array it stores:
   `f.o.h` is the loop `h` of `o`'s statement, `f.o.j` the sums over `j` in it,
   and `f.o.loops.j` and `f.o.sums.j` are the long forms. A loop reached this

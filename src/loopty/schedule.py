@@ -8995,6 +8995,15 @@ class Schedule:
                 f"{text}: running keeps the sums over the blocks running, "
                 f"{Loop(self._handles, key)!r}.outer, and not {sums!r}"
             )
+        from loopty.tolerance import output_class
+
+        if output_class(self._term, array, self._reassoc) == "exact":
+            raise IllegalStreaming(
+                f"{text}: {self._shown_array(array)} is compared exact, bit for "
+                "bit, and a running sum adds its start and its terms in another "
+                "order; running is for an output whose class allows it, approx, "
+                "as realize(...) is for one whose sum may be reordered"
+            )
         at = _called_at() or self._kernel_where()
         after, walk, kept = running_term(
             self._term, array, targets, names, text, at, "running"
@@ -9074,15 +9083,18 @@ class Schedule:
         by their running max, kept in m". Each running state whose block adds
         ``exp(x) * f``, ``x`` reading ``s``, is kept scaled by ``exp(-m)``:
         the running maximum ``m`` starts at the exponent of the states' start
-        (a sink's ``sink[h]``) and moves to the largest ``x`` of each block,
-        and each block rescales what came before by ``exp(m_old - m_new)``.
-        The output reads the states as a ratio, where the factor cancels;
-        an output that reads them otherwise is refused.
+        (a sink's ``sink[h]``) or, where there is none, at the largest ``x``
+        of the row's first block, and moves to the largest ``x`` of each
+        block; each block rescales what came before by ``exp(m_old - m_new)``.
+        The output reads the states as a ratio, where the factor cancels, or
+        through ``log(l)``, which becomes ``m + log(l)`` (a log-sum-exp); an
+        output that reads them otherwise is refused.
 
-        Over the reals this holds for every offset, since ``exp`` is never
-        zero (lanky's ``rescaled_running_sum``): the running maximum needs
-        no reason of its own, and only the float range depends on it. Every
-        weight is then at most one.
+        Over the reals a running sum kept at any scale is the running sum
+        times its last scale (lanky's ``rescaled_running_sum``), so every
+        offset gives the same output: the running maximum needs no reason of
+        its own, and only the float range depends on it. Every weight of a
+        block is then at most one.
         """
         from loopty.streaming import IllegalStreaming, RunningMax, Step, offset_term
 
@@ -9113,24 +9125,52 @@ class Schedule:
                 made[identifier] = f"{made.get(identifier, '')}, offset".strip(", ")
         shown = self._shown_array(walk.array)
         states = " and ".join(state.name for state in walk.states)
+        kept_as = "is" if len(walk.states) == 1 else "are"
+        if walk2.read_as == "log":
+            logs = (
+                f"log({states}) is read as {keep} + log({states})"
+                if len(walk.states) == 1
+                else f"a log of them is read as {keep} + the log"
+            )
+            through = (
+                f"log({states})" if len(walk.states) == 1 else "a log, or as a ratio"
+            )
+            words = (
+                f"{text}: over the reals, {shown} after the last block is unchanged "
+                f"when {states} {kept_as} kept scaled by exp(-{keep}[t]), whatever "
+                f"{keep} holds, and {logs} "
+                "(rescaled_running_sum, exp_of_a_sum, distribute, log_of_a_product)"
+            )
+            how = (
+                f"{text}: {shown} reads {states} through {through}, so the "
+                f"factor exp(-{keep}) comes out of the log as + {keep}"
+            )
+        else:
+            words = (
+                f"{text}: over the reals, {shown} after the last block is unchanged "
+                f"when {states} {kept_as} kept scaled by exp(-{keep}[t]), whatever "
+                f"{keep} holds (rescaled_running_sum, exp_of_a_sum, distribute)"
+            )
+            how = (
+                f"{text}: {shown} reads {states} as a ratio, so the factor "
+                f"exp(-{keep}) cancels"
+            )
         step = Step(
             kind="offset",
-            words=(
-                f"{text}: over the reals, {shown} after the last block is unchanged "
-                f"when {states} are kept scaled by exp(-{keep}[t]), whatever {keep} "
-                "holds (rescaled_running_sum, exp_of_a_sum, distribute)"
-            ),
+            words=words,
             reason="lanky.known.rescaled_running_sum",
-            decided=(
-                (
-                    f"{text}: {shown} reads {states} as a ratio, so the factor "
-                    f"exp(-{keep}) cancels",
-                    None,
-                    "structure",
-                ),
-            ),
+            decided=((how, None, "structure"),),
             kept=kept,
-            stmts=(*walk2.offset.start, walk2.offset.step),
+            stmts=(
+                *walk2.offset.start,
+                walk2.offset.step,
+                *(
+                    identifier
+                    for state in walk2.states
+                    for identifier in (*state.start, state.step)
+                ),
+                *walk2.stmts,
+            ),
         )
         out = self._derive(after, text, recipe, walk.array, step, kept)
         out._blocks = self.__dict__.get("_blocks")
@@ -9156,7 +9196,7 @@ class Schedule:
             for state in states:
                 for identifier in state.start:
                     roles[identifier] = "the cell before the row's first block"
-                roles[state.step] = "each block t of the row, after the one before"
+                roles[state.step] = "each block of the row, after the one before"
             for identifier in walk.stmts:
                 roles[identifier] = "after the row's last block"
         return listing(
