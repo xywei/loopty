@@ -6,6 +6,47 @@ unchanged while we validate the new paths. Use a direct, minimal upstream
 proposal only after a reproducer shows that a local solution cannot preserve
 the required semantics. We will maintain no fork.
 
+## Start from typed Python
+
+The [runnable source](../examples/typed_gemm.py) defines a matrix product
+and a version with a column bias and ReLU. Here is the fused version.
+
+```python
+from __future__ import annotations
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.math import relu
+
+@kernel
+def linear(A: Arr[Fin[m], Fin[k], Real], B: Arr[Fin[k], Fin[n], Real],
+           b: Arr[Fin[n], Real], C: Arr[Fin[m], Fin[n], Real]):
+    for i, j in C.dom:
+        x = reduce_sum(A[i, t] * B[t, j] for t in A.dom[i]) + b[j]
+        C[i, j] = relu(x)
+```
+
+The computation stays fixed as you vary the schedule. To reproduce the
+[profiler's](../benchmarks/profile_mma.py) 1024³ CUDA source on a CPU host,
+give the sizes, opt into Tensor Core arithmetic and select the layout.
+
+```python
+from loopty.loopy_ext import Mma
+
+p = Schedule(linear).specialize(m=1024, n=1024, k=1024, allow_mma=True)
+tile = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
+copies = tile.stage("A", "B").copy_async(depth=8, padding=(0, 0), swizzle=("A", "B"))
+candidate = p.build(copies.pipeline(stages=3, unroll=3).group_blocks(rows=8))
+print(candidate.source())
+```
+
+Bind device arrays once with `candidate.prepare(a, b_matrix, bias=bias)`.
+For named arguments or several passes use `Schedule(linear).gemms(...)`
+and its `plan` or `prepare` method. Specialization checks dense rectangular
+FP64 products, optional column bias and optional ReLU. The fused store
+requires asynchronous MMA. Use the ordinary compiler for other expressions.
+The lower-level `Gemm` examples below construct the backend description
+directly for isolated hardware experiments.
+
 ## Start with an ordinary Loopty schedule
 
 Use `register_tile` for two independent output loops. It composes the
@@ -180,7 +221,7 @@ Try the same register tile with direct loads, cooperative staging, and
 pipelined staging. Keep the original schedule to compare the costs.
 
 ```python
-from loopty.loopy_ext import Evolution, Gemm, Mma
+from loopty.loopy_ext import Gemm, Mma
 
 p = Gemm(4096, 4096, 4096, allow_mma=True)
 tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
@@ -189,13 +230,11 @@ copies = staged.copy_async(depth=16, padding=(2, 8))
 double = copies.pipeline(stages=2)
 kernel = p.build(double)
 print(kernel.explain())
-policy = Evolution([tile, double, copies.pipeline(stages=3)])
+recipes = [tile, double, copies.pipeline(stages=3)]
 ```
 
-Use `kernel.prepare(a, b)` to bind once, or pass `policy` to `p.tune`
-with CuPy arrays and a reference on the same device. Evolution varies panel depth,
-warp layout, register tile dimensions, padding and stage count. It can also
-return to direct or synchronous loads.
+Use `kernel.prepare(a, b)` to bind once, or pass `recipes` to `p.tune`
+with CuPy arrays and a reference on the same device.
 Replaying a JSON report rebuilds the copy recipe and runs the checks again.
 
 * Arrange the four warps as 1×4, 2×2 or 4×1. Choose 2 or 4 m16n8k8
@@ -217,9 +256,8 @@ Replaying a JSON report rebuilds the copy recipe and runs the checks again.
   unrolled group. The optional hint ranges from 1 through 8 and defaults
   to 1. It changes the pragma on the panel loop. It leaves the live
   shared slots, copy order, waits and reduction order unchanged. The
-  compiler handles leftover iterations, including the drain. Evolution
-  tries matching the unroll factor to the stage count as well as varying
-  it independently.
+  compiler handles leftover iterations, including the drain. Try matching
+  the unroll factor to the stage count as well as varying it independently.
 * This path requires the geometry above on SM90 or newer, both operands
   staged, no physical transposes, and positive M, N and K divisible by
   H, W and the panel depth respectively. Each matrix must contain
@@ -256,7 +294,7 @@ padded = staged.copy_async(depth=8, padding=(4, 4))
 mixed = staged.copy_async(depth=16, padding=(0, 4), swizzle=("A",))
 compact = staged.copy_async(depth=16, padding=(0, 0), swizzle=("A", "B"))
 print(p.build(mixed).explain())
-policy = Evolution([tile, padded, mixed, compact])
+recipes = [tile, padded, mixed, compact]
 ```
 
 Padding changes the stride between shared rows. A swizzle instead uses
@@ -471,15 +509,18 @@ dispatch. Each method is checked against a host long-double sum.
 
 ### Select a schedule on real inputs
 
-`Gemm.tune` takes an iterable of proposed schedules. The caller supplies
+Use `matmul` from [typed GEMM](../examples/typed_gemm.py) with the
+examples directory on your Python path. The method `p.tune` takes an iterable of proposed schedules. The caller supplies
 a reference on the same device, numerical tolerance and a budget. Candidate
 generation has no authority to enable contraction, MMA or the vendor path.
 
 ```python
 import numpy as np
-from loopty.loopy_ext import Gemm, Simd
+from loopty import Schedule
+from loopty.loopy_ext import Simd
+from typed_gemm import matmul
 
-p = Gemm(128, 128, 128, allow_fma=True)
+p = Schedule(matmul).specialize(m=128, n=128, k=128, allow_fma=True)
 rng = np.random.default_rng(17)
 a, b = (rng.normal(size=(128, 128)) for _ in range(2))
 reference = (a.astype(np.longdouble) @ b.astype(np.longdouble)).astype(float)
@@ -530,41 +571,31 @@ for stage in selection.best.resources:
 could hold simultaneously for this kernel in isolation. A value below one
 indicates unused block capacity even if all work launches together.
 These limits do not measure achieved occupancy or predict execution time.
-When an asynchronous parent has less than a full wave, the default
-evolution policy prioritizes one untried two-by-two fragment tile with the same warp grid and
-panel layout. It still validates and times that proposal. Custom policies can
-use `trial.resources` to test other ideas. Reports retain the raw attributes,
-and replay collects fresh observations only when requested again.
+Read `trial.resources` to decide which recipes to try next.
 
-### Search from measured parents and replay a report
+### Drive experiments from outside Loopty
 
-Continue with the arrays and reference above.
+Call `p.tune(recipes, ...)` for one batch. To compare additional proposals
+against the same retained bindings, keep a measurement session open.
 
 ```python
-import json
-from loopty.loopy_ext import Evolution
+from loopty.loopy_ext.tuning import measurement_session, schedules_from_report
 
-seeds = [Simd(rows=r, width=8, native=True, contract=True).packed()
-         for r in (4, 8)]
-policy = Evolution(seeds, population=2)
-selection = p.tune(policy, a, b, reference=reference, budget=8,
-                   seed=17, rtol=1e-12, atol=1e-12, include_blas=True)
-saved = json.dumps(selection.to_json(), allow_nan=False)
-restart = Evolution.from_report(json.loads(saved), population=2)
+measure = measurement_session(p, a, b, reference=reference, seed=17,
+                              rtol=1e-12, atol=1e-12, include_blas=True)
+selection = measure([Simd(rows=4), Simd(rows=8)])
+recipes = schedules_from_report(selection.to_json())
 ```
 
-Each generation remeasures all survivors in shuffled order. The fastest
-accepted nonvendor schedules supply parents. The default strategy varies
-tile geometry and data movement. To plug in an agent, supply
-`Evolution(seeds, propose=fn)` where `fn(parents, rng)` yields schedules
-from ranked `Trial` records. The tuner consumes at most one population
-per generation within the total proposal budget. If no seed passes, it
-tries later batches while seeds and budget remain.
+Each call takes a finite batch and retimes all accepted bindings.
+Keep the inputs and reference unchanged. Reports recover recipes and
+discard old scores on replay. Record shape, device and test data separately.
 
-Pass `restart` to another `tune` call to recheck and retime the leading
-recipes. Supply the problem, buffers, permissions and reference again.
-Reports record schedules, generations, timings, checks and refusals.
-Keep the shape, device and test data alongside the report for reproduction.
+The [evolution skill](../.agents/skills/loopty-evolution/SKILL.md) contains
+an editable driver with mutations, crossover and resource-guided proposals.
+For code that previously passed `Evolution` to `p.tune`, import it from the
+skill's `loopty_evolution` script and call
+`policy.run(p, a, b, reference=reference, budget=8)`.
 
 ### Compare with BLAS
 

@@ -5,14 +5,22 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
+from lanky.check import import_path
 
-from loopty.loopy_ext import Epilogue, Gemm, Mma
+from loopty import Schedule
+from loopty.loopy_ext import Mma
+
+linear = import_path(
+    str(Path(__file__).resolve().parents[1] / "examples/typed_gemm.py")
+).linear
 
 
 def build(shape, rows, tiles, depth, stages, group, swizzle, unroll=1):
-    problem = Gemm(*shape, allow_mma=True, epilogue=Epilogue(bias=True, relu=True))
+    m, n, k = shape
+    problem = Schedule(linear).specialize(m=m, n=n, k=k, allow_mma=True)
     tile = Mma(
         sm=90,
         warps=(rows, 4 // rows),
