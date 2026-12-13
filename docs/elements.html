@@ -85,6 +85,7 @@ footer{font-size:13px;color:#47625e}
 ["reduction.reduce_sum","reduce_sum(x[t] for t in x.dom)","Accumulate over a domain.","Changing floating-point order requires permission.","reduce_max realize atomic"],
 ["reduction.reduce_max","reduce_max(x[t] for t in x.dom)","Take a maximum over a domain.","Each evaluated reduction needs a nonempty fiber.","reduce_min reduce_sum where"],
 ["reduction.reduce_min","reduce_min(x[t] for t in x.dom)","Take a minimum over a domain.","Each evaluated reduction needs a nonempty fiber.","reduce_max reduce_sum where"],
+["handles.Array.call","k.y.call(exp, reading=k.x)","Select one math call in a writer by its input.","Ambiguous calls must be narrowed before storage selection.","Array.read part precompute"],
 ["math.where","where(x < 0.0, 0.0, x)","Select a scalar using a condition.","Python evaluates both arguments before the call. Guard unsafe reads with an if.","relu kernel Where"]
 ]],
 ["Algebra","#56499a","#edeafa",[
@@ -93,6 +94,7 @@ footer{font-size:13px;color:#47625e}
 ["schedule.Schedule.part","s.part(k.y, over=(k.i,))","Identify a subexpression over selected axes without allocating it.","The value belongs to this schedule snapshot.","storage precompute stage"],
 ["schedule.Schedule.precompute","s.precompute(k.y, over=(k.i,), name='T')","Store a reusable expression in a table.","Recheck the fill and every replacement read.","part substitute fuse"],
 ["schedule.Schedule.substitute","s.substitute(s.T)","Inline a stored computation at its uses.","The defining expression must still be available at each read.","precompute rewrite facts"],
+["schedule.Schedule.implement","s.implement(k.out, using=fn, inputs=(k.x, k.y))","Use a declared library symbol for a final scalar assignment.","The reference must match structurally. Numerical agreement remains an assumption.","rewrite facts proof_gate"],
 ["schedule.Schedule.tabulate","s.tabulate(k.y, exp, domain=(-2.0, 0.0), within=1e-8)","Approximate a function over an interval with a table.","A sampled error bound covers the tested points. Check domain coverage separately.","precompute proof_gate facts"]
 ]],
 ["Iteration","#78457b","#f3e7f4",[
@@ -109,6 +111,7 @@ footer{font-size:13px;color:#47625e}
 ["storage.StoragePlan.serve","plan.serve(consumer, from_=stage)","Choose the supplier for a consumer.","Routes must agree with the requested footprint and plan ownership.","stage materialize storage_facts"],
 ["schedule.Schedule.materialize","s.materialize(plan)","Turn a supported storage request into checked steps.","An unsupported plan must refuse without changing the source.","stage contract storage_facts"],
 ["schedule.Schedule.contract","s.contract(k.f, lambda j: j % 3)","Reuse slots after the last read of a value.","A live value must survive until every consumer has read it.","fuse storage_facts stage"],
+["handles.Array.read","s.part(k.y.read(k.x), over=k.i)","Name the input load to stage in a private window.","All selected loads must use the same cell. The entire fill must be in bounds.","call part stage","Array.read"],
 ["schedule.Schedule.pack","s.pack(k.a)","Store only the cells of a supported polyhedral array.","Check the packed domain and the offset layout.","layout Sigma Where"]
 ]],
 ["Execution","#8b393c","#fae7e6",[
@@ -141,6 +144,7 @@ footer{font-size:13px;color:#47625e}
 ["schedule.Schedule.storage_facts","s.storage_facts(include_inputs=True)","Inspect the evidence for retained storage and input contracts.","These facts cover the supported storage phases.","contract materialize scheduled_facts"],
 ["schedule.Schedule.scheduled_facts","s.scheduled_facts(precise=True)","Inspect order in a linearized backend kernel.","Only supported sequential window fragments can supply this evidence.","storage_facts artifact_facts fuse"],
 ["schedule.Schedule.artifact_facts","s.artifact_facts()","Inspect a compiled C artifact on example inputs.","Compiler assumptions and declined inspections remain visible.","simd facts scheduled_facts"],
+["order.compare_order","compare_order(left, right).witness","Compare two recipes on the same serial domain.","Equal statement order alone says nothing about reduction terms or numerical agreement.","compose interchange facts"],
 ["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
 ]]
 ]
@@ -197,6 +201,17 @@ footer{font-size:13px;color:#47625e}
 "fixed = compose(lambda s: s.skew(k.i, by=k.t), tile)(base)",
 "print(fixed.history)"
 ]],
+["Compare orders","These splits commute on a symbolic domain. Interchange reverses at least one pair of iterations.",[
+"from examples.reshape_layouts import transpose as k",
+"from loopty import Schedule",
+"from loopty.order import compare_order",
+"",
+"s = Schedule(k)",
+"a = s.split(k.i, 4).split(k.j, 8)",
+"b = s.split(k.j, 8).split(k.i, 4)",
+"assert compare_order(a, b).equal",
+"print(compare_order(s, s.interchange(k.j, k.i)).witness)"
+]],
 ["Scope a temporary","The shorter prefix keeps one row. The longer prefix reduces storage to a single element. Both recipes check the original expression, fill order and reuse.",[
 "from __future__ import annotations",
 "from lanky.prelude import Real",
@@ -245,7 +260,7 @@ function select(name, reveal = false) {
   const owner = parts[end];
   const module = ['idx','arr','domain','layout','kernel','reduction','schedule'].includes(parts[0]) ?
     'loopty' : 'loopty.' + parts.slice(0,end).join('.');
-  const path = owner === name ? '' : '\n# ' + owner + '.' + name;
+  const path = owner === name ? '' : '\n# ' + parts.slice(end).join('.');
   byId('usage').textContent = 'from ' + module + ' import ' + owner + path + '\n\n' + e.use;
   byId('source').href = 'https://github.com/xywei/loopty/blob/main/src/loopty/' +
     parts.slice(0,end).join('/') + '.py';
@@ -268,8 +283,8 @@ for (const [family,tone,tint,rows] of groups) {
   title.textContent = family;
   col.append(title);
   byId('grid').append(col);
-  for (const [path,use,purpose,check,links] of rows) {
-    const name = path.split('.').at(-1);
+  for (const [path,use,purpose,check,links,label] of rows) {
+    const name = label || path.split('.').at(-1);
     const layer = path.startsWith('stdlib.') ? 'Standard library' :
                   path.startsWith('cuda.') ? 'CUDA' : 'Core';
     const b = button(name,col,() => select(name,true));
