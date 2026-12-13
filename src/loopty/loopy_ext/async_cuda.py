@@ -47,6 +47,7 @@ def source(program: AsyncProgram) -> str:
         k=program.k,
         depth=program.depth,
         stages=program.stages,
+        unroll=program.unroll,
         pitch_a=program.pitch_a,
         pitch_b=program.pitch_b,
         body=indent(body, "    "),
@@ -191,7 +192,7 @@ extern "C" __global__ void __launch_bounds__(128) mma_gemm(
   int j0 = $block_j * $block_n;
   int i = $warp_i * $warp_m + lane / 4, j = $warp_j * $warp_n + lane / 4;
   double c[$tiles_m][$tiles_n][4] = {};
-#pragma unroll 1
+#pragma unroll $unroll
   for (int q = 0; q < steps + S - 1; q++) {
 $body
   }

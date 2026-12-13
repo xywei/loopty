@@ -168,6 +168,8 @@ def check(program: AsyncProgram) -> tuple[str, ...]:
 
     if type(p.epilogue) is not Epilogue:
         raise ValueError("expected Epilogue(...)")
+    if type(p.unroll) is not int or not 1 <= p.unroll <= 8:
+        raise ValueError("panel unroll must be an integer from 1 to 8")
     traversal_checks = _geometry(p)
     _protocol(p)
     _copies(p, "A", p.block_m, p.depth, p.pitch_a)

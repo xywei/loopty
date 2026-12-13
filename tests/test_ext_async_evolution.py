@@ -160,3 +160,31 @@ def test_async_geometry_search_and_launch():
             assert k.launch == (256 // (32 * m) * (128 // (16 * n)), 128)
             assert k.shared_bytes == 2 * 8 * 8 * (32 * m + 16 * n)
             assert f"{32 * m} × {16 * n} block tile" in k.explain()
+
+
+def test_panel_unroll_is_a_replayable_hint():
+    p = Gemm(256, 128, 40, allow_mma=True)
+    s = STAGED.copy_async(padding=(0, 0), swizzle=("A", "B")).pipeline(stages=3)
+    baseline = p.build(s)
+    choices = _children(s)
+    for factor in (1, 2, 3, 4, 6, 8):
+        candidate = s.pipeline(stages=3, unroll=factor)
+        assert candidate == s or candidate in choices
+        k = p.build(candidate)
+        assert k.launch == baseline.launch and k.shared_bytes == baseline.shared_bytes
+        assert k.source() == baseline.source().replace(
+            "#pragma unroll 1", f"#pragma unroll {factor}"
+        )
+        assert candidate.pipeline(stages=2).movement.unroll == factor
+        report = tuning.Selection((_trial(candidate),), (), None).to_json()
+        assert Evolution.from_report(json.loads(json.dumps(report))).initial == (
+            candidate,
+        )
+        report["trials"][0]["schedule"]["movement"].pop("unroll")
+        assert Evolution.from_report(report).initial == (s,)
+    assert s.pipeline(stages=3, unroll=3) in _children(
+        STAGED.copy_async(padding=(0, 0), swizzle=("A", "B"))
+    )
+    for bad in (0, True, 2.0, -1, 9, "2"):
+        with pytest.raises(ValueError, match="unroll"):
+            p.build(s.pipeline(stages=3, unroll=bad))

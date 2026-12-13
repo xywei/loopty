@@ -213,6 +213,13 @@ Replaying a JSON report rebuilds the copy recipe and runs the checks again.
   `8 * stages * (H * (depth + pad_a) + depth * (W + pad_b))` bytes.
   The builder caps this at 96 KiB. CuPy opts in above 48 KiB after
   checking the active device limit.
+* `pipeline(stages=3, unroll=3)` requests three loop iterations per
+  unrolled group. The optional hint ranges from 1 through 8 and defaults
+  to 1. It changes the pragma on the panel loop. It leaves the live
+  shared slots, copy order, waits and reduction order unchanged. The
+  compiler handles leftover iterations, including the drain. Evolution
+  tries matching the unroll factor to the stage count as well as varying
+  it independently.
 * This path requires the geometry above on SM90 or newer, both operands
   staged, no physical transposes, and positive M, N and K divisible by
   H, W and the panel depth respectively. Each matrix must contain
@@ -394,6 +401,29 @@ sequence is checked against the original order and parameters, including
 the sign of a zero scale. Three rounds span this epilogue. The ordinary
 `p.placements(s)` enumerator remains available without egglog.
 
+### Compare unrolling on complete workloads
+
+```python
+from loopty.loopy_ext import Mma
+
+tile = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
+layout = (tile.stage("A", "B")
+          .copy_async(depth=8, padding=(0, 0), swizzle=("A", "B"))
+          .group_blocks(rows=8))
+control = layout.pipeline(stages=3)
+candidate = layout.pipeline(stages=3, unroll=3)
+```
+
+Run `python benchmarks/fused_gemm.py 1024x1024x1024 --relu --pipeline-pairs --cuda-graph`
+to compare these two schedules alongside 64×32 and 128×64 pairs. The
+three pairs use factors 3, 8 and 2 respectively against factor 1. Omit
+`--cuda-graph` for eager wall times. Graph mode runs each warmed operation
+on a nonblocking stream, captures it on that same stream, rechecks replay
+after a fresh output fill and times complete replay batches with CUDA
+events. This includes both launches of split vendor paths. CuPy matmul
+is omitted in graph mode. The JSON field `timing` identifies the warm
+measurement method. First-call timings always describe eager setup calls.
+
 ### Profile one generated kernel
 
 ```sh
@@ -401,6 +431,10 @@ python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1 --emit > tile.cu
 ncu --set detailed --kernel-name mma_gemm --launch-skip 1 --launch-count 1 \
     python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1
 ```
+
+For the three-stage example add
+`--tiles 2 4 --depth 8 --swizzle AB --group 8 --stages 3 --unroll 3`
+to the Python arguments and set `--warp-rows 2`.
 
 The first command exports CUDA without a GPU. The second requires
 Nsight Compute and permission to collect performance counters. It targets
