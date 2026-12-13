@@ -87,6 +87,90 @@ All notable changes to loopty are recorded here. The format follows
   functions (lanky's `faithful._package_code`); the lanky of the 0.6.0 release
   still declines the reading, and the claim reads `assumed` there.
 
+- A guard whose arithmetic wraps in numpy no longer lets a compiled call read
+  out of bounds silently. isl counts a guard such as `if i + k < x.dom.size`
+  exactly, while numpy computes it in the operands' types: with a `Nat` `k`
+  near the int64 limit, `i + k` wraps to a negative number, the guard holds,
+  and the native run raises `IndexError` reading `x[i + k]`. The compiled
+  kernel computes the guard at each point as numpy does, but the replay that
+  checks a call on its values walked isl's points, none here, and returned
+  silently; and a guard that kept an access in bounds by isl's count, `if
+  i + k < m: y[i] = x[i]`, was not checked at all, since no subscript had
+  arithmetic of its own. Each operation of a condition isl states (a
+  statement's guard, each condition of its path, a sum's `if` clause) is now
+  bounded at the call's sizes and scalars in the dtypes numpy computes it in,
+  whatever the subscripts hold. Where one may wrap, the call walks those
+  statements over their loops with the guard computed natively, so it raises
+  what the native run raises, and it is refused in words
+  (`loopty.refusal.WrappedCondition`) where numpy would run an instance the
+  kernel leaves out. A sum keeps its `if` clause in the term now
+  (`Reduction.clause`): the clause is bounded the same way, so a sum whose
+  clause reads an `Int` scalar is no longer replayed at every call, and one
+  whose clause may wrap is refused in words, since the kernel sums over isl's
+  points.
+
+- `numpy.maximum(s, t)`, `numpy.minimum`, `numpy.fmax` and `numpy.fmin` of
+  traced values are refused at trace where numpy's type of the result is not
+  each operand's own. numpy computes them in the type of the two, int16 for
+  an `np.int8` `s` and an `np.int16` `t`, while the trace followed the
+  comparison numpy makes and took `s` or `t` each in its own type, so
+  `x[np.maximum(s, t) + 1]` added in int8 when traced: at `s = 127` the
+  native run read `x[128]` and the compiled call raised `IndexError` at
+  `-128`. The message names `loopty.math.fmax(s, t)`, numpy's type of the
+  two natively and traced, and `max(s, t)`, each in its own type. Two
+  integers of one dtype are followed as before. Any other numpy function
+  that compares a traced value, and a call whose function the trace cannot
+  read off the bytecode, are refused too.
+  This includes `numpy.where(c, s, t)` of a number or an array element `c`,
+  which asked for the truth of `c` and was split the same way, silently.
+  The function is read with the `NULL` of the call's `self` slot where the
+  running interpreter pushes it, below the function on Python 3.12 and above
+  it on 3.13, so the refusal names the same spelling on both.
+
+- Add an experimental CUDA target, `loopty.cuda`, whose kernels may call a
+  Hopper tensor-core instruction through NVIDIA's CuTe for their tile step.
+  It is correct and checked, and not fast yet: its first kernel, a BF16
+  matrix product (`examples/cuda/gemm_bf16.py`), runs at 21 to 24% of
+  cuBLAS's speed on an H200, because its loads and its multiplications do not
+  overlap; the pipelined path (TMA loads and a pipeline of stages) is next.
+  `docs/cuda.md` has the details.
+  - `loopty.cuda.CudaTarget("sm_90a")`: loopy's CUDA target, unforked, with
+    the architecture it builds for and the half types as storage types.
+  - `@loopty.cuda.collective`: a step a group of threads takes together on
+    tiles, declared with the C++ function it calls, its contract and a
+    reference body in numpy, and written by loopy as one call per thread with
+    the tiles' addresses. The contract is checked when loopy writes the
+    kernel and refused in words: each tile's type, memory space, shape,
+    strides and the alignment of its start; the architecture; and who
+    reaches the call (a block of whole groups along one thread axis, no more
+    groups than the function has tiles for, which is two for the warpgroup
+    MMA, the call under no condition, loops every thread runs alike, decided with isl, and
+    the group passed as `tid // 128`), since a call some threads skip hangs
+    on the device. The first collective is `mma_bf16_64x128`, CuTe's
+    `SM90_64x128x16_F32BF16BF16_SS`.
+  - `loopty.cuda.accumulation_error_bound`: the tolerance the device tests
+    hold the tensor core to, a model of its accumulation in blocks of 16
+    products.
+  - `loopty.cuda.compiled(t_unit)`: a kernel built once and called by name on
+    device arrays, anything with `__cuda_array_interface__` or DLPack,
+    launched through NVIDIA's `cuda.core`, the new `cuda` extra. Nothing is
+    copied or converted: each array's type, shape, strides, alignment and
+    device are checked and refused in words. `cubin_sha256` names the cubin
+    launched.
+  - Builds by nvcc are kept by a key over the source, the flags, nvcc and the
+    flags it reads from the environment, the host compiler's version, the
+    digest of CUTLASS's headers and the commit loopty can show for them, and
+    loopty's headers, in the build cache's directory under its rules.
+  - CUTLASS is not shipped: `python -m loopty.cuda.cutlass` fetches the pinned
+    v4.9.0 and checks its archive's SHA-256, or `LOOPTY_CUTLASS_DIR` names a
+    checkout. A fetched copy is used only while it is yours alone and the
+    pinned headers, byte for byte, and is refused in words otherwise. Another
+    CUTLASS, named in `LOOPTY_CUTLASS_DIR`, is used and said once
+    (`OtherCutlass`).
+  - The tests of the code loopy writes, the refusals, the build's key and the
+    call's checks run in CI without nvcc or a device; the device tests skip
+    without a Hopper GPU.
+
 - A compiled call of a kernel that indexes with arithmetic in a numpy integer,
   `x[i + k]` with an `Int` or `Nat` scalar `k` or `x[idx[i] + 1]` with `idx` of
   `Fin[m]` elements, no longer runs the body in Python on its arguments at every

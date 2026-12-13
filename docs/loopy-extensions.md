@@ -6,6 +6,47 @@ unchanged while we validate the new paths. Use a direct, minimal upstream
 proposal only after a reproducer shows that a local solution cannot preserve
 the required semantics. We will maintain no fork.
 
+## Start from typed Python
+
+The [runnable source](../examples/typed_gemm.py) defines a matrix product
+and a version with a column bias and ReLU. Here is the fused version.
+
+```python
+from __future__ import annotations
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.math import relu
+
+@kernel
+def linear(A: Arr[Fin[m], Fin[k], Real], B: Arr[Fin[k], Fin[n], Real],
+           b: Arr[Fin[n], Real], C: Arr[Fin[m], Fin[n], Real]):
+    for i, j in C.dom:
+        x = reduce_sum(A[i, t] * B[t, j] for t in A.dom[i]) + b[j]
+        C[i, j] = relu(x)
+```
+
+The computation stays fixed as you vary the schedule. To reproduce the
+[profiler's](../benchmarks/profile_mma.py) 1024³ CUDA source on a CPU host,
+give the sizes, opt into Tensor Core arithmetic and select the layout.
+
+```python
+from loopty.loopy_ext import Mma
+
+p = Schedule(linear).specialize(m=1024, n=1024, k=1024, allow_mma=True)
+tile = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
+copies = tile.stage("A", "B").copy_async(depth=8, padding=(0, 0), swizzle=("A", "B"))
+candidate = p.build(copies.pipeline(stages=3, unroll=3).group_blocks(rows=8))
+print(candidate.source())
+```
+
+Bind device arrays once with `candidate.prepare(a, b_matrix, bias=bias)`.
+For named arguments or several passes use `Schedule(linear).gemms(...)`
+and its `plan` or `prepare` method. Specialization checks dense rectangular
+FP64 products, optional column bias and optional ReLU. The fused store
+requires asynchronous MMA. Use the ordinary compiler for other expressions.
+The lower-level `Gemm` examples below construct the backend description
+directly for isolated hardware experiments.
+
 ## Start with an ordinary Loopty schedule
 
 Use `register_tile` for two independent output loops. It composes the
@@ -180,7 +221,7 @@ Try the same register tile with direct loads, cooperative staging, and
 pipelined staging. Keep the original schedule to compare the costs.
 
 ```python
-from loopty.loopy_ext import Evolution, Gemm, Mma
+from loopty.loopy_ext import Gemm, Mma
 
 p = Gemm(4096, 4096, 4096, allow_mma=True)
 tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
@@ -189,27 +230,34 @@ copies = staged.copy_async(depth=16, padding=(2, 8))
 double = copies.pipeline(stages=2)
 kernel = p.build(double)
 print(kernel.explain())
-policy = Evolution([tile, double, copies.pipeline(stages=3)])
+recipes = [tile, double, copies.pipeline(stages=3)]
 ```
 
-Use `kernel.prepare(a, b)` to bind once, or pass `policy` to `p.tune`
-with CuPy arrays and a reference on the same device. Evolution varies panel depth,
-register tile dimensions, padding and stage count and can return to direct or synchronous loads.
+Use `kernel.prepare(a, b)` to bind once, or pass `recipes` to `p.tune`
+with CuPy arrays and a reference on the same device.
 Replaying a JSON report rebuilds the copy recipe and runs the checks again.
 
-* On a 2×2 warp grid with m16n8k8, choose 2 or 4 fragments per axis
-  independently. Block height H is `32 * tiles_m` and width W is
-  `16 * tiles_n`. For example, `tiles_m=2, tiles_n=4` gives 64×64.
-  Smaller blocks increase the number of independent blocks for a fixed
-  output shape and reduce the number of accumulators per thread.
-* A panel spans `depth` elements of K (8 by default, or 16). Each thread
-  issues 16-byte transfers. The two padding values add FP64 elements to
+* Arrange the four warps as 1×4, 2×2 or 4×1. Choose 2 or 4 m16n8k8
+  fragments per axis independently. For `warps=(r, c)` the block height H
+  is `16 * tiles_m * r` and width W is `8 * tiles_n * c`. Read both
+  from `tile.block_shape`. With two fragments per axis, the three grids
+  cover 32×64, 64×32 and 128×16 respectively.
+* A panel spans `depth` elements of K (8 by default, or 16). Transfers
+  move 16 bytes per active lane. For an 8×16 B panel the first 64 threads
+  transfer the 64 pairs. All 128 threads still commit, wait and participate
+  in the barriers. The two padding values add FP64 elements to
   each shared A and B row, respectively. Use nonnegative even counts.
 * `stages` counts live panel pairs (1, 2 or 3, default 2). A single slot
   measures the cost without overlap. Shared memory per block is
   `8 * stages * (H * (depth + pad_a) + depth * (W + pad_b))` bytes.
   The builder caps this at 96 KiB. CuPy opts in above 48 KiB after
   checking the active device limit.
+* `pipeline(stages=3, unroll=3)` requests three loop iterations per
+  unrolled group. The optional hint ranges from 1 through 8 and defaults
+  to 1. It changes the pragma on the panel loop. It leaves the live
+  shared slots, copy order, waits and reduction order unchanged. The
+  compiler handles leftover iterations, including the drain. Try matching
+  the unroll factor to the stage count as well as varying it independently.
 * This path requires the geometry above on SM90 or newer, both operands
   staged, no physical transposes, and positive M, N and K divisible by
   H, W and the panel depth respectively. Each matrix must contain
@@ -230,7 +278,7 @@ Waiting until at most stages − 1 groups remain completes its copies of
 tile t. A block barrier publishes those copies. Another block barrier
 after the reads protects the slot before reuse. The checker validates
 this sequence and the periodic slot relation. It relies on the emitted
-uniform guards and the [PTX copy-group semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-wait-group).
+uniform synchronization and the [PTX copy-group semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-wait-group).
 It does not prove the inline assembly, compiler output or numerical equality.
 
 Use `python benchmarks/blas_layouts.py gpu 128x64x8 1024x1024x1024 4096x4096x4096 --async-panels`
@@ -246,7 +294,7 @@ padded = staged.copy_async(depth=8, padding=(4, 4))
 mixed = staged.copy_async(depth=16, padding=(0, 4), swizzle=("A",))
 compact = staged.copy_async(depth=16, padding=(0, 0), swizzle=("A", "B"))
 print(p.build(mixed).explain())
-policy = Evolution([tile, padded, mixed, compact])
+recipes = [tile, padded, mixed, compact]
 ```
 
 Padding changes the stride between shared rows. A swizzle instead uses
@@ -350,9 +398,88 @@ in graph mode and recorded as a refusal if requested. Keep the selection
 and the original arrays alive until work completes. You can change array
 contents between replays with appropriate stream ordering.
 
-Add `--geometry --placements` to the fused benchmark to compare all four
-block shapes and all launch boundaries in eager mode. The benchmark
-includes two-launch vendor alternatives even when native fusion exists.
+Add `--geometry --warp-grids --placements` to the fused benchmark to
+compare all compatible four-warp layouts, register tiles and launch
+boundaries in eager mode. It includes two-launch vendor alternatives.
+
+### Connect GEMMs and search a named launch boundary
+
+```python
+from loopty.loopy_ext import Gemm, Mma, Epilogue
+
+s = (Mma(sm=90, warps=(1, 4), tiles_m=2, tiles_n=2, instruction="m16n8k8")
+     .stage("A", "B").copy_async())
+p = Gemm(128, 64, 32, allow_mma=True, epilogue=Epilogue(bias=True, relu=True))
+q = Gemm(128, 64, 64, allow_mma=True)
+first = p.build(s.split_epilogue(before="relu"))
+plan = first.plan(left="X", right="W", bias="z", output="T").then(
+    q.build(s), left="T", right="V", output="Y")
+print(plan.shapes)
+# X[128,32], W[32,64], z[64], V[64,64] are contiguous FP64 CuPy arrays
+run = plan.prepare({"X": x, "W": w, "z": z, "V": v}, execution="cuda_graph")
+y = run()["Y"]
+```
+
+A plan checks each recipe, the producer order, a unique writer per result
+and compatible physical shapes across uses. Supply disjoint arrays for
+distinct names. Omitted results, including T, are allocated once. The
+read-only results mapping includes both T and Y. As with individual
+kernels, keep the bound call and its buffers alive while work is queued.
+`plan.cuda_stages()` exposes all launches in order. Compile each stage
+separately because entrypoint names may repeat. For a matched
+`GemmChain`, use `chain.plan(schedules, allow_mma=True)` to retain the
+original statement order and any restrictions on exact accumulation.
+
+With optional egglog 14, `plan.egraph_variants("T", rounds=1)` moves
+the boundary one operation in either direction or keeps it where it is.
+The consumer of T stays fixed. For one product, pass
+`egraph_placements(p, s, rounds=1)` from `loopty.loopy_ext` directly to
+`p.tune`. The graph treats operations as opaque tokens. Each extracted
+sequence is checked against the original order and parameters, including
+the sign of a zero scale. Three rounds span this epilogue. The ordinary
+`p.placements(s)` enumerator remains available without egglog.
+
+### Compare unrolling on complete workloads
+
+```python
+from loopty.loopy_ext import Mma
+
+tile = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
+layout = (tile.stage("A", "B")
+          .copy_async(depth=8, padding=(0, 0), swizzle=("A", "B"))
+          .group_blocks(rows=8))
+control = layout.pipeline(stages=3)
+candidate = layout.pipeline(stages=3, unroll=3)
+```
+
+Run `python benchmarks/fused_gemm.py 1024x1024x1024 --relu --pipeline-pairs --cuda-graph`
+to compare these two schedules alongside 64×32 and 128×64 pairs. The
+three pairs use factors 3, 8 and 2 respectively against factor 1. Omit
+`--cuda-graph` for eager wall times. Graph mode runs each warmed operation
+on a nonblocking stream, captures it on that same stream, rechecks replay
+after a fresh output fill and times complete replay batches with CUDA
+events. This includes both launches of split vendor paths. CuPy matmul
+is omitted in graph mode. The JSON field `timing` identifies the warm
+measurement method. First-call timings always describe eager setup calls.
+
+### Profile one generated kernel
+
+```sh
+python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1 --emit > tile.cu
+ncu --set detailed --kernel-name mma_gemm --launch-skip 1 --launch-count 1 \
+    python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1
+```
+
+For the three-stage example add
+`--tiles 2 4 --depth 8 --swizzle AB --group 8 --stages 3 --unroll 3`
+to the Python arguments and set `--warp-rows 2`.
+
+The first command exports CUDA without a GPU. The second requires
+Nsight Compute and permission to collect performance counters. It targets
+the second of two launches checked on integer-valued inputs against a
+NumPy reference. Compare warp layouts on the same problem, keeping the
+panel depth, padding and pipeline stages fixed. Use the separate benchmark
+for timing because profiling may replay launches.
 
 ### Exchange partial sums within a warp
 
@@ -382,15 +509,18 @@ dispatch. Each method is checked against a host long-double sum.
 
 ### Select a schedule on real inputs
 
-`Gemm.tune` takes an iterable of proposed schedules. The caller supplies
+Use `matmul` from [typed GEMM](../examples/typed_gemm.py) with the
+examples directory on your Python path. The method `p.tune` takes an iterable of proposed schedules. The caller supplies
 a reference on the same device, numerical tolerance and a budget. Candidate
 generation has no authority to enable contraction, MMA or the vendor path.
 
 ```python
 import numpy as np
-from loopty.loopy_ext import Gemm, Simd
+from loopty import Schedule
+from loopty.loopy_ext import Simd
+from typed_gemm import matmul
 
-p = Gemm(128, 128, 128, allow_fma=True)
+p = Schedule(matmul).specialize(m=128, n=128, k=128, allow_fma=True)
 rng = np.random.default_rng(17)
 a, b = (rng.normal(size=(128, 128)) for _ in range(2))
 reference = (a.astype(np.longdouble) @ b.astype(np.longdouble)).astype(float)
@@ -441,41 +571,31 @@ for stage in selection.best.resources:
 could hold simultaneously for this kernel in isolation. A value below one
 indicates unused block capacity even if all work launches together.
 These limits do not measure achieved occupancy or predict execution time.
-When an asynchronous parent has less than a full wave, the default
-evolution policy prioritizes one untried 64×32 tile with the same panel
-layout. It still validates and times that proposal. Custom policies can
-use `trial.resources` to test other ideas. Reports retain the raw attributes,
-and replay collects fresh observations only when requested again.
+Read `trial.resources` to decide which recipes to try next.
 
-### Search from measured parents and replay a report
+### Drive experiments from outside Loopty
 
-Continue with the arrays and reference above.
+Call `p.tune(recipes, ...)` for one batch. To compare additional proposals
+against the same retained bindings, keep a measurement session open.
 
 ```python
-import json
-from loopty.loopy_ext import Evolution
+from loopty.loopy_ext.tuning import measurement_session, schedules_from_report
 
-seeds = [Simd(rows=r, width=8, native=True, contract=True).packed()
-         for r in (4, 8)]
-policy = Evolution(seeds, population=2)
-selection = p.tune(policy, a, b, reference=reference, budget=8,
-                   seed=17, rtol=1e-12, atol=1e-12, include_blas=True)
-saved = json.dumps(selection.to_json(), allow_nan=False)
-restart = Evolution.from_report(json.loads(saved), population=2)
+measure = measurement_session(p, a, b, reference=reference, seed=17,
+                              rtol=1e-12, atol=1e-12, include_blas=True)
+selection = measure([Simd(rows=4), Simd(rows=8)])
+recipes = schedules_from_report(selection.to_json())
 ```
 
-Each generation remeasures all survivors in shuffled order. The fastest
-accepted nonvendor schedules supply parents. The default strategy varies
-tile geometry and data movement. To plug in an agent, supply
-`Evolution(seeds, propose=fn)` where `fn(parents, rng)` yields schedules
-from ranked `Trial` records. The tuner consumes at most one population
-per generation within the total proposal budget. If no seed passes, it
-tries later batches while seeds and budget remain.
+Each call takes a finite batch and retimes all accepted bindings.
+Keep the inputs and reference unchanged. Reports recover recipes and
+discard old scores on replay. Record shape, device and test data separately.
 
-Pass `restart` to another `tune` call to recheck and retime the leading
-recipes. Supply the problem, buffers, permissions and reference again.
-Reports record schedules, generations, timings, checks and refusals.
-Keep the shape, device and test data alongside the report for reproduction.
+The [evolution skill](../.agents/skills/loopty-evolution/SKILL.md) contains
+an editable driver with mutations, crossover and resource-guided proposals.
+For code that previously passed `Evolution` to `p.tune`, import it from the
+skill's `loopty_evolution` script and call
+`policy.run(p, a, b, reference=reference, budget=8)`.
 
 ### Compare with BLAS
 
@@ -591,7 +711,7 @@ can emit the same instruction family, then measure utilization and data reuse.
 | P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Optional shared A panels reuse loads across warps. |
 | P0 both | Numerical contracts and dispatch | Require the permitted rounding, contraction and reduction order, layout, alias and ISA conditions. Retain the existing path on rejection. Compare with BLAS under the same contract. |
 | P1 GPU | Cooperative staging and subgroup reductions | Start with synchronous shared-memory tiles. Check one owner per fill, active lanes, neutral elements, unique writers and barriers. Test non-power-of-two widths and tails. |
-| P1 GPU | Overlap copies with compute | The FP64 copy-group path checks up to three slots. Extend the checked layouts to additional warp grids and tails after measuring them. |
+| P1 GPU | Overlap copies with compute | The FP64 copy-group path checks up to three slots. Three four-warp layouts are available. Partial block tiles still require separate handling. |
 | P1 both | Search and measured selection | Use [e-graphs](egraphs.md) for equivalent contractions, then search tile sizes, packing, vector width and pipeline depth separately. Replay legality checks and compare generated assembly, traffic, spills and wall time. Keep a vendor option for shapes where it wins. |
 
 ### First integration problem

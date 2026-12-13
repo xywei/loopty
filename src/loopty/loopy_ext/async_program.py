@@ -9,7 +9,7 @@ from .epilogue import Epilogue
 
 @dataclass(frozen=True)
 class AsyncProgram:
-    """A 2×2 grid of warps with 128 threads issuing paired FP64 transfers.
+    """A four-warp grid with 128 threads issuing paired FP64 transfers.
 
     Iteration q commits even on the drain path. The consumer starts after
     stages - 1 iterations and releases its slot before the next iteration.
@@ -42,6 +42,12 @@ class AsyncProgram:
     epilogue: Epilogue = Epilogue()
     tiles_m: int = 4
     tiles_n: int = 4
+    warp_rows: int = 2
+    unroll: int = 1
+
+    @property
+    def warp_cols(self) -> int:
+        return 4 // self.warp_rows
 
     @property
     def warp_m(self) -> int:
@@ -53,11 +59,11 @@ class AsyncProgram:
 
     @property
     def block_m(self) -> int:
-        return 2 * self.warp_m
+        return self.warp_rows * self.warp_m
 
     @property
     def block_n(self) -> int:
-        return 2 * self.warp_n
+        return self.warp_cols * self.warp_n
 
     @property
     def traversal(self):
@@ -99,15 +105,20 @@ class AsyncProgram:
             return self.depth, self.block_n
         raise ValueError("expected A or B")
 
+    def copy_threads(self, operand):
+        """Two warps copy the 64 pairs in the narrowest B panel."""
+        rows, cols = self._shape(operand)
+        return min(128, rows * cols // 2)
+
     def rounds(self, operand):
         rows, cols = self._shape(operand)
-        return rows * cols // (2 * 128)
+        return rows * cols // (2 * self.copy_threads(operand))
 
     def copy_coords(self, operand, t, r):
         """Map thread and round to the first element of a contiguous pair."""
         _, cols = self._shape(operand)
         pairs = cols // 2
-        return (128 * r + t) // pairs, 2 * (t % pairs)
+        return (self.copy_threads(operand) * r + t) // pairs, 2 * (t % pairs)
 
     def cuda_coords(self, operand):
         from pymbolic import var

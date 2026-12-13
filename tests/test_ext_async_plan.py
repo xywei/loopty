@@ -33,7 +33,7 @@ def test_checked_pipeline_exports_launch_and_shared_allocation():
     ("plan", "reason"),
     [
         (DIRECT.stage("B").copy_async(), "stage"),
-        (replace(ASYNC, warps=4), "warps"),
+        (replace(ASYNC, warps=8), "warps"),
         (replace(ASYNC, tiles_m=4.0), "tiles_m"),
         (BOTH.copy_async(bytes=8), "16 bytes"),
         (BOTH.copy_async(padding=(1, 2)), "padding"),
@@ -109,3 +109,25 @@ def test_mixed_panel_layout_is_local_to_the_recipe():
     assert "XOR" not in PROBLEM.build(ASYNC).explain()
     (refused,) = PROBLEM.explore([BOTH.copy_async(swizzle=("C",))])
     assert "swizzle" in refused.reason
+
+
+def test_named_chain_preserves_checks_and_permissions():
+    from loopty.loopy_ext import GemmChain, Product
+
+    p = Gemm(128, 64, 16)
+    q = Gemm(128, 64, 64)
+    chain = GemmChain((Product("T", "X", "Y", p), Product("Z", "T", "D", q)))
+    with pytest.raises(ValueError, match="allow_mma"):
+        chain.plan(ASYNC)
+    wide = replace(ASYNC, warps=4, tiles_n=2)
+    plan = chain.plan({"T": wide, "Z": ASYNC}, allow_mma=True)
+    assert plan.inputs == ("X", "Y", "D")
+    assert plan.outputs == ("T", "Z")
+    assert plan.shapes["T"] == (128, 64)
+    assert [stage.arguments for stage in plan.cuda_stages()] == [
+        ("X", "Y", "T"),
+        ("T", "D", "Z"),
+    ]
+    assert replace(p, allow_mma=True).build(wide).plan().outputs == ("C",)
+    with pytest.raises(ValueError, match="exact"):
+        GemmChain((replace(chain[0], exact=True),)).plan(ASYNC, allow_mma=True)

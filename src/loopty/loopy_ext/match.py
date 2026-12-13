@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from .epilogue import Epilogue
 from .plan import Gemm, Mma, Simd
 
 if TYPE_CHECKING:
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
     from loopty.term import Term
 
-    from .evolution import Evolution
+    from .execution import ExecutionPlan
     from .tuning import Selection
 
 
@@ -28,16 +28,24 @@ class Product:
     right: str
     problem: Gemm
     exact: bool = False
+    bias: str | None = None
 
     def _problem(self, allow_fma, allow_mma):
         if self.exact and (allow_fma or allow_mma):
             raise ValueError(f"{self.output} requires exact accumulation")
-        return replace(self.problem, allow_fma=allow_fma, allow_mma=allow_mma)
+        return replace(
+            self.problem,
+            exact=self.exact or self.problem.exact,
+            allow_fma=allow_fma,
+            allow_mma=allow_mma,
+        )
 
     def _inputs(self, buffers):
         if self.output in buffers and buffers[self.output] is None:
             raise ValueError(f"expected an output array for {self.output}")
-        for name in (self.left, self.right):
+        for name in (self.left, self.right, self.bias):
+            if name is None:
+                continue
             if name not in buffers:
                 raise ValueError(f"{self.output} needs input buffer {name}")
         return buffers[self.left], buffers[self.right]
@@ -60,7 +68,13 @@ class Product:
         a, b = self._inputs(buffers)
         try:
             kernel = self._problem(allow_fma, allow_mma).build(schedule)
-            return _bind(kernel, a, b, out=buffers.get(self.output))
+            return _bind(
+                kernel,
+                a,
+                b,
+                out=buffers.get(self.output),
+                bias=None if self.bias is None else buffers[self.bias],
+            )
         except ValueError as exc:
             raise ValueError(
                 f"{self.output} (A={self.left}, B={self.right}): {exc}"
@@ -69,7 +83,7 @@ class Product:
     def tune(
         self,
         buffers: Mapping[str, Any],
-        proposals: Iterable[Simd | Mma] | Evolution,
+        proposals: Iterable[Simd | Mma],
         *,
         reference: Any,
         allow_fma: bool = False,
@@ -80,9 +94,12 @@ class Product:
         if self.exact and options.get("include_blas"):
             raise ValueError(f"{self.output} requires exact accumulation")
         problem = self._problem(allow_fma, allow_mma)
-        return problem.tune(
-            proposals, *self._inputs(buffers), reference=reference, **options
-        )
+        if "bias" in options:
+            raise ValueError("bind the bias by name in buffers")
+        inputs = self._inputs(buffers)
+        if self.bias is not None:
+            options["bias"] = buffers[self.bias]
+        return problem.tune(proposals, *inputs, reference=reference, **options)
 
 
 @dataclass(frozen=True)
@@ -96,7 +113,7 @@ class GemmChain(Sequence[Product]):
         if not self or len(pending) != len(self):
             raise ValueError("need at least one product and one writer per output")
         for p in self:
-            if pending.intersection((p.left, p.right)):
+            if pending.intersection((p.left, p.right, p.bias)):
                 raise ValueError(f"{p.output} reads a result before it is written")
             pending.remove(p.output)
 
@@ -105,6 +122,38 @@ class GemmChain(Sequence[Product]):
 
     def __len__(self):
         return len(self.products)
+
+    def _schedules(self, schedules):
+        if not isinstance(schedules, Mapping):
+            schedules = {p.output: schedules for p in self}
+        if set(schedules) != {p.output for p in self}:
+            raise ValueError("provide one schedule for each output")
+        gpu = isinstance(schedules[self[0].output], Mma)
+        if not all(isinstance(s, Mma if gpu else Simd) for s in schedules.values()):
+            raise ValueError("all passes must use the same backend")
+        return schedules, gpu
+
+    def plan(
+        self, schedules: Mma | Mapping[str, Mma], *, allow_mma: bool = False
+    ) -> ExecutionPlan:
+        """Build a named CUDA plan from matched products in term order."""
+        from .execution import ExecutionPlan, GemmStep
+
+        schedules, gpu = self._schedules(schedules)
+        if not gpu:
+            raise ValueError("a CUDA plan requires Mma schedules")
+        return ExecutionPlan(
+            tuple(
+                GemmStep(
+                    p._problem(False, allow_mma).build(schedules[p.output]),
+                    p.left,
+                    p.right,
+                    p.output,
+                    p.bias,
+                )
+                for p in self
+            )
+        )
 
     def prepare(
         self,
@@ -120,39 +169,14 @@ class GemmChain(Sequence[Product]):
         Calling runs all passes in order and returns a read-only mapping of
         their output buffers. Keep arrays and their storage unchanged.
         """
-        from .runtime import _span
+        from .execution import _prepare_sequence
 
-        if not isinstance(schedules, Mapping):
-            schedules = {p.output: schedules for p in self}
-        if set(schedules) != {p.output for p in self}:
-            raise ValueError("provide one schedule for each output")
-        gpu = isinstance(schedules[self[0].output], Mma)
-        if not all(isinstance(s, Mma if gpu else Simd) for s in schedules.values()):
-            raise ValueError("all passes must use the same backend")
-        bound = dict(buffers)
-        calls = []
-        for p in self:
-            call, bound[p.output] = p._bind(
-                bound, schedules[p.output], allow_fma, allow_mma
-            )
-            calls.append(call)
-        # Per-pass validation already checked layout and device. Prevent a
-        # write from clobbering a differently named input to a later pass.
-        spans = []
-        for name in sorted({n for p in self for n in (p.left, p.right, p.output)}):
-            start, end = _span(bound[name], gpu)
-            for other, lo, hi in spans:
-                if start < hi and lo < end:
-                    raise ValueError(f"{name} and {other} must use disjoint buffers")
-            spans.append((name, start, end))
-        results = MappingProxyType({p.output: bound[p.output] for p in self})
+        schedules, gpu = self._schedules(schedules)
 
-        def run():
-            for fn in calls:
-                fn()
-            return results
+        def bind(p, bound):
+            return p._bind(bound, schedules[p.output], allow_fma, allow_mma)
 
-        return run
+        return _prepare_sequence(self, buffers, bind, gpu=gpu)
 
 
 def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
@@ -162,13 +186,16 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
     describes individual statements. The caller owns graph ordering, layout
     conversions, rewrite permissions and checking the assembled result.
     """
+    import math
+
     import islpy as isl
     from lanky.prelude import Real
+    from lanky.terms import Add, Comparison, Var, structurally_equal
     from lanky.terms import Product as Multiply
-    from lanky.terms import Var, structurally_equal
     from pymbolic.primitives import Subscript
 
     from loopty.term import Reduction
+    from loopty.trace import Chosen
 
     if set(sizes) != set(term.sizes) or any(
         type(v) is not int or v <= 0 for v in sizes.values()
@@ -188,22 +215,35 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
             isl.Set(f"{{[{coords}]:{bounds}}}")
         )
 
-    def shape_of(name):
+    def shape_of(name, rank=2):
         typ = term.array_types[name]
         if (
             typ.dtype != Real
             or typ.domain is not None
             or any(typ.ragged)
-            or len(typ.axes) != 2
+            or len(typ.axes) != rank
             or any(type(x) is not Var or x.name not in sizes for x in typ.axes)
         ):
-            raise ValueError(f"{name} needs a dense Real matrix with named extents")
+            kind = "matrix" if rank == 2 else "vector"
+            raise ValueError(f"{name} needs a dense Real {kind} with named extents")
         return tuple(sizes[x.name] for x in typ.axes)
 
-    products = []
-    for stmt in term.stmts:
+    def product(stmt, total, *, relu=False):
         output = stmt.assignee.array
-        total = stmt.expr
+        bias = None
+        if type(total) is Add and len(total.children) == 2:
+            total, read = total.children
+            if (
+                len(stmt.inames) != 2
+                or not isinstance(read, Subscript)
+                or type(read.aggregate) is not Var
+                or not structurally_equal(read.index_tuple, (Var(stmt.inames[1]),))
+                or shape_of(read.aggregate.name, 1) != shape_of(output)[1:]
+            ):
+                raise ValueError(
+                    f"{output} needs a column bias indexed by the second axis"
+                )
+            bias = read.aggregate.name
         if (
             stmt.kind != "assign"
             or stmt.guard is not None
@@ -254,13 +294,42 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
             or not box(total.domain, (i, j, s), (m, n, k))
         ):
             raise ValueError(f"{output} requires a full rectangular product")
-        products.append(
-            Product(
-                output,
-                left,
-                right,
-                Gemm(m, n, k, transpose_a=ta, transpose_b=tb),
+        return Product(
+            output,
+            left,
+            right,
+            Gemm(
+                m,
+                n,
+                k,
+                transpose_a=ta,
+                transpose_b=tb,
                 exact=total.exactness == "exact",
-            )
+                epilogue=Epilogue(bias=bias is not None, relu=relu),
+            ),
+            exact=total.exactness == "exact",
+            bias=bias,
         )
-    return tuple(products)
+
+    def positive_zero(x):
+        return type(x) is float and x == 0 and math.copysign(1, x) > 0
+
+    def match(stmt):
+        expr = stmt.expr
+        if not isinstance(expr, Chosen):
+            return product(stmt, expr)
+        cond = expr.condition
+        if (
+            type(cond) is Comparison
+            and cond.operator == "<"
+            and positive_zero(cond.right)
+            and positive_zero(expr.then)
+        ):
+            # Tracing may clone the reductions. Check both full domains and
+            # compare their normalized operands, precision and bias bindings.
+            result = product(stmt, expr.else_, relu=True)
+            if result == product(stmt, cond.left, relu=True):
+                return result
+        raise ValueError(f"{stmt.assignee.array} needs ReLU of the same product")
+
+    return tuple(match(stmt) for stmt in term.stmts)

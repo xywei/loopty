@@ -58,21 +58,27 @@ def capture(call, *, out):
             # Finish any lazy compilation and queued work, even on a partial
             # warmup failure. No outstanding writes escape to the caller.
             stream.synchronize()
-        try:
-            stream.begin_capture()
-            try:
-                call()
-            except BaseException:
-                # Even an invalidated capture must be ended. Preserve the
-                # original error if cleanup reports invalidation too.
-                with suppress(Exception):
-                    stream.end_capture()
-                raise
-            graph = stream.end_capture()
-        except cuda.runtime.CUDARuntimeError as exc:
-            # cudaErrorNotSupported and the stream-capture family in
-            # driver_types.h. Execution failures must reach the caller.
-            if exc.status == 801 or 900 <= exc.status <= 908:
-                raise ValueError(f"CUDA graph capture unavailable: {exc}") from exc
-            raise
+        graph = _capture_warmed(call, stream, cuda)
     return _Replay(cuda, device, graph, call, out)
+
+
+def _capture_warmed(call, stream, cuda):
+    """Record a warmed callable on its current nonblocking stream."""
+    try:
+        stream.begin_capture()
+        try:
+            call()
+        except BaseException:
+            # Even an invalidated capture must be ended. Preserve the
+            # original error if cleanup reports invalidation too.
+            with suppress(Exception):
+                stream.end_capture()
+            raise
+        graph = stream.end_capture()
+    except cuda.runtime.CUDARuntimeError as exc:
+        # cudaErrorNotSupported and the stream-capture family in
+        # driver_types.h. Execution failures must reach the caller.
+        if exc.status == 801 or 900 <= exc.status <= 908:
+            raise ValueError(f"CUDA graph capture unavailable: {exc}") from exc
+        raise
+    return graph

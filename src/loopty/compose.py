@@ -247,6 +247,11 @@ def rename_expr(expr: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -
             outer=(
                 None if expr.outer is None else rename_set(expr.outer, names, exprs)
             ),
+            clause=(
+                None
+                if expr.clause is None
+                else rename_expr(expr.clause, names, exprs)
+            ),
         )
     if isinstance(expr, prim.Variable):
         if expr.name in exprs:

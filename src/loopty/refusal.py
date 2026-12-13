@@ -56,6 +56,7 @@ __all__ = [
     "GuardNotRead",
     "NeedsHostValues",
     "RefusedNatively",
+    "WrappedCondition",
     "naming_the_fix",
     "refuse_where_native_does",
 ]
@@ -549,6 +550,9 @@ class Span(NamedTuple):
     points: isl.Set | None
     stmt: Stmt
     why: str | None = None
+    #: Whether the arithmetic is a sum's ``if`` clause's, for
+    #: :func:`condition_spans`.
+    of_sum: bool = False
 
 
 def subscript_spans(term: Term) -> tuple[Span, ...]:
@@ -586,32 +590,7 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
     in_conditions: list[Span] = []
 
     def add(node: Any, points: isl.Set, stmt: Stmt, into: list[Span]) -> None:
-        if isinstance(node, _CONVERTING):
-            operands = _operands(node)
-            steps = promotion.steps(node)
-            prefixes = []
-            for position in range(1, len(operands)):
-                prefix = node
-                if position < len(operands) - 1:
-                    prefix = type(node)(operands[: position + 1])
-                native = (
-                    steps[position - 1].native
-                    if position - 1 < len(steps)
-                    else promotion.types(node)[0]
-                )
-                prefixes.append((prefix, native))
-        else:
-            prefixes = [(node, promotion.types(node)[0])]
-        for prefix, native in prefixes:
-            dtypes = tuple(
-                dict.fromkeys(
-                    sample.dtype
-                    for sample in native or ()
-                    if isinstance(sample, np.integer)
-                )
-            )
-            if dtypes:
-                into.append(Span(prefix, dtypes, points, stmt))
+        _add_spans(promotion, node, points, stmt, into)
 
     def visit(
         expr: Any, points: isl.Set, stmt: Stmt, into: list[Span] | None
@@ -621,19 +600,27 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
         if expr is None:
             return
         if isinstance(expr, Reduction):
-            if (
+            if expr.clause is not None:
+                # The clause is asked over the sum's points before it.
+                summed = (
+                    expr.loop_domain if expr.loop_domain is not None
+                    else expr.domain
+                )
+                visit(expr.clause, summed, stmt, in_conditions)
+            elif (
                 expr.loop_domain is not None
                 and _clause_possible(expr, stmt)
                 and numpy_scalars.intersection(
                     expr.domain.get_var_names(isl.dim_type.param)
                 )
+                and not _traced(term)
             ):
                 in_conditions.append(Span(
                     None, (), None, stmt,
                     why="the if clause of a sum in it reads an integer scalar, "
                     "and the term does not keep the clause's arithmetic to "
-                    "bound it. No spelling of such a sum avoids this yet, so "
-                    "the call checks it on its values at every size",
+                    "bound it, so the call checks it on its values at every "
+                    "size",
                 ))
             visit(expr.body, expr.domain, stmt, into)
             return
@@ -683,6 +670,53 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
     return (*in_subscripts, *in_conditions)
 
 
+def _add_spans(
+    promotion: Any, node: Any, points: isl.Set | None, stmt: Stmt, into: list[Span]
+) -> None:
+    """Add a :class:`Span` for ``node``, and for each prefix numpy computes first.
+
+    numpy computes ``a + b + c`` as ``(a + b) + c``, each step in its own
+    dtype (:meth:`loopty.promotion.Promotion.steps`), so every left-to-right
+    prefix of a sum or a product of several is bounded against its own.
+    """
+    if isinstance(node, _CONVERTING):
+        operands = _operands(node)
+        steps = promotion.steps(node)
+        prefixes = []
+        for position in range(1, len(operands)):
+            prefix = node
+            if position < len(operands) - 1:
+                prefix = type(node)(operands[: position + 1])
+            native = (
+                steps[position - 1].native
+                if position - 1 < len(steps)
+                else promotion.types(node)[0]
+            )
+            prefixes.append((prefix, native))
+    else:
+        prefixes = [(node, promotion.types(node)[0])]
+    for prefix, native in prefixes:
+        dtypes = tuple(
+            dict.fromkeys(
+                sample.dtype
+                for sample in native or ()
+                if isinstance(sample, np.integer)
+            )
+        )
+        if dtypes:
+            into.append(Span(prefix, dtypes, points, stmt))
+
+
+def _traced(term: Term) -> bool:
+    """Whether ``term`` came of a trace, which keeps every sum's ``if`` clause.
+
+    A traced statement has the source's text; one written by hand has none,
+    and a sum of it whose domain a clause may have narrowed has no clause to
+    bound (:attr:`loopty.term.Reduction.clause`).
+    """
+    return all(stmt.text for stmt in term.stmts)
+
+
 def _abs_call(expr: Any) -> bool:
     """Whether ``expr`` is Python's ``abs`` of one value, as the trace keeps it."""
     return (
@@ -729,8 +763,18 @@ def wrapping_spans(
     return found
 
 
-def _span_fault(term: Term, span: Span, sizes: Mapping[str, int]) -> str | None:
-    """Why ``span`` may leave a dtype it is computed in at ``sizes``, or ``None``."""
+def _span_fault(
+    term: Term,
+    span: Span,
+    sizes: Mapping[str, int],
+    *,
+    consequence: str = "the facts would not hold",
+) -> str | None:
+    """Why ``span`` may leave a dtype it is computed in at ``sizes``, or ``None``.
+
+    ``consequence`` says what a wrap would do, after "numpy would wrap it
+    there, and".
+    """
     stmt = span.stmt
     if span.why is not None:
         return f"{_said(term, stmt.id)}: {span.why}"
@@ -828,9 +872,176 @@ def _span_fault(term: Term, span: Span, sizes: Mapping[str, int]) -> str | None:
         return (
             f"{written} is computed in {dtype} and may reach {value[0]} to "
             f"{value[1]} at these sizes{because}, past what {dtype} holds: "
-            f"numpy would wrap it there, and the facts would not hold{fix}"
+            f"numpy would wrap it there, and {consequence}{fix}"
         )
     return None
+
+
+class WrappedCondition(_CallRefusal):
+    """A condition isl states exactly wraps natively, and the runs would differ.
+
+    isl counts a guard's arithmetic in mathematical integers, and the
+    compiled kernel visits only the points isl finds; numpy computes it in
+    the operands' types, and where it wraps the native run takes the branch
+    the wrapped value chooses: ``if i + k < n`` of a ``Nat`` ``k`` near the
+    int64 limit holds natively where ``i + k`` wraps to a negative number.
+    At sizes where a guard may wrap the call walks the statement over its
+    loops with the guard computed natively, and raises this where numpy
+    would run an instance isl leaves out and the instance raises nothing
+    there (:func:`_check_concrete_values`); a sum's ``if`` clause that may
+    wrap refuses the sizes outright. The message names the instance, the
+    arithmetic, its dtype and its range (:func:`condition_spans`).
+    """
+
+
+def condition_spans(term: Term) -> tuple[Span, ...]:
+    """The arithmetic of the conditions isl states, computed in a numpy integer.
+
+    A statement's guard, each condition of its path, and a sum's ``if``
+    clause narrow the points the term runs at, and where isl states one,
+    an affine comparison of loop variables, sizes and integer scalars
+    (:attr:`loopty.term.Stmt.unnarrowed` lists the rest), isl decides in
+    mathematical integers which points the compiled kernel visits; a
+    guard's predicate, computed in numpy's types, is asked only at those.
+    numpy computes it in the operands' types, so each operation of
+    such a comparison whose native type is a numpy integer is a
+    :class:`Span`, bounded at each size (:func:`wrapping_conditions`) over
+    the points the condition is asked at. A comparison that reads an array
+    or compares with ``!=`` is computed at run time, by the compiled kernel
+    in numpy's types as natively, and is left out. Unlike
+    :func:`subscript_spans` these are asked whether or not a subscript has
+    arithmetic of its own: a wrapped guard changes what the kernel writes,
+    not only where it reads.
+    """
+    from loopty.promotion import Promotion
+
+    promotion = Promotion(term)
+    found: list[Span] = []
+
+    def operations(expr: Any, points: isl.Set | None, stmt: Stmt) -> None:
+        from lanky.terms import init_args
+
+        if isinstance(expr, Access | prim.Subscript | Reduction):
+            return
+        if isinstance(expr, tuple | list):
+            for item in expr:
+                operations(item, points, stmt)
+            return
+        if not isinstance(expr, prim.ExpressionNode):
+            return
+        if isinstance(expr, (*_CONVERTING, Abs)) or _abs_call(expr):
+            _add_spans(promotion, expr, points, stmt, found)
+        for arg in init_args(expr):
+            operations(arg, points, stmt)
+
+    def condition(expr: Any, points: isl.Set | None, stmt: Stmt) -> None:
+        if isinstance(expr, prim.Comparison):
+            if expr.operator != "!=" and not _reads_an_array(expr):
+                operations((expr.left, expr.right), points, stmt)
+            return
+        if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+            for child in expr.children:
+                condition(child, points, stmt)
+            return
+        if isinstance(expr, prim.LogicalNot):
+            condition(expr.child, points, stmt)
+
+    for stmt in (*term.stmts, *term.evaluations):
+        loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
+        if stmt.path:
+            for asked, points in stmt.path:
+                condition(asked, points, stmt)
+        else:
+            condition(stmt.guard, loops, stmt)
+    guards = len(found)
+    for stmt in (*term.stmts, *term.evaluations):
+        for node in walk(stmt.expr):
+            if isinstance(node, Reduction) and node.clause is not None:
+                summed = (
+                    node.loop_domain if node.loop_domain is not None
+                    else node.domain
+                )
+                condition(node.clause, summed, stmt)
+    return (
+        *found[:guards],
+        *(span._replace(of_sum=True) for span in found[guards:]),
+    )
+
+
+def _reads_an_array(expr: Any) -> bool:
+    """Whether ``expr`` reads a cell of an array, which isl does not state."""
+    return any(isinstance(node, Access | prim.Subscript) for node in walk(expr))
+
+
+def wrapping_conditions(
+    term: Term,
+    sizes: Mapping[str, int],
+    stmt: Stmt | None = None,
+    *,
+    of_sum: bool | None = None,
+) -> list[tuple[str, str]]:
+    """Each condition of ``term`` that may wrap at ``sizes``: its statement and why.
+
+    Each of :func:`condition_spans` bounded as :func:`wrapping_spans` bounds
+    a subscript's; empty where none can wrap. ``stmt`` keeps one statement's,
+    and ``of_sum`` the sums' clauses alone (``True``) or the statements'
+    conditions alone (``False``).
+    """
+    found: list[tuple[str, str]] = []
+    for span in term.condition_spans:
+        if stmt is not None and span.stmt.id != stmt.id:
+            continue
+        if of_sum is not None and span.of_sum is not of_sum:
+            continue
+        why = _span_fault(
+            term, span, sizes,
+            consequence=(
+                "the native run would take the branch the wrapped value "
+                "chooses, which the compiled kernel, deciding the condition "
+                "by isl's exact count, does not"
+            ),
+        )
+        if why is not None and (span.stmt.id, why) not in found:
+            found.append((span.stmt.id, why))
+    return found
+
+
+def _refuse_wrapping_clauses(
+    term: Term, stmt: Stmt, sizes: Mapping[str, int]
+) -> None:
+    """Raise :class:`WrappedCondition` where a sum's clause in ``stmt`` may wrap.
+
+    The replay sums over the points isl leaves, as the compiled kernel
+    does, and does not compute the clause natively, so nothing follows
+    numpy there: the call is refused at these sizes, in words.
+    """
+    if not term.condition_spans:
+        return
+    found = wrapping_conditions(term, sizes, stmt, of_sum=True)
+    if not found:
+        return
+    refusal = WrappedCondition(
+        f"the compiled run of {term.name} refuses these sizes and scalars: "
+        f"{found[0][1]}. The if clause of a sum is decided by isl over the "
+        "points it sums, and a run that computed it natively would take "
+        "other points. Values whose arithmetic stays in its dtype are run"
+    )
+    refusal.statement = stmt.id
+    raise refusal
+
+
+def _wrapped_guards(term: Term, sizes: Mapping[str, int]) -> dict[str, str]:
+    """The statements whose guard may wrap at ``sizes``, each with why.
+
+    Their points are walked over their loops by the replay, with the guard
+    computed natively, as the body does (:func:`_check_concrete_values`).
+    """
+    if not term.condition_spans:
+        return {}
+    found: dict[str, str] = {}
+    for stmt_id, why in wrapping_conditions(term, sizes, of_sum=False):
+        found.setdefault(stmt_id, why)
+    return found
 
 
 def _capital(text: str) -> str:
@@ -1193,6 +1404,8 @@ def refuse_where_native_does(
     sizes = resolve_sizes(dict(term.params), supplied)
     walk_ = walk_of(term)
     flags = walk_.flags
+    # Statements whose guard numpy may compute otherwise than isl counts it.
+    wrapped = _wrapped_guards(term, sizes)
     deferred: _CallRefusal | None = None
     checked_values = False
     needs_values: set[str] = set()
@@ -1203,6 +1416,11 @@ def refuse_where_native_does(
         try:
             units, store = walk_.statement(position)
             _ask(units, stmt, sizes, needs_values)
+            _refuse_wrapping_clauses(term, stmt, sizes)
+            if stmt.id in wrapped:
+                if not values:
+                    raise NeedsHostValues(stmt.id, "condition")
+                needs_values.add(stmt.id)
             try:
                 if store is not None:
                     store(sizes, supplied if values else None)
@@ -1211,7 +1429,7 @@ def refuse_where_native_does(
             if needs_values and not checked_values:
                 if not values:
                     raise NeedsHostValues(stmt.id)
-                concrete = _check_concrete_values(term, supplied, flags)
+                concrete = _check_concrete_values(term, supplied, flags, wrapped)
                 if concrete is not None:
                     return concrete
                 checked_values = True
@@ -1236,6 +1454,17 @@ def refuse_where_native_does(
             deferred.checks = before
             deferred.statement = stmt.id
             break
+    if deferred is None:
+        for stmt in term.evaluations:
+            # A discarded condition is computed natively before its call.
+            _refuse_wrapping_clauses(term, stmt, sizes)
+            if stmt.id in wrapped and not checked_values:
+                if not values:
+                    raise NeedsHostValues(stmt.id, "condition")
+                concrete = _check_concrete_values(term, supplied, flags, wrapped)
+                if concrete is not None:
+                    return concrete
+                checked_values = True
     if _check_access_values(term, sizes):
         unnarrowed = any(stmt.unnarrowed for stmt in term.stmts)
         if unnarrowed and walk_.generated is not kernel:
@@ -1250,7 +1479,7 @@ def refuse_where_native_does(
         if not checked_values:
             if not values:
                 raise NeedsHostValues(term.name)
-            concrete = _check_concrete_values(term, supplied, flags)
+            concrete = _check_concrete_values(term, supplied, flags, wrapped)
             if concrete is not None:
                 if deferred is not None and deferred.statement == concrete.statement:
                     return deferred
@@ -1425,8 +1654,11 @@ def _ask(
 
 
 def _check_concrete_values(
-    term: Term, supplied: Mapping[str, Any], flags: set[str]
-) -> RefusedNatively | None:
+    term: Term,
+    supplied: Mapping[str, Any],
+    flags: set[str],
+    wrapped: Mapping[str, str] | None = None,
+) -> _CallRefusal | None:
     """Run the existing NumPy term interpreter on private written buffers.
 
     Counted in :data:`_VALUE_CHECKS`: a call whose walk ran this is not
@@ -1436,13 +1668,134 @@ def _check_concrete_values(
     of a masked store, or a value produced by an earlier program call. Walking
     the source schedule keeps those reads, writes and checkpoint failures in
     their native order. Successful calls still execute their compiled schedule.
+
+    ``wrapped`` names the statements whose guard numpy may compute otherwise
+    than isl counts it at these sizes (:func:`_wrapped_guards`), each with
+    why. Those are walked over their loops, not over the points isl leaves,
+    with the guard computed natively, as the body runs: a point where it holds
+    natively and isl's count leaves out runs the statement here, so that an
+    access it makes out of bounds is raised as natively, and where it runs
+    without one the call is refused in words (:class:`WrappedCondition`),
+    since the compiled kernel would not run it there. Where the guard fails
+    natively inside isl's points the compiled kernel's predicate, computed in
+    numpy's types, skips it too.
     """
     _VALUE_CHECKS[0] += 1
+    from dataclasses import replace
+
     from loopty.executor import _copy
-    from loopty.interpret import CheckFailed, _Run
+    from loopty.interpret import CheckFailed, _enumerate, _fix_param, _Run
+    from loopty.lower import guarded_on_its_loops
+
+    wrapped = dict(wrapped or {})
+    exact = {
+        stmt.id: stmt
+        for stmt in (*term.stmts, *term.evaluations)
+        if stmt.id in wrapped and stmt.loop_domain is not None
+    }
+    # The kernel runs these over their loops too, the guard a predicate in
+    # numpy's types: it leaves out no instance the body runs. A discarded
+    # condition writes nothing, and only what it raises natively counts.
+    scalars = [name for name, typ in term.params if not isinstance(typ, ArrType)]
+    statements = {stmt.id for stmt in term.stmts}
+    on_loops = {
+        name for name, stmt in exact.items()
+        if name not in statements or guarded_on_its_loops(stmt, scalars)
+    }
+    walked = term
+    if exact:
+        walked = replace(
+            term,
+            stmts=tuple(
+                replace(stmt, domain=stmt.loop_domain) if stmt.id in exact else stmt
+                for stmt in term.stmts
+            ),
+            evaluations=tuple(
+                replace(stmt, domain=stmt.loop_domain) if stmt.id in exact else stmt
+                for stmt in term.evaluations
+            ),
+        )
+    outside: dict[tuple[str, tuple], set[tuple[int, ...]] | None] = {}
 
     class ConversionCheck(_Run):
+        def left_out(self, member: Any, point: Mapping[str, Any]) -> bool:
+            """Whether isl's count leaves out the instance at ``point``.
+
+            Where a parameter of the statement's domain has no value here,
+            every instance may be, which refuses wherever the guard holds.
+            """
+            stmt = exact[member.stmt.id]
+            if stmt.id in on_loops:
+                return False
+            read = tuple(sorted(member.read.items()))
+            key = (stmt.id, read)
+            if key not in outside:
+                known = {**self._known(), **member.read}
+                sets = []
+                for domain in (stmt.loop_domain, stmt.domain):
+                    for name in domain.get_var_names(isl.dim_type.param):
+                        if name not in known:
+                            break
+                        domain = _fix_param(domain, name, known[name])
+                    else:
+                        sets.append(domain)
+                        continue
+                    break
+                if len(sets) == 2:
+                    rest = sets[0].subtract(sets[1])
+                    outside[key] = set(
+                        _enumerate(rest, range(rest.dim(isl.dim_type.set)))
+                    )
+                else:
+                    outside[key] = None
+            found = outside[key]
+            if found is None:
+                return True
+            return tuple(int(point[name]) for name in stmt.inames) in found
+
+        def has_point(self, member: Any) -> bool:
+            """Whether ``member`` has an instance where the walk is now."""
+            if member.points is not None:
+                return bool(member.points)
+            self.read_bounds(member, len(member.stmt.inames))
+            return not member.pending and not member.space.is_empty()
+
         def instance(self, member: Any) -> None:
+            stmt = member.stmt
+            if stmt.id in exact and self.has_point(member):
+                point = {**member.read, **member.env}
+                if self.left_out(member, point) and self.holds(member, point):
+                    # Natively the body runs this instance; compiled, isl's
+                    # count leaves it out.
+                    self.checked(member)
+                    where = ", ".join(
+                        f"{name} = {point[name]}" for name in stmt.inames
+                    )
+                    refusal = WrappedCondition(
+                        f"the compiled run of {term.name} refuses this call: "
+                        f"{_said(term, stmt.id)} runs natively at {where}, "
+                        "where isl's exact count of its condition leaves it "
+                        "out, so the compiled kernel would not run it there. "
+                        f"{_capital(wrapped[stmt.id])}"
+                    )
+                    refusal.statement = stmt.id
+                    refusal.checks = _checks_before(stmt, flags)
+                    raise refusal
+            self.checked(member)
+
+        def holds(self, member: Any, point: Mapping[str, Any]) -> bool:
+            """Whether the guard of ``member`` holds natively at ``point``."""
+            guard = member.stmt.guard
+            if guard is None:
+                return True
+            try:
+                return self.truth(guard, point)
+            except IndexError as error:
+                raise IndexError(
+                    f"{term.name}, {_said(term, member.stmt.id)}: {error}"
+                ) from error
+
+        def checked(self, member: Any) -> None:
             try:
                 super().instance(member)
             except IndexError as error:
@@ -1468,7 +1821,7 @@ def _check_concrete_values(
         for name, value in supplied.items()
     }
     try:
-        ConversionCheck(term, copies).run(limit=None)
+        ConversionCheck(walked, copies).run(limit=None)
     except IndexError:
         # The access failed before a compiled buffer was touched. Expose
         # precisely the preceding writes, as the native call does.
@@ -1481,7 +1834,7 @@ def _check_concrete_values(
             else:
                 original[...] = checked
         raise
-    except RefusedNatively as refusal:
+    except (RefusedNatively, WrappedCondition) as refusal:
         if refusal.checks or _has_earlier_call(term, refusal.statement):
             return refusal
         raise

@@ -288,8 +288,9 @@ class Compiled:
         (:func:`loopty.refusal.walk_of`) and the accesses whose in-bounds
         fact the sizes leave open (:attr:`loopty.term.Term.access_check_sizes`),
         with the index arithmetic each size bounds
-        (:attr:`loopty.term.Term.subscript_spans`), which the first call made
-        otherwise. One that raises is left to the
+        (:attr:`loopty.term.Term.subscript_spans`) and the arithmetic of the
+        conditions isl states (:attr:`loopty.term.Term.condition_spans`),
+        which the first call made otherwise. One that raises is left to the
         call, which raises it where it did.
         """
         from loopty.isl_reading import declining
@@ -301,6 +302,7 @@ class Compiled:
             try:
                 term.access_check_sizes  # noqa: B018 - a cached property, made now
                 term.subscript_spans  # noqa: B018 - a cached property, made now
+                term.condition_spans  # noqa: B018 - a cached property, made now
             except Exception:  # noqa: BLE001 - raised again where a call asks it
                 pass
 
@@ -896,6 +898,7 @@ class Compiled:
             except NeedsHostValues as needs:
                 refused = _NEEDS_VALUES
                 replayed_for = str(needs.args[0]) if needs.args else term.name
+                replayed_because = needs.args[1] if len(needs.args) > 1 else None
         if refused is not None and refused is not _NEEDS_VALUES:
             # A program's later call refused at these sizes: run() runs the
             # program up to it, and a compiled call refuses before it runs.
@@ -907,6 +910,7 @@ class Compiled:
         }
         if refused is _NEEDS_VALUES:
             made["replayed_for"] = replayed_for
+            made["replayed_because"] = replayed_because
         if self._queue is not None:
             import pyopencl.array as cla
 
@@ -965,13 +969,28 @@ class Compiled:
             _said,
             resting_accesses,
             undecided_accesses,
+            wrapping_conditions,
             wrapping_spans,
         )
 
         term = self._term
         stmt = sized.get("replayed_for", term.name)
         causes = []
-        if any(s.id == stmt for s in term.stmts):
+        wrapped = wrapping_conditions(term, sizes, of_sum=False)
+        if wrapped:
+            what = "; ".join(why for _stmt, why in wrapped[:2]) + (
+                "; ..." if len(wrapped) > 2 else ""
+            )
+            causes.append(
+                "a condition whose arithmetic may wrap natively at these "
+                "sizes, where isl decides it by its exact count. The body runs "
+                "each such statement over its loops with the condition "
+                "computed as numpy computes it, and the call is refused where "
+                f"numpy would run an instance the kernel leaves out. {what}"
+            )
+        if sized.get("replayed_because") != "condition" and any(
+            s.id == stmt for s in term.stmts
+        ):
             # The walk needed the values for a statement's own conversion or
             # store, before any access was asked.
             causes.append(

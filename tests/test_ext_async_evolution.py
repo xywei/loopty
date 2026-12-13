@@ -6,7 +6,8 @@ from random import Random
 
 import pytest
 
-from loopty.loopy_ext import Evolution, Gemm, Mma, tuning
+from evolution_driver import Evolution
+from loopty.loopy_ext import Gemm, Mma, tuning
 from loopty.loopy_ext.plan import AsyncCopy
 
 DIRECT = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
@@ -63,7 +64,7 @@ def test_async_neighbors_include_direct_and_synchronous_comparisons():
         ((4, 4), ()),
     } <= {(copy.padding, copy.swizzle) for copy in copies}
     assert _children(parent, limit=2) == children[:2]
-    problem = Gemm(128, 64, 16, allow_mma=True)
+    problem = Gemm(256, 128, 16, allow_mma=True)
     for child in children:
         if child.movement is not None:
             assert problem.build(child).checks
@@ -76,17 +77,25 @@ def test_async_neighbors_include_direct_and_synchronous_comparisons():
         replace(DIRECT, instruction="m8n8k4"),
         replace(DIRECT, tiles_m=1),
         replace(DIRECT, tiles_n=1),
-        replace(DIRECT, warps=(4, 1)),
+        replace(DIRECT, warps=(4, 2)),
     ],
 )
 def test_async_crossover_respects_geometry_and_staging(other):
     assert all(s.movement is None for s in _children(other))
     for child in _children(STAGED.copy_async(), other):
         if child.movement is not None:
+            assert child.grid in ((1, 4), (2, 2), (4, 1))
             assert child.group_rows in (1, 2, 4, 8)
             assert child.tiles_m in (2, 4) and child.tiles_n in (2, 4)
             assert (
-                replace(child, tiles_m=4, tiles_n=4, movement=None, group_rows=1)
+                replace(
+                    child,
+                    tiles_m=4,
+                    tiles_n=4,
+                    warps=(2, 2),
+                    movement=None,
+                    group_rows=1,
+                )
                 == STAGED
             )
 
@@ -152,3 +161,31 @@ def test_async_geometry_search_and_launch():
             assert k.launch == (256 // (32 * m) * (128 // (16 * n)), 128)
             assert k.shared_bytes == 2 * 8 * 8 * (32 * m + 16 * n)
             assert f"{32 * m} × {16 * n} block tile" in k.explain()
+
+
+def test_panel_unroll_is_a_replayable_hint():
+    p = Gemm(256, 128, 40, allow_mma=True)
+    s = STAGED.copy_async(padding=(0, 0), swizzle=("A", "B")).pipeline(stages=3)
+    baseline = p.build(s)
+    choices = _children(s)
+    for factor in (1, 2, 3, 4, 6, 8):
+        candidate = s.pipeline(stages=3, unroll=factor)
+        assert candidate == s or candidate in choices
+        k = p.build(candidate)
+        assert k.launch == baseline.launch and k.shared_bytes == baseline.shared_bytes
+        assert k.source() == baseline.source().replace(
+            "#pragma unroll 1", f"#pragma unroll {factor}"
+        )
+        assert candidate.pipeline(stages=2).movement.unroll == factor
+        report = tuning.Selection((_trial(candidate),), (), None).to_json()
+        assert Evolution.from_report(json.loads(json.dumps(report))).initial == (
+            candidate,
+        )
+        report["trials"][0]["schedule"]["movement"].pop("unroll")
+        assert Evolution.from_report(report).initial == (s,)
+    assert s.pipeline(stages=3, unroll=3) in _children(
+        STAGED.copy_async(padding=(0, 0), swizzle=("A", "B"))
+    )
+    for bad in (0, True, 2.0, -1, 9, "2"):
+        with pytest.raises(ValueError, match="unroll"):
+            p.build(s.pipeline(stages=3, unroll=bad))

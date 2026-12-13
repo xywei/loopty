@@ -1,18 +1,23 @@
-"""Bounded proposal generation. Only measured, accepted schedules can breed."""
+"""Optional caller-owned search policy for Loopty kernel experiments.
+
+Put the skill's scripts directory on PYTHONPATH and import Evolution.
+Edit the mutations here or supply a custom propose(parents, rng) function.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from itertools import islice
-from typing import TYPE_CHECKING
+from random import Random
 
-from .plan import AsyncCopy, Mma, Simd
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-    from random import Random
-
-    from .tuning import Trial
+from loopty.loopy_ext import Gemm, Mma, Simd
+from loopty.loopy_ext.tuning import (
+    Selection,
+    Trial,
+    measurement_session,
+    schedules_from_report,
+)
 
 
 def _neighbors(s):
@@ -28,6 +33,9 @@ def _neighbors(s):
         if s.vectors == 1:
             yield replace(s, pack=False, block_k=None)
     elif s.movement is not None:
+        for grid in ((1, 4), (2, 2), (4, 1)):
+            if grid != s.grid:
+                yield replace(s, warps=grid)
         for m in (2, 4):
             for n in (2, 4):
                 yield replace(s, tiles_m=m, tiles_n=n)
@@ -44,6 +52,9 @@ def _neighbors(s):
             yield s.group_blocks(rows=rows)
         for stages in (1, 2, 3):
             yield s.pipeline(stages=stages)
+            yield s.pipeline(stages=stages, unroll=stages)
+        for factor in (1, 2, 3, 4, 6, 8):
+            yield s.pipeline(stages=s.movement.stages, unroll=factor)
         for depth in (8, 16):
             yield replace(s, movement=replace(s.movement, depth=depth))
         # Keep plain layouts as controls for each swizzled variant.
@@ -86,6 +97,7 @@ def _cross(left, right):
         movement = replace(
             left.movement,
             stages=right.movement.stages,
+            unroll=right.movement.unroll,
             padding=(left.movement.padding[0], right.movement.padding[1]),
             swizzle=tuple(
                 operand
@@ -131,30 +143,40 @@ class Evolution:
     @classmethod
     def from_report(cls, report: dict, **options) -> Evolution:
         """Seed a fresh search from prior winners. Timings are never reused."""
-        if report.get("version") != 1:
-            raise ValueError("unsupported tuning report version")
-        seeds = []
-        for row in report["trials"]:
-            if row["kind"] == "vendor":
-                continue
-            params = dict(row["schedule"])
-            if row["kind"] == "Mma":
-                if isinstance(params.get("warps"), list):
-                    params["warps"] = tuple(params["warps"])
-                if params.get("movement") is not None:
-                    if not isinstance(params["movement"], dict):
-                        raise ValueError("expected an async copy recipe in report")
-                    movement = dict(params["movement"])
-                    for field in ("padding", "swizzle"):
-                        if isinstance(movement.get(field), list):
-                            movement[field] = tuple(movement[field])
-                    params["movement"] = AsyncCopy(**movement)
-                seeds.append(Mma(**params))
-            elif row["kind"] == "Simd":
-                seeds.append(Simd(**params))
+        return cls(schedules_from_report(report), **options)
+
+    def run(
+        self, problem: Gemm, a, b, *, reference, budget=8, seed=0, **options
+    ) -> Selection:
+        """Measure a bounded search on fixed arrays and one numerical contract.
+
+        Pass the same timing, backend and tolerance options as Gemm.tune.
+        The budget counts submitted recipes, including rejected proposals.
+        Every batch remeasures the retained bindings in shuffled order.
+        """
+        if type(budget) is not int or budget < 1:
+            raise ValueError("budget must be a positive integer")
+        measure = measurement_session(
+            problem, a, b, reference=reference, seed=seed, **options
+        )
+        rng = Random(seed)
+        initial = iter(self.initial)
+        seen = []
+        remaining = budget
+        candidates = tuple(islice(initial, min(remaining, self.population)))
+        while True:
+            selection = measure(candidates)
+            seen.extend(candidates)
+            remaining -= len(candidates)
+            if not remaining:
+                return selection
+            limit = min(remaining, self.population)
+            if any(isinstance(t.schedule, (Simd, Mma)) for t in selection.trials):
+                candidates = self.children(selection.trials, seen, rng, limit)
             else:
-                raise ValueError("unknown schedule in tuning report")
-        return cls(tuple(seeds), **options)
+                candidates = tuple(islice(initial, limit))
+            if not candidates:
+                return selection
 
     def children(self, trials, seen, rng, limit):
         parents = tuple(t for t in trials if isinstance(t.schedule, (Simd, Mma)))[
