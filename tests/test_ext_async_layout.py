@@ -3,9 +3,8 @@
 from dataclasses import replace
 
 import pytest
-
-from loopty.loopy_ext.async_checks import check
-from loopty.loopy_ext.async_program import AsyncProgram
+from benchmarks.kernels.async_checks import check
+from benchmarks.kernels.async_program import AsyncProgram
 
 
 def plan(depth=8, swizzle=("A", "B")):

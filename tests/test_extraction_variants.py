@@ -3,10 +3,15 @@
 from pathlib import Path
 
 import pytest
+from benchmarks.experiments.egraphs import (
+    ContractionSearch,
+    RewriteSearch,
+    proposals,
+    propose,
+)
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.egraphs import ContractionSearch, RewriteSearch, proposals, propose
 
 probe = import_path(
     str(Path(__file__).resolve().parents[1] / "scripts/egraph_probe.py")
@@ -82,7 +87,7 @@ def test_no_change_is_not_a_variant():
 def test_storage_search_keeps_both_replayed_recipes():
     pytest.importorskip("egglog")
     pytest.importorskip("lanky.derivation")
-    from loopty.search import candidates
+    from benchmarks.experiments.search import candidates
 
     base = Schedule(probe.pair)
     request = RewriteSearch(probe.pair.y, rules, variants=2)

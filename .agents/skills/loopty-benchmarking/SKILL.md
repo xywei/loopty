@@ -1,6 +1,6 @@
 ---
 name: loopty-benchmarking
-description: Measure Loopty kernels and compare schedules or BLAS libraries fairly. Use for platform calibration, loopty search, warm and cold timings, throughput, variability, accuracy reports and verification of speedup claims.
+description: Measure Loopty kernels and compare schedules or BLAS libraries fairly. Use for platform calibration, python -m benchmarks.experiments search, warm and cold timings, throughput, variability, accuracy reports and verification of speedup claims.
 ---
 
 # Compare equivalent work
@@ -33,8 +33,8 @@ label. Platform files identify the processor. Keep them outside the checkout.
 
 ```sh
 mkdir -p ~/platforms
-loopty platform measure --out ~/platforms/local.json --label local
-loopty search examples/gaussian_pairs.py --kernel pairs \
+python -m benchmarks.experiments platform measure --out ~/platforms/local.json --label local
+python -m benchmarks.experiments search examples/gaussian_pairs.py --kernel pairs \
   --platform ~/platforms/local.json --within 1e-12 \
   --sizes ne=16384,nk=4,nq=4,nc=4,nm=4 --json out.json
 ```
@@ -43,7 +43,7 @@ Set `--within` from application needs. Supply `--tabulate` only with a
 justified range. Inspect `frontier.table()` for gates, measured points and
 unmeasured candidates. The model prioritizes trials under a limited budget.
 Increase `--budget` or narrow the set if a promising control went unmeasured.
-Use `loopty search --compare A.json B.json` to inspect separate runs.
+Use `python -m benchmarks.experiments search --compare A.json B.json` to inspect separate runs.
 
 The [search protocol](../../../docs/precompute-search.md) uses three warmups
 and three shuffled rounds of seven calls. Look for disjoint ranges and

@@ -11,8 +11,8 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from random import Random
 
-from loopty.loopy_ext import Gemm, Mma, Simd
-from loopty.loopy_ext.tuning import (
+from benchmarks.kernels import Gemm, Mma, Simd
+from benchmarks.kernels.tuning import (
     Selection,
     Trial,
     measurement_session,

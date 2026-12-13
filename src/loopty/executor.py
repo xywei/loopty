@@ -863,11 +863,7 @@ class LoopyExecutor:
             if target_name == "opencl":
                 out = self._run_opencl(kernel, lowering, call)
             else:
-                # The executor object is where loopy keeps its compiled-code
-                # cache; calling the translation unit directly recompiles, and
-                # says so.
-                _event, results = _executor_of(kernel)(**call)
-                out = self._collect(lowering, call, results)
+                out = self._run_c(_executor_of(kernel), lowering, call)
         for name, original in empty.items():
             # The pad is not a result: an empty output stays empty, so that a
             # caller comparing outputs sees the array it passed in.
@@ -959,6 +955,13 @@ class LoopyExecutor:
                 result = np.asarray(value)
                 if result.size == given.size:
                     given[...] = result.reshape(given.shape)
+
+    def _run_c(
+        self, executor: Any, lowering: Lowering, call: dict
+    ) -> dict[str, np.ndarray]:
+        """Launch the checked, laid-out host call on its cached executor."""
+        _event, results = executor(**call)
+        return self._collect(lowering, call, results)
 
     def _run_opencl(
         self, kernel: Any, lowering: Lowering, call: dict

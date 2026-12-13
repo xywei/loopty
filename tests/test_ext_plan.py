@@ -2,8 +2,7 @@
 
 import numpy as np
 import pytest
-
-from loopty.loopy_ext import Gemm, Kernel, Mma, Refusal, Simd
+from benchmarks.kernels import Gemm, Kernel, Mma, Refusal, Simd
 
 
 def test_cpu_plan():

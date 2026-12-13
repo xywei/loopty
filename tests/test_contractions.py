@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from benchmarks.experiments.contractions import propose_contraction
 from lanky.check import import_path
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.contractions import propose_contraction
-from loopty.search import proof_gate
+from loopty.proof_gate import proof_gate
 
 pytest.importorskip("egglog")
 known = pytest.importorskip("lanky.known")
@@ -138,14 +138,14 @@ def test_search_measures_baseline_and_automatic_contraction():
 
 @pytest.mark.parametrize("blocks", [(0,), (-2,), (True,), (1.5,), 4])
 def test_invalid_blocks(blocks):
-    from loopty.egraphs import ContractionSearch
+    from benchmarks.experiments.egraphs import ContractionSearch
 
     with pytest.raises(ValueError, match="blocks"):
         ContractionSearch(rectangular.Y, blocks=blocks)
 
 
 def test_optional_blocks_preserve_unblocked_and_rename_axes():
-    from loopty.egraphs import ContractionSearch, proposals
+    from benchmarks.experiments.egraphs import ContractionSearch, proposals
 
     base = Schedule(rectangular)
     (plain,) = proposals(base, ContractionSearch(rectangular.Y))
@@ -162,8 +162,8 @@ def test_optional_blocks_preserve_unblocked_and_rename_axes():
 
 
 def test_blocked_rectangular_search_replays_both_tail_splits():
-    from loopty.egraphs import ContractionSearch
-    from loopty.search import search
+    from benchmarks.experiments.egraphs import ContractionSearch
+    from benchmarks.experiments.search import search
 
     rng = np.random.default_rng(17)
     args = dict(

@@ -14,9 +14,10 @@ from time import perf_counter
 import numpy as np
 from lanky.check import import_path
 
+from benchmarks.kernels import Epilogue, Gemm, Mma
+from benchmarks.kernels import specialize as specialize_product
+from benchmarks.kernels.tuning import warm_samples
 from loopty import Schedule
-from loopty.loopy_ext import Epilogue, Gemm, Mma
-from loopty.loopy_ext.tuning import warm_samples
 
 
 def proposals(problem, *, geometry=False, placements=False, warp_grids=False):
@@ -74,7 +75,7 @@ def pipeline_pairs(problem):
 
 def graph_samples(cp, calls, out, reference, *, rounds, batch, seed):
     """Time complete, validated graph replays in shuffled CUDA event batches."""
-    from loopty.loopy_ext.graph import _capture_warmed
+    from benchmarks.kernels.graph import _capture_warmed
 
     stream = cp.cuda.get_current_stream()
     graphs = {}
@@ -115,8 +116,8 @@ def specialize(shape, *, scale, relu):
     if relu and scale == 1.0:
         source = Path(__file__).resolve().parents[1] / "examples/typed_gemm.py"
         m, n, k = shape
-        return Schedule(import_path(str(source)).linear).specialize(
-            m=m, n=n, k=k, allow_mma=True
+        return specialize_product(
+            Schedule(import_path(str(source)).linear), m=m, n=n, k=k, allow_mma=True
         )
     return Gemm(
         *shape, allow_mma=True, epilogue=Epilogue(scale=scale, bias=True, relu=relu)
@@ -183,7 +184,7 @@ def _compare(
     vendor = split = None
     reason = None
     if lt:
-        from lt_epilogue import LtUnsupported, prepare_lt
+        from benchmarks.lt_epilogue import LtUnsupported, prepare_lt
 
         try:
             vendor = prepare_lt(a, b, bias, out, relu=relu, scale=scale)

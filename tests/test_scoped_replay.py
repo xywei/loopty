@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch, propose
 from lanky import claim
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, IllegalRewrite, Schedule, kernel
-from loopty.egraphs import RewriteSearch, propose
-from loopty.search import proof_gate
+from loopty.proof_gate import proof_gate
 
 
 @claim

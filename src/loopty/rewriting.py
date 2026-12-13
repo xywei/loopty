@@ -2758,6 +2758,14 @@ def _example_arguments(schedule: Any, kernel: Any) -> Mapping[str, Any] | None:
     return getattr(schedule, "_examples", None)
 
 
+def examples_of(schedule: Any) -> Mapping[str, Any] | None:
+    """The example inputs of ``schedule``, or its file's ``example_inputs()``'s."""
+    found = schedule.examples
+    if found is not None:
+        return found
+    return _file_examples(schedule.source)
+
+
 def _file_examples(kernel: Any) -> Mapping[str, Any] | None:
     """The kernel's inputs in its file's ``example_inputs()``, as ``loopty run``'s."""
     fn = getattr(kernel, "fn", None)

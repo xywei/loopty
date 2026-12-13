@@ -3,14 +3,14 @@
 from copy import deepcopy
 
 import pytest
-from loopy.schedule import EnterLoop, LeaveLoop, RunInstruction
-
-from loopty.backend_evidence import InvalidStorageEvidence
-from loopty.development_window import (
+from benchmarks.development_window import (
     UnsupportedWindow,
     compare_backend_window,
     describe_window,
 )
+from loopy.schedule import EnterLoop, LeaveLoop, RunInstruction
+
+from loopty.backend_evidence import InvalidStorageEvidence
 from loopty.execution_evidence import _linearized
 from test_window import WINDOWS
 

@@ -13,24 +13,17 @@ and that loopty can read:
   nvcc with ``-ccbin``: ``LOOPTY_NVCC_CCBIN`` where set (nvcc refuses a host
   compiler newer than it knows, so a machine whose ``g++`` is too new names
   an older one there), else the ``g++`` on ``PATH``;
-* CUTLASS: the digest of its ``include/`` and the commit loopty could show
-  for it (:func:`loopty.cuda.cutlass.checkout`), never a name taken on trust;
-* loopty's own headers, byte for byte.
+* each explicit include directory and the paths and bytes of all its files.
 
 The cubin, the command, ptxas's log (``-Xptxas -v``) and ``cuobjdump
 -sass``'s output are kept together in a directory named by the key, in
 ``cuda/`` under the build cache's directory (:mod:`loopty.build_cache`:
-``LOOPTY_BUILD_CACHE``, else ``$XDG_CACHE_HOME/loopty/builds``), so that the
-checks on ptxas's words (:func:`ptxas_findings`) read a kept build exactly as
-they read a fresh one. The rules are the build cache's: the directory is made
+``LOOPTY_BUILD_CACHE``, else ``$XDG_CACHE_HOME/loopty/builds``), so that diagnostics
+can read a kept build exactly as they read a fresh one. The directory is made
 for its owner alone, a directory or a file another user owns or may write is
 not read, and ``LOOPTY_BUILD_CACHE=off`` builds in a temporary directory that
 is removed after. A cubin is code the device runs, and is kept with the same
 care as a pickle the host reads.
-
-``sm_90a``, not ``sm_90``: CuTe compiles ``wgmma`` and ``setmaxnreg`` only for
-the architecture-specific feature set, and without it a warpgroup MMA is an
-invalid path at run time.
 """
 
 from __future__ import annotations
@@ -38,7 +31,6 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -46,9 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from loopty.cuda import INCLUDE_DIR
-
-__all__ = ["Build", "Findings", "build_cubin", "build_kernel", "key", "ptxas_findings"]
+__all__ = ["Build", "build_cubin", "build_kernel", "include_digest", "key"]
 
 #: The flags of every build, before the architecture and the include paths.
 FLAGS = (
@@ -63,7 +53,7 @@ FLAGS = (
 )
 
 #: Bumped when what a kept build holds changes, so that no old one is read.
-_FORMAT = 1
+_FORMAT = 2
 
 #: The environment variables nvcc, or the host compiler under it, reads flags
 #: or header search paths from.
@@ -108,7 +98,7 @@ def _program(name: str, what: str) -> str:
     if found is None:
         raise FileNotFoundError(
             f"no {what} named {name!r} on PATH; the CUDA target builds with "
-            "the CUDA toolkit's nvcc (12.8 or later for sm_90a with CuTe) and "
+            "the CUDA toolkit's nvcc and "
             "a host C++ compiler nvcc accepts"
         )
     return str(Path(found).resolve())
@@ -120,19 +110,24 @@ def host_compiler() -> str:
                     "host C++ compiler")
 
 
-def _headers_digest() -> str:
+def include_digest(include: Path) -> str:
+    """SHA-256 over every file under ``include`` (its path and its bytes), in order."""
+    if not include.is_dir():
+        raise NotADirectoryError(include)
     digest = hashlib.sha256()
-    for path in sorted(INCLUDE_DIR.rglob("*")):
-        if path.is_file():
-            digest.update(str(path.relative_to(INCLUDE_DIR)).encode())
-            digest.update(path.read_bytes())
+    for path in sorted(p for p in include.rglob("*") if p.is_file()):
+        name = path.relative_to(include).as_posix().encode()
+        data = path.read_bytes()
+        digest.update(len(name).to_bytes(8, "little") + name)
+        digest.update(len(data).to_bytes(8, "little") + data)
     return digest.hexdigest()
 
 
 def key(source: str, flags: tuple[str, ...], *, nvcc: str, ccbin: str,
-        cutlass: Any) -> str:
-    """The build's key: a SHA-256 over every part listed in this module's doc."""
+        include_dirs: tuple[Path, ...] = ()) -> str:
+    """Hash the compiler inputs, including user-provided header trees."""
     digest = hashlib.sha256()
+
     parts = (
         f"loopty cuda build {_FORMAT}",
         source,
@@ -142,10 +137,8 @@ def key(source: str, flags: tuple[str, ...], *, nvcc: str, ccbin: str,
         ccbin,
         _version(ccbin),
         *(f"{name}={os.environ.get(name, '')}" for name in _NVCC_ENVIRONMENT),
-        cutlass.key(),
-        _headers_digest(),
     )
-    for part in parts:
+    for part in (*parts, *(include_digest(root) for root in include_dirs)):
         data = part.encode()
         digest.update(len(data).to_bytes(8, "little"))
         digest.update(data)
@@ -181,18 +174,18 @@ def _kept(directory: Path) -> Build | None:
                  cached=True)
 
 
-def build_cubin(source: str, *, arch: str = "sm_90a", nvcc: str = "nvcc",
+def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
+                include_dirs: tuple[Path, ...] = (),
                 extra_flags: tuple[str, ...] = ()) -> Build:
     """Compile ``source`` to a cubin for ``arch``, or return the kept build."""
     from loopty.build_cache import _alone
-    from loopty.cuda import cutlass
 
-    found = cutlass.find()
+    roots = tuple(Path(d).resolve() for d in include_dirs)
     nvcc_path = _program(nvcc, "CUDA compiler")
     ccbin = host_compiler()
     flags = (*FLAGS, *extra_flags, f"-arch={arch}", "-ccbin", ccbin,
-             "-I", str(found.include), "-I", str(INCLUDE_DIR))
-    name = key(source, flags, nvcc=nvcc_path, ccbin=ccbin, cutlass=found)
+             *(flag for root in roots for flag in ("-I", str(root))))
+    name = key(source, flags, nvcc=nvcc_path, ccbin=ccbin, include_dirs=roots)
 
     root = _cache_root()
     if root is not None:
@@ -256,60 +249,9 @@ def build_kernel(t_unit: Any, **kwargs: Any) -> Build:
     if arch is None:
         raise ValueError(
             "this kernel's target names no architecture to build for; make it "
-            "with loopty.cuda.CudaTarget('sm_90a')"
+            "with loopty.cuda.CudaTarget(arch)"
         )
     if "arch" in kwargs:
         raise TypeError("build_kernel takes the architecture from the target")
     source = lp.generate_code_v2(t_unit).device_code()
     return build_cubin(source, arch=arch, **kwargs)
-
-
-#: ptxas's words for a warpgroup MMA it could not keep asynchronous.
-_SERIALIZED = re.compile(
-    r"wgmma\.mma_async instructions are serialized|C75(04|09|10|14|20)")
-
-
-@dataclass(frozen=True)
-class Findings:
-    """What ptxas and the SASS say about a build, as the tests read it."""
-
-    serialized: tuple[str, ...]
-    spills: tuple[str, ...]
-    hgmma: int
-    local_memory: int
-    setmaxreg: int
-    registers: tuple[str, ...]
-
-    def failures(self, *, needs_setmaxreg: bool = False) -> list[str]:
-        out = []
-        if self.serialized:
-            out.append("ptxas serialized the warpgroup MMA: " + self.serialized[0])
-        if self.spills:
-            out.append("spills or local memory: " + self.spills[0])
-        if self.hgmma == 0:
-            out.append("no HGMMA in the SASS")
-        if self.local_memory:
-            out.append(f"{self.local_memory} local-memory instructions in the SASS")
-        if needs_setmaxreg and self.setmaxreg == 0:
-            out.append("setmaxnreg asked for and no SETMAXREG in the SASS")
-        return out
-
-
-def ptxas_findings(build: Build) -> Findings:
-    lines = build.ptxas_log.splitlines()
-    serialized = tuple(line for line in lines if _SERIALIZED.search(line))
-    spills = tuple(
-        line for line in lines
-        if re.search(r"\b[1-9]\d* bytes (spill (stores|loads)|stack frame)", line)
-    )
-    registers = tuple(line.strip() for line in lines
-                      if "Used " in line and "registers" in line)
-    sass = build.sass
-    return Findings(
-        serialized=serialized,
-        spills=spills,
-        hgmma=len(re.findall(r"\bHGMMA\b", sass)),
-        local_memory=len(re.findall(r"\b(LDL|STL)\b", sass)),
-        setmaxreg=len(re.findall(r"\bUSETMAXREG\b|\bSETMAXREG\b", sass)),
-        registers=registers,
-    )

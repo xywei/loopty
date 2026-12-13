@@ -5,9 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-
-from loopty.loopy_ext import Epilogue, Gemm, Mma, Refusal, Simd, runtime
-from loopty.loopy_ext.tuning import schedules_from_report
+from benchmarks.kernels import Epilogue, Gemm, Mma, Refusal, Simd, runtime
+from benchmarks.kernels.tuning import schedules_from_report
 
 TILE = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
 GROUPED = TILE.stage("A", "B").copy_async().group_blocks(rows=4)

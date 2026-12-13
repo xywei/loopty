@@ -786,12 +786,5 @@ def rs_pair(Fr, w, Fs, vs):
     along_s(Fs, v, vs)
 
 
-def local_rs(*, n: int, ne: int, nq: int):
-    """The opt-in OpenCL r/s passes, one local plane per (field, element, k)."""
-    from loopty.hexahedra_workgroup import workgroup_passes
-
-    return workgroup_passes(along_r, along_s, n=n, ne=ne, nq=nq)
-
-
 if __name__ == "__main__":
     raise SystemExit(main())

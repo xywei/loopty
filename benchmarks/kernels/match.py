@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from typing import Any
 
+    from loopty.schedule import Schedule
     from loopty.term import Term
 
     from .execution import ExecutionPlan
@@ -333,3 +334,62 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
         raise ValueError(f"{stmt.assignee.array} needs ReLU of the same product")
 
     return tuple(match(stmt) for stmt in term.stmts)
+
+
+def specialize(
+    schedule: Schedule,
+    *,
+    allow_fma: bool = False,
+    allow_mma: bool = False,
+    minimum_rewrite: str = "tested",
+    **sizes: int,
+) -> Gemm:
+    """Infer a single dense product and its output operations for SIMD or MMA.
+
+    Supply concrete extents and only the arithmetic permissions the
+    application allows. Use gemms() for named bindings or multiple passes.
+    """
+    chain = gemms(schedule, minimum_rewrite=minimum_rewrite, **sizes)
+    if len(chain) != 1:
+        raise ValueError("use gemms() for multiple products")
+    return chain[0]._problem(allow_fma, allow_mma)
+
+
+def gemms(
+    schedule: Schedule, *, minimum_rewrite: str = "tested", **sizes: int
+) -> GemmChain:
+    """Specialize dense FP64 products in term order before scheduling loops.
+
+    Sizes override the hints on this schedule. As in search, rewrites must
+    pass the proof gate. Give a rewritten schedule an example including
+    output arrays for the comparison. The returned chain can be unpacked
+    into individual products or bound as a whole with its prepare method.
+    """
+    import islpy as isl
+
+    if minimum_rewrite not in ("tested", "decided", "proved", "certified"):
+        raise ValueError("invalid minimum_rewrite evidence level")
+    if len(schedule.history) != len(schedule.rewrites) or schedule.assumptions:
+        raise ValueError("call gemms() after rewriting and before other steps")
+    term = schedule.term
+    if term.calls or term.evaluations or term.requirements or term.tables:
+        raise ValueError("gemms() requires standalone matrix assignments")
+    products = match_gemms(term, **(schedule.sizes | sizes))
+    # Coordinate zero is the statement number. Executing whole products
+    # in source order must preserve every dependence between instances.
+    deps = schedule._deps_total
+    if (
+        deps is not None
+        and not deps.order_ge(isl.dim_type.in_, 0, isl.dim_type.out, 0).is_empty()
+    ):
+        raise ValueError("GEMM pass order would violate a dependence")
+    if schedule.rewrites:
+        from loopty.proof_gate import proof_gate
+
+        reason, _, _ = proof_gate(schedule, (), minimum=minimum_rewrite)
+        if reason:
+            raise ValueError(
+                f"cannot specialize rewrite: {reason}. For comparisons give "
+                ".example(...) all input and output arrays"
+            )
+    return GemmChain(products)

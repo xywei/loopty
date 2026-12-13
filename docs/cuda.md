@@ -1,8 +1,17 @@
 # The CUDA target (experimental)
 
-`loopty.cuda` writes CUDA through loopy and lets a kernel's tile step be a
-Hopper tensor-core instruction, called through NVIDIA's CuTe. Its first kernel
-is a BF16 matrix product, `examples/cuda/gemm_bf16.py`.
+Use `loopty.cuda.CudaTarget(arch)` to generate CUDA through loopy.
+The target supplies device types and an architecture for nvcc. Use
+`@collective` to declare an external device function, its thread and
+array contract, and a Python reference. Pass its header directories
+to `compiled(t_unit, include_dirs=(header_dir,))` at build time. Plain CUDA
+builds require no external headers.
+
+The [Hopper example](../examples/cuda/gemm_bf16.py) defines a BF16 matrix
+product. Its [collective](../examples/cuda/hopper/mma.py), CuTe header,
+CUTLASS installer and SASS checks live alongside the example in the source
+checkout. The following measurements and hardware requirements refer to
+that particular example.
 
 **Where it stands.** What it builds is correct and checked, and it is slow. The
 matrix product runs at 21 to 24% of cuBLAS's speed on an H200 (sizes 2048 to
@@ -14,12 +23,12 @@ the pipelined path: TMA loads and a pipeline of stages, so that the tensor
 cores work while the next tiles arrive. Until then, use this to read and check
 what a tensor-core kernel looks like in loopy, not to make one fast.
 
-The CUDA builders of [`loopty.loopy_ext`](loopy-extensions.md) are a separate
+The CUDA builders of [`benchmarks.kernels`](loopy-extensions.md) are a separate
 line: they write their own CUDA for fixed shapes and launch it through CuPy.
 This target keeps loopy's own CUDA code generator, adds calls a group of
 threads makes together, and launches through `cuda.core`.
 
-## What you need
+## Running the Hopper example
 
 - An NVIDIA Hopper GPU (compute capability 9.0, built for `sm_90a`).
 - The CUDA toolkit's `nvcc` on `PATH`; tested with CUDA 13.1. nvcc refuses a
@@ -60,22 +69,25 @@ for (int kt = 0; kt <= -1 + nkt; ++kt)
 }
 ```
 
-`loopty::sm90::mma_bf16_64x128` is a function of loopty's header
-`loopty/cuda/sm90.cuh`, which runs CuTe's `SM90_64x128x16_F32BF16BF16_SS` over
+`loopty::sm90::mma_bf16_64x128` is a function of the example's
+[header](../examples/cuda/hopper/include/loopty/cuda/sm90.cuh), which runs CuTe's `SM90_64x128x16_F32BF16BF16_SS` over
 four k-blocks of 16 and waits for it. In the SASS of the built kernel the step
 is four `HGMMA.64x128x16.F32.BF16` instructions between a
 `WARPGROUP.ARRIVE` and a wait, and ptxas keeps them asynchronous (it says
 nothing of serializing them). The compiler unrolls the loop over K by two, so
 the SASS holds three copies of the step, twelve HGMMAs in all.
 
-Build and call it:
+From the repository root, build and call it with host arrays `a_host` and
+`b_host` of shapes `(m, k)` and `(n, k)` respectively.
 
 ```python
 import cupy
 import loopty.cuda
-from loopty.cuda import bfloat16_bits
+from examples.cuda.gemm_bf16 import gemm_kernel
+from examples.cuda.hopper import cutlass
+from examples.cuda.hopper.mma import bfloat16_bits
 
-gemm = loopty.cuda.compiled(gemm_kernel())        # nvcc, once; kept on disk
+gemm = loopty.cuda.compiled(gemm_kernel(), include_dirs=cutlass.include_dirs())
 a = cupy.asarray(bfloat16_bits(a_host))           # (m, k) bfloat16 bits
 b = cupy.asarray(bfloat16_bits(b_host))           # (n, k)
 c = cupy.empty((m, n), dtype=cupy.float32)
@@ -104,7 +116,7 @@ def mma_bf16_64x128(acc, a, b, wg):
     ...  # the reference body: what the call computes, in numpy
 ```
 
-- **The function it calls**, here one of loopty's own over CuTe. What it
+- **The function it calls**, here the example's wrapper over CuTe. What it
   computes is assumed: it is the meaning of a CuTe primitive at a pinned
   CUTLASS commit, and the device tests hold it to the reference body.
 - **The contract**, checked when loopy types the call, describes the arrays
@@ -182,7 +194,7 @@ within
 (K / 16) * 2^-22 * sum_k |a_ik| |b_jk|
 ```
 
-of the exact sum (`loopty.cuda.accumulation_error_bound`). It is a model of
+of the exact sum (`examples.cuda.hopper.mma.accumulation_error_bound`). It is a model of
 the hardware, not a guarantee: the device tests hold the device to it. On
 integer inputs whose partial sums stay below `2^24`, every sum is exact, and
 the result must equal the exact product bit for bit.
@@ -218,8 +230,8 @@ A build is kept on disk, in `cuda/` under the build cache's directory
 everything that decides the cubin and that loopty can read: the source; the
 flags; nvcc's path and version and the `NVCC_PREPEND_FLAGS` and
 `NVCC_APPEND_FLAGS` it reads; the host compiler's path and version (loopty
-always names it to nvcc); the digest of CUTLASS's headers and the commit
-loopty could show for them; and loopty's own headers. The rules are the build
+always names it to nvcc) and each file name and its bytes under the explicit
+`include_dirs` in search order. The rules are the build
 cache's: the directory is made for its owner alone, a build in a directory or
 a file another user owns or may write is not read, and
 `LOOPTY_BUILD_CACHE=off` builds in a temporary directory removed after.
@@ -231,30 +243,30 @@ run repeatable, and a run's record names the cubin it launched by its SHA-256
 
 ## CUTLASS
 
-loopty is tested with CUTLASS v4.9.0, commit `0383f97e16189dd5872503395e2f9be7dcf26c3f`,
-and names it in `loopty.cuda.cutlass`. Get the headers one of two ways:
+The example uses CUTLASS v4.9.0, commit `0383f97e16189dd5872503395e2f9be7dcf26c3f`,
+pinned in `examples.cuda.hopper.cutlass`. Run these commands in a checkout.
 
-- `python -m loopty.cuda.cutlass` (or `loopty.cuda.cutlass.fetch()`) downloads
+- `python -m examples.cuda.hopper.cutlass` (or `examples.cuda.hopper.cutlass.fetch()`) downloads
   GitHub's archive of that commit, checks its SHA-256 against the pinned one,
   and unpacks `include/` and `LICENSE.txt` into
   `$XDG_CACHE_HOME/loopty/cutlass/<commit>/`. An archive that differs is
-  refused, and nothing is unpacked. `python -m loopty.cuda.cutlass ARCHIVE`
+  refused, and nothing is unpacked. `python -m examples.cuda.hopper.cutlass ARCHIVE`
   takes a copy already downloaded, checked the same way. The headers are
-  compiled into device code, so loopty uses the fetched copy only while it is
+  compiled into device code, so the example uses the fetched copy only while it is
   still what it made: the directory, the one above it and every file in it
   belong to you and no one else can write them (the build cache's rule), and
   the headers are the pinned commit's, byte for byte. Otherwise it is refused,
   in words, with what to do: remove the directory and run
-  `python -m loopty.cuda.cutlass` again.
+  `python -m examples.cuda.hopper.cutlass` again.
 - `LOOPTY_CUTLASS_DIR` names a CUTLASS checkout or unpacked archive.
 
 Which CUTLASS a build used is read from its headers, not taken on trust:
-loopty hashes every file under `include/`. Headers whose digest is the pinned
+The example hashes every file under `include/`. Headers whose digest is the pinned
 commit's are that commit; otherwise a git checkout's commit is what git says,
 marked where git sees changes under `include/`; otherwise the commit is
 unknown, and the digest alone names the headers. A CUTLASS other than the
 pinned one, named in `LOOPTY_CUTLASS_DIR`, is used, its builds are kept apart,
-and loopty says so once (`OtherCutlass`); its directory is yours to look after.
+and the example says so once (`OtherCutlass`); its directory is yours to look after.
 
 ## Tests
 

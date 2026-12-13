@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from benchmarks.kernels import Gemm, Mma, tuning
+from benchmarks.kernels.resources import inspect_launch
 
 from evolution_driver import Evolution
-from loopty.loopy_ext import Gemm, Mma, tuning
-from loopty.loopy_ext.resources import inspect_launch
 
 S = (
     Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")

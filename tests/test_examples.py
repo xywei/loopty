@@ -72,7 +72,7 @@ def _path(name: str) -> Path:
 CITES_LANKY_KNOWN = frozenset({"layer_potential"})
 
 #: The demos with a tabulation, whose coefficients mpmath computes: the
-#: search extra, which the released-lanky CI job does not install.
+#: precision extra, which the released-lanky CI job does not install.
 TABULATES = frozenset({"gaussian_pairs"})
 
 
@@ -89,7 +89,7 @@ def _needs_this_lanky(name: str) -> None:
     if name in CITES_LANKY_KNOWN and importlib.util.find_spec("lanky.known") is None:
         pytest.skip(f"{name}.py cites lanky.known, which this lanky does not have")
     if name in TABULATES and importlib.util.find_spec("mpmath") is None:
-        pytest.skip(f"{name}.py tabulates, which needs mpmath (loopty's search extra)")
+        pytest.skip(f"{name}.py tabulates and needs mpmath (loopty's precision extra)")
 
 
 def _invoke(name: str, verb: str) -> tuple[Any, list[dict]]:

@@ -1,6 +1,6 @@
 """The pipeline protocol checker: race freedom of a TMA pipeline under happens-before.
 
-The controls are the protocols loopty lowers to, CUTLASS's sm90 GEMM mainloop
+The controls model two protocols, CUTLASS's sm90 GEMM mainloop
 and FlashAttention-3's K and V pipelines, at a range of stages, warpgroups and
 MMAs in flight; each is accepted, every row decided (the phase bits, left
 canonical, are assumed by construction), and the order found is exact (one
@@ -20,6 +20,7 @@ import pytest
 
 from loopty import pipeline as pl
 from loopty.schedule import IllegalCast
+from loopty.stdlib.pipeline import attention, mainloop
 
 WHERE = {
     "acquire": "gemm.py:30",
@@ -34,7 +35,7 @@ WHERE = {
 
 def gemm(**given):
     """The GEMM mainloop of the examples: a and b staged together, 16 KiB tiles."""
-    return pl.mainloop("p", "n", {"a": 16384, "b": 16384}, where=WHERE, **given)
+    return mainloop("p", "n", {"a": 16384, "b": 16384}, where=WHERE, **given)
 
 
 def refused(protocol):
@@ -108,7 +109,7 @@ def test_the_gemm_ledger_reads_as_sentences() -> None:
 def test_attention_k_and_v_pipelines_are_accepted(stages, warpgroups) -> None:
     """FlashAttention-3's order: K released after wait_group 1, V of j - 1 after
     wait_group 0."""
-    report = pl.check(pl.attention("j", "n", stages=stages, warpgroups=warpgroups))
+    report = pl.check(attention("j", "n", stages=stages, warpgroups=warpgroups))
     assert report.ok, report.refusal()
     assert report.exact and report.handoffs == 2
     said = report.ledger()
@@ -220,7 +221,7 @@ def test_bug_copy_on_the_wrong_stage_from_a_late_tile() -> None:
 
 def test_bug_wrong_parity_in_attention() -> None:
     """The wait for v[j - 1] computing its bit from j's round: first wrong at j = 2."""
-    protocol = pl.attention("j", "n")
+    protocol = attention("j", "n")
     consumer = list(protocol.consumer)
     consumer[2] = replace(consumer[2], phase=lambda j: (j // 2) % 2)
     error = refused(replace(protocol, consumer=tuple(consumer)))

@@ -42,6 +42,7 @@ from __future__ import annotations
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -200,7 +201,8 @@ class CudaKernel:
     with the cubin's bytes, ptxas's log and the SASS.
     """
 
-    def __init__(self, t_unit: Any, *, device: int = 0) -> None:
+    def __init__(self, t_unit: Any, *, device: int = 0,
+                 include_dirs: tuple[Path, ...] = ()) -> None:
         from loopty.cuda.build import build_kernel
 
         self.t_unit = t_unit
@@ -211,7 +213,7 @@ class CudaKernel:
         gsize, lsize = kernel.get_grid_size_upper_bounds_as_exprs(
             t_unit.callables_table)
         self._sizes_exprs = (tuple(gsize), tuple(lsize))
-        self.build: Build = build_kernel(t_unit)
+        self.build: Build = build_kernel(t_unit, include_dirs=include_dirs)
         self._loaded: Any = None
 
     @property
@@ -421,6 +423,7 @@ def _sizes_text(sizes: Mapping[str, int]) -> str:
     return ", ".join(f"{k} = {v}" for k, v in sorted(sizes.items())) or "no sizes"
 
 
-def compiled(t_unit: Any, *, device: int = 0) -> CudaKernel:
+def compiled(t_unit: Any, *, device: int = 0,
+             include_dirs: tuple[Path, ...] = ()) -> CudaKernel:
     """``t_unit`` built for its target's architecture, to be called on device arrays."""
-    return CudaKernel(t_unit, device=device)
+    return CudaKernel(t_unit, device=device, include_dirs=include_dirs)

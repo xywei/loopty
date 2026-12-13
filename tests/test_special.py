@@ -1,4 +1,4 @@
-"""``loopty.special``: the exponential integral and Owen's T, in both runs.
+"""``loopty.stdlib.special``: the exponential integral and Owen's T, in both runs.
 
 Neither function is in any target's library, so each is written from its
 formulas with a fixed number of operations: a series by Horner's rule, a
@@ -19,7 +19,7 @@ from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.executor import LoopyExecutor, emit_code
 from loopty.faithful import KIND
-from loopty.special import ein, exp1, owens_t
+from loopty.stdlib.special import ein, exp1, owens_t
 
 pytest.importorskip("loopy")
 mpmath = pytest.importorskip("mpmath")
@@ -162,5 +162,5 @@ def test_scipys_exp1_and_owens_t_of_a_traced_value_name_loopty_special() -> None
             traced.trace()
         message = str(caught.value)
         assert f"the ufunc {name} of a traced value at test_special.py:" in message
-        assert f"from loopty.special import {name}" in message
+        assert f"from loopty.stdlib.special import {name}" in message
         assert "@library" not in message

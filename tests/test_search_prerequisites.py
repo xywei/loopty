@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from lanky.ledger import Fact, Status
 
-from loopty.search import proof_gate
+from loopty.proof_gate import proof_gate
 
 
 def test_proved_rewrite_names_the_limiting_reading():

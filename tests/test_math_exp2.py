@@ -2,7 +2,7 @@
 
 A GPU's special-function unit computes ``exp2`` and no ``exp``, so a kernel
 that computes ``exp`` is rewritten into ``exp2`` by a cited identity,
-:data:`loopty.known.exp_as_exp2`. Over the real numbers the two are one
+:data:`loopty.stdlib.identities.exp_as_exp2`. Over the real numbers the two are one
 function, and the ledger says so: the identity and the rewrite are proved by
 Lean where Mathlib is installed, and tested without it. ``log2(e)`` is a
 constant the statement computes in its own precision, so a single precision
@@ -20,8 +20,8 @@ from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, TraceError, kernel
 from loopty.executor import LoopyExecutor, emit_code
-from loopty.known import exp_as_exp2
 from loopty.math import as_stated, as_traced, exp, exp2
+from loopty.stdlib.identities import exp_as_exp2
 
 pytest.importorskip("loopy")
 
@@ -148,10 +148,10 @@ def test_a_theorem_states_exp2_and_log2_by_what_they_are_over_the_reals() -> Non
 def test_the_identity_is_tested_or_proved_where_it_is_written() -> None:
     from lanky.check import check_path
 
-    import loopty.known
+    import loopty.stdlib.identities
 
     assert exp_as_exp2.__doc__.startswith("exp(x) is exp2(x * log2(e))")
-    ledger = check_path(loopty.known.__file__)
+    ledger = check_path(loopty.stdlib.identities.__file__)
     (claim,) = [fact for fact in ledger if fact.kind == "claim"]
     assert claim.owner == "exp_as_exp2"
     # sympy decides it (heuristic) where Lean is off, as in this test
@@ -166,7 +166,7 @@ def test_the_identity_is_not_assumed_for_its_reading_being_declined() -> None:
     from lanky import faithful
     from lanky.check import check_path
 
-    import loopty.known
+    import loopty.stdlib.identities
 
     package_code = getattr(faithful, "_package_code", None)
     if package_code is None or package_code(
@@ -174,7 +174,7 @@ def test_the_identity_is_not_assumed_for_its_reading_being_declined() -> None:
     ):
         # lanky 0.6.0 has no _package_code and copies its own functions too.
         pytest.skip("this lanky copies its own functions, which read state it cannot")
-    ledger = check_path(loopty.known.__file__)
+    ledger = check_path(loopty.stdlib.identities.__file__)
     (claim,) = [fact for fact in ledger if fact.kind == "claim"]
     assert ledger.support(claim).effective is not Status.ASSUMED
     declined = [fact for fact in ledger if fact.provenance.get("declined")]

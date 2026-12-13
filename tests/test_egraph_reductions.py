@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch, propose
 from lanky import claim
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.egraphs import RewriteSearch, propose
 
 pytest.importorskip("egglog")
 pytest.importorskip("lanky.derivation")

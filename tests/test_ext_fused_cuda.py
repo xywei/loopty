@@ -5,10 +5,9 @@ import re
 import numpy as np
 import pymbolic as pm
 import pytest
-
-from loopty.loopy_ext import Epilogue
-from loopty.loopy_ext.async_cuda import source
-from loopty.loopy_ext.async_program import AsyncProgram
+from benchmarks.kernels import Epilogue
+from benchmarks.kernels.async_cuda import source
+from benchmarks.kernels.async_program import AsyncProgram
 
 
 def _program(**options):

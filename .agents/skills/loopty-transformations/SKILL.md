@@ -7,18 +7,18 @@ description: Compose or troubleshoot Loopty schedule steps for a typed kernel. U
 
 Start from the [typed kernel](../loopty-kernels/SKILL.md). Keep a control
 and give each variant a reproducible recipe. For the matrix product there,
-a register tile and a product match are two independent experiments.
+compose tiling with explicit inner-loop tags.
 
 ```python
 from loopty import Schedule
 
 base = Schedule(mm, target="c")
-tiled = base.register_tile(mm.i, mm.j, rows=2, cols=3)
-product = base.specialize(m=3, n=4, k=7)
+tiled = base.tile(mm.i, mm.j, 2, 3).tag({mm.i.inner: "ilp", mm.j.inner: "ilp"})
 ```
 
-The match recognizes a contraction and binds concrete sizes. Inspect its
-operand mapping and arithmetic requirements before choosing a backend.
+The optional `loopty.stdlib.transforms.register_tile` wraps the same steps.
+For workload-specific experiments,
+inspect the operand mapping and arithmetic requirements separately.
 Check the [extension guide](../../../docs/loopy-extensions.md) for supported
 layouts, dtypes and target capabilities. Test nonmultiples of the tile and
 keep a fallback for shapes a specialized path refuses.

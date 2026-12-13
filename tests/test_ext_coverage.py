@@ -2,9 +2,8 @@
 
 import pymbolic.primitives as p
 import pytest
-
-from loopty.loopy_ext import cpu, cuda
-from loopty.loopy_ext.coverage import check_cpu, check_cuda
+from benchmarks.kernels import cpu, cuda
+from benchmarks.kernels.coverage import check_cpu, check_cuda
 
 
 def _replace(unit, old, **changes):

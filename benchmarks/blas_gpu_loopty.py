@@ -154,8 +154,8 @@ def _source(fn, variant, n):
 
 def evidence():
     """Check the algebraic proposal and the individual launch schedules."""
-    from loopty.egraphs import ContractionSearch, propose
-    from loopty.search import proof_gate
+    from benchmarks.experiments.egraphs import ContractionSearch, propose
+    from loopty.proof_gate import proof_gate
 
     bench = import_path(str(Path(__file__).with_name("sum_factorization.py")))
     base = Schedule(bench.dense, target="c")

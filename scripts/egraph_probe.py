@@ -35,8 +35,8 @@ def swap(x: Real, a: Real) -> x * a == a * x:  # noqa: F821
 
 def propose():
     """Search the fixed pair kernel, then reconstruct a short schedule."""
-    from loopty.egraphs import RewriteSearch
-    from loopty.egraphs import propose as replay
+    from benchmarks.experiments.egraphs import RewriteSearch
+    from benchmarks.experiments.egraphs import propose as replay
 
     base = Schedule(pair, target="c")
     return replay(base, RewriteSearch(pair.y, (swap, factor))) or base
@@ -44,9 +44,10 @@ def propose():
 
 if __name__ == "__main__":
     import numpy as np
+    from benchmarks.experiments.search import accuracy
 
+    from loopty.proof_gate import proof_gate
     from loopty.reference import reference
-    from loopty.search import accuracy, proof_gate
 
     proposed = propose()
     print(proposed.history)

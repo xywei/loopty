@@ -52,7 +52,7 @@ trace refuses it.
 ``exp2(x)`` is two to the power ``x``, numpy's ``exp2`` natively and the
 target's ``exp2`` compiled (``exp2f`` of a ``float32`` on the C target),
 which is how a GPU computes an exponential: ``exp(x)`` is ``exp2(x *
-log2(e))``, the identity :data:`loopty.known.exp_as_exp2` a schedule cites to
+log2(e))``, the claim :data:`loopty.stdlib.identities.exp_as_exp2` a schedule cites to
 rewrite one into the other. It takes a real operand; of a complex one there
 is no library function, and the trace refuses it. A theorem states it as
 ``exp(x * log(2))`` and ``log2(x)`` as ``log(x) / log(2)``, which is what each
@@ -111,7 +111,7 @@ __all__ = [
     "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
     "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
     "exp2", "expm1", "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log",
-    "log1p", "log2", "log10", "pow", "real", "relu", "sin", "sinh", "sqrt", "tan",
+    "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan",
     "tanh", "where",
 ]
 
@@ -667,11 +667,3 @@ def where(condition: Any, then: Any, otherwise: Any) -> Any:
 
         return Chosen(condition, then, otherwise)
     return then if condition else otherwise
-
-
-def relu(x: Any) -> Any:
-    """Clamp a negative real scalar to zero, preserving NaN and signed zero.
-
-    Tracing records the same select as writing ``where(x < 0.0, 0.0, x)``.
-    """
-    return where(x < 0.0, 0.0, x)

@@ -336,8 +336,6 @@ from loopty.typing import layout_fact_ids
 
 if TYPE_CHECKING:
     from loopty.compiled import Compiled
-    from loopty.loopy_ext.match import GemmChain
-    from loopty.loopy_ext.plan import Gemm
 
 __all__ = [
     "IllegalCast",
@@ -4090,57 +4088,6 @@ class Schedule:
             self._hoisted = made
         return made[1]
 
-    def specialize(
-        self, *, allow_fma: bool = False, allow_mma: bool = False,
-        minimum_rewrite: str = "tested", **sizes: int
-    ) -> Gemm:
-        """Infer a single dense product and its output operations for SIMD or MMA.
-
-        Supply concrete extents and only the arithmetic permissions the
-        application allows. Use gemms() for named bindings or multiple passes.
-        """
-        chain = self.gemms(minimum_rewrite=minimum_rewrite, **sizes)
-        if len(chain) != 1:
-            raise ValueError("use gemms() for multiple products")
-        return chain[0]._problem(allow_fma, allow_mma)
-
-    def gemms(self, *, minimum_rewrite: str = "tested", **sizes: int) -> GemmChain:
-        """Specialize dense FP64 products in term order before scheduling loops.
-
-        Sizes override the hints on this schedule. As in search, rewrites must
-        pass the proof gate. Give a rewritten schedule an example including
-        output arrays for the comparison. The returned chain can be unpacked
-        into individual products or bound as a whole with its prepare method.
-        """
-        from loopty.loopy_ext.match import GemmChain, match_gemms
-
-        if minimum_rewrite not in ("tested", "decided", "proved", "certified"):
-            raise ValueError("invalid minimum_rewrite evidence level")
-        if len(self.history) != len(self.rewrites) or self.assumptions:
-            raise ValueError("call gemms() after rewriting and before other steps")
-        term = self.term
-        if term.calls or term.evaluations or term.requirements or term.tables:
-            raise ValueError("gemms() requires standalone matrix assignments")
-        products = match_gemms(term, **(self.sizes | sizes))
-        # Coordinate zero is the statement number. Executing whole products
-        # in source order must preserve every dependence between instances.
-        deps = self._deps_total
-        if (
-            deps is not None
-            and not deps.order_ge(isl.dim_type.in_, 0, isl.dim_type.out, 0).is_empty()
-        ):
-            raise ValueError("GEMM pass order would violate a dependence")
-        if self.rewrites:
-            from loopty.search import proof_gate
-
-            reason, _, _ = proof_gate(self, (), minimum=minimum_rewrite)
-            if reason:
-                raise ValueError(
-                    f"cannot specialize rewrite: {reason}. For comparisons give "
-                    ".example(...) all input and output arrays"
-                )
-        return GemmChain(products)
-
     def compiled(self, queue: Any = None) -> Compiled:
         """The schedule built once, as a call on arrays where they are.
 
@@ -5596,21 +5543,6 @@ class Schedule:
                         f"{', '.join(show(name) for name in sorted(missing))} only "
                         f"where {show(outer)} does; name {show(outer)} first"
                     )
-
-    def register_tile(
-        self, first: Any, second: Any, rows: int = 4, cols: int = 4
-    ) -> Schedule:
-        """Tile two independent output loops and tag their inner loops for ILP.
-
-        For example, ``s.register_tile(mm.i, mm.j, rows=4, cols=8)`` keeps
-        the reduction axis intact. The ordinary tile and tag steps appear
-        separately in recipes and undergo their usual dependence checks.
-        The compiler chooses whether the private values fit in registers.
-        """
-        if any(type(n) is not int or n < 1 for n in (rows, cols)):
-            raise ValueError("register_tile expects positive integer rows and cols")
-        tiled = self.tile(first, second, rows, cols)
-        return tiled.tag({first.inner: "ilp", second.inner: "ilp"})
 
     def tile(
         self,

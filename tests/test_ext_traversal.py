@@ -4,8 +4,7 @@ import subprocess
 from dataclasses import FrozenInstanceError
 
 import pytest
-
-from loopty.loopy_ext.traversal import BlockTraversal
+from benchmarks.kernels.traversal import BlockTraversal
 
 
 @pytest.mark.parametrize(

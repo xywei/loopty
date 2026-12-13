@@ -280,10 +280,10 @@ def test_the_equality_is_decided_by_the_structural_check() -> None:
 
 
 def test_the_equality_is_worth_decided_once_what_it_rests_on_is_counted() -> None:
-    from loopty.precompute import _settled
+    from loopty.oracle import settle
 
     fast = per_class().example(**inputs())
-    facts = [_settled(fact) for fact in fast.facts()]
+    facts = [settle(fact) for fact in fast.facts()]
     ledger = Ledger(facts)
     (row,) = [fact for fact in facts if fact.kind == "rewrite"]
     support = ledger.support(row)

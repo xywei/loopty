@@ -245,12 +245,14 @@ port has its own release gate.
 
 The hexahedron example exposes `rs_pair`, a typed program that writes a
 temporary `v` with the reference-r contraction and reads it with the
-reference-s contraction. For fixed sizes the OpenCL adapter accepts an
-explicit route for this two-stage plan:
+reference-s contraction. Run this example from the checkout root. The
+[OpenCL benchmark adapter](../benchmarks/hexahedra_workgroup.py) accepts
+an explicit route for fixed sizes.
 
 ```python
 from loopty import Schedule
-from loopty.hexahedra_workgroup import materialize_rs
+from benchmarks.hexahedra_workgroup import materialize_rs
+from examples.hexahedra import along_r, along_s, rs_pair
 
 schedule = Schedule(rs_pair, target="opencl")
 plan = schedule.storage(rs_pair.v)
@@ -298,7 +300,7 @@ trials measure execution after source generation and support keeping the
 current default.
 
 For an opt-in backend in a separate development environment,
-`loopty.development_window.compare_backend_window(schedule, lower)` passes
+`benchmarks.development_window.compare_backend_window(schedule, lower)` passes
 the checked Burgers window request to `lower` on every call. The adapter
 translates that request with its own pinned backend and calls
 `describe_window(unit, storage_name, domain_of=...)` on the resulting typed,

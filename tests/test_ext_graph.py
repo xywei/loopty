@@ -4,9 +4,8 @@ import weakref
 from types import SimpleNamespace
 
 import pytest
-
-from loopty.loopy_ext import runtime
-from loopty.loopy_ext.graph import capture
+from benchmarks.kernels import runtime
+from benchmarks.kernels.graph import capture
 
 
 class _Error(RuntimeError):

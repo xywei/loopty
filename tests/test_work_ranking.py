@@ -4,11 +4,11 @@ import itertools
 from pathlib import Path
 
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch
+from benchmarks.experiments.search import _work, precompute_options, search
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch
-from loopty.search import _work, precompute_options, search
 
 
 @pytest.fixture(scope="module")

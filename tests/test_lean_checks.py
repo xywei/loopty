@@ -100,14 +100,14 @@ def load(path: Path) -> Any:
     no library of known facts, as the released lanky CI also tests against,
     one that cites the online softmax where that lanky has no
     ``lanky.known.one_more_block``, which the claim rests on, and one that
-    tabulates where mpmath, the search extra, is not installed.
+    tabulates where mpmath, the precision extra, is not installed.
     """
     text = path.read_text(encoding="utf-8")
     if "from lanky.known import" in text and (
         importlib.util.find_spec("lanky.known") is None
     ):
         pytest.skip(f"{path.name} cites lanky.known, which this lanky does not have")
-    if "online_softmax" in text and "from loopty.known import" in text:
+    if "online_softmax" in text and "from loopty.stdlib.attention import" in text:
         import lanky.known
 
         if not hasattr(lanky.known, "one_more_block"):
@@ -117,7 +117,7 @@ def load(path: Path) -> Any:
             )
     if ".tabulate(" in text and importlib.util.find_spec("mpmath") is None:
         pytest.skip(
-            f"{path.name} tabulates, which needs mpmath (loopty's search extra)"
+            f"{path.name} tabulates, which needs mpmath (loopty's precision extra)"
         )
     name = f"lean_checks_{path.parent.name}_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)

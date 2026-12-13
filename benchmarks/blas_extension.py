@@ -13,8 +13,8 @@ from statistics import median
 
 import numpy as np
 
-from loopty.loopy_ext import Gemm, Mma, Refusal, Simd
-from loopty.loopy_ext.tuning import warm_samples
+from benchmarks.kernels import Gemm, Mma, Refusal, Simd
+from benchmarks.kernels.tuning import warm_samples
 
 
 def proposals(sm):

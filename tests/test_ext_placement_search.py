@@ -4,9 +4,8 @@ import sys
 from dataclasses import replace
 
 import pytest
-
-from loopty.loopy_ext import Epilogue, Gemm, Mma
-from loopty.loopy_ext import placement_search as search
+from benchmarks.kernels import Epilogue, Gemm, Mma
+from benchmarks.kernels import placement_search as search
 
 S = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=2, instruction="m16n8k8")
 S = S.stage("A", "B").copy_async(depth=16, padding=(0, 4), swizzle=("A",))

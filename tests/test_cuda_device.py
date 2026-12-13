@@ -1,7 +1,7 @@
 """The CUDA target on a Hopper GPU: built by nvcc, run, and checked.
 
 Skipped unless this machine has nvcc, CUTLASS (``LOOPTY_CUTLASS_DIR`` or
-:func:`loopty.cuda.cutlass.fetch`), ``cuda.core`` (the ``cuda`` extra), CuPy
+:func:`examples.cuda.hopper.cutlass.fetch`), ``cuda.core`` (the ``cuda`` extra), CuPy
 for the arrays, and a device of compute capability 9.0. CI has none of
 them; ``docs/cuda.md`` says where these were last run. The tests:
 
@@ -15,12 +15,11 @@ them; ``docs/cuda.md`` says where these were last run. The tests:
 
 from __future__ import annotations
 
-import importlib.util
 import shutil
-from pathlib import Path
 
 import numpy as np
 import pytest
+from examples.cuda import gemm_bf16
 
 
 def _ready() -> str | None:
@@ -32,7 +31,7 @@ def _ready() -> str | None:
         from cuda.core import Device
     except ImportError:
         return "no cuda.core or no CuPy"
-    from loopty.cuda import cutlass
+    from examples.cuda.hopper import cutlass
 
     try:
         cutlass.find()
@@ -51,18 +50,13 @@ _WHY = _ready()
 pytestmark = pytest.mark.skipif(_WHY is not None, reason=f"needs a Hopper GPU: {_WHY}")
 
 
-def _example() -> object:
-    path = Path(__file__).resolve().parent.parent / "examples" / "cuda" / "gemm_bf16.py"
-    spec = importlib.util.spec_from_file_location("gemm_bf16_example", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_the_gemm_keeps_the_warpgroup_mma_asynchronous() -> None:
-    from loopty.cuda.build import build_kernel, ptxas_findings
+    from examples.cuda.hopper import cutlass
+    from examples.cuda.hopper.diagnostics import ptxas_findings
 
-    built = build_kernel(_example().gemm_kernel())
+    from loopty.cuda.build import build_kernel
+
+    built = build_kernel(gemm_bf16.gemm_kernel(), include_dirs=cutlass.include_dirs())
     findings = ptxas_findings(built)
     assert findings.failures() == []
     assert findings.hgmma >= 4
@@ -73,9 +67,10 @@ def test_the_gemm_keeps_the_warpgroup_mma_asynchronous() -> None:
 def _one_block():  # noqa: ANN202
     """One block: two warpgroups, each calling the MMA once on tiles from global."""
     import loopy as lp
+    from examples.cuda.hopper.mma import mma_bf16_64x128
     from loopy.target.cuda import vec
 
-    from loopty.cuda import CudaTarget, mma_bf16_64x128
+    from loopty.cuda import CudaTarget
 
     knl = lp.make_kernel(
         "{ [tid, z, r, r2, k1, m1, k2, m2, v]: 0 <= tid < 256 and 0 <= z, r, r2 < 64 "
@@ -125,9 +120,8 @@ def _one_block():  # noqa: ANN202
 
 
 def _tile(values: np.ndarray) -> np.ndarray:
+    from examples.cuda.hopper.mma import bfloat16_bits
     from loopy.target.cuda import vec
-
-    from loopty.cuda import bfloat16_bits
 
     lanes = bfloat16_bits(values).reshape(128, 8, 8).transpose(1, 0, 2)
     return np.ascontiguousarray(lanes).view(np.dtype(vec.uint4)).reshape(8, 128)
@@ -136,8 +130,10 @@ def _tile(values: np.ndarray) -> np.ndarray:
 @pytest.mark.parametrize("inputs", ["integers", "uniform"])
 def test_the_collective_matches_its_reference_body(inputs: str) -> None:
     import cupy
+    from examples.cuda.hopper import cutlass
+    from examples.cuda.hopper.mma import accumulation_error_bound, mma_bf16_64x128
 
-    from loopty.cuda import accumulation_error_bound, compiled, mma_bf16_64x128
+    from loopty.cuda import compiled
 
     rng = np.random.default_rng(20261211)
     if inputs == "integers":
@@ -149,7 +145,7 @@ def test_the_collective_matches_its_reference_body(inputs: str) -> None:
         b = rng.uniform(-1, 1, (128, 64)).astype(np.float32)
         acc0 = np.zeros((256, 64), np.float32)
     tile_a, tile_b = _tile(a), _tile(b)
-    kernel = compiled(_one_block())
+    kernel = compiled(_one_block(), include_dirs=cutlass.include_dirs())
     out = cupy.full((256, 64), np.nan, np.float32)
     # The tiles go to the device as their bytes: (8, 512) uint32 is the
     # (8, 128) uint4 the kernel reads.
@@ -163,8 +159,7 @@ def test_the_collective_matches_its_reference_body(inputs: str) -> None:
         if inputs == "integers":
             assert np.array_equal(got[rows], want)
         else:
-            from loopty.cuda import bfloat16_values
-            from loopty.cuda.collectives import _fragment
+            from examples.cuda.hopper.mma import _fragment, bfloat16_values
 
             av = bfloat16_values(_bits(a)).astype(np.float64)[64 * wg:64 * wg + 64]
             bv = bfloat16_values(_bits(b)).astype(np.float64)
@@ -174,13 +169,13 @@ def test_the_collective_matches_its_reference_body(inputs: str) -> None:
 
 
 def _bits(values: np.ndarray) -> np.ndarray:
-    from loopty.cuda import bfloat16_bits
+    from examples.cuda.hopper.mma import bfloat16_bits
 
     return bfloat16_bits(values)
 
 
 def test_the_gemm_is_right_at_2048() -> None:
-    example = _example()
+    example = gemm_bf16
     record: dict = {}
     assert example.run(2048, record) == 0
     assert record["integers"]["mismatches"] == 0

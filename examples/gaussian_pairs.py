@@ -16,7 +16,7 @@ nq``. In ``pairs_irregular`` each element has coordinates of its own, no
 class exists, and the most a table can save is the reuse across the ``nm``
 right-hand sides: one table per pair, or per element. Whether reading a
 table beats computing ``exp`` again depends on the machine, its ``exp``
-against its memory, which is what ``loopty search`` measures.
+against its memory, which is what ``python -m benchmarks.experiments search`` measures.
 
 The kernels are written as the math says them. Where the factor is computed
 is a schedule's choice:
@@ -50,10 +50,10 @@ Run this file three ways.
     Compiles every schedule for the C target and compares it with the native
     run.
 
-``loopty search examples/gaussian_pairs.py --kernel pairs --tabulate exp=-30:0``
-    The Pareto set of error against wall of the kernel's precomputes and
-    tabulations on this machine (on a quiet machine; see
-    ``docs/precompute-search.md``).
+``python -m benchmarks.experiments search examples/gaussian_pairs.py --kernel pairs``
+    Add ``--tabulate exp=-30:0`` to see the tradeoff between time and
+    error for precomputes and tabulations. Use a quiet machine as described
+    in ``docs/precompute-search.md``.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """Full-tile FP64 GEMM using warp-level MMA on NVIDIA SM80 and later.
 
 Generate a multi-warp smoke test with
-`python -m loopty.loopy_ext.cuda --smoke > check.cu`, then compile using
+`python -m benchmarks.kernels.cuda --smoke > check.cu`, then compile using
 `nvcc -arch=sm_80 check.cu -o check` (adjust for the device) and run ./check.
 Add ``--stage-a`` when generating the test to stage A in shared memory.
 """

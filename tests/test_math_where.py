@@ -19,7 +19,8 @@ from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.executor import LoopyExecutor, emit_code
 from loopty.faithful import KIND
 from loopty.interpret import interpret
-from loopty.math import exp, fmax, relu, sqrt, where
+from loopty.math import exp, fmax, sqrt, where
+from loopty.stdlib.activations import relu
 from loopty.trace import (
     Chosen,
     Masked,

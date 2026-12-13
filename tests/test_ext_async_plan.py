@@ -4,8 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-
-from loopty.loopy_ext import AsyncCopy, Gemm, Mma, Refusal, runtime
+from benchmarks.kernels import AsyncCopy, Gemm, Mma, Refusal, runtime
 
 DIRECT = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
 BOTH = DIRECT.stage("A", "B")
@@ -112,7 +111,7 @@ def test_mixed_panel_layout_is_local_to_the_recipe():
 
 
 def test_named_chain_preserves_checks_and_permissions():
-    from loopty.loopy_ext import GemmChain, Product
+    from benchmarks.kernels import GemmChain, Product
 
     p = Gemm(128, 64, 16)
     q = Gemm(128, 64, 64)

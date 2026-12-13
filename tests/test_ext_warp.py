@@ -5,8 +5,7 @@ from dataclasses import FrozenInstanceError, replace
 import loopy as lp
 import pymbolic.primitives as p
 import pytest
-
-from loopty.loopy_ext.warp import WarpSum
+from benchmarks.kernels.warp import WarpSum
 
 
 def test_warp_sum_requires_explicit_permission():
@@ -82,8 +81,7 @@ def test_reject_divergence_partial_mask_or_wrong_leader():
 
 def test_prepare_validates_bindings_before_cuda_submission(monkeypatch):
     import numpy as np
-
-    from loopty.loopy_ext import runtime
+    from benchmarks.kernels import runtime
 
     monkeypatch.setattr(runtime, "_cupy", lambda: np)
     monkeypatch.setattr(runtime, "_cuda_call", lambda xp, k, args: lambda: args[-1])

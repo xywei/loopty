@@ -62,6 +62,7 @@ import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from lanky.terms import Subscript, Var, init_args, render
 
+from loopty.oracle import settle
 from loopty.rewriting import IllegalRewrite
 from loopty.term import Access, ArrType, Reduction, Stmt, Term
 
@@ -1110,19 +1111,6 @@ def _identifier_of(schedule: Any, steps: Sequence[Any]) -> Any:
     return identifier
 
 
-def _settled(fact: Fact) -> Fact:
-    """``fact`` decided by isl where isl decides it, as it stands otherwise."""
-    from loopty.oracle import IslOracle
-
-    oracle = IslOracle()
-    try:
-        if fact.status is Status.ASSUMED and oracle.can_establish(fact):
-            return oracle.establish(fact) or fact
-    except Exception:  # noqa: BLE001 - a fact isl cannot answer stays as it is
-        pass
-    return fact
-
-
 def table_facts(
     after: Term,
     tables: Sequence[Table],
@@ -1170,7 +1158,7 @@ def table_facts(
         access = str(fact.provenance.get("access", ""))
         array = access.split("[", 1)[0]
         if statement in fills or (statement in readers and array in names):
-            fact = _settled(
+            fact = settle(
                 dataclasses.replace(fact, id=identifier(f"in-bounds:{position}"))
             )
             out.append(fact)
@@ -1591,7 +1579,7 @@ def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
         f"needs (contraction is allowed, so a multiply-add at an edge of {names} "
         f"may round once where it rounded twice)"
     )
-    from loopty.timing import examples_of
+    from loopty.rewriting import examples_of
 
     arguments = examples_of(schedule)
     if arguments is None:
@@ -1742,23 +1730,5 @@ class RecomputeRows:
 
 # }}}
 
-
-# {{{ sizes, for the search
-
-
-def table_cells(table: Table, sizes: Mapping[str, int]) -> int | None:
-    """How many cells ``table`` has at ``sizes``; ``None`` where a size is unknown."""
-    from lanky.terms import evaluate
-
-    total = 1
-    for extent in table.shape:
-        try:
-            total *= int(evaluate(extent, dict(sizes)))
-        except Exception:  # noqa: BLE001 - a size not given
-            return None
-    return total
-
-
-# }}}
 
 # vim: foldmethod=marker

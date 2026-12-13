@@ -4,8 +4,7 @@ from itertools import count
 
 import numpy as np
 import pytest
-
-from loopty.loopy_ext import Gemm, Mma, Simd, tuning
+from benchmarks.kernels import Gemm, Mma, Simd, tuning
 
 
 @pytest.fixture(autouse=True)
@@ -71,7 +70,7 @@ def test_bad_reference_and_no_winner():
 
 
 def test_caller_controls_batches_and_survivors_are_remeasured(monkeypatch):
-    from loopty.loopy_ext import Kernel
+    from benchmarks.kernels import Kernel
 
     prepared = []
     prepare = Kernel.prepare

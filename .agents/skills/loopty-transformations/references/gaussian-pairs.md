@@ -26,14 +26,14 @@ y[e, q, m] = reduce_sum(
 2. **Check.** `lanky check examples/gaussian_pairs.py` should show each precompute's
    equality `decided`, the table facts `decided`, the tabulation bound
    `tested`.
-3. **Measure each class** with `loopty platform measure`.
+3. **Measure each class** with `python -m benchmarks.experiments platform measure`.
 4. **Search each class**, in cache and out of it:
 
    ```console
-   $ loopty search examples/gaussian_pairs.py --kernel pairs \
+   $ python -m benchmarks.experiments search examples/gaussian_pairs.py --kernel pairs \
          --platform ~/platforms/LABEL.json --within 1e-12 \
          --sizes ne=524288,nk=4,nq=4,nc=4,nm=4 --tabulate exp=-30:0
-   $ loopty search examples/gaussian_pairs.py --kernel pairs_irregular \
+   $ python -m benchmarks.experiments search examples/gaussian_pairs.py --kernel pairs_irregular \
          --inputs irregular_inputs --platform ~/platforms/LABEL.json \
          --within 1e-12 --sizes ne=524288,nk=4,nq=4,nm=4 --tabulate exp=-30:0
    ```

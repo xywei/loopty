@@ -17,10 +17,11 @@ import numpy as np
 from lanky.check import import_path
 from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
+from benchmarks.experiments.egraphs import RewriteSearch, propose
+from benchmarks.experiments.search import recipe_of
+from benchmarks.experiments.timing import prepare, timed
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch, propose
-from loopty.search import proof_gate, recipe_of
-from loopty.timing import prepare, timed
+from loopty.proof_gate import proof_gate
 
 
 def workload(name, rows, columns, tile):

@@ -1,10 +1,10 @@
-# Loopy extensions inside Loopty
+# CPU and CUDA benchmark kernels
 
-Keep Loopy unmodified. Put experimental transforms, code generation and
-capability checks in `loopty.loopy_ext`. Keep existing schedules and dispatch
-unchanged while we validate the new paths. Use a direct, minimal upstream
-proposal only after a reproducer shows that a local solution cannot preserve
-the required semantics. We will maintain no fork.
+The typed [kernel](../examples/typed_gemm.py) uses the installed Loopty
+API. The specialized CUDA and CPU implementations below live in the
+[benchmark package](../benchmarks/kernels). Run the examples from the
+repository root with Loopty installed. For the reusable transformation
+primitives and the boundary between layers, see [the design guide](layers.md).
 
 ## Start from typed Python
 
@@ -15,7 +15,7 @@ and a version with a column bias and ReLU. Here is the fused version.
 from __future__ import annotations
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.math import relu
+from loopty.stdlib.activations import relu
 
 @kernel
 def linear(A: Arr[Fin[m], Fin[k], Real], B: Arr[Fin[k], Fin[n], Real],
@@ -30,9 +30,9 @@ The computation stays fixed as you vary the schedule. To reproduce the
 give the sizes, opt into Tensor Core arithmetic and select the layout.
 
 ```python
-from loopty.loopy_ext import Mma
+from benchmarks.kernels import Mma, gemms, specialize
 
-p = Schedule(linear).specialize(m=1024, n=1024, k=1024, allow_mma=True)
+p = specialize(Schedule(linear), m=1024, n=1024, k=1024, allow_mma=True)
 tile = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
 copies = tile.stage("A", "B").copy_async(depth=8, padding=(0, 0), swizzle=("A", "B"))
 candidate = p.build(copies.pipeline(stages=3, unroll=3).group_blocks(rows=8))
@@ -40,7 +40,7 @@ print(candidate.source())
 ```
 
 Bind device arrays once with `candidate.prepare(a, b_matrix, bias=bias)`.
-For named arguments or several passes use `Schedule(linear).gemms(...)`
+For named arguments or several passes use `gemms(Schedule(linear), ...)`
 and its `plan` or `prepare` method. Specialization checks dense rectangular
 FP64 products, optional column bias and optional ReLU. The fused store
 requires asynchronous MMA. Use the ordinary compiler for other expressions.
@@ -56,9 +56,10 @@ use the same function in its `schedules=` mapping.
 
 ```python
 from loopty import Schedule
+from loopty.stdlib.transforms import register_tile
 
 def tile(s):
-    return s.register_tile(mm.i, mm.j, rows=4, cols=8)
+    return register_tile(s, mm.i, mm.j, rows=4, cols=8)
 
 plan = tile(Schedule(mm, target="c"))
 print(plan.history)
@@ -88,7 +89,7 @@ dependencies and refuse serial-only atomic updates. The separate
 
 ```python
 import numpy as np
-from loopty.loopy_ext import Gemm, Mma, Refusal, Simd
+from benchmarks.kernels import Gemm, Mma, Refusal, Simd
 
 problem = Gemm(5, 7, 3)  # m, n, k
 schedule = Simd(rows=2, width=4, pack=True)
@@ -137,7 +138,7 @@ Keep array storage, shape and dtype stable while a binding is live.
 
 ```python
 import numpy as np
-from loopty.loopy_ext import Gemm, Simd
+from benchmarks.kernels import Gemm, Simd
 
 p = Gemm(5, 7, 129, allow_fma=True)
 k = p.build(Simd(rows=4, width=8, pack=True, block_k=64,
@@ -166,7 +167,7 @@ stream dependencies explicitly when using more than one stream.
 
 ```python
 import cupy as cp
-from loopty.loopy_ext import Gemm, Mma
+from benchmarks.kernels import Gemm, Mma
 
 sm = int(cp.cuda.Device().compute_capability)
 p = Gemm(16, 32, 12, allow_mma=True)
@@ -184,7 +185,7 @@ optional because the cost of synchronization may exceed the saved traffic.
 ### Reuse each load across several output vectors or fragments
 
 ```python
-from loopty.loopy_ext import Gemm, Mma, Simd
+from benchmarks.kernels import Gemm, Mma, Simd
 
 p = Gemm(1024, 1024, 1024, allow_fma=True, allow_mma=True)
 tile = Simd(rows=4, width=8, vectors=4, native=True, contract=True)
@@ -221,7 +222,7 @@ Try the same register tile with direct loads, cooperative staging, and
 pipelined staging. Keep the original schedule to compare the costs.
 
 ```python
-from loopty.loopy_ext import Gemm, Mma
+from benchmarks.kernels import Gemm, Mma
 
 p = Gemm(4096, 4096, 4096, allow_mma=True)
 tile = Mma(sm=90, warps=(2, 2), tiles_m=4, tiles_n=4, instruction="m16n8k8")
@@ -281,7 +282,7 @@ this sequence and the periodic slot relation. It relies on the emitted
 uniform synchronization and the [PTX copy-group semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-wait-group).
 It does not prove the inline assembly, compiler output or numerical equality.
 
-Use `python benchmarks/blas_layouts.py gpu 128x64x8 1024x1024x1024 4096x4096x4096 --async-panels`
+Use `python -m benchmarks.blas_layouts gpu 128x64x8 1024x1024x1024 4096x4096x4096 --async-panels`
 to measure one to three stages against direct loads and resident matmul.
 The driver skips incompatible panel depths. Warm times include dispatch
 and synchronization per batch. Always compare on the intended shapes,
@@ -309,7 +310,7 @@ The checker compares each mapping with an independent permutation table
 and verifies complete 16-byte pairs. The generated-source tests trace
 individual elements from transfers to every fragment register.
 
-Run `python benchmarks/blas_layouts.py gpu 1024x1024x1024 4096x4096x4096 --shared-layouts`
+Run `python -m benchmarks.blas_layouts gpu 1024x1024x1024 4096x4096x4096 --shared-layouts`
 to compare both depths at two stages. Padding may improve one shape
 while swizzling improves another. The default has no swizzle.
 
@@ -319,7 +320,7 @@ Here is a complete schedule for a resident FP64 product with a column
 bias and ReLU. Supply dense, disjoint CuPy FP64 arrays on the same device.
 
 ```python
-from loopty.loopy_ext import Epilogue, Gemm, Mma
+from benchmarks.kernels import Epilogue, Gemm, Mma
 
 problem = Gemm(1024, 1024, 128, allow_mma=True,
                epilogue=Epilogue(scale=0.5, bias=True, relu=True))
@@ -351,7 +352,7 @@ report, supply the original problem and runtime inputs again. Pass
 Its optional `include_blas=True` baseline uses array operations after matmul.
 
 For a stronger comparison run
-`python benchmarks/fused_gemm.py 1024x1024x128 4096x4096x4096 --relu`.
+`python -m benchmarks.fused_gemm 1024x1024x128 4096x4096x4096 --relu`.
 The driver compares resident outputs against NumPy and reports shuffled
 warm batches including dispatch and synchronization. It measures CuPy
 matmul plus one output kernel and, when available, cuBLASLt with up to
@@ -405,7 +406,7 @@ boundaries in eager mode. It includes two-launch vendor alternatives.
 ### Connect GEMMs and search a named launch boundary
 
 ```python
-from loopty.loopy_ext import Gemm, Mma, Epilogue
+from benchmarks.kernels import Gemm, Mma, Epilogue
 
 s = (Mma(sm=90, warps=(1, 4), tiles_m=2, tiles_n=2, instruction="m16n8k8")
      .stage("A", "B").copy_async())
@@ -433,7 +434,7 @@ original statement order and any restrictions on exact accumulation.
 With optional egglog 14, `plan.egraph_variants("T", rounds=1)` moves
 the boundary one operation in either direction or keeps it where it is.
 The consumer of T stays fixed. For one product, pass
-`egraph_placements(p, s, rounds=1)` from `loopty.loopy_ext` directly to
+`egraph_placements(p, s, rounds=1)` from `benchmarks.kernels` directly to
 `p.tune`. The graph treats operations as opaque tokens. Each extracted
 sequence is checked against the original order and parameters, including
 the sign of a zero scale. Three rounds span this epilogue. The ordinary
@@ -442,7 +443,7 @@ the sign of a zero scale. Three rounds span this epilogue. The ordinary
 ### Compare unrolling on complete workloads
 
 ```python
-from loopty.loopy_ext import Mma
+from benchmarks.kernels import Mma
 
 tile = Mma(sm=90, warps=(2, 2), tiles_m=2, tiles_n=4, instruction="m16n8k8")
 layout = (tile.stage("A", "B")
@@ -452,7 +453,7 @@ control = layout.pipeline(stages=3)
 candidate = layout.pipeline(stages=3, unroll=3)
 ```
 
-Run `python benchmarks/fused_gemm.py 1024x1024x1024 --relu --pipeline-pairs --cuda-graph`
+Run `python -m benchmarks.fused_gemm 1024x1024x1024 --relu --pipeline-pairs --cuda-graph`
 to compare these two schedules alongside 64×32 and 128×64 pairs. The
 three pairs use factors 3, 8 and 2 respectively against factor 1. Omit
 `--cuda-graph` for eager wall times. Graph mode runs each warmed operation
@@ -465,9 +466,9 @@ measurement method. First-call timings always describe eager setup calls.
 ### Profile one generated kernel
 
 ```sh
-python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1 --emit > tile.cu
+python -m benchmarks.profile_mma 1024 1024 1024 --warp-rows 1 --emit > tile.cu
 ncu --set detailed --kernel-name mma_gemm --launch-skip 1 --launch-count 1 \
-    python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1
+    python -m benchmarks.profile_mma 1024 1024 1024 --warp-rows 1
 ```
 
 For the three-stage example add
@@ -487,7 +488,7 @@ For a C-contiguous FP64 CuPy array `a` of shape `(rows, cols)`, bind
 one warp per row. The result is a dense vector of length `rows`.
 
 ```python
-from loopty.loopy_ext import WarpSum
+from benchmarks.kernels import WarpSum
 
 kernel = WarpSum(*a.shape, allow_reassociation=True).build()
 run = kernel.prepare(a)
@@ -503,7 +504,7 @@ rounding or signed zeros. Use this path only when that is acceptable.
 As with GEMM, repeated calls overwrite the same destination on the
 current stream. Supply `out=` to reuse your own disjoint buffer.
 
-Run `python benchmarks/warp_sum.py 4096 77 256 1024 4096` for a resident
+Run `python -m benchmarks.warp_sum 4096 77 256 1024 4096` for a resident
 comparison with `cupy.sum(axis=1, out=...)`. Warm timings include Python
 dispatch. Each method is checked against a host long-double sum.
 
@@ -517,10 +518,10 @@ generation has no authority to enable contraction, MMA or the vendor path.
 ```python
 import numpy as np
 from loopty import Schedule
-from loopty.loopy_ext import Simd
+from benchmarks.kernels import Simd, specialize
 from typed_gemm import matmul
 
-p = Schedule(matmul).specialize(m=128, n=128, k=128, allow_fma=True)
+p = specialize(Schedule(matmul), m=128, n=128, k=128, allow_fma=True)
 rng = np.random.default_rng(17)
 a, b = (rng.normal(size=(128, 128)) for _ in range(2))
 reference = (a.astype(np.longdouble) @ b.astype(np.longdouble)).astype(float)
@@ -579,7 +580,7 @@ Call `p.tune(recipes, ...)` for one batch. To compare additional proposals
 against the same retained bindings, keep a measurement session open.
 
 ```python
-from loopty.loopy_ext.tuning import measurement_session, schedules_from_report
+from benchmarks.kernels.tuning import measurement_session, schedules_from_report
 
 measure = measurement_session(p, a, b, reference=reference, seed=17,
                               rtol=1e-12, atol=1e-12, include_blas=True)
@@ -604,8 +605,8 @@ calls with NumPy or CuPy matmul using preallocated outputs. Use one pinned
 CPU core, one BLAS thread and a quiet GPU. Choose the corresponding command.
 
 ```sh
-OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 python benchmarks/blas_extension.py cpu 128 512 1024
-OPENBLAS_NUM_THREADS=1 python benchmarks/blas_extension.py gpu 128 512 1024
+OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m benchmarks.blas_extension cpu 128 512 1024
+OPENBLAS_NUM_THREADS=1 python -m benchmarks.blas_extension gpu 128 512 1024
 ```
 
 Append `--holdout` to compare one frozen schedule per size with fresh data.
@@ -622,9 +623,9 @@ with BLAS threads limited to one and resident FP64 buffers. Repeat
 for serial execution.
 
 ```sh
-python benchmarks/blas_layouts.py cpu 512x512x512 513x769x257
-python benchmarks/blas_layouts.py gpu 4096x4096x4096
-python benchmarks/blas_layouts.py gpu 1024x1024x1024 4096x4096x4096 --wide
+python -m benchmarks.blas_layouts cpu 512x512x512 513x769x257
+python -m benchmarks.blas_layouts gpu 4096x4096x4096
+python -m benchmarks.blas_layouts gpu 1024x1024x1024 4096x4096x4096 --wide
 ```
 
 ### Compose after e-graph extraction
@@ -638,15 +639,15 @@ the term after replay and before fusion. Run from the repository root with the [
 import numpy as np
 from lanky.check import import_path
 from loopty import Schedule
-from loopty.egraphs import ContractionSearch, propose
-from loopty.loopy_ext import Simd
+from benchmarks.experiments.egraphs import ContractionSearch, propose
+from benchmarks.kernels import Simd, gemms
 
 demo = import_path("benchmarks/sum_factorization.py")
 staged = propose(Schedule(demo.dense, target="c"), ContractionSearch(demo.dense.Y))
 assert staged is not None
 buffers = demo.fixture(m=3, n=5)
 expected = buffers["A"] @ buffers["U"] @ buffers["B"].T
-chain = staged.example(**buffers).gemms(m=3, n=5)
+chain = gemms(staged.example(**buffers), m=3, n=5)
 run = chain.prepare(buffers, Simd(rows=2).packed())
 np.testing.assert_allclose(run()["Y"], expected)
 ```
@@ -682,7 +683,7 @@ guards, reversed panel rows, wrong K coordinates, duplicate output slots
 and divergent MMA. To repeat the complete CUDA smoke test on SM90:
 
 ```sh
-python -m loopty.loopy_ext.cuda --smoke > grid.cu
+python -m benchmarks.kernels.cuda --smoke > grid.cu
 nvcc -arch=sm_90 grid.cu -o grid
 ./grid
 cuobjdump --dump-sass grid | grep DMMA
@@ -750,7 +751,7 @@ Inspect a four-lane tile with GCC on x86. The assembly example permits FMA.
 pytest -q tests/test_ext_*.py
 python - <<'PY' > outer.c
 import loopy as lp
-from loopty.loopy_ext.simd import outer_update
+from benchmarks.kernels.simd import outer_update
 print(lp.generate_code_v2(outer_update(4, 4)).device_code())
 PY
 gcc -O3 -mavx2 -mfma -ffp-contract=fast -S outer.c -o outer.s
@@ -765,7 +766,7 @@ For CUDA, choose the architecture of the device running the test. This
 example targets SM90. The FP64 instruction requires SM80 or newer.
 
 ```sh
-python -m loopty.loopy_ext.mma --sm 90 --smoke > check.cu
+python -m benchmarks.kernels.mma --sm 90 --smoke > check.cu
 nvcc -arch=sm_90 check.cu -o check
 ./check
 cuobjdump --dump-sass check | grep DMMA

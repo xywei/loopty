@@ -5,11 +5,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch
+from benchmarks.experiments.search import candidates
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch
-from loopty.search import candidates
 
 
 @pytest.mark.parametrize("missing", ["egglog", "lanky.derivation"])

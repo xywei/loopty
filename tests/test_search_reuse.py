@@ -4,11 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from benchmarks.experiments.egraphs import RewriteSearch, propose
+from benchmarks.experiments.timing import prepare
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.egraphs import RewriteSearch, propose
-from loopty.timing import prepare
 
 ROOT = Path(__file__).resolve().parents[1]
 bench = import_path(str(ROOT / "benchmarks/egraph_search.py"))

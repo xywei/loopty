@@ -5,9 +5,9 @@ from itertools import count
 
 import numpy as np
 import pytest
+from benchmarks.kernels import Gemm, Mma, Simd, tuning
 
 from evolution_driver import Evolution
-from loopty.loopy_ext import Gemm, Mma, Simd, tuning
 
 
 @pytest.fixture(autouse=True)
@@ -53,9 +53,8 @@ def test_proposals_have_no_arithmetic_permission():
 
 
 def test_compile_refusal_does_not_swallow_runtime_failures(monkeypatch):
+    from benchmarks.kernels import Kernel
     from codepy import CompileError
-
-    from loopty.loopy_ext import Kernel
 
     x, y = np.eye(3), np.eye(3)
     error = CompileError("unsupported flag")

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from benchmarks.kernels import gemms, specialize
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.stdlib.transforms import register_tile
 
 
 @kernel
@@ -21,7 +23,7 @@ def mm(
 
 def test_register_tile_history_and_guarded_tails():
     base = Schedule(mm, target="c")
-    plan = base.register_tile(mm.i, mm.j, rows=2, cols=3)
+    plan = register_tile(base, mm.i, mm.j, rows=2, cols=3)
     manual = base.tile(mm.i, mm.j, 2, 3).tag({mm.i.inner: "ilp", mm.j.inner: "ilp"})
     assert not base.history
     assert plan.history == manual.history
@@ -43,15 +45,15 @@ def test_register_tile_history_and_guarded_tails():
 @pytest.mark.parametrize("rows,cols", [(True, 4), (1.5, 4), (3, 0), (4, -1)])
 def test_register_tile_invalid_sizes(rows, cols):
     with pytest.raises(ValueError, match="positive integer"):
-        Schedule(mm).register_tile(mm.i, mm.j, rows, cols)
+        register_tile(Schedule(mm), mm.i, mm.j, rows, cols)
 
 
 def test_register_tile_requires_two_distinct_output_loops():
     base = Schedule(mm)
     with pytest.raises(ValueError, match="two different loops"):
-        base.register_tile(mm.i, mm.i)
+        register_tile(base, mm.i, mm.i)
     with pytest.raises(ValueError, match="loop of a sum"):
-        base.register_tile(mm.i, mm.t)
+        register_tile(base, mm.i, mm.t)
     assert not base.history
 
 
@@ -72,13 +74,13 @@ def test_register_tile_both_passes_after_extraction():
     pytest.importorskip("egglog")
     if not hasattr(pytest.importorskip("lanky.known"), "two_passes"):
         pytest.skip("requires lanky.known.two_passes")
-    from loopty.egraphs import ContractionSearch, propose
+    from benchmarks.experiments.egraphs import ContractionSearch, propose
 
     base = Schedule(dense, target="c")
     staged = propose(base, ContractionSearch(dense.Y))
     assert staged is not None
     v = staged.V
-    plan = staged.register_tile(v.r, v.j, 2, 3).register_tile(dense.i, dense.j, 2, 3)
+    plan = register_tile(register_tile(staged, v.r, v.j, 2, 3), dense.i, dense.j, 2, 3)
     assert plan.history[:-4] == staged.history
     assert plan.rewrites == staged.rewrites
     rng = np.random.default_rng(23)
@@ -89,7 +91,7 @@ def test_register_tile_both_passes_after_extraction():
     plan.compiled()(A=a, B=b, U=u, Y=out)
     np.testing.assert_allclose(out, a @ u @ b.T)
 
-    from loopty.loopy_ext import Simd, match_gemms
+    from benchmarks.kernels import Simd, match_gemms
 
     passes = match_gemms(staged.term, m=3, n=5)
     assert [p.output for p in passes] == ["V", "Y"]
@@ -102,7 +104,7 @@ def test_register_tile_both_passes_after_extraction():
 
 
 def test_match_single_pass_and_refuse_unfactored():
-    from loopty.loopy_ext import Gemm, match_gemms
+    from benchmarks.kernels import Gemm, match_gemms
 
     term = Schedule(mm).term
     (p,) = match_gemms(term, m=3, n=4, k=7)
@@ -118,8 +120,7 @@ def test_reject_narrowed_sum():
     from dataclasses import replace
 
     import islpy as isl
-
-    from loopty.loopy_ext import match_gemms
+    from benchmarks.kernels import match_gemms
 
     term = Schedule(mm).term
     (stmt,) = term.stmts
@@ -131,10 +132,10 @@ def test_reject_narrowed_sum():
 
 
 def test_bind_product_and_tune(monkeypatch):
-    from loopty.loopy_ext import Gemm, Simd
+    from benchmarks.kernels import Gemm, Simd
 
     sizes = dict(m=2, n=4, k=5)
-    chain = Schedule(mm, sizes=dict(m=2, n=3, k=5)).gemms(n=4)
+    chain = gemms(Schedule(mm, sizes=dict(m=2, n=3, k=5)), n=4)
     (p,) = chain
     assert p == chain[0] and len(chain) == 1
     assert p.problem == Gemm(**sizes)
@@ -164,27 +165,27 @@ def test_bind_product_and_tune(monkeypatch):
 
 
 def test_refuse_dropped_steps_and_missing_buffers():
-    from loopty.loopy_ext import Simd
+    from benchmarks.kernels import Simd
 
     s = Schedule(mm, sizes=dict(m=2, n=3, k=4))
     with pytest.raises(ValueError, match="before other steps"):
-        s.split(mm.i, 2).gemms()
+        gemms(s.split(mm.i, 2))
     with pytest.raises(ValueError, match="minimum_rewrite"):
-        s.gemms(minimum_rewrite=None)
+        gemms(s, minimum_rewrite=None)
     with pytest.raises(ValueError, match="buffer A"):
-        s.gemms().prepare({}, Simd())
+        gemms(s).prepare({}, Simd())
     with pytest.raises(ValueError, match="each output"):
-        s.gemms().prepare({}, dict(Y=Simd()))
+        gemms(s).prepare({}, dict(Y=Simd()))
     with pytest.raises(ValueError, match="C-contiguous"):
-        s.gemms().prepare(dict(A=np.ones((4, 2)).T, B=np.ones((4, 3))), Simd())
+        gemms(s).prepare(dict(A=np.ones((4, 2)).T, B=np.ones((4, 3))), Simd())
 
 
 def test_egraph_chain_order_and_reuse():
     pytest.importorskip("egglog")
     if not hasattr(pytest.importorskip("lanky.known"), "two_passes"):
         pytest.skip("requires lanky.known.two_passes")
-    from loopty.egraphs import ContractionSearch, propose
-    from loopty.loopy_ext import Mma, Simd
+    from benchmarks.experiments.egraphs import ContractionSearch, propose
+    from benchmarks.kernels import Mma, Simd
 
     staged = propose(Schedule(dense), ContractionSearch(dense.Y))
     assert staged is not None
@@ -194,10 +195,10 @@ def test_egraph_chain_order_and_reuse():
     y = np.zeros((3, 5))
     buffers = dict(A=a, B=b, U=u, Y=y)
     with pytest.raises(ValueError, match="example"):
-        staged.example(A=a, B=b, U=u).gemms(m=3, n=5)
+        gemms(staged.example(A=a, B=b, U=u), m=3, n=5)
     with pytest.raises(ValueError, match="multiple products"):
-        staged.example(**buffers).specialize(m=3, n=5)
-    chain = staged.example(**buffers).gemms(m=3, n=5)
+        specialize(staged.example(**buffers), m=3, n=5)
+    chain = gemms(staged.example(**buffers), m=3, n=5)
     assert [p.output for p in chain] == ["V", "Y"]
     schedules = dict(V=Simd(pack=True, block_k=2), Y=Simd(rows=2))
     run = chain.prepare(buffers, schedules)
@@ -220,8 +221,7 @@ def test_exact_sum_permission_and_dependence_refusals():
     from dataclasses import replace
 
     import islpy as isl
-
-    from loopty.loopy_ext import Simd, match_gemms
+    from benchmarks.kernels import Simd, match_gemms
 
     schedule = Schedule(mm)
     term = schedule.term
@@ -234,8 +234,9 @@ def test_exact_sum_permission_and_dependence_refusals():
     with pytest.raises(ValueError, match="exact accumulation"):
         product.tune(buffers, [], reference=np.ones((2, 3)), include_blas=True)
     with pytest.raises(ValueError, match="exact accumulation"):
-        product.problem.tune([], buffers["A"], buffers["B"], reference=np.ones((2, 3)),
-                             include_blas=True)
+        product.problem.tune(
+            [], buffers["A"], buffers["B"], reference=np.ones((2, 3)), include_blas=True
+        )
     schedule._deps_total = isl.Map("{[0,0,0] -> [0,0,1]}")
     with pytest.raises(ValueError, match="dependence"):
-        schedule.gemms(m=2, n=3, k=4)
+        gemms(schedule, m=2, n=3, k=4)

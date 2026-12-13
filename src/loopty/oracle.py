@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import islpy as isl
-from lanky.ledger import Status
+from lanky.ledger import Fact, Status
 
 __all__ = [
     "TRUST_CLASS",
@@ -53,6 +53,7 @@ __all__ = [
     "sample_pair",
     "sample_parameters",
     "sample_point",
+    "settle",
 ]
 
 #: How much a verdict from this oracle should be trusted. isl is a complete
@@ -670,3 +671,14 @@ class IslOracle:
     sample_point = staticmethod(sample_point)
     sample_pair = staticmethod(sample_pair)
     decide = staticmethod(decide)
+
+
+def settle(fact: Fact) -> Fact:
+    """``fact`` decided by isl where isl decides it, as it stands otherwise."""
+    oracle = IslOracle()
+    try:
+        if fact.status is Status.ASSUMED and oracle.can_establish(fact):
+            return oracle.establish(fact) or fact
+    except Exception:  # noqa: BLE001 - a fact isl cannot answer stays as it is
+        pass
+    return fact

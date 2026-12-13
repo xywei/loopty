@@ -28,12 +28,12 @@ two kernels, and the schedule says why it computes the same numbers::
         sliding_window.o, by=online_softmax, into=window_stream
     )
 
-``online_softmax`` (from :mod:`loopty.known`) says that after the blocks
+``online_softmax`` (from :mod:`loopty.stdlib.attention`) says that after the blocks
 ``O / l`` is attention with the sink over every key the blocks held, at any
 offsets, so the running maximum is exact over the reals. A block may hold any
 number of keys, so the window's partial first block and a row's partial last
 block are in it; Lean proves it with Mathlib, ``lanky check
-src/loopty/known_attention.py``. The row of the rewrite says that
+src/loopty/stdlib/attention.py``. The row of the rewrite says that
 ``window_stream`` leaves in ``o`` what ``sliding_window`` says, tested on
 drawn inputs, and cites the claim; it says plainly that the claim is not
 checked against ``window_stream``, so the row is worth the runs and not the
@@ -89,8 +89,8 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.known import online_softmax
 from loopty.math import exp, fmax
+from loopty.stdlib.attention import online_softmax
 
 #: What the kernels compute in: single precision, as attention runs in practice.
 #: Write ``Real`` here for double precision.
@@ -346,7 +346,7 @@ def tiles_of(rows: int):
 def search_tiles(inputs=None, **options):
     """The search on C over the tile sizes: each candidate passes its facts
     first, then is timed."""
-    from loopty.search import search
+    from benchmarks.experiments.search import search
 
     return search(
         streamed,

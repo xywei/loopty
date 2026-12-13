@@ -2,7 +2,7 @@
 
 ::
 
-    from loopty.special import exp1, owens_t
+    from loopty.stdlib.special import exp1, owens_t
 
     @kernel
     def line_moments(h: Arr[Fin[n], Real], a: Arr[Fin[n], Real],

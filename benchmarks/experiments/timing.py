@@ -7,7 +7,7 @@ loopy's executor is called with them, as ``benchmarks/l2p.py`` calls it. The
 checks the executor makes of a call (storage, contracts, sizes) and the
 conversions of its arguments happen outside the timer, once.
 
-:func:`prepare` gives a :class:`Prepared` call; :func:`timed` is the
+Use :func:`prepare` for a checked call. :func:`timed` is the
 protocol: untimed calls first, then rounds of timed calls with the
 candidates shuffled in each round by a fixed seed, so that a drift of the
 machine spreads over all of them, and per candidate the median, the
@@ -33,10 +33,9 @@ import numpy as np
 __all__ = [
     "Prepared",
     "Timing",
-    "disjoint",
-    "examples_of",
-    "machine_state",
     "prepare",
+    "disjoint",
+    "machine_state",
     "timed",
 ]
 
@@ -104,7 +103,7 @@ def prepare(
 
     if schedule.target != "c":
         raise ValueError(
-            f"timing reads the C target's wall time, and {schedule!r} is for "
+            f"prepare requires the C target, and {schedule!r} is for "
             f"{schedule.target}"
         )
     copies = {name: ex._copy(value) for name, value in arguments.items()}
@@ -142,7 +141,7 @@ def prepare(
 
             sizes = resolve_sizes(dict(term.params), arguments)
             token = (
-                "loopty.timing-executor",
+                "loopty.prepared-executor",
                 platform_key,
                 schedule.target,
                 schedule.key,
@@ -286,13 +285,3 @@ def machine_state() -> dict[str, Any]:
 def disjoint(a: tuple[float, float], b: tuple[float, float]) -> bool:
     """Whether two interquartile ranges do not overlap: two times told apart."""
     return a[1] < b[0] or b[1] < a[0]
-
-
-def examples_of(schedule: Any) -> Mapping[str, Any] | None:
-    """The example inputs of ``schedule``, or its file's ``example_inputs()``'s."""
-    from loopty.rewriting import _file_examples
-
-    found = schedule.examples
-    if found is not None:
-        return found
-    return _file_examples(schedule.source)

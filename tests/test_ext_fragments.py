@@ -2,8 +2,7 @@
 
 import loopy as lp
 import pytest
-
-from loopty.loopy_ext.fragments import gemm, instruction_shape, launch
+from benchmarks.kernels.fragments import gemm, instruction_shape, launch
 
 
 @pytest.mark.parametrize("rows,cols", [(1, 1), (1, 4), (2, 1), (2, 2), (4, 4)])

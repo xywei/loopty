@@ -6,9 +6,8 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from benchmarks.experiments.search import Dropped, Frontier
 from lanky.check import import_path
-
-from loopty.search import Dropped, Frontier
 
 
 @pytest.mark.parametrize("profile", [None, "profile.json"])

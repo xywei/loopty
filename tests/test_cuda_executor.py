@@ -10,23 +10,13 @@ in words.
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-
 import numpy as np
 import pytest
+from examples.cuda import gemm_bf16
 
 from loopty.cuda import executor
 from loopty.cuda.build import Build
 from loopty.cuda.executor import ArrayView, CudaKernel
-
-
-def _example() -> object:
-    path = Path(__file__).resolve().parent.parent / "examples" / "cuda" / "gemm_bf16.py"
-    spec = importlib.util.spec_from_file_location("gemm_bf16_example", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.fixture
@@ -34,8 +24,9 @@ def gemm(monkeypatch: pytest.MonkeyPatch) -> CudaKernel:
     import loopty.cuda.build
 
     fake = Build("k", None, b"cubin bytes", (), "", "", cached=False)
-    monkeypatch.setattr(loopty.cuda.build, "build_kernel", lambda t_unit: fake)
-    return CudaKernel(_example().gemm_kernel())
+    monkeypatch.setattr(
+        loopty.cuda.build, "build_kernel", lambda t_unit, **kwargs: fake)
+    return CudaKernel(gemm_bf16.gemm_kernel())
 
 
 def _array(shape: tuple[int, ...], itemsize: int, kind: str = "u", *,

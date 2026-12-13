@@ -1,9 +1,9 @@
 """CUTLASS's headers, by a pinned commit: fetched and checked, or found.
 
-The CUDA target's collectives call CuTe, which is part of CUTLASS. loopty does
+The Hopper example calls CuTe, which is part of CUTLASS. loopty does
 not ship CUTLASS: its ``include/`` is 845 files and 27.5 MB, and a copy kept in
-loopty would go stale without saying so. Instead loopty names one commit of
-CUTLASS, the one its collectives are tested with (:data:`COMMIT`, the v4.9.0
+the package would go stale. The example pins the commit of CUTLASS
+used in its tests (:data:`COMMIT`, the v4.9.0
 release), and finds the headers in one of two ways:
 
 * ``LOOPTY_CUTLASS_DIR`` names a CUTLASS checkout or an unpacked archive, the
@@ -45,6 +45,8 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
+from loopty.cuda.build import include_digest
+
 __all__ = [
     "ARCHIVE_SHA256",
     "COMMIT",
@@ -54,9 +56,10 @@ __all__ = [
     "checkout",
     "fetch",
     "find",
+    "include_dirs",
 ]
 
-#: The CUTLASS commit loopty's collectives are written for and tested with:
+#: The CUTLASS commit used by the example:
 #: the v4.9.0 release.
 COMMIT = "0383f97e16189dd5872503395e2f9be7dcf26c3f"
 
@@ -129,20 +132,10 @@ class Checkout:
             text += " with changes under include/"
         return text
 
-    def key(self) -> str:
-        """What a build's key takes from this CUTLASS."""
-        return "\0".join((self.include_sha256, self.commit or "", str(self.changed)))
 
-
-def include_digest(include: Path) -> str:
-    """SHA-256 over every file under ``include`` (its path and its bytes), in order."""
-    digest = hashlib.sha256()
-    for path in sorted(p for p in include.rglob("*") if p.is_file()):
-        name = path.relative_to(include).as_posix().encode()
-        data = path.read_bytes()
-        digest.update(len(name).to_bytes(8, "little") + name)
-        digest.update(len(data).to_bytes(8, "little") + data)
-    return digest.hexdigest()
+def include_dirs() -> tuple[Path, Path]:
+    """Resolve both the external CuTe headers and the example's own header."""
+    return find().include, Path(__file__).resolve().parent / "include"
 
 
 def _signature(include: Path) -> tuple[int, int, int]:
@@ -218,8 +211,8 @@ def _kept_copy() -> Checkout | None:
     kept = _fetched_directory()
     if not (kept / "include" / "cute" / "tensor.hpp").is_file():
         return None
-    redo = (f"Remove {kept}, then run `python -m loopty.cuda.cutlass` to fetch "
-            f"it again (or set {ENVIRONMENT} to a CUTLASS checkout)")
+    redo = (f"Remove {kept}, then run `python -m examples.cuda.hopper.cutlass` to "
+            f"fetch it again (or set {ENVIRONMENT} to a CUTLASS checkout)")
     for where in (kept.parent, kept):
         why = _not_alone(os.stat(where))
         if why is not None:
@@ -266,11 +259,11 @@ def find() -> Checkout:
         found = _kept_copy()
         if found is None:
             raise FileNotFoundError(
-                "the CUDA target's collectives call CuTe, which is part of "
+                "the Hopper example calls CuTe, which is part of "
                 "CUTLASS and is not shipped with loopty. Fetch the CUTLASS "
                 f"loopty is tested with ({RELEASE}, commit {COMMIT[:12]}) with "
-                "loopty.cuda.cutlass.fetch(), or "
-                f"`python -m loopty.cuda.cutlass`, or set {ENVIRONMENT} to a "
+                "examples.cuda.hopper.cutlass.fetch(), or "
+                f"`python -m examples.cuda.hopper.cutlass`, or set {ENVIRONMENT} to a "
                 "CUTLASS checkout (the directory that holds include/cute)"
             )
     if not found.pinned and str(found.root) not in _SAID:
@@ -394,7 +387,7 @@ def _unpack(archive: Path, into: Path) -> None:
 
 
 def main() -> None:
-    """``python -m loopty.cuda.cutlass [archive]``: fetch the pinned CUTLASS."""
+    """``python -m examples.cuda.hopper.cutlass [archive]``: fetch CUTLASS."""
     import sys
 
     found = fetch(sys.argv[1] if len(sys.argv) > 1 else None)

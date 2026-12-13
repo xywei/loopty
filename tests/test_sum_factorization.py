@@ -7,7 +7,7 @@ from lanky.check import import_path
 from lanky.ledger import Status
 
 from loopty import Schedule
-from loopty.search import proof_gate
+from loopty.proof_gate import proof_gate
 
 demo = import_path(
     Path(__file__).resolve().parents[1] / "benchmarks/sum_factorization.py"

@@ -253,7 +253,7 @@ _MATH_HAS = (
 #: body meets as scipy's ufuncs or Python's ``math`` functions.
 _LIBRARY_NAMES = ("erf", "erfc")
 
-#: The functions :mod:`loopty.special` has, which no target's library has and
+#: The functions :mod:`loopty.stdlib.special` has, which no target's library has and
 #: a body meets as scipy's ufuncs.
 _SPECIAL_NAMES = ("exp1", "ein", "owens_t")
 
@@ -334,7 +334,8 @@ def _math_fix(numpy_name: str) -> str:
         )
     if numpy_name in _SPECIAL_NAMES:
         return (
-            f"Write {numpy_name}(...) from loopty.special (from loopty.special "
+            f"Write {numpy_name}(...) from loopty.stdlib.special "
+            "(from loopty.stdlib.special "
             f"import {numpy_name}), which is written in Python over loopty.math: "
             "it computes on numbers when the body runs natively, and the trace "
             "records its operations, which every target compiles"

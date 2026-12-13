@@ -18,10 +18,10 @@ with the first command. Run the second on compatible hardware with profiling
 access. It skips the first launch and captures one matching kernel.
 
 ```sh
-python benchmarks/profile_mma.py 1024 1024 1024 --tiles 2 4 --depth 8 \
+python -m benchmarks.profile_mma 1024 1024 1024 --tiles 2 4 --depth 8 \
   --swizzle AB --group 8 --stages 3 --unroll 3 --emit > tile.cu
 ncu --set detailed --kernel-name mma_gemm --launch-skip 1 --launch-count 1 \
-  python benchmarks/profile_mma.py 1024 1024 1024 --tiles 2 4 --depth 8 \
+  python -m benchmarks.profile_mma 1024 1024 1024 --tiles 2 4 --depth 8 \
   --swizzle AB --group 8 --stages 3 --unroll 3
 ```
 

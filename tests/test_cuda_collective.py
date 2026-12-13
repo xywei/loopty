@@ -14,11 +14,13 @@ from __future__ import annotations
 import loopy as lp
 import numpy as np
 import pytest
+from examples.cuda import gemm_bf16
+from examples.cuda.hopper.mma import mma_bf16_64x128
 from loopy.diagnostic import LoopyError
 from loopy.target.cuda import vec
 
 from loopty.cuda import CudaTarget
-from loopty.cuda.collectives import CollectiveCallable, Operand, mma_bf16_64x128
+from loopty.cuda.collectives import CollectiveCallable, Operand
 
 
 def _tile_kernel(
@@ -100,7 +102,7 @@ def _mma_with_tile_alignment(align: int) -> CollectiveCallable:
         for op in base.operands
     )
     return CollectiveCallable(base.name, base.name_in_target, base.header,
-                              base.group, operands)
+                              base.group, operands, archs=base.archs)
 
 
 def test_call_is_one_statement_with_the_tiles_addresses() -> None:
@@ -124,6 +126,7 @@ def test_a_call_inside_an_expression_is_refused() -> None:
     callable_ = CollectiveCallable(
         "f", "g", "h.cuh", 128,
         (Operand("acc", "float32", "registers", (64,), written=True),),
+        archs=("sm_80",),
     )
     with pytest.raises(LoopyError, match="statement of its own"):
         callable_.emit_call(None, None, None)
@@ -131,8 +134,11 @@ def test_a_call_inside_an_expression_is_refused() -> None:
 
 def test_the_architecture_is_part_of_the_target() -> None:
     assert CudaTarget("sm_90a") == CudaTarget("sm_90a")
-    with pytest.raises(ValueError, match="sm_80"):
-        CudaTarget("sm_80")
+    assert CudaTarget("sm_90a") != CudaTarget("sm_80")
+    with pytest.raises(ValueError, match="invalid CUDA architecture"):
+        CudaTarget("invalid")
+    with pytest.raises(LoopyError, match="written for sm_90a"):
+        lp.generate_code_v2(_tile_kernel(target=CudaTarget("sm_80")))
 
 
 def test_a_transposed_tile_is_refused_in_words() -> None:
@@ -265,7 +271,7 @@ def test_the_group_index_must_be_passed_as_it_is(group: str) -> None:
 def test_collective_reads_its_contract_from_the_keywords() -> None:
     from loopty.cuda import collective, group_index, registers, shared
 
-    @collective("ns::f", header="h.cuh", threads=128,
+    @collective("ns::f", header="h.cuh", threads=128, archs=("sm_80",),
                 acc=registers("float32", 4, written=True),
                 tile=shared("uint4", (8, 128), align=16), wg=group_index())
     def f(acc, tile, wg):
@@ -284,14 +290,15 @@ def test_collective_refuses_operands_that_do_not_name_the_arguments() -> None:
     from loopty.cuda import collective, registers
 
     with pytest.raises(TypeError, match="Name each argument once"):
-        @collective("ns::f", header="h.cuh", threads=128, acc=registers("float32", 4))
+        @collective("ns::f", header="h.cuh", threads=128, archs=("sm_80",),
+                    acc=registers("float32", 4))
         def f(acc, b):
             return acc
 
 
 def _tile(values: np.ndarray) -> np.ndarray:
     """A 128 x 64 bfloat16 tile in the MMA's (8, 128) uint4 layout."""
-    from loopty.cuda import bfloat16_bits
+    from examples.cuda.hopper.mma import bfloat16_bits
 
     bits = bfloat16_bits(values)  # (128, 64): (m, k)
     lanes = bits.reshape(128, 8, 8).transpose(1, 0, 2)  # [k // 8, m, k % 8]
@@ -299,7 +306,7 @@ def _tile(values: np.ndarray) -> np.ndarray:
 
 
 def test_the_fragment_map_covers_each_cell_of_the_tile_once() -> None:
-    from loopty.cuda.collectives import _fragment
+    from examples.cuda.hopper.mma import _fragment
 
     rows, cols = _fragment()
     cells = rows * 128 + cols
@@ -312,7 +319,7 @@ def test_the_reference_body_is_the_product_on_integer_tiles() -> None:
     a = rng.integers(-3, 4, (128, 64)).astype(np.float32)
     b = rng.integers(-3, 4, (128, 64)).astype(np.float32)
     acc = rng.integers(-5, 6, (128, 64)).astype(np.float32)
-    from loopty.cuda.collectives import _fragment
+    from examples.cuda.hopper.mma import _fragment
 
     rows, cols = _fragment()
     for wg in (0, 1):
@@ -322,7 +329,7 @@ def test_the_reference_body_is_the_product_on_integer_tiles() -> None:
 
 
 def test_bfloat16_rounds_to_nearest_even() -> None:
-    from loopty.cuda import bfloat16_bits, bfloat16_values
+    from examples.cuda.hopper.mma import bfloat16_bits, bfloat16_values
 
     x = np.array([1.0, 1 + 2**-8, 1 + 3 * 2**-9, -2.5, np.inf, 0.0], np.float32)
     assert list(bfloat16_values(bfloat16_bits(x))) == [1.0, 1.0, 1 + 2**-7, -2.5,
@@ -331,7 +338,7 @@ def test_bfloat16_rounds_to_nearest_even() -> None:
 
 
 def test_the_accumulation_bound_counts_blocks_of_sixteen() -> None:
-    from loopty.cuda import accumulation_error_bound
+    from examples.cuda.hopper.mma import accumulation_error_bound
 
     assert accumulation_error_bound(64, 1.0) == 4 * 2.0**-22
     assert accumulation_error_bound(2048, 2.0) == 128 * 2.0**-21
@@ -344,19 +351,8 @@ def test_the_accumulation_bound_counts_blocks_of_sixteen() -> None:
 # {{{ the example's kernel
 
 
-def _example() -> object:
-    import importlib.util
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parent.parent / "examples" / "cuda" / "gemm_bf16.py"
-    spec = importlib.util.spec_from_file_location("gemm_bf16_example", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_the_example_gemm_is_written_with_one_call_per_k_step() -> None:
-    example = _example()
+    example = gemm_bf16
     loop = example.k_loop(example.gemm_kernel())
     assert loop.startswith("for (int kt = 0; kt <= -1 + nkt; ++kt)")
     assert loop.count("loopty::sm90::mma_bf16_64x128(") == 1

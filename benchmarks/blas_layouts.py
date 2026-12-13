@@ -10,8 +10,8 @@ from time import perf_counter
 
 import numpy as np
 
-from loopty.loopy_ext import Gemm, Mma, Simd
-from loopty.loopy_ext.tuning import warm_samples
+from benchmarks.kernels import Gemm, Mma, Simd
+from benchmarks.kernels.tuning import warm_samples
 
 
 def _dgemm(path, a, b, out):

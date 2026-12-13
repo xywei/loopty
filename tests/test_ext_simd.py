@@ -3,8 +3,7 @@
 import loopy as lp
 import numpy as np
 import pytest
-
-from loopty.loopy_ext.simd import outer_update
+from benchmarks.kernels.simd import outer_update
 
 
 @pytest.mark.parametrize("rows,width", [(1, 2), (3, 4), (4, 8)])

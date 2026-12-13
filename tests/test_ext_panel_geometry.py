@@ -3,10 +3,9 @@
 from dataclasses import replace
 
 import pytest
-
-from loopty.loopy_ext.async_checks import check
-from loopty.loopy_ext.async_program import AsyncProgram
-from loopty.loopy_ext.traversal import BlockTraversal
+from benchmarks.kernels.async_checks import check
+from benchmarks.kernels.async_program import AsyncProgram
+from benchmarks.kernels.traversal import BlockTraversal
 
 
 def _plan(tm=2, tn=2, depth=8):

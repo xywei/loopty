@@ -1,0 +1,141 @@
+"""Check a schedule's rewrite evidence against its source assumptions."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+from typing import Any
+
+
+def proof_gate(
+    schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
+) -> tuple[str | None, str, list[Any]]:
+    """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
+
+    ``baseline`` are the facts of the kernel as written, whose assumptions
+    are not a candidate's own.
+    """
+    from lanky.ledger import STATUS_STRENGTH, Ledger, Status
+
+    from loopty.oracle import settle
+
+    facts = [settle(fact) for fact in schedule.facts()]
+    if minimum is not None:
+        from lanky.check import establish
+
+        # Account for the cited claims, including their faithful readings.
+        # Never upgrade a tested row simply because its claim was proved.
+        # A claim a rewrite into= a program only cites is not one the row rests
+        # on: nothing checks the program against it, so it is not support.
+        known_ids = {fact.id for fact in facts}
+        for change in getattr(schedule, "rewrites", ()):
+            identities = [step.identity for step in change.steps]
+            for identity in identities:
+                claim = identity.theorem
+                if claim.fact_id not in known_ids:
+                    reading = claim.faithful_fact()
+                    facts.extend((reading, establish(claim.fact(reading))))
+                    known_ids.add(claim.fact_id)
+        if minimum != "tested":
+            facts = [
+                establish(f) if f.kind == "rewrite" and f.status is Status.TESTED else f
+                for f in facts
+            ]
+    ledger = Ledger(facts)
+    known = {
+        (fact.kind, fact.statement)
+        for fact in baseline
+        if fact.status is Status.ASSUMED
+    }
+    weakest = Status.CERTIFIED
+    for fact in facts:
+        if fact.status is Status.REFUTED:
+            reason = fact.provenance.get("reason") or fact.statement
+            return f"refuted: {reason}", "refuted", facts
+    if minimum is not None:
+        # A missing equality row cannot pass the minimum vacuously. Structural
+        # rewrites may bundle several applications into a single row. Count
+        # each citation only when the ledger also tracks its prerequisite.
+        required = Counter(
+            step.identity.fact_id
+            for change in getattr(schedule, "rewrites", ())
+            for step in change.steps
+        )
+        for fact in ledger:
+            if fact.kind != "rewrite":
+                continue
+            cited = fact.provenance.get("theorems", (fact.provenance.get("theorem"),))
+            required.subtract(name for name in cited if name in fact.rests_on)
+        missing = list(required.elements())
+        if missing:
+            return (
+                f"missing rewrite evidence for {', '.join(missing)}",
+                "assumed",
+                facts,
+            )
+    for fact in facts:
+        own = fact.kind in ("rewrite", "tabulation-bound", "tabulation-table")
+        if not own:
+            continue
+        support = ledger.support(fact)
+        effective = support.effective
+        if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
+            weakest = effective
+        if minimum is not None and fact.kind == "rewrite":
+            if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
+                reason = (
+                    f"rewrite evidence {effective.value} below {minimum}: "
+                    f"{fact.statement}"
+                )
+                if fact.status is not effective:
+                    # Explain the ledger's verdict without changing it. A Lean
+                    # proof may still rest on a tested Python annotation reading.
+                    via = f" by {fact.decided_by}" if fact.decided_by else ""
+                    reason += f" (rewrite {fact.status.value}{via}"
+                    if support.under:
+                        reason += f", unresolved prerequisite {support.under[0]}"
+                    else:
+                        pending = list(fact.rests_on)
+                        seen = set()
+                        while pending:
+                            key = pending.pop()
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            prerequisite = ledger[key]
+                            if prerequisite.status is effective:
+                                reason += f", prerequisite {key} is {effective.value}"
+                                break
+                            pending.extend(prerequisite.rests_on)
+                    reason += ")"
+                return reason, effective.value, facts
+        if fact.kind == "rewrite" and fact.id.startswith(("precompute:", "recompute:")):
+            if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status.DECIDED]:
+                return (
+                    f"the equality of an exact step is worth {effective.value}, below "
+                    f"decided: {fact.statement}",
+                    effective.value,
+                    facts,
+                )
+        if fact.kind == "tabulation-bound":
+            reached = fact.provenance.get("goal_reached")
+            if (
+                STATUS_STRENGTH[fact.status] < STATUS_STRENGTH[Status.TESTED]
+                or not reached
+            ):
+                return (
+                    f"a tabulation bound is {fact.status.value} with "
+                    f"{reached or 0} points reached: {fact.statement}",
+                    fact.status.value,
+                    facts,
+                )
+    new = [
+        fact
+        for fact in facts
+        if fact.status is Status.ASSUMED and (fact.kind, fact.statement) not in known
+    ]
+    if new:
+        listed = "; ".join(fact.statement for fact in new[:3])
+        return f"assumed where the kernel as written is not: {listed}", "assumed", facts
+    text = weakest.value if weakest is not Status.CERTIFIED else "-"
+    return None, text, facts

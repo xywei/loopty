@@ -13,13 +13,13 @@ Follow the workspace's compute instructions before scheduling runs.
 ## Choose how to make proposals
 
 For a finite list of recipes use `problem.tune(recipes, ...)`. To decide
-between batches yourself, use `loopty.loopy_ext.tuning.measurement_session`.
+between batches yourself, use `benchmarks.kernels.tuning.measurement_session`.
 The optional [driver](scripts/loopty_evolution.py) runs a population loop for
 SIMD and MMA schedules. From a Loopty checkout with dependencies installed,
 make the driver and [example](../../../examples/typed_gemm.py) importable.
 
 ```sh
-export PYTHONPATH="$PWD/.agents/skills/loopty-evolution/scripts:$PWD/examples${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$PWD:$PWD/.agents/skills/loopty-evolution/scripts:$PWD/examples${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
 Here is a bounded CPU example. Use inputs representative of the workload
@@ -29,11 +29,11 @@ before drawing performance conclusions.
 import json
 import numpy as np
 from loopty import Schedule
-from loopty.loopy_ext import Simd
+from benchmarks.kernels import Simd, specialize
 from loopty_evolution import Evolution
 from typed_gemm import matmul
 
-p = Schedule(matmul).specialize(m=32, n=32, k=32)
+p = specialize(Schedule(matmul), m=32, n=32, k=32)
 rng = np.random.default_rng(42)
 a, b = (rng.integers(-3, 4, (32, 32)).astype(float) for _ in range(2))
 seeds = [Simd(rows=2), Simd(rows=4)]
