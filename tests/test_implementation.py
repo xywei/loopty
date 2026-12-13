@@ -9,6 +9,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, library
 from loopty.executor import emit_code
+from loopty.math import exp
 from loopty.proof_gate import proof_gate
 
 pytest.importorskip("loopy")
@@ -110,3 +111,77 @@ def test_inspector_separates_mismatch_from_assumed_agreement():
     assert refused["state"] == "refused"
     assert blocked["state"] == "blocked"
     assert blocked["facts"][-1]["effective"] == "assumed"
+
+
+@kernel
+def weighted_combine(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+    z: Arr[Fin[n], Real],  # noqa: F821
+    out: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in x.dom:
+        out[i] = (x[i] * y[i] + z[i]) * x[0]
+
+
+def test_subregion_keeps_context_and_separate_output_assumption():
+    k = weighted_combine
+    base = Schedule(k)
+    region = k.out.read(k.x) * k.out.read(k.y) + k.out.read(k.z)
+    candidate = base.implement(region, using=fused_combine, inputs=(k.x, k.y, k.z))
+    match, local, context = candidate.facts()
+    assert match.status is Status.DECIDED
+    assert local.status is context.status is Status.ASSUMED
+    assert context.kind == "implementation-output"
+    assert context.rests_on == (local.id,)
+    assert "original kernel" in context.statement
+    assert "x[0]" not in match.statement
+    assert "x[0]" in context.statement
+    assert proof_gate(candidate, [local])[1] == "assumed"
+    assert "fma(x[i], y[i], z[i])" in emit_code(candidate)
+    x = np.array([2.0, -3.0, 4.0])
+    y = np.array([1.0, 2.0, 3.0])
+    z = np.array([0.0, 1.0, 2.0])
+    out = np.empty_like(x)
+    candidate.split(k.i, 2).compiled()(x=x, y=y, z=z, out=out)
+    np.testing.assert_allclose(out, (x * y + z) * x[0])
+
+
+@library(c="exp", opencl="exp", within=1e-14)
+def regional_exp(x: Real) -> Real:
+    return exp(x)
+
+
+@kernel
+def paired_exp(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+    out: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in x.dom:
+        out[i] = exp(x[i]) + exp(y[i])
+
+
+def test_reusable_scalar_regions_retarget_independently():
+    k = paired_exp
+    base = Schedule(k)
+    with pytest.raises(ValueError, match="expected one occurrence"):
+        base.implement(k.out.call(exp), using=regional_exp, inputs=(k.x,))
+    with pytest.raises(ValueError, match="one distinct read"):
+        base.implement(k.out.call(exp, reading=k.x), using=regional_exp, inputs=(k.y,))
+
+    def lower(s, operand):
+        where = k.out.call(exp, reading=operand)
+        return s.implement(where, using=regional_exp, inputs=(operand,))
+
+    left = lower(base, k.x)
+    both = lower(left, k.y)
+    assert len(both.facts()) == 6
+    assert proof_gate(both, left.facts())[1] == "assumed"
+    device = both.retarget("opencl")
+    assert device.facts()[0].id == both.facts()[0].id
+    assert device.facts()[2].id != both.facts()[2].id
+    assert device.retarget("c").key == both.key
+    assert "regional_exp(x[i])" in str(left.term.stmts[0].expr)
+    assert "regional_exp(y[i])" not in str(left.term.stmts[0].expr)
+    assert "regional_exp(y[i])" in str(both.term.stmts[0].expr)

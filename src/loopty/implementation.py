@@ -13,10 +13,11 @@ import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from lanky.prelude import Real
 
+from loopty.handles import Expression
 from loopty.hypotheses import structural_key
 from loopty.library import LibraryFunction, registered
 from loopty.term import Access, Reduction
-from loopty.tolerance import element_class
+from loopty.tolerance import TOLERANCE, element_class
 from loopty.trace import _nodes
 
 if TYPE_CHECKING:
@@ -31,9 +32,12 @@ class IllegalImplementation(ValueError):
 class ImplementationRows:
     match: Fact
     contract: Fact
+    context: Fact | None = None
 
-    def facts(self, schedule: Schedule) -> tuple[Fact, Fact]:
-        return self.match, self.contract
+    def facts(self, schedule: Schedule) -> tuple[Fact, ...]:
+        if self.context is None:
+            return self.match, self.contract
+        return self.match, self.contract, self.context
 
 
 def _read(node: Any) -> str | None:
@@ -47,7 +51,9 @@ def _read(node: Any) -> str | None:
 def implement(
     schedule: Schedule, where: Any, using: LibraryFunction, inputs: tuple[Any, ...]
 ) -> Schedule:
+    from loopty.rewriting import _replaced_identity
     from loopty.schedule import _call_text
+    from loopty.selection import SelectionError, resolve
 
     if not isinstance(using, LibraryFunction) or registered(using.name) is not using:
         raise TypeError("implement: using= must name a registered @library function")
@@ -58,7 +64,7 @@ def implement(
     recipe = ("implement", (where,), {"using": using, "inputs": inputs})
     text = _call_text(recipe)
     schedule._term_step_refused(text, text)
-    output = schedule._array(where, text)
+    output = schedule._part_array(where, text)
     names = tuple(schedule._array(handle, text) for handle in inputs)
     term = schedule.term
     symbol = using.symbol(schedule.target)
@@ -95,18 +101,36 @@ def implement(
             f"{text}: the target call needs unconditional scalar reads"
         )
 
-    # Use the actual reads, including their indices. A name with two
+    selected = stmt.expr
+    if isinstance(where, Expression):
+        try:
+            targets = resolve(where, stmt, text)
+        except SelectionError as exc:
+            raise IllegalImplementation(str(exc)) from exc
+        if len(targets) != 1:
+            raise IllegalImplementation(f"{text}: select one scalar expression")
+        selected = targets[0]
+        # Library agreement permits rounding. Never let it affect an address.
+        for node in _nodes(stmt.expr):
+            if isinstance(node, (prim.Subscript, Access)):
+                indices = (
+                    node.index if isinstance(node, prim.Subscript) else node.indices
+                )
+                if any(item is selected for item in _nodes(indices)):
+                    raise IllegalImplementation(f"{text}: cannot implement an index")
+
+    # Use only reads inside the region, including their indices. A name with two
     # distinct accesses is ambiguous even when the array type is known.
     args = []
     for name in names:
         reads = {
             structural_key(node): node
-            for node in _nodes(stmt.expr)
+            for node in _nodes(selected)
             if isinstance(node, prim.Subscript) and _read(node) == name
         }
         if len(reads) != 1:
             raise IllegalImplementation(
-                f"{text}: expected one distinct read of {name} in {stmt.expr}"
+                f"{text}: expected one distinct read of {name} in {selected}"
             )
         args.append(next(iter(reads.values())))
     try:
@@ -115,25 +139,33 @@ def implement(
         raise IllegalImplementation(
             f"{text}: cannot trace the @library reference: {exc}"
         ) from exc
-    if structural_key(reference) != structural_key(stmt.expr):
+    if structural_key(reference) != structural_key(selected):
         raise IllegalImplementation(
-            f"{text}: reference {reference} does not match {stmt.expr}"
+            f"{text}: reference {reference} does not match {selected}"
         )
-    changed = replace(stmt, expr=using(*args))
+    expr = _replaced_identity(stmt.expr, selected, using(*args))
+    if expr is stmt.expr:
+        raise IllegalImplementation(
+            f"{text}: could not isolate the selected expression"
+        )
+    changed = replace(stmt, expr=expr)
     after = replace(term, stmts=tuple(changed if s is stmt else s for s in term.stmts))
     out = schedule._from_term(after, text, recipe)
     match = Fact(
         id=out._fact_id(
-            "implementation-match", out._steps, str(stmt.expr), target=False
+            "implementation-match", out._steps, str(selected), target=False
         ),
         kind="implementation-match",
-        statement=f"{using.name} on {', '.join(map(str, args))} expands to {stmt.expr}",
+        statement=f"{using.name} on {', '.join(map(str, args))} expands to {selected}",
         status=Status.DECIDED,
         decided_by="structural equality",
         owner=term.name,
         where=out.where,
     )
     indices = ", ".join(map(str, stmt.assignee.indices))
+    nested = selected is not stmt.expr
+    site = f"{output}[{indices}]"
+    region = f"{selected} in {site}" if nested else f"{site} = {selected}"
     contract = Fact(
         id=out._fact_id(
             "implementation", out._steps, f"{using.identity}:{using.within!r}"
@@ -141,7 +173,7 @@ def implement(
         kind="implementation",
         statement=(
             f"{out.target} {symbol} agrees with {using.name} within {using.within!r} "
-            f"on {output}[{indices}] = {stmt.expr}"
+            f"on {region}"
         ),
         status=Status.ASSUMED,
         provenance={"reason": "external @library contract", "target": out.target},
@@ -149,5 +181,23 @@ def implement(
         owner=term.name,
         where=out.where,
     )
-    out._implementations = (*out._implementations, ImplementationRows(match, contract))
+    context = None
+    if nested:
+        # Scaling or cancellation outside a call can magnify local error.
+        # Require agreement with the original kernel even after several steps.
+        context = Fact(
+            id=out._fact_id("implementation-output", out._steps, contract.id),
+            kind="implementation-output",
+            statement=(
+                f"{out.target} {site} = {expr} agrees with the original kernel "
+                f"within {TOLERANCE['approx']!r} per output element"
+            ),
+            status=Status.ASSUMED,
+            provenance={"reason": "agreement after enclosing operations"},
+            rests_on=(contract.id,),
+            owner=term.name,
+            where=out.where,
+        )
+    rows = ImplementationRows(match, contract, context)
+    out._implementations = (*out._implementations, rows)
     return out

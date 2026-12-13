@@ -535,6 +535,9 @@ class _Selection:
             found = self.eligible(node, sums)
             if found is not None:
                 return self.take(node, found, False)
+        # A leading prefix alone would silently change the explicit selection.
+        if self.target is not None:
+            return node
         if isinstance(node, prim.Sum | prim.Product) and self.real(node):
             led = self.leading(node, sums)
             if led is not None:
@@ -742,50 +745,6 @@ def statement_of(term: Term, array: str, text: str, shown: str) -> Stmt:
     return writers[0]
 
 
-def _resolve(selector: Expression, stmt: Stmt, text: str) -> tuple[Any, ...]:
-    """Resolve one call or distinct load before checking whether it can move."""
-    from loopty.lower import walk
-
-    if selector.array.name != stmt.assignee.array or len(selector.array.writes) != 1:
-        raise IllegalPrecompute(
-            f"{text}: expected one writer in {selector.array}'s scope"
-        )
-
-    def reads_source(node: Any) -> bool:
-        return (
-            isinstance(node, prim.Subscript)
-            and isinstance(node.aggregate, prim.Variable)
-            and selector.reading is not None
-            and node.aggregate.name == selector.reading.name
-        )
-
-    def matches(node: Any) -> bool:
-        if selector.function is None:
-            return reads_source(node)
-        return (
-            isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
-            and node.function.name == selector.function
-            and (selector.reading is None or any(map(reads_source, walk(node))))
-        )
-
-    found = tuple(node for node in walk(stmt.expr) if matches(node))
-    if selector.function is None and found:
-        # A shared load supplies all occurrences of exactly the same cell.
-        first = _key(found[0])
-        if all(_key(item) == first for item in found):
-            return found
-    if len(found) != 1:
-        hint = ""
-        if len(found) > 1 and selector.reading is None:
-            hint = ", narrow the call with reading="
-        raise IllegalPrecompute(
-            f"{text}: expected one occurrence in {stmt.text or stmt.id}, "
-            f"found {len(found)}{hint}"
-        )
-    return found
-
-
 def precompute_term(
     term: Term,
     array: str,
@@ -811,7 +770,14 @@ def precompute_term(
     from loopty.term import Binder, Callsite
 
     stmt = statement_of(term, array, text, shown)
-    target = None if selector is None else _resolve(selector, stmt, text)
+    target = None
+    if selector is not None:
+        from loopty.selection import SelectionError, resolve
+
+        try:
+            target = resolve(selector, stmt, text)
+        except SelectionError as exc:
+            raise IllegalPrecompute(str(exc)) from exc
     axes = axes_of(term, stmt, items, text)
     taken = _taken(term)
     given = tuple(names) if names is not None else ()
