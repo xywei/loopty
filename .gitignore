@@ -70,3 +70,6 @@ lake-packages/
 
 # Jupyter
 .ipynb_checkpoints
+
+# Local documentation build
+/_site/

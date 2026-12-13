@@ -20,13 +20,13 @@ def entries(section):
 def test_elements_are_unique_linked_and_importable():
     links = {}
     for _, _, _, rows in entries("data"):
-        for path, fragment, _, _, related in rows:
+        for path, fragment, _, _, related, *label in rows:
             parts = path.split(".")
             end = 2 if parts[0] in ("cuda", "stdlib") else 1
             obj = importlib.import_module("loopty." + ".".join(parts[:end]))
             for part in parts[end:]:
                 obj = getattr(obj, part)
-            name = parts[-1]
+            name = label[0] if label else parts[-1]
             assert name not in links
             links[name] = related.split()
             ast.parse(fragment)

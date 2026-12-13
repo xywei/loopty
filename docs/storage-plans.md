@@ -39,10 +39,12 @@ owner and reuse coordinates must belong to the fill context and cannot overlap.
 
 **The generic Burgers lowering accepts one window.**
 Inspection reports requested controls and a `lowering_limit`, not an inferred
-footprint or a proof of legality. The generic lowering supports the single-window subset. The specialized
-hexahedron adapter below also supports two stages on released Loopy. A single stage can name its consumers and explicitly
+footprint or a proof of legality. For a selected input read, the generic lowering
+also supports a [global source and a private window](movement.md). The specialized
+hexahedron adapter below supports two stages on released Loopy. A single stage
+can name its consumers and explicitly
 serve them when their scopes cover every source read exactly once. Inspection
-identifies missing or overlapping scopes. For existing arrays, fill contexts,
+identifies missing or overlapping scopes. For existing temporaries, fill contexts,
 reuse axes, partial consumer replacement and local memory still need a richer
 lowering. A part supports scoped fills as described below.
 `memory="private"` requests per-work-item storage. Register placement remains

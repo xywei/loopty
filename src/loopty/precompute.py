@@ -62,6 +62,7 @@ import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from lanky.terms import Subscript, Var, init_args, render
 
+from loopty.handles import Expression
 from loopty.oracle import settle
 from loopty.rewriting import IllegalRewrite
 from loopty.term import Access, ArrType, Reduction, Stmt, Term
@@ -392,12 +393,18 @@ class _Selection:
     """
 
     def __init__(
-        self, term: Term, stmt: Stmt, axes: Sequence[Axis], names: Sequence[str]
+        self,
+        term: Term,
+        stmt: Stmt,
+        axes: Sequence[Axis],
+        names: Sequence[str],
+        target: tuple[Any, ...] | None = None,
     ) -> None:
         from loopty.promotion import Promotion
 
         self.term = term
         self.stmt = stmt
+        self.target = None if target is None else {id(item) for item in target}
         self.axes = tuple(axes)
         self.names = tuple(names)
         self.promotion = Promotion(term)
@@ -490,7 +497,12 @@ class _Selection:
 
     def eligible(self, node: Any, sums: Sequence[Reduction]) -> _Reads | None:
         """What ``node`` reads, where it is a part; ``None`` where it is not."""
-        if not _computes(node) or _holds_a_sum(node) or not self.floating(node):
+        # A load is a candidate only by explicit request. Ordinary searches
+        # still stop at computations, even when a load alone fits the axes.
+        load = self.target is not None and isinstance(node, prim.Subscript)
+        if not load and not _computes(node):
+            return None
+        if _holds_a_sum(node) or not self.floating(node):
             return None
         found = self.reads(node, sums)
         if found.bad or not found.hit:
@@ -517,6 +529,8 @@ class _Selection:
         if isinstance(node, Reduction):
             body = self.visit(node.body, (*sums, node), True)
             return node if body is node.body else dataclasses.replace(node, body=body)
+        if self.target is not None and id(node) not in self.target:
+            return self.children(node, sums)
         if whole:
             found = self.eligible(node, sums)
             if found is not None:
@@ -728,6 +742,50 @@ def statement_of(term: Term, array: str, text: str, shown: str) -> Stmt:
     return writers[0]
 
 
+def _resolve(selector: Expression, stmt: Stmt, text: str) -> tuple[Any, ...]:
+    """Resolve one call or distinct load before checking whether it can move."""
+    from loopty.lower import walk
+
+    if selector.array.name != stmt.assignee.array or len(selector.array.writes) != 1:
+        raise IllegalPrecompute(
+            f"{text}: expected one writer in {selector.array}'s scope"
+        )
+
+    def reads_source(node: Any) -> bool:
+        return (
+            isinstance(node, prim.Subscript)
+            and isinstance(node.aggregate, prim.Variable)
+            and selector.reading is not None
+            and node.aggregate.name == selector.reading.name
+        )
+
+    def matches(node: Any) -> bool:
+        if selector.function is None:
+            return reads_source(node)
+        return (
+            isinstance(node, prim.Call)
+            and isinstance(node.function, prim.Variable)
+            and node.function.name == selector.function
+            and (selector.reading is None or any(map(reads_source, walk(node))))
+        )
+
+    found = tuple(node for node in walk(stmt.expr) if matches(node))
+    if selector.function is None and found:
+        # A shared load supplies all occurrences of exactly the same cell.
+        first = _key(found[0])
+        if all(_key(item) == first for item in found):
+            return found
+    if len(found) != 1:
+        hint = ""
+        if len(found) > 1 and selector.reading is None:
+            hint = ", narrow the call with reading="
+        raise IllegalPrecompute(
+            f"{text}: expected one occurrence in {stmt.text or stmt.id}, "
+            f"found {len(found)}{hint}"
+        )
+    return found
+
+
 def precompute_term(
     term: Term,
     array: str,
@@ -736,6 +794,8 @@ def precompute_term(
     text: str,
     shown: str,
     at: str = "",
+    *,
+    selector: Expression | None = None,
 ) -> Precomputed:
     """``term`` with the parts of ``array``'s statement over ``items`` in tables.
 
@@ -751,6 +811,7 @@ def precompute_term(
     from loopty.term import Binder, Callsite
 
     stmt = statement_of(term, array, text, shown)
+    target = None if selector is None else _resolve(selector, stmt, text)
     axes = axes_of(term, stmt, items, text)
     taken = _taken(term)
     given = tuple(names) if names is not None else ()
@@ -764,7 +825,7 @@ def precompute_term(
             raise IllegalPrecompute(
                 f"{text}: name= names a new array, and {term.name} has a {name} already"
             )
-    selection = _Selection(term, stmt, axes, given)
+    selection = _Selection(term, stmt, axes, given, target)
     expr = selection.run()
     groups = selection.groups
     if selection.conflicts and not groups:
@@ -787,6 +848,8 @@ def precompute_term(
             f"{', '.join(a.spelled for a in axes)} "
             "and arrays nothing writes"
         )
+    if target is not None and (len(groups) != 1 or groups[0].count != len(target)):
+        raise IllegalPrecompute(f"{text}: cannot store all selected reads together")
     if names is None:
         if len(groups) > 1:
             listed = "; ".join(_shown(group.part) for group in groups)
@@ -796,7 +859,7 @@ def precompute_term(
                 "order"
             )
         given = (_fresh_name(f"{array}_table", taken),)
-        selection = _Selection(term, stmt, axes, given)
+        selection = _Selection(term, stmt, axes, given, target)
         expr = selection.run()
         groups = selection.groups
     elif len(given) != len(groups):
@@ -884,6 +947,19 @@ def precompute_term(
         binders=(*_binders(term), *binders),
         callsites=(*term.callsites, *callsites),
     )
+    if selector is not None:
+        # The unguarded fill can run where the original reader never ran.
+        # Check the whole footprint before storing an explicit selection.
+        from loopty.typing import in_bounds_facts
+
+        bounds = [
+            fact
+            for fact in in_bounds_facts(after, text, include_temporaries=True)
+            if fact.provenance.get("statement") == tables[0].stmt
+        ]
+        established = (Status.DECIDED, Status.PROVED, Status.CERTIFIED)
+        if not bounds or any(settle(f).status not in established for f in bounds):
+            raise IllegalPrecompute(f"{text}: cannot establish bounds for the fill")
     return Precomputed(
         array=array,
         shown=shown,

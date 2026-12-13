@@ -1,0 +1,132 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["Markdown==3.8.2", "Pygments==2.19.2"]
+# ///
+"""Build the site with uv run --script scripts/build_docs.py."""
+
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import markdown
+from pygments.formatters import HtmlFormatter
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs"
+SITE = ROOT / "_site"
+REPO = "https://github.com/xywei/loopty"
+GROUPS = {
+    "Start": {
+        "index": "Overview",
+        "quickstart": "Quickstart",
+        "setup": "Installation",
+        "coming-from": "From Loopy & Triton",
+    },
+    "Explore": {
+        "elements": "Elements ↗",
+        "inspect": "Schedule inspector",
+        "layers": "Design",
+        "composing": "Composition",
+        "laws": "Order laws",
+    },
+    "Transform": {
+        "array-expressions": "Array expressions",
+        "selection": "Select expressions",
+        "movement": "Move data",
+        "storage-plans": "Storage plans",
+        "implementation": "Target implementations",
+    },
+    "Evidence & search": {
+        "lean-checks": "Lean checks",
+        "egraphs": "E-graphs",
+        "precompute-search": "Precompute or recompute",
+    },
+    "Backends": {
+        "cuda": "CUDA",
+        "device-runs": "Device runs",
+        "loopy-extensions": "Benchmarks",
+        "loopy-main": "Loopy main",
+        "loopy-notes": "Compatibility notes",
+    },
+}
+
+
+def resolve_link(match):
+    url = match[1]
+    parts = urlsplit(url)
+    if parts.scheme or not parts.path:
+        return match[0]
+    path = (DOCS / parts.path).resolve()
+    if not path.exists():
+        raise ValueError(f"missing source for {url}")
+    if path.parent == DOCS and path.suffix in (".md", ".html"):
+        target = path.with_suffix(".html").name
+    else:
+        kind = "tree" if path.is_dir() else "blob"
+        target = f"{REPO}/{kind}/main/{path.relative_to(ROOT)}"
+    return 'href="' + parts._replace(path=target).geturl() + '"'
+
+
+def render(slug, title):
+    if slug == "elements":
+        return (
+            (DOCS / "elements.html")
+            .read_text()
+            .replace("<nav>", '<nav><a href="index.html">Documentation</a>', 1)
+        )
+    source = (DOCS / f"{slug}.md").read_text()
+    body = markdown.markdown(
+        source,
+        extensions=["toc", "fenced_code", "tables", "codehilite", "sane_lists"],
+        extension_configs={"codehilite": {"guess_lang": False}},
+    )
+    body = re.sub(r'href="([^"]+)"', resolve_link, body)
+    nav = ""
+    for group, pages in GROUPS.items():
+        nav += f"<strong>{group}</strong>"
+        for key, label in pages.items():
+            current = ' aria-current="page"' if key == slug else ""
+            nav += f'<a href="{key}.html"{current}>{label}</a>'
+    if slug == "inspect":
+        data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
+        body += f'<script type="application/json" id="demo">{data}</script>'
+        body += '<script src="inspect.js"></script>'
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} · Loopty</title><link rel="stylesheet" href="site.css"></head>
+<body><header><a href="index.html">loopty</a><span>docs / main</span>
+<a href="elements.html">Elements</a><a href="{REPO}">GitHub ↗</a></header>
+<div class="layout"><nav><details open><summary>Contents</summary>{nav}</details></nav>
+<main>{body}<footer>
+<a href="{REPO}/blob/main/docs/{slug}.md">View page source ↗</a>
+</footer></main></div>
+<script>if (matchMedia('(max-width: 800px)').matches)
+  document.querySelector('nav details').open = false</script>
+</body></html>"""
+
+
+def main():
+    SITE.mkdir(exist_ok=True)
+    css = HtmlFormatter(style="friendly").get_style_defs(".codehilite")
+    (SITE / "site.css").write_text(css + "\n" + (DOCS / "site.css").read_text())
+    (SITE / "inspect.js").write_bytes((DOCS / "inspect.js").read_bytes())
+    pages = {
+        f"{slug}.html": render(slug, label)
+        for group in GROUPS.values()
+        for slug, label in group.items()
+    }
+    for name, page in pages.items():
+        for href in re.findall(r'<a [^>]*?href="([^"]+)"', page):
+            link = urlsplit(href)
+            if link.scheme:
+                continue
+            target = pages[link.path or name]
+            if link.fragment and f'id="{link.fragment}"' not in target:
+                raise ValueError(f"{name}: missing anchor {href}")
+        (SITE / name).write_text(page)
+    print(f"Built {len(pages)} pages in {SITE}")
+
+
+if __name__ == "__main__":
+    main()
