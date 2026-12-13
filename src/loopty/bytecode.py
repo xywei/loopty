@@ -8,6 +8,11 @@ is running are answered by the instructions around the one a frame is at.
   is the one to hand it points of three loops; ``for box in R.dom:`` is the
   one loop (:func:`for_targets`). The names are those of the source, which
   keeps the term's loop variables the source's.
+* **The function a call makes.** A builtin or a numpy function the body
+  calls has no frame of its own, and a truth value it asks for is asked in
+  the body's frame, at the call (:func:`called_function`): ``numpy.maximum``
+  of two terms compares them and takes one, which the trace has to tell from
+  Python's ``max``.
 * **Whether a truth value closes a loop.** ``while a < 2:`` asks ``a < 2``
   for its truth again at each pass, and the pass ends with a jump back
   (:func:`loops_back`), which is how a ``while`` on a traced condition is
@@ -24,7 +29,7 @@ import dis
 import functools
 from typing import Any
 
-__all__ = ["for_targets", "loops_back"]
+__all__ = ["UNKNOWN_CALL", "called_function", "for_targets", "loops_back"]
 
 #: Instructions that do nothing here: ``NOT_TAKEN``, which 3.14 puts after a
 #: conditional jump, ``NOP``, and ``EXTENDED_ARG``, the high bits of the next
@@ -239,3 +244,111 @@ def _line(instruction: Any) -> int | None:
     """The source line an instruction is on, if it is on one."""
     positions = getattr(instruction, "positions", None)
     return getattr(positions, "lineno", None)
+
+
+#: :func:`called_function`'s answer for a call it cannot read.
+UNKNOWN_CALL = object()
+
+#: The instructions that load the function a call makes, which
+#: :func:`called_function` follows; anything else is a call it cannot read.
+_LOADS = (
+    *("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FAST", "LOAD_FAST_CHECK"),
+    *("LOAD_FAST_BORROW", "LOAD_DEREF", "LOAD_ATTR", "PUSH_NULL"),
+)
+
+#: The instructions that make a call, with the count of values above the
+#: function and its ``self`` slot beyond the positional arguments.
+_CALLS = {"CALL": 0, "CALL_KW": 1}
+
+
+def called_function(frame: Any) -> Any:
+    """The function the call ``frame`` is at makes, ``None``, or :data:`UNKNOWN_CALL`.
+
+    ``None`` where the frame is not at a call. The function is found by
+    walking back over the call's arguments, by each instruction's effect on
+    the stack, to the instructions that loaded it, and loading it again: a
+    name of the frame, a global or a builtin, and attributes of a module or a
+    class (``np.maximum``). Any other spelling, such as an attribute of
+    another object, a call that returns the function, or a branch among the
+    arguments, is :data:`UNKNOWN_CALL`, and so is an instruction set none of
+    3.12 to 3.14 has.
+    """
+    import builtins
+    import types
+
+    listing, index_of = _instructions(frame.f_code)
+    position = index_of.get(frame.f_lasti)
+    if position is None:
+        return UNKNOWN_CALL
+    current = listing[position]
+    if current.opname not in _CALLS:
+        return UNKNOWN_CALL if current.opname == "CALL_FUNCTION_EX" else None
+    above = (current.arg or 0) + _CALLS[current.opname]
+    total = 0
+    reached: int | None = 0 if above == 0 else None
+    start = None
+    for back in range(position - 1, -1, -1):
+        instruction = listing[back]
+        if instruction.is_jump_target or "JUMP" in instruction.opname or (
+            instruction.opname in _STATEMENT_ENDS
+        ):
+            return UNKNOWN_CALL
+        try:
+            arg = instruction.arg if instruction.opcode >= dis.HAVE_ARGUMENT else None
+            total += dis.stack_effect(instruction.opcode, arg, jump=False)
+        except ValueError:
+            return UNKNOWN_CALL
+        if reached is None and total == above:
+            reached = back
+        elif reached is None and total > above:
+            return UNKNOWN_CALL
+        if reached is not None and total == above + 2:
+            start = back
+            break
+        if reached is not None and total > above + 2:
+            return UNKNOWN_CALL
+    if start is None or reached is None:
+        return UNKNOWN_CALL
+    end = position if above == 0 else reached
+    null = object()
+    stack: list[Any] = []
+    names = frame.f_locals
+    for instruction in listing[start:end]:
+        name = instruction.argval
+        if instruction.opname not in _LOADS:
+            return UNKNOWN_CALL
+        if instruction.opname == "PUSH_NULL":
+            stack.append(null)
+            continue
+        if instruction.opname == "LOAD_ATTR":
+            if not stack or stack[-1] is null:
+                return UNKNOWN_CALL
+            base = stack.pop()
+            if not isinstance(base, types.ModuleType | type):
+                return UNKNOWN_CALL
+            try:
+                stack.append(getattr(base, name))
+            except AttributeError:
+                return UNKNOWN_CALL
+            if instruction.arg & 1:
+                stack.append(null)
+            continue
+        scopes: tuple[Any, ...]
+        if instruction.opname == "LOAD_GLOBAL":
+            scopes = (frame.f_globals, vars(builtins))
+        elif instruction.opname == "LOAD_NAME":
+            scopes = (names, frame.f_globals, vars(builtins))
+        else:
+            scopes = (names,)
+        for scope in scopes:
+            if isinstance(name, str) and name in scope:
+                stack.append(scope[name])
+                break
+        else:
+            return UNKNOWN_CALL
+        if instruction.opname == "LOAD_GLOBAL" and instruction.arg & 1:
+            stack.append(null)
+    found = [value for value in stack if value is not null]
+    if len(stack) != 2 or len(found) != 1:
+        return UNKNOWN_CALL
+    return found[0]
