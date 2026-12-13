@@ -6,7 +6,9 @@ and that loopty can read:
 * the source, and the flags (:data:`FLAGS`, the architecture, the include
   paths);
 * nvcc: its path and ``nvcc --version``; and the ``NVCC_PREPEND_FLAGS`` and
-  ``NVCC_APPEND_FLAGS`` it reads from the environment;
+  ``NVCC_APPEND_FLAGS`` it reads from the environment, and the header search
+  paths (``CPATH``, ``CPLUS_INCLUDE_PATH``, ``C_INCLUDE_PATH``) the host
+  compiler under it reads;
 * the host compiler: its path and ``--version``. loopty always names it to
   nvcc with ``-ccbin``: ``LOOPTY_NVCC_CCBIN`` where set (nvcc refuses a host
   compiler newer than it knows, so a machine whose ``g++`` is too new names
@@ -63,8 +65,10 @@ FLAGS = (
 #: Bumped when what a kept build holds changes, so that no old one is read.
 _FORMAT = 1
 
-#: The environment variables nvcc reads flags from.
-_NVCC_ENVIRONMENT = ("NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")
+#: The environment variables nvcc, or the host compiler under it, reads flags
+#: or header search paths from.
+_NVCC_ENVIRONMENT = ("NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS", "CPATH",
+                     "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH")
 
 
 @dataclass(frozen=True)

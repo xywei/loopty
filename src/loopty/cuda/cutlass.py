@@ -15,7 +15,9 @@ release), and finds the headers in one of two ways:
   directory made for its owner alone. :func:`fetch` takes an archive already
   downloaded too, checked the same way. Nothing is downloaded unless
   :func:`fetch` is called: a build that finds no CUTLASS stops and says how to
-  get one.
+  get one. A fetched copy is used only while it is the user's alone and the
+  pinned commit's, byte for byte, since its headers are compiled into device
+  code; one that was changed, or that others can write, is refused.
 
 Which CUTLASS a build used is part of the build's key
 (:mod:`loopty.cuda.build`), and it is read from the headers, not taken on
@@ -24,8 +26,8 @@ commit only where it can show it. The headers are the pinned commit's when
 their digest is :data:`INCLUDE_SHA256`; a git checkout's commit is what git
 says, marked as changed where git sees changes under ``include/``; and an
 unpacked archive of some other commit has no commit loopty can show, only its
-digest. A CUTLASS that is not the pinned one is used, and said once
-(:class:`OtherCutlass`).
+digest. A CUTLASS named in ``LOOPTY_CUTLASS_DIR`` that is not the pinned one
+is used, and said once (:class:`OtherCutlass`).
 """
 
 from __future__ import annotations
@@ -200,6 +202,51 @@ def _fetched_directory() -> Path:
     return Path(base).expanduser() / "loopty" / "cutlass" / COMMIT
 
 
+def _kept_copy() -> Checkout | None:
+    """The copy :func:`fetch` kept, if there is one, and it is safe to compile.
+
+    Its headers are compiled into device code, so loopty uses the copy only
+    where it is what :func:`fetch` made: the directory, the one above it and
+    everything inside are the user's alone (owned by the user, written by no
+    one else; the same rule as the build cache's, :mod:`loopty.build_cache`),
+    and the headers are the pinned commit's, byte for byte. A copy that is
+    not is refused in words, with how to get a good one. ``None`` where
+    nothing was fetched.
+    """
+    from loopty.build_cache import _not_alone
+
+    kept = _fetched_directory()
+    if not (kept / "include" / "cute" / "tensor.hpp").is_file():
+        return None
+    redo = (f"Remove {kept}, then run `python -m loopty.cuda.cutlass` to fetch "
+            f"it again (or set {ENVIRONMENT} to a CUTLASS checkout)")
+    for where in (kept.parent, kept):
+        why = _not_alone(os.stat(where))
+        if why is not None:
+            raise PermissionError(
+                f"the fetched CUTLASS in {kept} is not used: {where} {why}, and "
+                f"its headers are compiled into the kernels. {redo}"
+            )
+    for below, folders, files in os.walk(kept):
+        for name in (*folders, *files):
+            path = Path(below) / name
+            why = _not_alone(os.lstat(path))
+            if why is not None:
+                raise PermissionError(
+                    f"the fetched CUTLASS in {kept} is not used: {path} {why}, "
+                    f"and its headers are compiled into the kernels. {redo}"
+                )
+    found = checkout(kept)
+    if not found.pinned:
+        raise ValueError(
+            f"the fetched CUTLASS in {kept} is not the copy loopty made: its "
+            f"headers' digest is {found.include_sha256[:12]}, not the pinned "
+            f"{INCLUDE_SHA256[:12]}, so a file in it has changed or been added, "
+            f"and its headers are compiled into the kernels. {redo}"
+        )
+    return found
+
+
 #: The directories :func:`find` has warned of in this process.
 _SAID: set[str] = set()
 
@@ -207,15 +254,17 @@ _SAID: set[str] = set()
 def find() -> Checkout:
     """The CUTLASS a build uses: ``LOOPTY_CUTLASS_DIR``, or what :func:`fetch` kept.
 
-    Refused in words where there is neither. A CUTLASS other than the pinned
-    commit is used and said once (:class:`OtherCutlass`).
+    Refused in words where there is neither. A CUTLASS named in
+    ``LOOPTY_CUTLASS_DIR`` other than the pinned commit is used and said once
+    (:class:`OtherCutlass`); a fetched copy is used only if it is the user's
+    alone and the pinned commit's, byte for byte (:func:`fetch`).
     """
     named = os.environ.get(ENVIRONMENT, "").strip()
     if named:
         found = checkout(named)
     else:
-        kept = _fetched_directory()
-        if not (kept / "include" / "cute" / "tensor.hpp").is_file():
+        found = _kept_copy()
+        if found is None:
             raise FileNotFoundError(
                 "the CUDA target's collectives call CuTe, which is part of "
                 "CUTLASS and is not shipped with loopty. Fetch the CUTLASS "
@@ -224,7 +273,6 @@ def find() -> Checkout:
                 f"`python -m loopty.cuda.cutlass`, or set {ENVIRONMENT} to a "
                 "CUTLASS checkout (the directory that holds include/cute)"
             )
-        found = checkout(kept)
     if not found.pinned and str(found.root) not in _SAID:
         _SAID.add(str(found.root))
         warnings.warn(
@@ -249,11 +297,14 @@ def fetch(archive: str | os.PathLike[str] | None = None) -> Checkout:
     if it differs. ``include/`` and ``LICENSE.txt`` are unpacked into
     ``$XDG_CACHE_HOME/loopty/cutlass/<commit>/``, made for its owner alone,
     and their digest is checked against :data:`INCLUDE_SHA256`. A copy
-    already there is returned as it is.
+    already there is returned if it is still that: the user's alone and the
+    pinned headers; otherwise it is refused in words (:func:`find` does the
+    same).
     """
     target = _fetched_directory()
-    if (target / "include" / "cute" / "tensor.hpp").is_file():
-        return checkout(target)
+    found = _kept_copy()
+    if found is not None:
+        return found
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     staging = Path(tempfile.mkdtemp(dir=target.parent, prefix=f".{COMMIT[:12]}-"))
     try:
@@ -286,6 +337,7 @@ def fetch(archive: str | os.PathLike[str] | None = None) -> Checkout:
         (unpacked / _RECORD).write_text(json.dumps({
             "commit": COMMIT, "archive_sha256": sha, "include_sha256": digest,
         }, indent=1) + "\n")
+        _make_private(unpacked)
         try:
             unpacked.rename(target)
         except OSError:
@@ -293,7 +345,9 @@ def fetch(archive: str | os.PathLike[str] | None = None) -> Checkout:
                 raise  # not another process's copy: a real failure
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    return checkout(target)
+    found = _kept_copy()  # another process's copy gets the same check
+    assert found is not None
+    return found
 
 
 def _sha256(path: Path) -> str:
@@ -302,6 +356,22 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: file.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _make_private(root: Path) -> None:
+    """Make everything under ``root`` its owner's alone, whatever the umask.
+
+    The archive's mode bits for files are cleared of group and world write on
+    unpacking, but its directories take the umask's (a group-writable ``775``
+    under a umask of ``002``), and :func:`find` refuses a directory others may
+    write.
+    """
+    for below, folders, files in os.walk(root):
+        for name in folders:
+            (Path(below) / name).chmod(0o700)
+        for name in files:
+            (Path(below) / name).chmod(0o600)
+    root.chmod(0o700)
 
 
 def _unpack(archive: Path, into: Path) -> None:

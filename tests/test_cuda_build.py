@@ -81,7 +81,9 @@ def test_a_git_checkouts_commit_is_read_from_git(tmp_path: Path) -> None:
     def git(*args: str) -> str:
         return subprocess.run(
             ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
-             *args], check=True, capture_output=True, text=True).stdout.strip()
+             *args], check=True, capture_output=True, text=True,
+            env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+                 "GIT_CONFIG_NOSYSTEM": "1"}).stdout.strip()
 
     git("init", "-q")
     git("add", ".")
@@ -126,6 +128,86 @@ def test_an_archive_that_is_not_the_pinned_one_is_not_unpacked(
         cutlass.fetch(fake)
     kept = tmp_path / "cache" / "loopty" / "cutlass"
     assert list(kept.iterdir()) == []
+
+
+@pytest.fixture
+def fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fetched copy as :func:`cutlass.fetch` leaves it, pinned to its own headers."""
+    monkeypatch.delenv("LOOPTY_CUTLASS_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    kept = cutlass._fetched_directory()
+    kept.parent.mkdir(parents=True, mode=0o700)
+    _cutlass(kept)
+    for path in (kept, *kept.rglob("*")):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    monkeypatch.setattr(cutlass, "INCLUDE_SHA256",
+                        cutlass.include_digest(kept / "include"))
+    return kept
+
+
+def test_a_fetched_copy_that_is_the_users_alone_and_pinned_is_used(
+        fetched: Path) -> None:
+    found = cutlass.find()
+    assert found.root == fetched and found.pinned
+    assert cutlass.fetch().root == fetched
+
+
+@pytest.mark.parametrize("where", ["", "include/cute", "include/cute/tensor.hpp",
+                                   ".."])
+def test_a_fetched_copy_others_may_write_is_refused(fetched: Path, where: str) -> None:
+    path = (fetched / where).resolve()
+    original = path.stat().st_mode & 0o777
+    path.chmod(0o777)
+    try:
+        for use in (cutlass.find, cutlass.fetch):
+            with pytest.raises(PermissionError,
+                               match=r"is not used: .* may be written by other users"):
+                use()
+    finally:
+        path.chmod(original)
+    assert cutlass.find().root == fetched
+
+
+def test_a_fetched_copy_with_a_changed_header_is_refused(fetched: Path) -> None:
+    header = fetched / "include" / "cute" / "tensor.hpp"
+    header.write_text("// a header that is not the pinned commit's\n")
+    for use in (cutlass.find, cutlass.fetch):
+        with pytest.raises(ValueError, match=(
+                r"not the copy loopty made.*python -m loopty.cuda.cutlass")):
+            use()
+
+
+def test_a_fetched_copy_with_an_added_header_is_refused(fetched: Path) -> None:
+    added = fetched / "include" / "cute" / "extra.hpp"
+    added.write_text("// added\n")
+    added.chmod(0o600)  # the user's alone: only its content differs
+    with pytest.raises(ValueError, match="a file in it has changed or been added"):
+        cutlass.find()
+
+
+def test_an_unpacked_copy_is_made_the_users_alone_under_a_group_writable_umask(
+        tmp_path: Path) -> None:
+    old = os.umask(0o002)
+    try:
+        root = tmp_path / "unpacked"
+        (root / "include" / "cute").mkdir(parents=True)
+        (root / "include" / "cute" / "tensor.hpp").write_text("// tensor\n")
+        assert root.stat().st_mode & 0o020  # as an archive's directories come out
+        cutlass._make_private(root)
+    finally:
+        os.umask(old)
+    for path in (root, *root.rglob("*")):
+        assert path.stat().st_mode & 0o077 == 0, path
+
+
+def test_a_header_named_in_the_environment_is_not_held_to_the_fetched_rule(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _cutlass(tmp_path / "mine")
+    root.chmod(0o777)
+    monkeypatch.setenv("LOOPTY_CUTLASS_DIR", str(root))
+    with pytest.warns(cutlass.OtherCutlass):
+        assert cutlass.find().root == root.resolve()
+    root.chmod(0o700)
 
 
 @pytest.mark.skipif(not os.environ.get("LOOPTY_CUTLASS_ARCHIVE"),
