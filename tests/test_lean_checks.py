@@ -1222,6 +1222,11 @@ def _collect_isl_facts(path: Path) -> list[Any]:
     seen: dict[str, Any] = {}
     for fact in facts:
         seen.setdefault(fact.id, fact)
+    for fact in seen.values():
+        if isinstance(fact.term, RestatedPostcondition):
+            # left out below because Lean declines it, pointing at the callee
+            declined = fact.term.lean_obligation().declined
+            assert declined and fact.term.kernel in declined, (fact.id, declined)
     return [
         fact
         for fact in seen.values()
