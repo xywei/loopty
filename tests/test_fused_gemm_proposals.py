@@ -62,3 +62,19 @@ def test_split_suffix_only_on_additional_passes():
         *(f"{name}_split_before_{op}" for op in ("scale", "bias", "relu")),
     }
     assert len(plans) == 4
+
+
+def test_warp_grid_search_uses_actual_block_shape():
+    p = problem(1024, 1024, 16)
+    candidates = dict(bench.proposals(p, geometry=True, warp_grids=True))
+    assert {s.grid for s in candidates.values()} == {(1, 4), (2, 2), (4, 1)}
+    for s in candidates.values():
+        k = p.build(s)
+        assert (k.unit.block_m, k.unit.block_n) == s.block_shape
+        assert k.unit.pitch_b == s.block_shape[1] + s.movement.padding[1]
+    narrow = problem(128, 16, 8)
+    assert all(
+        s.grid == (4, 1)
+        for _, s in bench.proposals(narrow, geometry=True, warp_grids=True)
+    )
+    assert list(bench.proposals(narrow, geometry=True, warp_grids=True))

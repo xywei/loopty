@@ -4,8 +4,8 @@ One commit per thread and iteration, including empty groups in the drain.
 The CTA barriers publish the completed copies and protect slot reuse. These
 are per-thread FIFO guarantees, independent of TMA phases and arrival counts.
 The checker assumes disjoint dense buffers with 16-byte aligned A and B, an
-aligned shared pool, and the emitter's uniform guards. It checks the plan,
-excluding inline PTX, machine code, arithmetic and forward progress.
+aligned shared pool, and uniform execution of commit, wait and barriers.
+Checks exclude inline PTX, machine code, arithmetic and forward progress.
 """
 
 from __future__ import annotations
@@ -22,8 +22,11 @@ def _copies(program: AsyncProgram, operand: str, rows: int, cols: int, pitch: in
     """A 128-thread CTA transfers pairs of consecutive doubles."""
     if pitch < cols or pitch % 2:
         raise ValueError(f"{operand} pitch must be even and at least {cols}")
+    threads = program.copy_threads(operand)
+    if type(threads) is not int or threads != min(128, rows * cols // 2):
+        raise ValueError(f"{operand} transfer thread count disagrees with panel size")
     rounds = program.rounds(operand)
-    if type(rounds) is not int or 128 * rounds * 2 != rows * cols:
+    if type(rounds) is not int or threads * rounds * 2 != rows * cols:
         raise ValueError(f"{operand} copy count does not cover one panel")
     # Both row bases are aligned because the global leading dimension, K
     # offset and shared pitch are even. The shared pitch also keeps rows
@@ -35,7 +38,7 @@ def _copies(program: AsyncProgram, operand: str, rows: int, cols: int, pitch: in
         masks = (0, 0, 4, 4) if cols == 8 else (0, 4, 8, 12)
     written = set()
     for r in range(rounds):
-        for thread in range(128):
+        for thread in range(threads):
             row, col = program.copy_coords(operand, thread, r)
             if (
                 type(row) is not int
@@ -111,11 +114,15 @@ def _geometry(p: AsyncProgram) -> tuple[str, ...]:
         if type(count) is not int or count not in (2, 4):
             raise ValueError(f"{name} must be 2 or 4")
     # The 16×8 outputs of each m16n8k8 fragment partition a warp tile.
-    # Four warps, two along each dimension, must partition the CTA.
+    # Check the row count before querying the derived warp column count.
+    if type(p.warp_rows) is not int or p.warp_rows not in (1, 2, 4):
+        raise ValueError("warp_rows must be 1, 2 or 4")
+    if type(p.warp_cols) is not int or p.warp_cols * p.warp_rows != 4:
+        raise ValueError("warp grid must partition four warps")
     if (p.warp_m, p.warp_n) != (16 * p.tiles_m, 8 * p.tiles_n):
         raise ValueError("warp dimensions disagree with the fragment grid")
-    if (p.block_m, p.block_n) != (2 * p.warp_m, 2 * p.warp_n):
-        raise ValueError("block dimensions disagree with the 2×2 warp grid")
+    if (p.block_m, p.block_n) != (p.warp_rows * p.warp_m, p.warp_cols * p.warp_n):
+        raise ValueError("block dimensions disagree with the warp grid")
     if min(p.m, p.n, p.k) <= 0 or p.m % p.block_m or p.n % p.block_n or p.k % p.depth:
         raise ValueError(
             f"need positive full tiles of {p.block_m} rows, {p.block_n} columns "
@@ -132,7 +139,7 @@ def _geometry(p: AsyncProgram) -> tuple[str, ...]:
 
 
 def check(program: AsyncProgram) -> tuple[str, ...]:
-    """Validate one dense 2×2 warp CTA with 1–3 cooperative copy slots."""
+    """Validate one dense four-warp CTA with 1–3 cooperative copy slots."""
     p = program
     if any(
         type(x) is not int

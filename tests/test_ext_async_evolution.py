@@ -63,7 +63,7 @@ def test_async_neighbors_include_direct_and_synchronous_comparisons():
         ((4, 4), ()),
     } <= {(copy.padding, copy.swizzle) for copy in copies}
     assert _children(parent, limit=2) == children[:2]
-    problem = Gemm(128, 64, 16, allow_mma=True)
+    problem = Gemm(256, 128, 16, allow_mma=True)
     for child in children:
         if child.movement is not None:
             assert problem.build(child).checks
@@ -76,17 +76,25 @@ def test_async_neighbors_include_direct_and_synchronous_comparisons():
         replace(DIRECT, instruction="m8n8k4"),
         replace(DIRECT, tiles_m=1),
         replace(DIRECT, tiles_n=1),
-        replace(DIRECT, warps=(4, 1)),
+        replace(DIRECT, warps=(4, 2)),
     ],
 )
 def test_async_crossover_respects_geometry_and_staging(other):
     assert all(s.movement is None for s in _children(other))
     for child in _children(STAGED.copy_async(), other):
         if child.movement is not None:
+            assert child.grid in ((1, 4), (2, 2), (4, 1))
             assert child.group_rows in (1, 2, 4, 8)
             assert child.tiles_m in (2, 4) and child.tiles_n in (2, 4)
             assert (
-                replace(child, tiles_m=4, tiles_n=4, movement=None, group_rows=1)
+                replace(
+                    child,
+                    tiles_m=4,
+                    tiles_n=4,
+                    warps=(2, 2),
+                    movement=None,
+                    group_rows=1,
+                )
                 == STAGED
             )
 
