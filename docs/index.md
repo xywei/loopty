@@ -4,13 +4,17 @@
 
 Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
 
-Run a kernel on NumPy or compile it with Loopy for C or OpenCL. A schedule controls loop order, storage and hardware mapping.
+HPC means high-performance computing. Imagine copying a table of numbers. You can work across each row, down each column, or finish a small rectangle at a time. The result can be identical even when the time it takes varies. Loopty lets you write the calculation once and try those choices separately.
+
+<div class="paths"><a href="first.md"><b>1 · Move six numbers</b>Try three ways to copy a table. No installation needed.</a><a href="causality.md"><b>2 · Add a second worker</b>Decide who goes first. See when a missing signal changes the answer.</a></div>
+
+Already writing kernels? Run one with NumPy, or use Loopy to translate it to C or OpenCL. The [illustrated glossary](glossary.md) explains the terminology used throughout these guides.
 
 <div class="paths"><a href="elements.html"><b>Browse operations ↗</b>Find an operation by what you want to do.</a><a href="inspect.md"><b>Inspect a schedule ↗</b>Trace a failed tiling to a pair of iterations.</a></div>
 
 ## Schedule a transpose
 
-The array types describe the domains of the input and output. The assignment exchanges the indices.
+A transpose turns rows into columns. The kernel below is a small function that describes that job. Here `i` is a row number, `j` is a column number and `a.dom` gives all valid pairs. A schedule chooses the order in which to visit them.
 
 ```python
 from __future__ import annotations

@@ -4,6 +4,11 @@ Suppose every output along `j` uses the same `x[i, t]`. Should a worker keep
 one value for the inner loop, or bring in the whole row before starting it?
 Try both schedules on the same Python kernel.
 
+Here *private* means that only one worker uses a copy. In the kernel
+below, the index `j` changes which weight `w[j]` the worker reads.
+The input `x[i, t]` stays the same as `j` changes. That makes it a
+candidate for [reuse](glossary.md#memory).
+
 ```python
 from __future__ import annotations
 

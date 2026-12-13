@@ -5,6 +5,11 @@ multiplication. It also exposes a sum that Loopty can compute once per
 `i` and reuse across all `j`. The experimental Python search can now compare
 the original, the factored expression and its storage variants in one run.
 
+An [e-graph](glossary.md#rewriting) keeps both forms of the expression.
+A search can try more rules on either form, then propose one version to
+compile. The identity above holds over real numbers. Rounding can change
+the computed answer, so the example also checks numerical accuracy.
+
 ## Try it
 
 Use a development checkout with a sibling `../lanky` containing

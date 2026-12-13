@@ -1,8 +1,13 @@
 # Exchange values within a work group
 
-One lane can consume a value another lane wrote to an OpenCL scratchpad.
-A local barrier separates those phases. If the group reuses the same
-slots for another tile, it also needs a barrier before the next fill.
+Imagine two workers exchanging numbers through shared storage.
+Each must finish writing its own number before the other reads it.
+In OpenCL, the workers are work items, the shared storage is a
+scratchpad, and a local barrier lets the group wait for every write.
+
+If the group uses the same slots again, each worker must also finish
+reading before anyone overwrites its number. See the
+[reuse diagram](glossary.md#synchronization).
 
 ## Two computations, one launch
 

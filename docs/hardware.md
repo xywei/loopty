@@ -1,5 +1,10 @@
 # Memory spaces and layouts
 
+Imagine four workers reusing a row of numbers. Each worker could keep
+its own copy, or all four could share one copy. The first question is who
+can read each copy. The second is when that space can be reused.
+See the [three-slot illustration](glossary.md#memory).
+
 A storage plan describes a value and its copies. For each copy, specify who owns it, how long it lives and how indices map to slots. A target adapter maps those slots to physical addresses and chooses instructions.
 
 ## What does local mean?

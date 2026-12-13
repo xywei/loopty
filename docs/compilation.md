@@ -2,6 +2,12 @@
 
 A `@kernel` defines a computation. A `@program` calls other computations. A launch is one invocation of generated device code. The number of source functions and the number of launches can differ in either direction.
 
+If you have tried [your first computation](first.md), follow one value
+through the two versions below. The first loop writes it, and the second
+loop reads it. Can one device launch run both loops? The
+[compilation diagram](glossary.md#compilation) shows where that decision
+fits between the Python definition and a run on actual arrays.
+
 ## Inspect a program
 
 The [flux example](../examples/fusion.py) computes an intermediate array, then reads neighbours from it to form a derivative. Start in a checkout.

@@ -1,10 +1,15 @@
 # Experimental storage plans
 
-`contract` remains the convenient operation for an intermediate's live window.
-`Schedule.storage(value)` builds a request scoped to a logical value and a
-schedule snapshot. A stage is a residence of that value, with its own requested
-memory space, fill context and owners. Constructing a plan does not change the
-schedule; `schedule.materialize(plan)` returns a new schedule when supported.
+Suppose a loop needs only the last three values it produced. Once
+value 0 has had its final use, value 3 can take its place. The
+[slot diagram](glossary.md#memory) shows why `j % 3` works for this
+pattern. Reusing slots this way is called storage contraction.
+
+Use `contract` to give an intermediate array a smaller live window.
+For more control, `Schedule.storage(value)` starts a plan for one value
+at the current schedule. Each stage describes where a copy lives, who
+owns it and when to fill it. You can inspect the plan before calling
+`schedule.materialize(plan)` to produce a new schedule.
 
 For the fused Burgers example in `tests/kernels/windows.py`:
 
