@@ -451,13 +451,69 @@ def test_a_cast_is_stated_one_part_per_dependence_class() -> None:
     bijective = schedule.facts()[-2]
     names = [part.name for part in bijective.term.lean_obligation().parts]
     assert names == ["S0_total", "S0_single_valued", "S0_injective"]
-    # isl's functional form of the tile is the witness of its totality
+    # isl's functional form of the tile is the witness of its totality, over
+    # the instance as the skew left it, which kept t (no copy t_a1 of it)
     (piece,) = bijective.term.lean_obligation().parts[0].hints.witness
     assert [render(value) for value in piece.values] == [
-        "t_a1 // 8",
-        "t_a1 + -8*(t_a1 // 8)",
+        "t_a // 8",
+        "t_a + -8*(t_a // 8)",
         "i_a1 // 8",
         "i_a1 + -8*(i_a1 // 8)",
+    ]
+
+
+def test_a_cast_states_no_copy_of_a_loop_a_step_keeps() -> None:
+    """A stage's loop that the step's map equates with a loop before it is that loop.
+
+    Every step gave each loop of a statement a fresh variable, and the
+    equation ``t_a1 = t_a`` for a loop it keeps, so a chain of eight steps
+    stated eight copies of every loop, and Lean elaborated each copy and
+    searched with it. The step's map as written still relates the stages:
+    only the copies it equates are gone, here the skew's ``t``.
+    """
+    from lanky.terms import Comparison, conjuncts
+
+    module = stencil()
+    schedule = module.skewed()
+    skew, _tile = schedule._records
+    assert skew.maps["S0"].constraints[0] == "b0 = a0"
+    monotone = schedule.facts()[-1]
+    for part in monotone.term.lean_obligation().parts:
+        names = {var.name for var, _ in part.term.binders}
+        # the skew keeps t and moves i
+        assert {"t_a", "i_a", "i_a1"} <= names, names
+        assert not names & {"t_a1", "t_b1"}, names
+        copies = [
+            render(hypothesis)
+            for hypothesis in conjuncts(part.term.guard)
+            if isinstance(hypothesis, Comparison)
+            and hypothesis.operator == "=="
+            and {render(hypothesis.left), render(hypothesis.right)} <= names
+            and {render(hypothesis.left)[:1], render(hypothesis.right)[:1]} == {"t"}
+        ]
+        assert not copies, copies
+
+
+def test_a_bound_stated_twice_is_one_hypothesis() -> None:
+    """``x >= 0`` beside ``0 <= x`` is one hypothesis, kept as first written."""
+    from lanky.terms import Comparison, conjuncts
+
+    from loopty.obligations import Claim
+
+    claim = Claim(None)
+    (x,) = claim.coordinates(["x"])
+    claim.hypotheses += [
+        Comparison(x, ">=", 0),
+        Comparison(0, "<=", x),
+        Comparison(x, ">", 1),
+        Comparison(1, "<", x),
+        Comparison(x, "<", 9),
+    ]
+    closed = claim.close(Comparison(x, ">=", 2))
+    assert [render(part) for part in conjuncts(closed.guard)] == [
+        "x >= 0",
+        "x > 1",
+        "x < 9",
     ]
 
 
@@ -511,9 +567,10 @@ def test_a_cast_on_a_hardware_axis_keeps_each_class_on_one_work_item() -> None:
         f"vs[q, e, k, j, i] written again by {stmt} after vs[q, e, k, j, i] is "
         "written by the same statement, on one work item"
     )
-    # each axis's loop, less where loopy starts it, is the work item
+    # each axis's loop, less where loopy starts it, is the work item; the
+    # step keeps every loop, so they are the instance's own, with no copy
     assert render(together.term.body) == (
-        "e_a1 == e_b1 and i_a1 == i_b1 and j_a1 == j_b1 and k_a1 == k_b1"
+        "e_a == e_b and i_a == i_b and j_a == j_b and k_a == k_b"
     )
 
 
@@ -1463,7 +1520,9 @@ def test_lean_confirms_affine_update_collisions_in_time_and_on_work_items(lean) 
         ob = fact.term.lean_obligation()
         point = ob.counterexample.point
         assert point["r_a"] == point["r_b"]
-        assert point["j_inner_a2"] != point["j_inner_b2"]
+        # the tag keeps the split's j_inner: one variable through both steps
+        assert "j_inner_a2" not in point
+        assert point["j_inner_a1"] != point["j_inner_b1"]
         answer = lean.establish(fact).provenance["lean_counterexample"]
         assert "Lean confirmed" in answer
 

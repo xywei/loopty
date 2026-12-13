@@ -268,19 +268,31 @@ class Claim:
         sized = [
             Comparison(Var(name), ">=", 0) for name in scalars if name in self.sizes
         ]
-        # each hypothesis once, conjunct by conjunct, and a size's
-        # non-negativity left out of the goal, where a cell set repeats it
+        # each hypothesis once, conjunct by conjunct, ``x >= 0`` and ``0 <= x``
+        # as one, and a size's non-negativity left out of the goal, where a
+        # cell set repeats it
         seen: dict[str, Any] = {}
         for hypothesis in (*sized, *self.hypotheses):
             for part in conjuncts(hypothesis):
                 if part is not True:
-                    seen.setdefault(render(part), part)
+                    seen.setdefault(_oriented(part), part)
         if isinstance(goal, LogicalAnd):
-            said = {render(part) for part in sized}
-            kept = [part for part in conjuncts(goal) if render(part) not in said]
+            said = {_oriented(part) for part in sized}
+            kept = [part for part in conjuncts(goal) if _oriented(part) not in said]
             goal = conjunction(kept)
         guard = conjunction(list(seen.values()))
         return Forall(tuple(binders), goal, None if guard is True else guard)
+
+
+#: A comparison read the other way round: ``a >= b`` is ``b <= a``.
+_FLIPPED = {">=": "<=", ">": "<"}
+
+
+def _oriented(part: Any) -> str:
+    """A conjunct's text, a comparison turned to ``<`` or ``<=``, to find it twice."""
+    if isinstance(part, Comparison) and part.operator in _FLIPPED:
+        part = Comparison(part.right, _FLIPPED[part.operator], part.left)
+    return render(part)
 
 
 def _equal(left: Sequence[Any], right: Sequence[Any]) -> Any:
@@ -2171,7 +2183,8 @@ def _chain(
     Stage 0 is the instance in the term's loops, in the statement's domain;
     each step's map relates a stage to the next (:func:`_relation`). The
     hypotheses go to ``claim``, and the coordinates of each stage come back,
-    by loop name.
+    by loop name. A loop the step's map equates with a coordinate before it,
+    one the step keeps or permutes, is that coordinate (:func:`_kept`).
     """
     names = origin._origin_layout.coords[stmt.id]
     coords = claim.coordinates(names, tag)
@@ -2186,11 +2199,61 @@ def _chain(
                 strict=True,
             )
         )
-        claim.hypotheses.append(
-            _relation(step, stmt.id, stages[-1], after, origin._term)
-        )
+        relation = _relation(step, stmt.id, stages[-1], after, origin._term)
+        after, relation = _kept(claim, after, relation)
+        claim.hypotheses.append(relation)
         stages.append(after)
     return stages
+
+
+def _kept(
+    claim: Claim, after: dict[str, Any], relation: Any
+) -> tuple[dict[str, Any], Any]:
+    """A stage's loops its step's map equates with a name before it, as that name.
+
+    ``t_a1 = t_a`` for a loop the step keeps, ``b0 = a1`` for an
+    interchange: the stage's variable is replaced by the one it equals, in
+    the rest of the relation and in the stages after it, and the equation
+    and the variable are left out of ``claim``. Every step gave each loop a
+    fresh variable, so a chain of eight steps stated eight copies of each
+    loop, with an equation for every one a step did not move; Lean
+    elaborated and searched them all, and isl, which composes the steps,
+    never sees them. The theorem says the same, a universal variable fixed
+    by an equation being that value, and the relation left is still the
+    step's map as written, never isl's composition of the chain.
+    """
+    fresh = {var.name for var in after.values()}
+    table: dict[str, Any] = {}
+    rest = []
+    for part in conjuncts(relation):
+        copy = _copy(part, fresh, table)
+        if copy is None:
+            rest.append(part)
+        else:
+            table[copy[0]] = copy[1]
+    if not table:
+        return after, relation
+    claim.coords = [var for var in claim.coords if var.name not in table]
+    kept = {loop: table.get(var.name, var) for loop, var in after.items()}
+    return kept, conjunction([substitute(part, table) for part in rest])
+
+
+def _copy(
+    part: Any, fresh: set[str], table: Mapping[str, Any]
+) -> tuple[str, Any] | None:
+    """``(name, value)`` for a conjunct ``new == old``: ``new`` fresh, ``old`` not."""
+    if not (isinstance(part, Comparison) and part.operator == "=="):
+        return None
+    for new, old in ((part.left, part.right), (part.right, part.left)):
+        if (
+            isinstance(new, prim.Variable)
+            and new.name in fresh
+            and new.name not in table
+            and isinstance(old, prim.Variable)
+            and old.name not in fresh
+        ):
+            return new.name, old
+    return None
 
 
 def _classes(origin: Any) -> list[tuple[Stmt, Stmt, tuple, tuple]]:
