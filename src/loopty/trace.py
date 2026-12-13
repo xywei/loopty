@@ -140,7 +140,7 @@ from lanky.terms import (
 )
 
 from loopty.arr import Arr, ArrSpec
-from loopty.bytecode import for_targets, loops_back
+from loopty.bytecode import UNKNOWN_CALL, called_function, for_targets, loops_back
 from loopty.description import describe, description_of
 from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
@@ -6889,6 +6889,7 @@ def lower_reductions(
             reduction_exactness(body, tracer),
             loop_domain=loop_domain,
             unnarrowed=tuple((_shown(part), why) for part, why in unstated),
+            clause=expr.guard,
         )
     if isinstance(expr, prim.ExpressionNode):
         return type(expr)(
@@ -7736,8 +7737,103 @@ def _proposition_truth(self: Any) -> bool:
     if tracer is not None:
         frame = sys._getframe(1)
         if _asked_by_body(frame, tracer) and _decides_in_sum(frame, self):
+            _refuse_numpy_choice(frame, self, tracer)
             return tracer.decide(self, frame)
     return _TRUTH_OWN["proposition"](self)
+
+
+#: The numpy functions whose value, of two integers of one dtype, is one of
+#: them as it is, so that the branch the trace takes on their comparison
+#: computes what numpy does.
+_NUMPY_CHOICES = {
+    np.maximum: ("max", "fmax"),
+    np.minimum: ("min", "fmin"),
+    np.fmax: ("max", "fmax"),
+    np.fmin: ("min", "fmin"),
+}
+
+
+def _refuse_numpy_choice(frame: Any, prop: Any, tracer: Tracer) -> None:
+    """Refuse a truth value numpy's code asks of a traced comparison, where it differs.
+
+    ``numpy.maximum(s, t)`` of two terms runs numpy's loop over objects,
+    which compares them and returns one, and the trace follows the
+    comparison both ways, taking ``s`` on one path and ``t`` on the other,
+    each in its own type. numpy's value is in the dtype of the two, int16
+    for an ``np.int8`` ``s`` and an ``np.int16`` ``t``, so ``maximum(s, t) +
+    1`` added in int16 natively and in int8 traced, where ``s + 1`` wraps
+    at ``s = 127`` (and a float NaN is numpy's answer, where the comparison
+    takes the other operand). The function the body calls is read off its
+    bytecode (:func:`loopty.bytecode.called_function`). The comparison is
+    followed only where numpy's value is one operand unchanged: maximum,
+    minimum, fmax or fmin of two numpy integers of one dtype. Any other
+    numpy function, and a call the bytecode does not show, is refused here,
+    with the spelling that keeps numpy's type (:func:`loopty.math.fmax`) or
+    each operand's own (Python's ``max``). A builtin such as ``max`` or
+    ``min`` returns an operand as it is natively too, and is followed.
+    """
+    called = called_function(frame)
+    if called is None:
+        return
+    where = _location(frame)
+    if called is UNKNOWN_CALL:
+        raise TraceError(
+            f"the comparison {_shown(prop)!r} at {where} is asked for its truth "
+            "value by a function the body calls, and the trace cannot read "
+            "which function that is from the call. Call the function by its "
+            "name (max(a, b), loopty.math.fmax(a, b)), or write the "
+            "comparison as an if"
+        )
+    if not _numpy_callable(called):
+        return
+    from loopty.promotion import Promotion
+
+    name = getattr(called, "__name__", repr(called))
+    choice = _NUMPY_CHOICES.get(called)
+    operands = (
+        (prop.left, prop.right) if isinstance(prop, prim.Comparison) else ()
+    )
+    if choice is not None and len(operands) == 2:
+        promotion = Promotion.of_sorts({**tracer.params, **tracer.array_types})
+        samples = [promotion.types(operand)[0] or () for operand in operands]
+        dtypes = {
+            sample.dtype if isinstance(sample, np.integer) else None
+            for found in samples
+            for sample in found
+        }
+        if len(dtypes) == 1 and None not in dtypes and all(samples):
+            return  # numpy's value is one operand, in the dtype it has
+    if choice is None:
+        raise TraceError(
+            f"numpy.{name} at {where} compares the traced value "
+            f"{_shown(prop)!r} in numpy's own code, and the trace cannot "
+            f"follow it: numpy.{name} computes its value in numpy's type of "
+            "its operands, which a branch of the trace does not keep. Write "
+            "the choice as an if, or with loopty.math.where"
+        )
+    python, library = choice
+    a, b = [_written(operand) for operand in operands] if operands else ["a", "b"]
+    raise TraceError(
+        f"numpy.{name}({a}, {b}) at {where} is computed by numpy in the type "
+        f"of the two, and the trace would take {a} or {b} each in its own "
+        f"type: numpy.{name}(s, t) + 1 of an int8 s and an int16 t adds in "
+        "int16 natively, and would add in int8 traced, which wraps at s = 127 "
+        f"(and for floats numpy.{name} keeps a NaN). Write "
+        f"loopty.math.{library}({a}, {b}), numpy's {library} natively and "
+        f"traced, in numpy's type of the two (for integers numpy.{name} "
+        f"itself), or {python}({a}, {b}), which takes one of them in its own "
+        "type natively and traced"
+    )
+
+
+def _numpy_callable(called: Any) -> bool:
+    """Whether ``called`` is numpy's: a ufunc, or a function of numpy's modules."""
+    if isinstance(called, np.ufunc):
+        return True
+    module = getattr(called, "__module__", None)
+    return isinstance(module, str) and (
+        module == "numpy" or module.startswith("numpy.")
+    )
 
 
 def _number_truth(self: Any) -> bool:
@@ -7760,6 +7856,7 @@ def _number_truth(self: Any) -> bool:
 
             condition = Comparison(self, "!=", 0)
             if _decides_in_sum(frame, condition):
+                _refuse_numpy_choice(frame, condition, tracer)
                 return tracer.decide(condition, frame)
             # lanky's own truth sees the frame past this one (_as_asked).
             return _TRUTH_OWN["proposition"](condition)
@@ -8108,6 +8205,23 @@ def _run_every_path(
             raise refusal from exc
         except SymbolicBoolError:
             raise
+        except ValueError as exc:
+            # numpy re-raises what a traced value's __bool__ raised, from its
+            # own code (numpy.where(c, s, t)), as a ValueError of its own
+            # ("setting an array element with a sequence"); the refusal is
+            # the cause, and the message that says what to write.
+            inner = exc.__cause__
+            if not isinstance(inner, TraceError):
+                path = tracer.path_text()
+                if not path or _numbers_message(exc) is not None:
+                    raise
+                raise TraceError(_branch_message(name, exc, path)) from exc
+            path = tracer.path_text()
+            if not path or getattr(inner, "branch", None) is not None:
+                raise inner from None
+            refusal = TraceError(f"{inner} (on the branch where {path})")
+            refusal.branch = path
+            raise refusal from inner
         except Exception as exc:
             path = tracer.path_text()
             if not path or _numbers_message(exc) is not None:

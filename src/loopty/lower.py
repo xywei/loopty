@@ -3909,6 +3909,23 @@ def _without_loops_ignored(
     return check_names(simpler, "a sum's domain, with the loops it ignores left out")
 
 
+def guarded_on_its_loops(stmt: Stmt, scalars: Collection[str]) -> bool:
+    """Whether the kernel runs ``stmt`` over its loops, its guard a predicate.
+
+    So it is where the guard narrows the domain by a scalar parameter,
+    ``if i + k < m``: the compiled loops keep the traced limits and the
+    guard is computed at each point, in numpy's types (see
+    :func:`lower_generic`). Elsewhere the loops run over the narrowed domain,
+    the points isl counts.
+    """
+    if not stmt.path or stmt.guard is None or stmt.loop_domain is None:
+        return False
+    return any(
+        _names_param(stmt.domain, name) and not _names_param(stmt.loop_domain, name)
+        for name in scalars
+    )
+
+
 def _names_param(domain: isl.Set, name: str) -> bool:
     """Does a constraint of ``domain`` name its parameter ``name``?"""
     position = domain.find_dim_by_name(isl.dim_type.param, name)
@@ -4498,13 +4515,8 @@ def lower_generic(
         # INT64_MAX. Keep the traced loop limits and apply the original
         # guard as an instruction predicate, including on shared sums.
         loop_stmt = stmt
-        if stmt.path and stmt.guard is not None and stmt.loop_domain is not None:
-            if any(
-                _names_param(stmt.domain, name)
-                and not _names_param(stmt.loop_domain, name)
-                for name in builder.scalar_types
-            ):
-                loop_stmt = dataclasses.replace(stmt, domain=stmt.loop_domain)
+        if guarded_on_its_loops(stmt, builder.scalar_types):
+            loop_stmt = dataclasses.replace(stmt, domain=stmt.loop_domain)
         mine = _statement_domains(loop_stmt, ragged_bounds, cuts[stmt.id])
         target_name = stmt.assignee.array
         target_type = builder.arr_types.get(target_name)

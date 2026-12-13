@@ -255,6 +255,12 @@ class Reduction:
     ``domain`` holds points that add nothing, and a fact about a read of the
     term over it says so (:func:`loopty.typing.in_bounds_facts`). Empty for
     a sum whose clause isl states whole, and for a term written by hand.
+
+    ``clause`` is the generator's ``if`` clause as the body computes it, or
+    ``None`` for a sum with none. isl counts its arithmetic exactly, and
+    numpy computes it in the operands' types: ``j + k < m`` of an ``Int``
+    ``k`` wraps natively where ``j + k`` passes the int64 limit, which the
+    call checks at its sizes (:func:`loopty.refusal.condition_spans`).
     """
 
     op: str
@@ -264,6 +270,7 @@ class Reduction:
     exactness: str
     loop_domain: isl.Set | None = None
     unnarrowed: tuple[tuple[str, str], ...] = ()
+    clause: Expression | None = None
 
     def __post_init__(self) -> None:
         binders = ", ".join(self.inames)
@@ -971,6 +978,16 @@ class Term:
         from loopty.refusal import subscript_spans
 
         return subscript_spans(self)
+
+    @cached_property
+    def condition_spans(self) -> tuple[Any, ...]:
+        """Arithmetic of a condition isl states, computed in a numpy integer.
+
+        See :func:`loopty.refusal.condition_spans`.
+        """
+        from loopty.refusal import condition_spans
+
+        return condition_spans(self)
 
     @cached_property
     def explicit_data_bounds(self) -> dict[str, Any]:

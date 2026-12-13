@@ -6,6 +6,46 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A guard whose arithmetic wraps in numpy no longer lets a compiled call read
+  out of bounds silently. isl counts a guard such as `if i + k < x.dom.size`
+  exactly, while numpy computes it in the operands' types: with a `Nat` `k`
+  near the int64 limit, `i + k` wraps to a negative number, the guard holds,
+  and the native run raises `IndexError` reading `x[i + k]`. The compiled
+  kernel computes the guard at each point as numpy does, but the replay that
+  checks a call on its values walked isl's points, none here, and returned
+  silently; and a guard that kept an access in bounds by isl's count, `if
+  i + k < m: y[i] = x[i]`, was not checked at all, since no subscript had
+  arithmetic of its own. Each operation of a condition isl states (a
+  statement's guard, each condition of its path, a sum's `if` clause) is now
+  bounded at the call's sizes and scalars in the dtypes numpy computes it in,
+  whatever the subscripts hold. Where one may wrap, the call walks those
+  statements over their loops with the guard computed natively, so it raises
+  what the native run raises, and it is refused in words
+  (`loopty.refusal.WrappedCondition`) where numpy would run an instance the
+  kernel leaves out. A sum keeps its `if` clause in the term now
+  (`Reduction.clause`): the clause is bounded the same way, so a sum whose
+  clause reads an `Int` scalar is no longer replayed at every call, and one
+  whose clause may wrap is refused in words, since the kernel sums over isl's
+  points.
+
+- `numpy.maximum(s, t)`, `numpy.minimum`, `numpy.fmax` and `numpy.fmin` of
+  traced values are refused at trace where numpy's type of the result is not
+  each operand's own. numpy computes them in the type of the two, int16 for
+  an `np.int8` `s` and an `np.int16` `t`, while the trace followed the
+  comparison numpy makes and took `s` or `t` each in its own type, so
+  `x[np.maximum(s, t) + 1]` added in int8 when traced: at `s = 127` the
+  native run read `x[128]` and the compiled call raised `IndexError` at
+  `-128`. The message names `loopty.math.fmax(s, t)`, numpy's type of the
+  two natively and traced, and `max(s, t)`, each in its own type. Two
+  integers of one dtype are followed as before. Any other numpy function
+  that compares a traced value, and a call whose function the trace cannot
+  read off the bytecode, are refused too.
+  This includes `numpy.where(c, s, t)` of a number or an array element `c`,
+  which asked for the truth of `c` and was split the same way, silently.
+  The function is read with the `NULL` of the call's `self` slot where the
+  running interpreter pushes it, below the function on Python 3.12 and above
+  it on 3.13, so the refusal names the same spelling on both.
+
 - Add an experimental CUDA target, `loopty.cuda`, whose kernels may call a
   Hopper tensor-core instruction through NVIDIA's CuTe for their tile step.
   It is correct and checked, and not fast yet: its first kernel, a BF16
