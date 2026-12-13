@@ -194,16 +194,19 @@ policy = Evolution([tile, double, copies.pipeline(stages=3)])
 
 Use `kernel.prepare(a, b)` to bind once, or pass `policy` to `p.tune`
 with CuPy arrays and a reference on the same device. Evolution varies panel depth,
-register tile dimensions, padding and stage count and can return to direct or synchronous loads.
+warp layout, register tile dimensions, padding and stage count. It can also
+return to direct or synchronous loads.
 Replaying a JSON report rebuilds the copy recipe and runs the checks again.
 
-* On a 2×2 warp grid with m16n8k8, choose 2 or 4 fragments per axis
-  independently. Block height H is `32 * tiles_m` and width W is
-  `16 * tiles_n`. For example, `tiles_m=2, tiles_n=4` gives 64×64.
-  Smaller blocks increase the number of independent blocks for a fixed
-  output shape and reduce the number of accumulators per thread.
-* A panel spans `depth` elements of K (8 by default, or 16). Each thread
-  issues 16-byte transfers. The two padding values add FP64 elements to
+* Arrange the four warps as 1×4, 2×2 or 4×1. Choose 2 or 4 m16n8k8
+  fragments per axis independently. For `warps=(r, c)` the block height H
+  is `16 * tiles_m * r` and width W is `8 * tiles_n * c`. Read both
+  from `tile.block_shape`. With two fragments per axis, the three grids
+  cover 32×64, 64×32 and 128×16 respectively.
+* A panel spans `depth` elements of K (8 by default, or 16). Transfers
+  move 16 bytes per active lane. For an 8×16 B panel the first 64 threads
+  transfer the 64 pairs. All 128 threads still commit, wait and participate
+  in the barriers. The two padding values add FP64 elements to
   each shared A and B row, respectively. Use nonnegative even counts.
 * `stages` counts live panel pairs (1, 2 or 3, default 2). A single slot
   measures the cost without overlap. Shared memory per block is
@@ -230,7 +233,7 @@ Waiting until at most stages − 1 groups remain completes its copies of
 tile t. A block barrier publishes those copies. Another block barrier
 after the reads protects the slot before reuse. The checker validates
 this sequence and the periodic slot relation. It relies on the emitted
-uniform guards and the [PTX copy-group semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-wait-group).
+uniform synchronization and the [PTX copy-group semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-wait-group).
 It does not prove the inline assembly, compiler output or numerical equality.
 
 Use `python benchmarks/blas_layouts.py gpu 128x64x8 1024x1024x1024 4096x4096x4096 --async-panels`
@@ -350,9 +353,61 @@ in graph mode and recorded as a refusal if requested. Keep the selection
 and the original arrays alive until work completes. You can change array
 contents between replays with appropriate stream ordering.
 
-Add `--geometry --placements` to the fused benchmark to compare all four
-block shapes and all launch boundaries in eager mode. The benchmark
-includes two-launch vendor alternatives even when native fusion exists.
+Add `--geometry --warp-grids --placements` to the fused benchmark to
+compare all compatible four-warp layouts, register tiles and launch
+boundaries in eager mode. It includes two-launch vendor alternatives.
+
+### Connect GEMMs and search a named launch boundary
+
+```python
+from loopty.loopy_ext import Gemm, Mma, Epilogue
+
+s = (Mma(sm=90, warps=(1, 4), tiles_m=2, tiles_n=2, instruction="m16n8k8")
+     .stage("A", "B").copy_async())
+p = Gemm(128, 64, 32, allow_mma=True, epilogue=Epilogue(bias=True, relu=True))
+q = Gemm(128, 64, 64, allow_mma=True)
+first = p.build(s.split_epilogue(before="relu"))
+plan = first.plan(left="X", right="W", bias="z", output="T").then(
+    q.build(s), left="T", right="V", output="Y")
+print(plan.shapes)
+# X[128,32], W[32,64], z[64], V[64,64] are contiguous FP64 CuPy arrays
+run = plan.prepare({"X": x, "W": w, "z": z, "V": v}, execution="cuda_graph")
+y = run()["Y"]
+```
+
+A plan checks each recipe, the producer order, a unique writer per result
+and compatible physical shapes across uses. Supply disjoint arrays for
+distinct names. Omitted results, including T, are allocated once. The
+read-only results mapping includes both T and Y. As with individual
+kernels, keep the bound call and its buffers alive while work is queued.
+`plan.cuda_stages()` exposes all launches in order. Compile each stage
+separately because entrypoint names may repeat. For a matched
+`GemmChain`, use `chain.plan(schedules, allow_mma=True)` to retain the
+original statement order and any restrictions on exact accumulation.
+
+With optional egglog 14, `plan.egraph_variants("T", rounds=1)` moves
+the boundary one operation in either direction or keeps it where it is.
+The consumer of T stays fixed. For one product, pass
+`egraph_placements(p, s, rounds=1)` from `loopty.loopy_ext` directly to
+`p.tune`. The graph treats operations as opaque tokens. Each extracted
+sequence is checked against the original order and parameters, including
+the sign of a zero scale. Three rounds span this epilogue. The ordinary
+`p.placements(s)` enumerator remains available without egglog.
+
+### Profile one generated kernel
+
+```sh
+python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1 --emit > tile.cu
+ncu --set detailed --kernel-name mma_gemm --launch-skip 1 --launch-count 1 \
+    python benchmarks/profile_mma.py 1024 1024 1024 --warp-rows 1
+```
+
+The first command exports CUDA without a GPU. The second requires
+Nsight Compute and permission to collect performance counters. It targets
+the second of two launches checked on integer-valued inputs against a
+NumPy reference. Compare warp layouts on the same problem, keeping the
+panel depth, padding and pipeline stages fixed. Use the separate benchmark
+for timing because profiling may replay launches.
 
 ### Exchange partial sums within a warp
 
@@ -442,8 +497,8 @@ could hold simultaneously for this kernel in isolation. A value below one
 indicates unused block capacity even if all work launches together.
 These limits do not measure achieved occupancy or predict execution time.
 When an asynchronous parent has less than a full wave, the default
-evolution policy prioritizes one untried 64×32 tile with the same panel
-layout. It still validates and times that proposal. Custom policies can
+evolution policy prioritizes one untried two-by-two fragment tile with the same warp grid and
+panel layout. It still validates and times that proposal. Custom policies can
 use `trial.resources` to test other ideas. Reports retain the raw attributes,
 and replay collects fresh observations only when requested again.
 
@@ -591,7 +646,7 @@ can emit the same instruction family, then measure utilization and data reuse.
 | P0 GPU | Warp matrix multiply | `mma.tile()` emits one FP64 8×8×4 multiply-add. The CUDA GEMM composes multiple warps across a full reduction. Optional shared A panels reuse loads across warps. |
 | P0 both | Numerical contracts and dispatch | Require the permitted rounding, contraction and reduction order, layout, alias and ISA conditions. Retain the existing path on rejection. Compare with BLAS under the same contract. |
 | P1 GPU | Cooperative staging and subgroup reductions | Start with synchronous shared-memory tiles. Check one owner per fill, active lanes, neutral elements, unique writers and barriers. Test non-power-of-two widths and tails. |
-| P1 GPU | Overlap copies with compute | The FP64 copy-group path checks up to three slots. Extend the checked layouts to additional warp grids and tails after measuring them. |
+| P1 GPU | Overlap copies with compute | The FP64 copy-group path checks up to three slots. Three four-warp layouts are available. Partial block tiles still require separate handling. |
 | P1 both | Search and measured selection | Use [e-graphs](egraphs.md) for equivalent contractions, then search tile sizes, packing, vector width and pipeline depth separately. Replay legality checks and compare generated assembly, traffic, spills and wall time. Keep a vendor option for shapes where it wins. |
 
 ### First integration problem

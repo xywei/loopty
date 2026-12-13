@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from itertools import product
 from statistics import median
 from time import perf_counter
 
@@ -13,18 +14,21 @@ from loopty.loopy_ext import Epilogue, Gemm, Mma
 from loopty.loopy_ext.tuning import warm_samples
 
 
-def proposals(problem, *, geometry=False, placements=False):
+def proposals(problem, *, geometry=False, placements=False, warp_grids=False):
     """Yield named full-tile candidates without compiling or importing CuPy."""
     m, n, k = problem.shape
     shapes = ((4, 4), (4, 2), (2, 4), (2, 2)) if geometry else ((4, 4),)
-    for tm, tn in shapes:
-        block_m, block_n = 32 * tm, 16 * tn
+    grids = ((2, 2), (1, 4), (4, 1)) if warp_grids else ((2, 2),)
+    for (tm, tn), grid in product(shapes, grids):
+        tile = Mma(
+            sm=90, warps=grid, tiles_m=tm, tiles_n=tn, instruction="m16n8k8"
+        ).stage("A", "B")
+        block_m, block_n = tile.block_shape
         if m % block_m or n % block_n:
             continue
         suffix = "" if (tm, tn) == (4, 4) else f"_tiles{tm}x{tn}"
-        tile = Mma(
-            sm=90, warps=(2, 2), tiles_m=tm, tiles_n=tn, instruction="m16n8k8"
-        ).stage("A", "B")
+        if grid != (2, 2):
+            suffix += f"_warps{grid[0]}x{grid[1]}"
         for depth, pad, swizzle in ((8, (4, 4), ()), (16, (0, 4), ("A",))):
             if k % depth:
                 continue
@@ -52,6 +56,7 @@ def compare(
     lt=True,
     geometry=False,
     placements=False,
+    warp_grids=False,
 ):
     import cupy as cp
 
@@ -60,11 +65,12 @@ def compare(
     problem = Gemm(m, n, k, allow_mma=True, epilogue=op)
     plans = {
         name: problem.build(s)
-        for name, s in proposals(problem, geometry=geometry, placements=placements)
+        for name, s in proposals(
+            problem, geometry=geometry, placements=placements, warp_grids=warp_grids
+        )
     }
     if not plans:
-        minimum = "64x32x8" if geometry else "128x64x8"
-        raise ValueError(f"expected complete {minimum} tiles")
+        raise ValueError("no complete block tiles and K panels for selected layouts")
     rng = np.random.default_rng(seed)
     x, y, z = rng.normal(size=(m, k)), rng.normal(size=(k, n)), rng.normal(size=n)
     ref = op.apply(np, x @ y, z)
@@ -183,6 +189,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--placements", action="store_true", help="also time split epilogue placements"
     )
+    parser.add_argument(
+        "--warp-grids", action="store_true", help="try 1x4, 2x2 and 4x1 warp layouts"
+    )
     args = parser.parse_args()
     for arg in args.shapes:
         shape = tuple(map(int, arg.split("x")))
@@ -197,6 +206,7 @@ if __name__ == "__main__":
                     scale=args.scale,
                     lt=not args.no_lt,
                     geometry=args.geometry,
+                    warp_grids=args.warp_grids,
                     placements=args.placements,
                 )
             ),

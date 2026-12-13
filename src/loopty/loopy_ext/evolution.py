@@ -28,6 +28,9 @@ def _neighbors(s):
         if s.vectors == 1:
             yield replace(s, pack=False, block_k=None)
     elif s.movement is not None:
+        for grid in ((1, 4), (2, 2), (4, 1)):
+            if grid != s.grid:
+                yield replace(s, warps=grid)
         for m in (2, 4):
             for n in (2, 4):
                 yield replace(s, tiles_m=m, tiles_n=n)

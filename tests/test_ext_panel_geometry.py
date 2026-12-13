@@ -71,6 +71,10 @@ def test_fragment_grid_partitions_output(tm, tn):
 @pytest.mark.parametrize(
     "change,reason",
     [
+        ({"warp_rows": True}, "warp_rows"),
+        ({"warp_rows": 0}, "warp_rows"),
+        ({"warp_rows": 3}, "warp_rows"),
+        ({"warp_rows": 4.0}, "warp_rows"),
         ({"tiles_m": True}, "tiles_m"),
         ({"tiles_m": 3}, "tiles_m"),
         ({"tiles_n": 2.0}, "tiles_n"),
@@ -91,6 +95,7 @@ def test_unsupported_geometry(change, reason):
 @pytest.mark.parametrize(
     "name,wrong,reason",
     [
+        ("warp_cols", 1, "four warps"),
         ("warp_n", 32, "warp dimensions"),
         ("warp_m", 64, "warp dimensions"),
         ("block_n", 64, "block dimensions"),
@@ -102,3 +107,13 @@ def test_mutated_dimensions(monkeypatch, name, wrong, reason):
     monkeypatch.setattr(AsyncProgram, name, property(lambda self: wrong))
     with pytest.raises(ValueError, match=reason):
         check(_plan())
+
+
+def test_wrong_number_of_transfer_threads(monkeypatch):
+    p = replace(_plan(), warp_rows=4, m=256, pitch_b=16)
+    assert p.copy_threads("B") == 64
+    assert p.rounds("B") == 1
+    assert check(p)
+    monkeypatch.setattr(AsyncProgram, "copy_threads", lambda self, operand: 128)
+    with pytest.raises(ValueError, match="B transfer thread count"):
+        check(p)

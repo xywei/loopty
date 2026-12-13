@@ -29,17 +29,20 @@ def source(program: AsyncProgram) -> str:
         block_j = f"(blockIdx.x % (N / {program.block_n}))"
     else:
         block_i, block_j = program.traversal.cuda_coords()
+    warp_j = f"((t / 32) % {program.warp_cols})"
     return _KERNEL.substitute(
         block_i=block_i,
         block_j=block_j,
         block_m=program.block_m,
         block_n=program.block_n,
+        warp_i=f"(t / {32 * program.warp_cols})",
+        warp_j=warp_j,
         warp_m=program.warp_m,
         warp_n=program.warp_n,
         tiles_m=program.tiles_m,
         tiles_n=program.tiles_n,
         bias_arg="const double *bias, " if program.epilogue.bias else "",
-        store=_store(program),
+        store=_store(program, warp_j),
         n=program.n,
         k=program.k,
         depth=program.depth,
@@ -50,10 +53,10 @@ def source(program: AsyncProgram) -> str:
     )
 
 
-def _store(program):
+def _store(program, warp_j):
     epilogue = program.epilogue
     row = "i0 + i + 16 * x + 8 * (r / 2)"
-    col = f"j0 + {program.warp_n} * ((t / 32) % 2) +"
+    col = f"j0 + {program.warp_n} * {warp_j} +"
     tail = "8 * y + 2 * (lane % 4) + r % 2"
     if epilogue.identity:
         return f"\n        C[({row}) * N + {col}\n          {tail}] = c[x][y][r];"
@@ -86,7 +89,10 @@ def _action(program, name):
             if operand == "A"
             else "(q * DEPTH + row) * N + j0 + col"
         )
+        # Predicate only the transfers. Every warp still commits its group.
+        threads = program.copy_threads(operand)
         return _COPY.substitute(
+            guard=f" && t < {threads}" if threads < 128 else "",
             rounds=program.rounds(operand),
             row=row,
             col=col,
@@ -129,7 +135,7 @@ def _action(program, name):
     raise ValueError(f"unsupported CUDA panel action {name!r}")
 
 
-_COPY = Template(r"""if (q < steps) {
+_COPY = Template(r"""if (q < steps$guard) {
 #pragma unroll
   for (int r = 0; r < $rounds; r++) {
     int row = $row, col = $col;
@@ -183,7 +189,7 @@ extern "C" __global__ void __launch_bounds__(128) mma_gemm(
   int t = threadIdx.x, lane = t % 32;
   int i0 = $block_i * $block_m;
   int j0 = $block_j * $block_n;
-  int i = (t / 64) * $warp_m + lane / 4, j = ((t / 32) % 2) * $warp_n + lane / 4;
+  int i = $warp_i * $warp_m + lane / 4, j = $warp_j * $warp_n + lane / 4;
   double c[$tiles_m][$tiles_n][4] = {};
 #pragma unroll 1
   for (int q = 0; q < steps + S - 1; q++) {
