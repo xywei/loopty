@@ -656,6 +656,14 @@ def kron_passes(F, G, u, out):
 
 
 @program
+def plain_passes(F, G, u, out):
+    """The two passes, written by hand, with no claim they use."""
+    v = Arr.zeros_like(u)
+    along_a(G, u, v)
+    along_b(F, v, out)
+
+
+@program
 def wrong_arguments(G, u, v):
     """A program that takes other arguments than the kernel."""
     along_a(G, u, v)
@@ -780,6 +788,54 @@ def test_into_and_keep_are_one_or_the_other() -> None:
         Schedule(kron).rewrite(
             kron.out, by=two_passes, keep=("v",), into=kron_passes
         )
+
+
+def _decoys():
+    """A true claim and a false one, neither about the kernel: made here, not at the
+    top of the file, where lanky's pytest plugin would collect and refute the false
+    one."""
+
+    @claim
+    def times_one(x: Real) -> x * 1 == x:  # noqa: F821
+        """A true claim that has nothing to do with the kernel."""
+
+    @claim
+    def plus_one(x: Real) -> x + 1 == x:  # noqa: F821
+        """A false claim."""
+
+    return times_one, plus_one
+
+
+def test_a_claim_cited_into_a_program_says_it_is_not_checked_against_it() -> None:
+    """Whatever claim is cited, true or false, the row is the same: it is worth the
+    runs that test it, it names the claim only to say it is not checked, and it does
+    not rest on the claim."""
+    seen = set()
+    for cited_claim in _decoys():
+        schedule = Schedule(kron).rewrite(kron.out, by=cited_claim, into=plain_passes)
+        (row,) = rows(schedule.example(**kron_inputs()))["rewrite"]
+        words = " ".join(row.statement.split())
+        assert words.endswith(
+            "which rewrites no term of out and is not checked against plain_passes"
+        ), words
+        assert " it cites " in words and "it rests on" not in words, words
+        assert cited_claim.fact_id not in row.rests_on
+        assert row.status.value == "tested"
+        seen.add(row.status)
+    assert len(seen) == 1
+
+
+def test_the_search_gate_does_not_count_a_cited_claim_as_support() -> None:
+    """A claim that is false is cited the same way and the gate neither counts it nor
+    refutes the row for it: the row is as strong as its runs."""
+    from loopty.proof_gate import proof_gate
+
+    for cited_claim in _decoys():
+        schedule = Schedule(kron).rewrite(kron.out, by=cited_claim, into=plain_passes)
+        schedule = schedule.example(**kron_inputs())
+        reason, weakest, facts = proof_gate(schedule, [], minimum="tested")
+        assert cited_claim.fact_id not in {fact.id for fact in facts}
+        assert (reason, weakest) == (None, "tested"), (reason, weakest)
 
 
 # }}}

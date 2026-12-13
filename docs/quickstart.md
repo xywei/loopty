@@ -775,6 +775,12 @@ def gamma(x: Real) -> Real:
   does not quietly run a C-pinned schedule on C and call it a device run.
 - Write a claim for an obligation that came back `assumed`, and install
   `lanky[lean]` to try to prove it.
+- Derive a streaming loop from a sum. In `examples/attention.py`,
+  `split(sliding_window.o.j, 4)`, `running(sliding_window.o.j.outer,
+  keep=("O", "l"))` and `offset(sliding_window.s, by=running_max, keep="m")`
+  turn attention as the math says it into FlashAttention's loop, and
+  `streamed.listing()` prints it. [streaming.md](streaming.md) says what each
+  step owes and who decides it.
 
 ## Where things are
 
@@ -796,6 +802,7 @@ def gamma(x: Real) -> Real:
 | the isl oracle and its witnesses | `src/loopty/oracle.py` |
 | lowering to loopy | `src/loopty/lower.py` |
 | transformations as casts | `src/loopty/schedule.py` |
+| a sum split, kept running and offset: streaming, derived | `src/loopty/streaming.py` |
 | running and differential testing | `src/loopty/executor.py` |
 
 Everything above runs on the C target, which is what a laptop has. The same

@@ -104,7 +104,7 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 | --- | --- |
 | See a loop interchange refused and inspect the conflicting iterations | [Stencil walkthrough](https://github.com/xywei/loopty/blob/main/docs/quickstart.md#the-stencil-and-a-transformation-that-is-refused) |
 | Follow a Taylor reconstruction from its mathematical claim to its compiled schedule | [Laplace local-to-particle example](https://github.com/xywei/loopty/blob/main/examples/l2p.py) |
-| Write attention with sinks as the math says it and derive FlashAttention's streaming loop from it, citing an online softmax that Lean proves | [Attention example](https://github.com/xywei/loopty/blob/main/examples/attention.py) |
+| Write attention with sinks as the math says it and derive FlashAttention's streaming loop from it by three schedule steps: split the sum into blocks, keep it running, offset it by the running max | [Attention example](https://github.com/xywei/loopty/blob/main/examples/attention.py) |
 | Trace a NumPy-style expression into an inspectable program | [Array expressions](https://github.com/xywei/loopty/blob/main/docs/array-expressions.md) |
 | Choose where an intermediate lives and check which write each read observes | [Storage plans](https://github.com/xywei/loopty/blob/main/docs/storage-plans.md) |
 | Explore equivalent expressions with named claims and check the resulting schedules | [Experimental equality saturation](docs/egraphs.md) |

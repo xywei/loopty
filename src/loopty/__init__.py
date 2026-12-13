@@ -61,6 +61,7 @@ _EXPORTS = {
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
     "IllegalRewrite": "loopty.rewriting",
+    "IllegalStreaming": "loopty.streaming",
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
     "Program": "loopty.kernel",
@@ -83,6 +84,7 @@ _EXPORTS = {
     "reduce_max": "loopty.reduction",
     "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
+    "running_max": "loopty.streaming",
     "scope": "loopty.handles",
     "table": "loopty.table",
     "tested": "loopty.tested",
@@ -108,6 +110,7 @@ __all__ = [
     "Fin",
     "IllegalCast",
     "IllegalRewrite",
+    "IllegalStreaming",
     "IslOracle",
     "Kernel",
     "Program",
@@ -131,6 +134,7 @@ __all__ = [
     "reduce_max",
     "reduce_min",
     "reduce_sum",
+    "running_max",
     "scope",
     "table",
     "tested",
@@ -192,6 +196,7 @@ if TYPE_CHECKING:
     from loopty.reduction import reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
+    from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, Stmt, Term
     from loopty.tested import tested
