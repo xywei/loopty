@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
 from loopty.effects import Check, Event, Sync, check
@@ -19,11 +19,29 @@ class ExecutionPlan:
     def __post_init__(self):
         object.__setattr__(self, "events", tuple(self.events))
         object.__setattr__(self, "syncs", tuple(self.syncs))
-        if self._reference is None:
-            object.__setattr__(self, "_reference", self.events)
+        object.__setattr__(self, "_reference", tuple(self.reference))
+
+    @property
+    def reference(self) -> tuple[Event, ...]:
+        """Source order that defines the required conflicts."""
+        return self.events if self._reference is None else self._reference
 
     def check(self) -> Check:
-        return check(self.events, self.syncs, reference=self._reference)
+        return check(self.events, self.syncs, reference=self.reference)
+
+    def then(
+        self, other: ExecutionPlan, *, syncs: Iterable[Sync] = ()
+    ) -> ExecutionPlan:
+        """Concatenate fragments without implicitly fencing different agents.
+
+        Check the assembled plan to diagnose incomplete handoffs. Event names
+        must be unique across fragments. Equal resource names identify aliases.
+        """
+        return ExecutionPlan(
+            self.events + other.events,
+            self.syncs + tuple(syncs) + other.syncs,
+            _reference=self.reference + other.reference,
+        )
 
     def transform(
         self, *steps: Callable[[ExecutionPlan], ExecutionPlan]
@@ -34,7 +52,7 @@ class ExecutionPlan:
             candidate = step(current)
             if not isinstance(candidate, ExecutionPlan):
                 raise TypeError("a plan transform must return an ExecutionPlan")
-            current = replace(candidate, _reference=self._reference)
+            current = replace(candidate, _reference=self.reference)
             current.check().require()
         return current
 

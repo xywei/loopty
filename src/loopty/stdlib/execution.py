@@ -15,7 +15,7 @@ from loopty.schedule import Schedule
 
 def call_event(name: str, agent: str, call: Schedule | LaunchPlan) -> Event:
     """Summarize a call at whole-argument granularity, ignoring private storage."""
-    term = (call.schedule if isinstance(call, LaunchPlan) else call).term
+    term = (call._checked_schedule() if isinstance(call, LaunchPlan) else call).term
     params = dict(term.params)
     reads, writes = set(), set()
     for stmt in term.stmts:
@@ -45,10 +45,12 @@ def host(calls: Mapping[str, Schedule | LaunchPlan | Callable]):
                 raise ValueError("host calls must be synchronous")
             call = bindings[event.name]
             if isinstance(call, Schedule | LaunchPlan):
-                schedule = call.schedule if isinstance(call, LaunchPlan) else call
+                schedule = (
+                    call._checked_schedule() if isinstance(call, LaunchPlan) else call
+                )
                 if schedule.target != "c":
                     raise ValueError("host requires a C schedule")
-                actual = call_event(event.name, event.agent, call)
+                actual = call_event(event.name, event.agent, schedule)
                 if set(actual.reads) != set(event.reads) or set(actual.writes) != set(
                     event.writes
                 ):

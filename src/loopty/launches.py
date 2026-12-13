@@ -83,6 +83,27 @@ class LaunchPlan:
     launches: tuple[Launch, ...]
     code: str = field(repr=False)
     _unit: Any = field(repr=False, compare=False)
+    _binding: tuple[Any, ...] = field(
+        default=(), repr=False, compare=False, kw_only=True
+    )
+
+    def _checked_schedule(self) -> Schedule:
+        # A frozen dataclass still permits replace(plan, schedule=...). A
+        # cut changes the unit, so comparing only to schedule.kernel would
+        # also reject legitimate partitions. Bind both units at inspection.
+        current = (
+            self.schedule,
+            self.schedule.kernel,
+            self._unit,
+            self.launches,
+            self.code,
+        )
+        if len(current) != len(self._binding) or any(
+            actual is not original
+            for actual, original in zip(current, self._binding, strict=True)
+        ):
+            raise ValueError("stale launch plan, rebuild it with launch_plan(schedule)")
+        return self.schedule
 
     def compiled(self, queue=None):
         """Bind the same argument contract to the planned translation unit."""
@@ -196,6 +217,7 @@ def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
     if not isinstance(schedule, Schedule):
         raise TypeError("launch_plan expects a Schedule")
     term, unit, lowering, target = _resolve(schedule, running=False)
+    original = unit
     cuts = after if isinstance(after, tuple) else (after,)
     expected = None
     if cuts:
@@ -216,4 +238,6 @@ def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
         )
     ):
         raise ValueError("backend instruction groups differ from the requested cuts")
-    return LaunchPlan(schedule, launches, generated.device_code(), unit)
+    code = generated.device_code()
+    binding = (schedule, original, unit, launches, code)
+    return LaunchPlan(schedule, launches, code, unit, _binding=binding)

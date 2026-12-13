@@ -62,3 +62,21 @@ def test_execution_order_and_conflict_in_demo():
     conflict = json.loads(json.dumps(invalid))["witness"]
     assert conflict["resource"] == "x"
     assert (conflict["before"], conflict["after"]) == ("copy", "square")
+
+
+def test_execution_report_preserves_reference_across_reordering():
+    from dataclasses import replace
+
+    from scripts.inspect_recipes import execution_report
+
+    from loopty.effects import Event
+    from loopty.execution import ExecutionPlan
+
+    write = Event("write", "cpu", writes=("x",))
+    read = Event("read", "cpu", reads=("x",))
+    original = ExecutionPlan((write, read))
+    edited = execution_report(replace(original, events=(read, write)))
+    fresh = execution_report(ExecutionPlan((read, write)))
+    assert edited["events"] == fresh["events"]
+    assert edited["reference"] == ["write", "read"] and not edited["ok"]
+    assert fresh["reference"] == ["read", "write"] and fresh["ok"]

@@ -44,13 +44,17 @@ function launches(parent, calls) {
 }
 
 function execution(parent, data) {
-  if (typeof data.ok !== 'boolean' || !Array.isArray(data.syncs)
+  const conflict = data.witness;
+  if (typeof data.ok !== 'boolean' || data.ok !== (conflict === null)
+      || (!data.ok && (typeof conflict?.before !== 'string' || typeof conflict.reason !== 'string'))
+      || (data.reference !== undefined && !Array.isArray(data.reference))
+      || !Array.isArray(data.syncs)
       || !data.events.every(e => Array.isArray(e.reads) && Array.isArray(e.writes)
           && Array.isArray(e.completes))
       || !data.syncs.every(s => Array.isArray(s.participants) && (s.endpoints == null || Array.isArray(s.endpoints))
           && (s.resources === null || Array.isArray(s.resources)))) throw Error('Invalid execution');
-  add(parent, 'strong', data.ok ? 'Ordering check passed' : 'Ordering conflict');
-  const conflict = data.witness;
+  add(parent, 'strong', data.ok ? 'Reported result · ordering check passed' : 'Reported result · ordering conflict');
+  if (data.reference) add(parent, 'p', 'Reference order · ' + data.reference.join(' → '));
   if (conflict) {
     const edge = [conflict.before, conflict.after].filter(Boolean).join(' → ');
     add(parent, 'p', [edge, conflict.resource, conflict.reason].filter(Boolean).join(' · ')).className = 'conflict';

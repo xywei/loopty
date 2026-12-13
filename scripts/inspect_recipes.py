@@ -54,6 +54,7 @@ def execution_report(plan):
     """Show the declared event graph and the result of checking this exact plan."""
     result = plan.check()
     return dict(
+        reference=[event.name for event in plan.reference],
         events=[asdict(event) for event in plan.events],
         syncs=[asdict(sync) for sync in plan.syncs],
         ok=result.ok,

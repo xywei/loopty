@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from examples.fusion import burgers_rhs as p
@@ -52,6 +54,30 @@ def test_cut_kernel_and_refuse_bad_cuts():
         launch_plan(Schedule(chain), after=chain.a)
     with pytest.raises(ValueError, match="original OpenCL"):
         launch_plan(s.split(chain.i, 4), after=chain.a)
+
+
+def test_launch_plan_cannot_rebind_its_schedule_or_inspection():
+    from loopty.execution import ExecutionPlan
+    from loopty.stdlib.execution import call_event, host
+
+    source = Schedule(chain)
+    plan = launch_plan(source)
+    transformed = source.split(chain.i, 4)
+    other = launch_plan(transformed)
+    event = call_event("chain", "host", source)
+    for stale in (
+        replace(plan, schedule=transformed),
+        replace(plan, _unit=other._unit),
+        replace(plan, launches=other.launches),
+        replace(plan, code=other.code),
+    ):
+        with pytest.raises(ValueError, match="stale launch plan"):
+            call_event("chain", "host", stale)
+        with pytest.raises(ValueError, match="stale launch plan"):
+            stale.compiled()
+        with pytest.raises(ValueError, match="stale launch plan"):
+            ExecutionPlan((event,)).lower(host({"chain": stale}))
+    assert call_event("chain", "host", plan) == event
 
 
 def test_run_opencl_launches():

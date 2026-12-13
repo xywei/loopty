@@ -252,6 +252,11 @@
   ],
   "executions": {
     "Mixed execution": {
+      "reference": [
+        "copy",
+        "square",
+        "sum"
+      ],
       "events": [
         {
           "name": "copy",
@@ -308,6 +313,11 @@
       "witness": null
     },
     "Missing synchronization": {
+      "reference": [
+        "copy",
+        "square",
+        "sum"
+      ],
       "events": [
         {
           "name": "copy",

@@ -46,8 +46,24 @@ The [ordering check](effects.md) handles finite plans with stable named effects.
 
 ## Bind implementations
 
-The [host adapter](../src/loopty/stdlib/execution.py) accepts C schedules, launch plans and synchronous Python callables by event name. Resource names are keyword arguments. It checks the schedule's argument effects and conservatively rejects potentially overlapping NumPy buffers. It runs calls serially, even when the plan permits concurrency. Callback effects and completion on return are trusted.
+The [host adapter](../src/loopty/stdlib/execution.py) accepts C schedules, launch plans and synchronous Python callables by event name. Resource names are keyword arguments. It checks the schedule's argument effects and conservatively rejects potentially overlapping NumPy buffers. It runs calls serially, even when the plan permits concurrency. Callback effects and completion on return are trusted. Two kernels can have identical effects and compute different values. Check numerical equivalence when selecting an implementation.
 
 For a device example run `python -m examples.execution.device` with PyOpenCL and an OpenCL device. The [adapter](../examples/execution/device.py) submits a kernel, waits on `last_event`, downloads the output and calls NumPy. It accepts only the displayed plan.
 
 To add a target, pass a function to `plan.lower`. It receives the checked plan and can return a callable, source code or a target IR. The adapter must implement or reject the declared participants, visibility and completions. The order check alone establishes neither hardware support nor numerical equivalence.
+
+## Join independently authored plans
+
+Use `then` to combine fragments that share resource names. Each event needs a unique name in the combined plan. The fragments retain their original dependence orders. Joining them adds no implicit barrier between agents.
+
+```python
+from loopty.execution import ExecutionPlan
+
+upload = ExecutionPlan(plan.events[:1])
+work = ExecutionPlan(plan.events[1:])
+assert upload.then(work).check().witness.resource == "x"
+combined = upload.then(work, syncs=plan.syncs)
+combined.check().require()
+```
+
+A fragment can issue a transfer that a later fragment completes. Run the check on the assembled plan before lowering it.

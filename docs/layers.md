@@ -90,3 +90,20 @@ that directory to `PYTHONPATH` when launching a script by path.
 | `loopty.search`, `platform`, `timing`, `microbench`, `egraphs`, `contractions` | Corresponding modules in `benchmarks.experiments` |
 | `loopty platform`, `loopty search` | `python -m benchmarks.experiments platform`, `python -m benchmarks.experiments search` |
 | `loopty.hexahedra_workgroup`, `loopty.development_window` | Corresponding modules in `benchmarks` |
+
+## Choose where to express synchronization
+
+Inside a kernel, use the schedule to place data and map loops onto workers.
+The backend checks the [generated barriers](cooperative.md) for supported
+scratchpad exchanges. Across calls, use an [execution plan](execution.md)
+to name agents, resources and handoffs. The same ordering check also
+applies inside a target adapter when it expands a call into a finite
+[instruction stream](adapter.md).
+
+A backend defines what an agent represents. For example, separate lanes
+can share a scratchpad bank. Treating the entire group as one serial agent
+would hide races between those lanes. Give concurrently advancing workers
+separate identities and declare the actual participation and memory
+scope of each handoff. A new instruction can use the same checks when
+its effects fit this model. Its numerical semantics and the hardware
+guarantees behind each edge need independent evidence.

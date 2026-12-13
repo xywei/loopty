@@ -56,4 +56,6 @@ Open `events.json` above. To include several plans alongside your schedules, def
 
 Each row follows one agent in program order. Select an event to inspect reads, writes, completions and synchronization edges. Select an edge to jump to the other endpoint and compare the resources it accesses with the scope of the edge. A control-only edge carries no memory visibility.
 
-The report runs `plan.check()` on the declared effects. When the check fails, the viewer highlights the events in the witness. The checker relies on the declarations. Inspect generated barriers separately with the launch timeline.
+The Python exporter runs `plan.check()` on the declared effects. The browser displays the saved result without verifying it. Use a trusted report or regenerate it from a trusted source.
+
+The reference order shows the original sequence used to check conflicting accesses. After a transform, compare that sequence with the current rows by agent. When the check fails, the viewer highlights the events in the witness. The checker relies on the declarations. Inspect generated barriers separately with the launch timeline.

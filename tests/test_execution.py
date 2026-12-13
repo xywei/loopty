@@ -61,3 +61,16 @@ def test_completion():
     for size in (1, 7, 65):
         x = np.arange(size, dtype=float)
         assert run(x) == x @ x
+
+
+def test_composition_preserves_both_sources_and_adds_no_implicit_fence():
+    copy, square, reduce = (ExecutionPlan((e,)) for e in plan.events)
+    assert copy.then(square).check().witness.resource == "x"
+    assert copy.then(square, syncs=plan.syncs).then(reduce) == plan
+    assert copy.then(square.then(reduce), syncs=plan.syncs) == plan
+    worker = square.then(reduce)
+    wrong = replace(worker, events=worker.events[::-1])
+    assert copy.then(wrong, syncs=plan.syncs).check().witness.resource == "y"
+    assert wrong.then(copy).check().witness.resource == "y"
+    with pytest.raises(ValueError, match="unique"):
+        copy.then(copy).check()
