@@ -2,12 +2,17 @@
 
 import argparse
 import json
+import sys
+from contextlib import redirect_stdout
+from dataclasses import asdict
 
 from lanky.check import import_path
 from lanky.ledger import Ledger
+from loopy.diagnostic import LoopyError
 
 from loopty import IllegalCast
 from loopty.implementation import IllegalImplementation
+from loopty.launches import launch_plan
 from loopty.proof_gate import proof_gate
 from loopty.rewriting import IllegalRewrite
 from loopty.schedule import UnbuildableSchedule
@@ -35,7 +40,28 @@ def evidence(facts):
     return rows
 
 
-def inspect_recipes(base, recipes):
+def launch_report(plan):
+    """Export host order and static device events without embedding generated code."""
+    return dict(
+        launches=[
+            dict(name=call.name, events=[asdict(event) for event in call.events])
+            for call in plan.launches
+        ]
+    )
+
+
+def execution_report(plan):
+    """Show the declared event graph and the result of checking this exact plan."""
+    result = plan.check()
+    return dict(
+        events=[asdict(event) for event in plan.events],
+        syncs=[asdict(sync) for sync in plan.syncs],
+        ok=result.ok,
+        witness=asdict(result.witness) if result.witness is not None else None,
+    )
+
+
+def inspect_recipes(base, recipes, *, timeline=False):
     results = []
     baseline = base.facts()
     for name, recipe in recipes.items():
@@ -75,6 +101,18 @@ def inspect_recipes(base, recipes):
                 facts=evidence(facts),
             )
         )
+        if timeline and buildable:
+            # Keep code generation diagnostics separate from recipe evidence.
+            try:
+                with redirect_stdout(sys.stderr):
+                    results[-1].update(launch_report(launch_plan(plan)))
+            except (
+                ValueError,
+                LoopyError,
+                NotImplementedError,
+                UnbuildableSchedule,
+            ) as exc:
+                results[-1]["launch_error"] = str(exc)
     return dict(source=base.key, variants=results)
 
 
@@ -82,9 +120,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", help="executes Python defining base and recipes")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--timeline",
+        action="store_true",
+        help="generate target code to inspect static launch and barrier order",
+    )
     args = parser.parse_args()
     module = import_path(args.file)
-    report = inspect_recipes(module.base, module.recipes)
+    report = inspect_recipes(module.base, module.recipes, timeline=args.timeline)
+    if args.timeline and args.json and hasattr(module, "executions"):
+        report["executions"] = {
+            name: execution_report(plan) for name, plan in module.executions().items()
+        }
     if args.json:
         print(json.dumps(report, indent=2, default=str))
         return
@@ -99,6 +146,12 @@ def main():
                 item["buildable"],
                 item["detail"],
             )
+        if "launch_error" in item:
+            print("  Timeline unavailable", item["launch_error"])
+        for launch in item.get("launches", ()):
+            print("  Launch", launch["name"])
+            for event in launch["events"]:
+                print("    ", event["kind"], event["name"], event["memory"] or "")
         for row in item["facts"]:
             print("  ", row["kind"], row["effective"], row["statement"])
 

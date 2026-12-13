@@ -54,3 +54,12 @@ main{padding:1em 0}
 header span{font-size:0}
 header{gap:8px}
 }
+.timeline:not(:empty){margin-top:1em;border-top:1px solid var(--rule);padding-top:.75em}
+.timeline strong{display:block;margin:.5em 0}
+.timeline ol{padding-left:2em;font-size:.95em}
+.timeline li{border-left:2px solid var(--rule);padding-block:.2em}
+.timeline li code,.timeline button{margin-left:.45em}
+.timeline .boundary,.timeline .boundary code{background:#e3efe8;border-color:var(--green);color:var(--green)}
+.timeline .conflict{color:#8b3f1c}
+.timeline .conflict[aria-pressed=true]{background:#8b3f1c;color:white}
+.timeline p{margin:.4em 0}

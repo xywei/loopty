@@ -151,6 +151,10 @@ footer{font-size:13px;color:#47625e}
 ["slots.compare_slots","compare_slots(a, b, array=p.f)","Compare slot coordinates at each active access.","The same slot index can have different physical addresses.","contract compare_order law"],
 ["order.compare_order","compare_order(left, right).witness","Compare two recipes on the same serial domain.","Equal statement order alone says nothing about reduction terms or numerical agreement.","compose interchange facts"],
 ["launches.launch_plan","launch_plan(s, after=p.flux)","Inspect the generated launch sequence or separate two phases.","Explicit boundaries require complete loops on the original OpenCL schedule.","program fuse scheduled_facts"],
+["effects.Event","Event('copy', 'io', writes=('tile',))","Describe one operation on a serial agent.","Name overlapping resources consistently.","Sync ExecutionPlan"],
+["effects.Sync","Sync('copy', 'read', participants=('io', 'worker'))","Declare an ordering guarantee between agents.","The adapter must realize visibility for the declared resources.","Event barrier ExecutionPlan"],
+["effects.barrier","barrier(before, after, participants=group)","Order arrivals before departures.","Every participant must arrive and depart once.","Sync Event"],
+["execution.ExecutionPlan","ExecutionPlan(events, syncs).check()","Check conflicting accesses across calls and transfers.","Keep the original reference when transforming the plan.","Event Sync launch_plan"],
 ["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
 ]]
 ]

@@ -4090,6 +4090,21 @@ class Schedule:
         this.
         """
         made = self.__dict__.get("_hoisted")
+        if self._records and self._records[-1].exchange is not None:
+            # Never fall back to ordinary hoisting for a cast that relies on
+            # fences. Only the exact unit checked for this code is valid.
+            bound = self.__dict__.get("_checked_exchange")
+            if (
+                made is None
+                or made[0] is not self._code
+                or bound is None
+                or made[1] is not bound.unit
+                or not bound.order_matches()
+            ):
+                from loopty.storage import UnsupportedStoragePlan
+
+                raise UnsupportedStoragePlan("stale scratchpad exchange order")
+            return made[1]
         if made is None or made[0] is not self._code:
             # A clone shares this with the schedule it was made from until a
             # step gives it code of its own.
@@ -7908,6 +7923,7 @@ class Schedule:
             assumptions=self._assumptions,
             gone=gone,
             window=window,
+            exchange=self._records[-1].exchange if self._records else None,
             unordered=unordered,
         )
         loops = self._moved_loops(draft, text)
@@ -7929,6 +7945,7 @@ class Schedule:
         other._steps_at = (*self._steps_at, _called_at())
         other._records = (*self._records, record)
         other._facts = (*earlier, *facts)
+        other._bind_exchange(unchanged_order_from=self)
         return other
 
     def _drop_unseen_zeros(self) -> None:
@@ -9047,7 +9064,7 @@ class Schedule:
         other._steps = (*self._steps, recipe)
         other._steps_at = (*self._steps_at, _called_at())
         other._history = (*self._history, f"assume({shown})")
-        other._bind_exchange()
+        other._bind_exchange(unchanged_order_from=self)
         return other
 
     def _condition_wanted(self, condition: str) -> str:
@@ -9437,16 +9454,7 @@ class Schedule:
             within = ", within a group for the exchange and one item otherwise"
             # A candidate is never returned without checking and retaining
             # its Loopy linearization in _bind_exchange below.
-            fence = self._fact(
-                "local-barriers",
-                f"the launch after {text} fences {array} before read and any reuse",
-                status="decided",
-                witness=None,
-                detail="two uniform phases in one linearized OpenCL launch",
-                step=recipe,
-                oracle="loopy-linearization",
-                rests_on=self._assumption_ids,
-            )
+            fence = self._exchange_fact(array, text, recipe, self._assumption_ids)
             facts.append(fence)
             support = (*support, fence.id)
         facts.append(
@@ -9569,12 +9577,35 @@ class Schedule:
         other._bind_exchange()
         return other
 
-    def _bind_exchange(self) -> None:
+    def _exchange_fact(
+        self, array: str, text: str, recipe: tuple[str, tuple, dict],
+        assumptions: tuple[str, ...],
+    ) -> Any:
+        return self._fact(
+            "local-barriers",
+            f"the launch after {text} fences {array} before read and any reuse",
+            status="decided",
+            witness=None,
+            detail="two uniform phases in one linearized OpenCL launch",
+            step=recipe,
+            oracle="loopy-linearization",
+            rests_on=assumptions,
+        )
+
+    def _bind_exchange(self, *, unchanged_order_from: Schedule | None = None) -> None:
         """Check the exact backend schedule passed to code generation."""
         if self._records and (array := self._records[-1].exchange) is not None:
-            from loopty.cooperative import checked_exchange
+            from loopty.cooperative import _bind_exchange
 
-            self._hoisted = (self._code, checked_exchange(self, array))
+            self._checked_exchange = _bind_exchange(self, array)
+            self._hoisted = (self._code, self._checked_exchange.unit)
+            # An assumption or storage step has no new monotone cast, but
+            # its code needs a fresh check under the current assumptions.
+            if unchanged_order_from is not None:
+                fence = unchanged_order_from._exchange_fact(
+                    array, self._history[-1], self._steps[-1], self._assumption_ids
+                )
+                self._facts = (*self._facts, fence)
 
     def _buildable_into(
         self,

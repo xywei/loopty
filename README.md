@@ -1,12 +1,14 @@
-# loopty
+# Loopty
 
 [Documentation](https://xywei.github.io/loopty/) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
 
-Write a numerical kernel in typed Python, run it on NumPy, and compile it
-with Loopy for C or OpenCL. When you change the loop order or storage,
-Loopty checks the affected accesses and dependencies. If a transformation
-would make a read run before its write, the diagnostic identifies the two
-iterations involved.
+**Pythonic HPC**
+
+Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
+
+Run a kernel on NumPy or compile it with Loopy for C or OpenCL. If a transformation would make a read run before its write, the diagnostic identifies the two iterations involved.
+
+[Execution plans](docs/execution.md) connect compiled kernels, transfers and library calls. The [synchronization checker](docs/effects.md) identifies missing handoffs between them.
 
 ## Computations and schedules
 

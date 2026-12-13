@@ -1,6 +1,10 @@
 # Loopty
 
-Write a numerical kernel in typed Python. Run it on NumPy, then use a schedule to choose the loop order, storage and hardware mapping. Loopty checks how each change affects the kernel’s accesses and dependencies.
+**Pythonic HPC**
+
+Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
+
+Run a kernel on NumPy or compile it with Loopy for C or OpenCL. A schedule controls loop order, storage and hardware mapping.
 
 <div class="paths"><a href="elements.html"><b>Browse operations ↗</b>Find an operation by what you want to do.</a><a href="inspect.md"><b>Inspect a schedule ↗</b>Trace a failed tiling to a pair of iterations.</a></div>
 

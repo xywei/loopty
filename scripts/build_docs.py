@@ -19,7 +19,7 @@ SITE = ROOT / "_site"
 REPO = "https://github.com/xywei/loopty"
 GROUPS = {
     "Start": {
-        "index": "Overview",
+        "index": "Pythonic HPC",
         "quickstart": "Quickstart",
         "setup": "Installation",
         "coming-from": "From Loopy & Triton",
@@ -29,6 +29,8 @@ GROUPS = {
         "inspect": "Schedule inspector",
         "layers": "Design",
         "compilation": "Compilation and launches",
+        "execution": "Execution plans",
+        "effects": "Synchronization",
         "composing": "Composition",
         "laws": "Order laws",
     },

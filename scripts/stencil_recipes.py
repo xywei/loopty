@@ -22,3 +22,10 @@ recipes = {
     "Skew": skew,
     "Skew then tile": compose(skew, tile),
 }
+
+
+def executions():
+    """Additional, independent examples for the inspector's timeline view."""
+    from examples.execution.mixed import broken, plan
+
+    return {"Mixed execution": plan, "Missing synchronization": broken}

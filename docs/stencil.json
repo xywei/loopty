@@ -13,7 +13,39 @@
       ],
       "buildable": true,
       "detail": "",
-      "facts": []
+      "facts": [],
+      "launches": [
+        {
+          "name": "jacobi",
+          "events": [
+            {
+              "kind": "enter",
+              "name": "t",
+              "memory": null
+            },
+            {
+              "kind": "enter",
+              "name": "i",
+              "memory": null
+            },
+            {
+              "kind": "instruction",
+              "name": "S0",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "i",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "t",
+              "memory": null
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "Tile",
@@ -70,6 +102,38 @@
           "heuristic": false,
           "under": [],
           "rests_on": []
+        }
+      ],
+      "launches": [
+        {
+          "name": "jacobi",
+          "events": [
+            {
+              "kind": "enter",
+              "name": "t",
+              "memory": null
+            },
+            {
+              "kind": "enter",
+              "name": "i",
+              "memory": null
+            },
+            {
+              "kind": "instruction",
+              "name": "S0",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "i",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "t",
+              "memory": null
+            }
+          ]
         }
       ]
     },
@@ -131,7 +195,165 @@
           "under": [],
           "rests_on": []
         }
+      ],
+      "launches": [
+        {
+          "name": "jacobi",
+          "events": [
+            {
+              "kind": "enter",
+              "name": "t_outer",
+              "memory": null
+            },
+            {
+              "kind": "enter",
+              "name": "i_outer",
+              "memory": null
+            },
+            {
+              "kind": "enter",
+              "name": "t_inner",
+              "memory": null
+            },
+            {
+              "kind": "enter",
+              "name": "i_inner",
+              "memory": null
+            },
+            {
+              "kind": "instruction",
+              "name": "S0",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "i_inner",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "t_inner",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "i_outer",
+              "memory": null
+            },
+            {
+              "kind": "leave",
+              "name": "t_outer",
+              "memory": null
+            }
+          ]
+        }
       ]
     }
-  ]
+  ],
+  "executions": {
+    "Mixed execution": {
+      "events": [
+        {
+          "name": "copy",
+          "agent": "io",
+          "reads": [
+            "source"
+          ],
+          "writes": [
+            "x"
+          ],
+          "asynchronous": false,
+          "completes": []
+        },
+        {
+          "name": "square",
+          "agent": "worker",
+          "reads": [
+            "x"
+          ],
+          "writes": [
+            "y"
+          ],
+          "asynchronous": false,
+          "completes": []
+        },
+        {
+          "name": "sum",
+          "agent": "worker",
+          "reads": [
+            "y"
+          ],
+          "writes": [
+            "total"
+          ],
+          "asynchronous": false,
+          "completes": []
+        }
+      ],
+      "syncs": [
+        {
+          "before": "copy",
+          "after": "square",
+          "participants": [
+            "io",
+            "worker"
+          ],
+          "resources": [
+            "x"
+          ],
+          "endpoints": null
+        }
+      ],
+      "ok": true,
+      "witness": null
+    },
+    "Missing synchronization": {
+      "events": [
+        {
+          "name": "copy",
+          "agent": "io",
+          "reads": [
+            "source"
+          ],
+          "writes": [
+            "x"
+          ],
+          "asynchronous": false,
+          "completes": []
+        },
+        {
+          "name": "square",
+          "agent": "worker",
+          "reads": [
+            "x"
+          ],
+          "writes": [
+            "y"
+          ],
+          "asynchronous": false,
+          "completes": []
+        },
+        {
+          "name": "sum",
+          "agent": "worker",
+          "reads": [
+            "y"
+          ],
+          "writes": [
+            "total"
+          ],
+          "asynchronous": false,
+          "completes": []
+        }
+      ],
+      "syncs": [],
+      "ok": false,
+      "witness": {
+        "before": "copy",
+        "after": "square",
+        "resource": "x",
+        "reason": "unordered read after write"
+      }
+    }
+  }
 }
