@@ -332,3 +332,44 @@ to skip ranked and run existing search in enumeration order. Search order
 reverses on alternate budgets. Each JSON line records one search including
 elapsed time, measured recipes, errors, evidence and budget exclusions.
 The reported error uses a separate five-element fixture.
+
+## Host workloads and call overhead
+
+From a development checkout, set the thread counts before importing NumPy.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m benchmarks.host_suite --native --n 64 --seed 17 > host.jsonl
+python -m benchmarks.host_suite --native --n 64 --seed 91 > holdout.jsonl
+python -m benchmarks.cold_schedule --statements 3 32 64 110
+```
+
+`host_suite` compares ordinary compiled calls and prepared calls on the same
+buffers. Each row reports the recipe, source hash, schedule fact statuses,
+flags, package versions, setup times, warm samples and error against a NumPy
+reference. Both paths must pass `atol=rtol=1e-12`. The order of the two
+batches is shuffled in each round. The default seven rounds each average
+20 calls. Use `--cases args19 args50` for argument overhead alone.
+`--native` requests host instructions with contraction disabled.
+
+| Cases | Meaning of n |
+| --- | --- |
+| transpose, reduction | n rows of n + 1 elements |
+| gemm, linear | n by n result with inner dimension n + 1 |
+| stencil | row length over eight time levels |
+| spmv, ragged | rows of length zero through three |
+| batch | number of 4 × 4 matrix pairs |
+| tensor | number of spectral elements |
+| near_field | points in neighbouring boxes |
+| args19, args50 | elements in each input and output vector |
+
+The NumPy results check correctness. The timed ratio measures the overhead
+of two paths to the same compiled computation. For vendor comparisons use
+the BLAS drivers above. [Research records](../.agents/skills/loopty-evolution/SKILL.md)
+retain the hypothesis, artifact digests, parents and budget for a replay.
+
+`cold_schedule` generates a fixed number of Newton statements per point,
+starts a new interpreter per size, disables the schedule cache and checks
+the result against a Python loop. The separate phases cover schedule
+construction, creation of the compiled call, and first execution. A backend
+may compile lazily during that last phase.

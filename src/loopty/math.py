@@ -84,6 +84,12 @@ since two libraries round each their own way. ``hankel1(n, x)``, the Hankel
 function of the first kind, is ``bessel_j(n, x) + 1j * bessel_y(n, x)``, in
 :mod:`loopty.library`.
 
+``abs(x)`` uses Python's scalar absolute value, including the modulus of a
+complex number. For two real coordinates, ``hypot(x, y)`` computes their
+Euclidean length. ``asinh(x)`` computes the inverse hyperbolic sine of a
+real value. The latter two use NumPy natively and the target's library
+when compiled. Their comparison class is ``approx``.
+
 ``ipow(x, n)`` is ``x`` to the integer power ``n``, multiplied out as loopy
 computes an integer power: by squaring, ``x * x`` and the odd factors taken
 along, rounded at every product. ``x ** n`` of a real ``x`` is numpy's, the C
@@ -96,6 +102,7 @@ bits, which is why it has a name of its own.
 
 from __future__ import annotations
 
+import builtins
 import math as python_math
 from collections.abc import Callable
 from typing import Any
@@ -105,13 +112,13 @@ import pymbolic.primitives as prim
 from lanky import terms
 from lanky.terms import Call, Elementary, Product, Quotient, Var, init_args
 
-from loopty.library import bessel_j, bessel_y, expm1, log1p
+from loopty.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
 
 __all__ = [
-    "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced",
+    "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
     "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
-    "exp2", "expm1", "floor", "fmax", "fmin", "imag", "integer_power", "ipow", "log",
-    "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan",
+    "exp2", "expm1", "floor", "fmax", "fmin", "hypot", "imag", "integer_power", "ipow",
+    "log", "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan",
     "tanh", "where",
 ]
 
@@ -467,6 +474,13 @@ def as_stated(expr: Any) -> Any:
         return None
 
     return _mapped(expr, leaf)
+
+
+def abs(x: Any) -> Any:
+    """Absolute value of one cell, with the same trace as Python's builtin."""
+    if _holds_cells(x):
+        raise TypeError("loopty.math.abs takes one cell, such as abs(x[i])")
+    return builtins.abs(x)
 
 
 def sqrt(x: Any) -> Any:

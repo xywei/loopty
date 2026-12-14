@@ -4549,7 +4549,7 @@ def facts_for(
     return [
         *(fact for layout in declared for fact in layout.facts()
           if fact.kind in ("layout-in-bounds", "layout-one-for-one")),
-        *in_bounds_facts(term, owner, **key),
+        *in_bounds_facts(term, owner, include_temporaries=True, **key),
         *evaluation_bounds(term, owner, **key),
         *_published_stores(term, owner, **key),
         *layout_facts(term, owner, **key),

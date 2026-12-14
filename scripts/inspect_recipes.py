@@ -62,12 +62,37 @@ def execution_report(plan):
     )
 
 
+def _snapshot(plan, label, previous):
+    before = {f.id for f in previous.facts()} if previous is not None else set()
+    facts = plan.facts()
+    after = {f.id for f in facts}
+    return dict(
+        label=label,
+        nest=plan.nest,
+        buildable=plan.buildable[0],
+        added=[f.kind for f in facts if f.id not in before],
+        removed=[f.kind for f in previous.facts() if f.id not in after]
+        if previous is not None
+        else [],
+    )
+
+
 def inspect_recipes(base, recipes, *, timeline=False):
     results = []
     baseline = base.facts()
     for name, recipe in recipes.items():
+        frames = []
         try:
-            _, plan = next(variants(base, [(name, recipe)]))
+            if isinstance(recipe, tuple):
+                plan = base
+                frames.append(_snapshot(plan, "Start", None))
+                for step in recipe:
+                    label = getattr(step, "__name__", f"Step {len(frames)}")
+                    _, result = next(variants(plan, [(label, step)]))
+                    frames.append(_snapshot(result, label, plan))
+                    plan = result
+            else:
+                _, plan = next(variants(base, [(name, recipe)]))
             reason, _, facts = proof_gate(plan, baseline, minimum="tested")
             buildable, detail = plan.buildable
         except (
@@ -88,6 +113,9 @@ def inspect_recipes(base, recipes, *, timeline=False):
                     facts=evidence([fact]) if fact is not None else [],
                 )
             )
+            if frames:
+                frames.append(dict(label=label, refusal=str(exc)))
+                results[-1]["steps"] = frames
             continue
         results.append(
             dict(
@@ -102,6 +130,8 @@ def inspect_recipes(base, recipes, *, timeline=False):
                 facts=evidence(facts),
             )
         )
+        if frames:
+            results[-1]["steps"] = frames
         if timeline and buildable:
             # Keep code generation diagnostics separate from recipe evidence.
             try:
@@ -120,6 +150,7 @@ def inspect_recipes(base, recipes, *, timeline=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", help="executes Python defining base and recipes")
+    parser.add_argument("--only", help="run one named recipe")
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
         "--timeline",
@@ -128,7 +159,12 @@ def main():
     )
     args = parser.parse_args()
     module = import_path(args.file)
-    report = inspect_recipes(module.base, module.recipes, timeline=args.timeline)
+    recipes = module.recipes
+    if args.only is not None:
+        if args.only not in recipes:
+            parser.error(f"unknown recipe {args.only!r}")
+        recipes = {args.only: recipes[args.only]}
+    report = inspect_recipes(module.base, recipes, timeline=args.timeline)
     if args.timeline and args.json and hasattr(module, "executions"):
         report["executions"] = {
             name: execution_report(plan) for name, plan in module.executions().items()

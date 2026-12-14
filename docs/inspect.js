@@ -99,6 +99,42 @@ function execution(parent, data) {
   first?.click();
 }
 
+function debuggerView(panel, frames) {
+  const box = add(panel, 'section');
+  box.className = 'stepper';
+  const prev = add(box, 'button', '← Back');
+  const next = add(box, 'button', 'Next →');
+  const headline = add(box, 'strong');
+  const content = add(box, 'div');
+  let index = frames.length - 1;
+  function draw() {
+    const item = frames[index];
+    prev.disabled = index === 0;
+    next.disabled = index === frames.length - 1;
+    headline.textContent = index + ' / ' + (frames.length - 1) + ' · ' + item.label;
+    content.replaceChildren();
+    if (item.refusal) {
+      add(content, 'b', 'Refused · go back to inspect the last valid step');
+      return;
+    }
+    for (const [label, frame] of [['Before', frames[index - 1]], ['After', item]]) {
+      if (!frame) continue;
+      const row = add(content, 'p', index ? label + ' ' : 'Original ');
+      for (const loop of frame.nest) {
+        const token = add(row, 'code', loop);
+        if (index && !frames[frame === item ? index - 1 : index].nest.includes(loop))
+          token.className = 'changed';
+      }
+    }
+    add(content, 'div', item.buildable ? 'Buildable' : 'Cannot build');
+    if (item.added.length) add(content, 'div', 'Facts added · ' + item.added.join(', '));
+    if (item.removed.length) add(content, 'div', 'Facts removed · ' + item.removed.join(', '));
+  }
+  prev.onclick = () => {index--; draw();};
+  next.onclick = () => {index++; draw();};
+  draw();
+}
+
 function show(data) {
   if (data.launches || data.events) {
     const view = document.createElement('section');
@@ -154,6 +190,7 @@ function show(data) {
     }
     panel.replaceChildren();
     add(panel, 'strong', item.name + ' · ' + item.state);
+    if (item.steps?.length) debuggerView(panel, item.steps);
     if (item.reason) add(panel, 'p', item.reason);
     if (item.witness) add(panel, 'pre', JSON.stringify(item.witness, null, 2));
     if (item.nest) {
@@ -204,6 +241,10 @@ function show(data) {
         || !item.name || (item.nest && !Array.isArray(item.nest))) throw Error('Invalid recipe');
     if (item.launches && !item.launches.every(call => Array.isArray(call.events)
         && call.events.every(e => e && typeof e.name === 'string'))) throw Error('Invalid timeline');
+    if (item.steps && (!Array.isArray(item.steps) || !item.steps.every((s,i) =>
+        typeof s.label === 'string' && ((i === item.steps.length - 1 && i > 0 && s.refusal) ||
+        (Array.isArray(s.nest) && Array.isArray(s.added) && Array.isArray(s.removed))))))
+      throw Error('Invalid steps');
     const path = item.history ?? ['No recorded history'];
     if (!Array.isArray(path) || !path.every(step => typeof step === 'string')
         || (item.nest && !item.history)) throw Error('Invalid history');

@@ -46,9 +46,6 @@ All notable changes to loopty are recorded here. The format follows
   on C (and OpenCL where a device is present): a late maximum, all-negative
   scores with no sink, partial first and last blocks, and the start from the
   first block with no sink term.
-- A strict expected-failure test pins #557: lanes over o's columns of the
-  two-slot attention state are decided legal, and the kernel they build is
-  wrong; only the compared row refutes it.
 
 - Compose schedule functions with `loopty.stdlib.transforms.compose` and
   apply named `variants` lazily. The [element guide](docs/elements.html)

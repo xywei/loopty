@@ -246,7 +246,7 @@ _UFUNC_WITHOUT_OBJECTS = re.compile(r"ufunc '(\w+)' not supported for the input 
 _MATH_HAS = (
     "sqrt, exp, exp2, log, log2, log10, sin, cos, tan, sinh, cosh, tanh, arcsin, "
     "arccos, arctan, arctan2, erf, erfc, floor, ceil, fmin, fmax, pow, real, imag, "
-    "conj, expm1, log1p, bessel_j and bessel_y"
+    "conj, abs, hypot, asinh, expm1, log1p, bessel_j and bessel_y"
 )
 
 #: The C library's functions :mod:`loopty.math` has and numpy has not, which a
@@ -734,6 +734,8 @@ class Tracer:
         #: :func:`trace` as the proxies are built. A reduction needs them to
         #: read off the exactness class of what it accumulates.
         self.array_types: dict[str, ArrType] = {}
+        self.temporaries: dict[str, ArrType] = {}
+        self.inherits: dict[str, str] = {}
         self.called_with_distinct: set[str] = set()
         #: The isl parameters this trace reflects its non-affine bounds into,
         #: allocated once for the whole term so that ``cnt[r]`` is one parameter
@@ -952,6 +954,67 @@ class Tracer:
         return name
 
     # }}}
+
+    def temporary(
+        self, axes: tuple[Any, ...], dtype: Any, frame: Any, like: SymArr | None = None
+    ) -> SymArr:
+        """Allocate a dense array per invocation, recording ordinary zero writes."""
+        from loopty.compose import _stored_name
+        from loopty.contract import native_storage
+
+        if self.loops or self.open_binders or self.answers or self.inlining:
+            raise TraceError(
+                "declare kernel-local arrays at the top of the kernel, "
+                "outside loops, branches and inlined calls"
+            )
+        dimensions = [
+            axis
+            for typ in self.array_types.values()
+            for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
+            if not ragged
+        ]
+        if not axes or any(
+            not (type(axis) is int and axis >= 0)
+            and not any(structurally_equal(axis, known) for known in dimensions)
+            for axis in axes
+        ):
+            raise TraceError(
+                "kernel-local dimensions must be nonnegative integers or "
+                "dense argument extents such as x.dom.size"
+            )
+        if like is not None and dtype is None:
+            dtype = native_storage(like.type.dtype)
+            if dtype is None:
+                raise TraceError("give Arr.zeros_like an explicit dtype")
+            inherited = self.inherits.get(
+                like.name, like.name if like.name in self.params else None
+            )
+        else:
+            inherited = None
+        storage = np.dtype(dtype)
+        if storage.type not in (
+            np.float32, np.float64, np.complex64, np.complex128, np.int32, np.int64
+        ) or not storage.isnative:
+            raise TraceError(f"unsupported kernel-local storage {storage}")
+        place = self.site("temporary")
+        name = self._named.get(place)
+        if name is None:
+            stem = _stored_name(frame) or "tmp"
+            name = self._fresh_binder(stem) if self._binder_clashes(stem) else stem
+            self._named[place] = name
+            self.reflections.reserve((name,))
+            self.temporaries[name] = self.array_types[name] = ArrType(
+                axes, storage.type, (False,) * len(axes)
+            )
+            if inherited is not None:
+                self.inherits[name] = inherited
+        indices = tuple(
+            self.enter_loop(bound, f"{name}_zero_{i}") for i, bound in enumerate(axes)
+        )
+        self.record(Access(name, indices), 0, "assign", _location(frame))
+        for _ in indices:
+            self.leave_loop()
+        return SymArr(name, self.temporaries[name], self)
 
     # {{{ constant tables
 
@@ -1904,6 +1967,14 @@ class Tracer:
         self.evaluations = self._evaluation_stmts(erased, eval_orders)
         ranked = sorted(range(len(finals)), key=lambda final: orders[final])
         ids = {final: f"S{rank}" for rank, final in enumerate(ranked)}
+        # A temporary's first writer is its generated initialization. Use
+        # the same convention as a program so storage transforms recognize it.
+        pending = set(self.temporaries)
+        for final in ranked:
+            name = finals[final][0].stmt.assignee.array
+            if name in pending:
+                ids[final] = f"{name}.zeros"
+                pending.remove(name)
         stmts: list[Stmt] = []
         for final in ranked:
             record, entry = finals[final]
@@ -4891,6 +4962,11 @@ class SymArr:
     def ndim(self) -> int:
         """Number of index axes."""
         return self.type.ndim
+
+    def _loopty_zeros_like(self, frame: Any, dtype: Any = None) -> SymArr:
+        if self.type.domain is not None or any(self.type.ragged):
+            raise TraceError("kernel-local Arr.zeros_like needs a dense array")
+        return self.tracer.temporary(self.type.axes, dtype, frame, like=self)
 
     def point_rank(self, prefix: Sequence[Any]) -> int:
         """The axes available after choosing a union piece."""
@@ -8320,13 +8396,15 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     term = Term(
         name=name,
         params=tuple(params),
-        temporaries=made,
+        # the kernel's scratch, then the temporaries its body declares
+        temporaries=(*made, *tracer.temporaries.items()),
         scratch=tuple(pname for pname, _ in made),
         sizes=tuple(sorted(sizes - set(types))),
         stmts=tuple(tracer.stmts),
         post=post,
         reflected=tracer.reflections.items(),
         tables=tuple(tracer.tables.items()),
+        temporaries_like=tuple(tracer.inherits.items()),
         calls=tuple(tracer.calls),
         evaluations=tracer.evaluations,
         result=None if result is None else result.name,

@@ -368,6 +368,8 @@ array built once and applied many times can be checked once per buffer:
 (assumed)`. [device-runs.md](device-runs.md#compiled-calls-on-device-arrays)
 has the rest.
 
+For a repeated batch, see [bind buffers once and inspect SIMD decisions](host.md).
+
 On the host a call checks its arguments in Python before the kernel runs,
 some tens of microseconds, which is more than a small kernel's work. A call
 that passes the same arrays as the last one, and whose arguments the
@@ -654,6 +656,24 @@ The same file applies firedrake's quadrature rule to an integrand,
 `integrate(lambda q: PHI[q, j] * PHI[q, k])`, per element of a mesh.
 
 ## Calling a library function
+
+For a real cell, `loopty.math.abs(x[i])` uses the same operation as
+Python's `abs(x[i])`. Both preserve the comparison class of the output.
+Use `hypot` for length when directly squaring the coordinates could overflow.
+Use `asinh` for inverse hyperbolic sine, even near zero.
+
+```python
+from loopty.math import asinh, hypot
+
+@kernel
+def distances(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):
+    for i in x.dom:
+        z[i] = asinh(hypot(x[i], y[i]))
+```
+
+The Python reference uses `numpy.hypot` and `numpy.arcsinh`. The C and OpenCL
+targets use their own library functions. Rounding can differ in the last
+bits, so Loopty compares both results at the `approx` class.
 
 `loopty.math` has numpy's elementary functions, each numpy's natively and the
 target's compiled. A kernel for a Helmholtz-type problem needs Bessel and

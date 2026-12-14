@@ -119,7 +119,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import islpy as isl
@@ -1877,11 +1877,55 @@ def schedule_of(term: Term) -> isl.Map:
 
 def program_order(term: Term) -> isl.Map:
     """Pairs of instances that the source order runs one strictly before the other."""
-    schedule = schedule_of(term)
+    # Sibling statements often share one domain and differ only by their
+    # position. Merge that family before forming pairs. Otherwise each access
+    # comparison intersects the product of all statement pieces.
+    schedule = schedule_of(term).coalesce()
     lex = isl.Map.lex_lt(schedule.get_space().range())
     return schedule.apply_range(_align(lex, schedule.get_space())).apply_range(
         schedule.reverse()
     )
+
+
+def _access_families(
+    accesses: tuple[Footprint, ...], updates: set[str]
+) -> list[Footprint]:
+    """Merge accesses that use the same collision rule in dependences().
+
+    Sharing composes a relation with the reverse of another. Both operations
+    distribute over union. Keep the statement id within each instance point,
+    and use a representative only for properties shared by the whole family.
+    """
+    groups: dict[tuple, list[Footprint]] = {}
+    for access in accesses:
+        key = (
+            access.array,
+            access.kind,
+            access.index_arrays,
+            access.kind == "acc" and access.stmt in updates,
+        )
+        groups.setdefault(key, []).append(access)
+    result = []
+    for group in groups.values():
+        head = group[0]
+        if len(group) == 1:
+            result.append(head)
+            continue
+        relation = head.relation
+        inputs = head.input_cells
+        for other in group[1:]:
+            relation = relation.union(other.relation)
+            if inputs is not None:
+                assert other.input_cells is not None
+                inputs = inputs.union(other.input_cells)
+        result.append(
+            replace(
+                head,
+                relation=relation.coalesce(),
+                input_cells=inputs.coalesce() if inputs is not None else None,
+            )
+        )
+    return result
 
 
 def dependences(term: Term) -> isl.Map:
@@ -1904,9 +1948,9 @@ def dependences(term: Term) -> isl.Map:
     do not run at the same time, unless they are atomic, is a separate
     question, which a schedule asks (:meth:`loopty.schedule.Schedule.atomic`).
     """
-    prints = footprints(term)
     before = program_order(term)
     updates = {stmt.id for stmt in term.stmts if commutes(stmt, term)}
+    prints = _access_families(footprints(term), updates)
     deps: isl.Map | None = None
     for first in prints:
         for second in prints:

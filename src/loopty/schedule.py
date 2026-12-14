@@ -1134,6 +1134,15 @@ def _same_cell(
     )
 
 
+def _direct_axes(
+    coordinates: tuple[str, ...], indices: Sequence[Any]
+) -> tuple[int, ...] | None:
+    """The padded instance axes of a direct subscript, after the statement id."""
+    if all(isinstance(i, prim.Variable) and i.name in coordinates for i in indices):
+        return tuple(1 + coordinates.index(i.name) for i in indices)
+    return None
+
+
 def _dependences(
     term: Term,
     layout: _Layout,
@@ -1155,11 +1164,23 @@ def _dependences(
     out: list[_Dep] = []
     # Each statement's accesses once: listing them walks the whole statement,
     # and a large one (a tabulation's polynomial) has hundreds of accesses.
-    listed = [_accesses(stmt, term) for stmt in term.stmts]
-    for a, a_accesses in zip(term.stmts, listed, strict=True):
-        for b, b_accesses in zip(term.stmts, listed, strict=True):
-            for a_kind, a_array, a_indices, a_part in a_accesses:
-                for b_kind, b_array, b_indices, b_part in b_accesses:
+    # An access such as y[i] refers directly to a coordinate of the
+    # padded instance. All unrolled statements with the same coordinate
+    # pairs share a single test, including guards and statement order.
+    # Select the statement ids only after computing this family relation.
+    listed = [
+        [
+            (kind, name, indices, part, _direct_axes(layout.coords[stmt.id], indices))
+            for kind, name, indices, part in _accesses(stmt, term)
+        ]
+        for stmt in term.stmts
+    ]
+    families = {}
+    for ia, (a, a_accesses) in enumerate(zip(term.stmts, listed, strict=True)):
+        for ib, (b, b_accesses) in enumerate(zip(term.stmts, listed, strict=True)):
+            selected = {}
+            for a_kind, a_array, a_indices, a_part, left in a_accesses:
+                for b_kind, b_array, b_indices, b_part, right in b_accesses:
                     if a_array != b_array:
                         continue
                     if a_kind == "read" and b_kind == "read":
@@ -1168,15 +1189,37 @@ def _dependences(
                         continue
                     if len(a_indices) != len(b_indices):
                         continue
-                    relation = (
-                        _same_cell(
-                            a, b, a_indices, b_indices, layout, params,
-                            term.distinct_inputs,
+                    if left is not None and right is not None:
+                        key = (left, right)
+                        if key not in families:
+                            family = before
+                            for x, y in zip(left, right, strict=True):
+                                family = family.equate(
+                                    isl.dim_type.in_, x, isl.dim_type.out, y
+                                )
+                            families[key] = family
+                        if key not in selected:
+                            selected[key] = (
+                                families[key]
+                                .fix_val(isl.dim_type.in_, 0, ia)
+                                .fix_val(isl.dim_type.out, 0, ib)
+                            )
+                        relation = selected[key]
+                    else:
+                        relation = (
+                            _same_cell(
+                                a,
+                                b,
+                                a_indices,
+                                b_indices,
+                                layout,
+                                params,
+                                term.distinct_inputs,
+                            )
+                            .intersect_domain(instances)
+                            .intersect_range(instances)
+                            .intersect(before)
                         )
-                        .intersect_domain(instances)
-                        .intersect_range(instances)
-                        .intersect(before)
-                    )
                     if relation.is_empty():
                         continue
                     kind = {
@@ -1336,10 +1379,55 @@ def _within_instances(
 
 def _union(relations: Iterable[isl.Map]) -> isl.Map | None:
     """Union of dependence relations, or ``None`` when there are none."""
+    # Unrolling can produce quadratically many access pairs. Combine
+    # nearby pieces before the next union has to copy the entire prefix.
+    # Preserve each separate relation on its _Dep for diagnostics.
     out: isl.Map | None = None
-    for relation in relations:
-        out = relation if out is None else out.union(relation)
-    return None if out is None else out.coalesce()
+    for first, *rest in itertools.batched(relations, 64):
+        piece = first
+        for relation in rest:
+            piece = piece.union(relation)
+        piece = piece.coalesce()
+        out = piece if out is None else out.union(piece)
+    return out if out is None else out.coalesce()
+
+
+def _host_iterations(
+    layout: _Layout, order: Sequence[str], tags: Mapping[str, str], reindex: isl.Map
+):
+    """Yield pairs in different and equal iterations of each OpenMP loop.
+
+    A serial loop *inside* a parallel loop orders work in one iteration only.
+    An enclosing serial loop joins the workers before its next iteration.
+    Retain the outer prefix, including enclosing host axes, to distinguish
+    these cases. Loopy's instruction-wise vectors have different semantics.
+    """
+    for name, tag in tags.items():
+        if tag not in _HOST_TAGS:
+            continue
+        outer = order[: order.index(name)]
+        prefixes: dict[tuple[str, ...], int] = {}
+        pieces = []
+        for sid, coords in layout.coords.items():
+            if name not in coords:
+                continue
+            prefix = tuple(i for i in outer if i in coords)
+            region = prefixes.setdefault(prefix, len(prefixes))
+            values = [f"x{coords.index(i)}" if i in coords else "0" for i in outer]
+            values.append(f"x{coords.index(name)}")
+            pieces.append(
+                isl.Map(
+                    f"{{ [{layout.dims('x')}] -> [{region}, {', '.join(values)}]"
+                    f" : s={layout.index(sid)} }}"
+                )
+            )
+        mapping = _union(pieces)
+        if mapping is None:
+            continue
+        iteration = reindex.apply_range(mapping)
+        scope = iteration.project_out(isl.dim_type.out, len(outer) + 1, 1)
+        same = iteration.apply_range(iteration.reverse())
+        yield name, scope.apply_range(scope.reverse()).subtract(same), same
 
 
 def _cross_check(term: Term, mine: isl.Map | None) -> tuple[isl.Map | None, str]:
@@ -5015,8 +5103,12 @@ class Schedule:
             loop, "lanes", text=f"simd({loop!r})", recipe=("simd", (loop,), {})
         )
 
-    def with_host_isa(self) -> Schedule:
+    def with_host_isa(self, *, contract: bool | None = None) -> Schedule:
         """Build for the host's own instruction set: ``-march=native``.
+
+        Use ``contract=False`` for separate multiply and add roundings.
+        The default follows the output types. Explicit ``contract=True``
+        requires all outputs to permit contraction.
 
         loopy builds C with ``-O3`` for a generic processor, so the compiler
         has neither the host's widest vectors nor its fused multiply-add.
@@ -5033,10 +5125,22 @@ class Schedule:
         build for one host is not a build for another. It moves no instance
         and is checked as the steps around it are.
         """
-        from loopty.lower import NO_CONTRACTION_FLAG, allows_contraction
+        from loopty.lower import (
+            NO_CONTRACTION_FLAG,
+            _no_contraction_preambles,
+            allows_contraction,
+        )
 
-        text = "with_host_isa()"
-        recipe = ("with_host_isa", (), {})
+        if contract is not None and type(contract) is not bool:
+            raise TypeError("contract must be True, False or None")
+        permitted = allows_contraction(self._term)
+        if contract and not permitted:
+            raise ValueError("an exact output forbids floating-point contraction")
+        options = {} if contract is None else {"contract": contract}
+        text = (
+            "with_host_isa()" if not options else f"with_host_isa(contract={contract})"
+        )
+        recipe = ("with_host_isa", (), options)
         draft = self._draft()
         if draft.target not in _C_TARGETS:
             raise ValueError(
@@ -5044,15 +5148,20 @@ class Schedule:
                 "builds for its device"
             )
         flags = ["-march=native", "-fno-math-errno", "-fno-trapping-math"]
-        if allows_contraction(self._term):
-            flags.append("-ffp-contract=fast")
+        fuse = permitted and contract is not False
+        flags.append("-ffp-contract=fast" if fuse else NO_CONTRACTION_FLAG)
 
         def built(kernel: Any) -> Any:
             entry = kernel.default_entrypoint
             options = [
                 flag for flag in (entry.options.build_options or ())
-                if not (flag == NO_CONTRACTION_FLAG and "-ffp-contract=fast" in flags)
+                if not flag.startswith("-ffp-contract=")
             ]
+            pragmas = _no_contraction_preambles(draft.target)
+            preserved = tuple(p for p in entry.preambles if p not in pragmas)
+            kernel = kernel.with_kernel(entry.copy(
+                preambles=preserved if fuse else (*pragmas, *preserved)
+            ))
             added = [flag for flag in flags if flag not in options]
             return lp.set_options(kernel, build_options=[*options, *added])
 
@@ -10066,6 +10175,7 @@ class Schedule:
                 fact=facts[-1],
                 instances=self._witnessed(witness),
             )
+        self._check_host_iterations(text, recipe, layout, draft, reindex, deps, total)
         concurrent = self._concurrent_updates(text, schedule, reindex, work, draft)
         if concurrent is not None:
             message, witness, detail, oracle, array = concurrent
@@ -10290,6 +10400,84 @@ class Schedule:
                 at = names.index(name)
                 relation = relation.project_out(isl.dim_type.param, at, 1)
         return relation
+
+    def _check_host_iterations(
+        self, text, recipe, layout, draft, reindex, deps, total
+    ) -> None:
+        """Enforce OpenMP independence beyond logical serial time."""
+        if total is None and not self._updates:
+            return
+        for name, siblings, same in _host_iterations(
+            layout, draft.order, draft.tags, reindex
+        ):
+            # Host temporaries written and read entirely in the loop are
+            # private to that invocation. Even the same lane in a later
+            # invocation cannot consume a value from an earlier one.
+            local = {
+                array
+                for array, window in self._windows.items()
+                if all(
+                    name in layout.coords[s.id]
+                    for s in (*window.producers, *window.readers)
+                )
+            }
+            conflict = None if total is None else total.intersect(siblings)
+            if (
+                not local
+                and not self._updates
+                and (conflict is None or conflict.is_empty())
+            ):
+                continue
+            for dep in (*deps, *self._updates, None):
+                lost = False
+                if dep is None:
+                    if conflict is None or conflict.is_empty():
+                        break
+                    pairs = conflict
+                else:
+                    pairs = dep.relation.intersect(siblings)
+                    if (
+                        pairs.is_empty()
+                        and dep.kind == "raw"
+                        and dep.window is None
+                        and dep.array in local
+                    ):
+                        pairs = dep.relation.subtract(same)
+                        lost = True
+                    if pairs.is_empty():
+                        continue
+                witness = self._pair_in(pairs)
+                instances = self._witnessed(witness)
+                if dep is None:
+                    reason = "a required dependence crosses iterations"
+                else:
+                    first, second = dep.verbs()
+                    reason = (
+                        f"{instances[0]} {first} {self._shown_array(dep.array)}, "
+                        f"{second} by {instances[1]}"
+                    )
+                why = (
+                    "the private window does not survive between invocations"
+                    if lost
+                    else "different iterations run in no order"
+                )
+                detail = f"{reason}. On {draft.show(name)}, {why}"
+                message = f"{text} illegal: {detail}"
+                raise IllegalCast(
+                    message,
+                    witness=witness,
+                    instances=instances,
+                    fact=self._fact(
+                        "host-independence",
+                        f"iterations of {draft.show(name)} are independent",
+                        status="refuted",
+                        witness=witness,
+                        detail=detail,
+                        step=recipe,
+                        reason=message,
+                        term=IslOnly("OpenMP iteration and private storage scope"),
+                    ),
+                )
 
     def _per_work_item(
         self, reindex: isl.Map, work: _WorkItems | None

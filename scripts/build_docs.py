@@ -27,11 +27,21 @@ GROUPS = {
         "glossary": "Illustrated glossary",
         "quickstart": "Quickstart",
         "setup": "Installation",
+        "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
     "Explore": {
         "elements": "Elements ↗",
         "graphs": "Three graph views",
+        "interactions": "Compare edits",
+        "mesh": "Program a mesh",
+        "elements-guide": "How elements fit",
+        "locals": "Local values & arrays",
+        "coordinates": "Follow a point",
+        "host": "CPU builds & SIMD",
+        "studies": "Optimization studies",
+        "resources": "Hardware limits",
+        "observations": "Compare results",
         "contracts": "Transform contracts",
         "symbolic-groups": "Symbolic group checks",
         "inspect": "Schedule inspector",
@@ -89,6 +99,13 @@ def resolve_link(match):
     return 'href="' + parts._replace(path=target).geturl() + '"'
 
 
+def catalogue():
+    elements = (DOCS / "elements.html").read_text()
+    marker = '<script id="data" type="application/json">'
+    groups = json.loads(elements.split(marker)[1].split("</script>")[0])
+    return {item["name"]: item for group in groups for item in group["items"]}
+
+
 def render(slug, title):
     if slug == "elements":
         return (
@@ -102,6 +119,21 @@ def render(slug, title):
         extensions=["toc", "fenced_code", "tables", "codehilite", "sane_lists"],
         extension_configs={"codehilite": {"guess_lang": False}},
     )
+    languages = iter(
+        re.findall(r"^```([\w+-]*)[^\n]*\n.*?^``` *$", source, re.M | re.S)
+    )
+
+    def toolbar(match):
+        language = next(languages, "")
+        label = {"sh": "Shell", "bash": "Shell", "c": "C", "python": "Python"}
+        return (
+            match[0]
+            + '<div class="codebar">'
+            + escape(label.get(language, language.capitalize() or "Text"))
+            + '<button type="button" hidden>Copy</button></div>'
+        )
+
+    body = re.sub('<div class="codehilite">', toolbar, body)
     body = re.sub(r'href="([^"]+)"', resolve_link, body)
     nav = ""
     for group, pages in GROUPS.items():
@@ -113,20 +145,17 @@ def render(slug, title):
     if slug in embedded:
         data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
-    if slug in ("first", "causality", "graphs", "lab"):
+    if slug in ("first", "causality", "graphs", "lab", "coordinates"):
         body += f'<script src="{slug}.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="demo">{data}</script>'
         # A target extension may record a step outside the operation table.
-        elements = (DOCS / "elements.html").read_text()
-        marker = '<script id="data" type="application/json">'
-        groups = json.loads(elements.split(marker)[1].split("</script>")[0])
         operations = [
-            path.split(".")[-1]
-            for _, _, _, rows in groups
-            for path, *_ in rows
-            if path.startswith("schedule.Schedule.")
+            op
+            for name, item in catalogue().items()
+            if item["path"].startswith("schedule.Schedule.")
+            for op in (name, *item.get("aliases", ()))
         ]
         names = escape(" ".join(operations))
         body += f'<script src="inspect.js" data-operations="{names}"></script>'
@@ -143,6 +172,7 @@ def render(slug, title):
 <main>{body}<footer>
 <a href="{REPO}/blob/main/docs/{slug}.md">View page source ↗</a>
 </footer></main></div>
+<script src="code.js"></script>
 <script>if (matchMedia('(max-width: 800px)').matches)
   document.querySelector('nav details').open = false</script>
 </body></html>"""
@@ -150,11 +180,13 @@ def render(slug, title):
 
 def main():
     SITE.mkdir(exist_ok=True)
-    css = HtmlFormatter(style="friendly").get_style_defs(".codehilite")
+    css = HtmlFormatter(style="dracula").get_style_defs(".codehilite")
     (SITE / "site.css").write_text(css + "\n" + (DOCS / "site.css").read_text())
     for name in (
         "inspect.js",
+        "code.js",
         "first.js",
+        "coordinates.js",
         "causality.js",
         "causality.css",
         "graphs.js",
@@ -168,12 +200,15 @@ def main():
         for group in GROUPS.values()
         for slug, label in group.items()
     }
+    cards = catalogue()
     for name, page in pages.items():
         for href in re.findall(r'<a [^>]*?href="([^"]+)"', page):
             link = urlsplit(href)
             if link.scheme:
                 continue
             target = pages[link.path or name]
+            if link.path == "elements.html" and link.fragment in cards:
+                continue
             if link.fragment and f'id="{link.fragment}"' not in target:
                 raise ValueError(f"{name}: missing anchor {href}")
         (SITE / name).write_text(page)

@@ -8,6 +8,8 @@ A Jacobi stencil reads two neighbours from the preceding time step. Try **Tile**
 
 ## Follow a recipe
 
+Use **Back** and **Next** to walk a recipe. Highlighted names appear in just one of the two loop lists. The panel counts changes by fact ID. Open the final evidence below to read assumptions and status. A refusal keeps the last successful step available.
+
 The tree groups recipes by the steps shown in their histories. Collapse the skew step to hide both **Skew** and **Skew then tile**. Select a recipe to see its own evidence. A refused step can leave no completed schedule, so its branch may have no recorded history.
 
 Select **Skew then tile** and open the first fact. Follow **Same fact ID in Skew** to compare its support there. When a prerequisite appears in the same report entry, **Requires** opens it. Shared labels and IDs help navigate the report. Check each row’s status and assumptions separately.
@@ -26,6 +28,12 @@ From a development checkout, copy [the recipe file](../scripts/stencil_recipes.p
 
 ```sh
 uv run python -m scripts.inspect_recipes scripts/stencil_recipes.py --json > report.json
+```
+
+A recipe can be a callable or a tuple of callables. Use `(skew, tile)` to capture the state after each edit. A tuple with one edit needs a trailing comma. To reproduce just one branch, run
+
+```sh
+uv run python -m scripts.inspect_recipes scripts/stencil_recipes.py --only "Skew then tile"
 ```
 
 Omit `--json` for terminal output. Open the JSON above to view it locally in your browser. The viewer reads the file on your device. Reload to restore the [stencil example](../examples/stencil_skew.py).
