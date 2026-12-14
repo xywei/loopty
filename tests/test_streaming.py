@@ -338,7 +338,7 @@ def test_running_keeps_a_sum_with_its_start_in_the_cell_before_the_first_block()
     ]
     running = [fact for fact in facts if fact.kind == "derivation"][-1]
     assert "acc from c[i]" in running.statement
-    assert "(running_sum)" in running.statement
+    assert "(running_sum_between)" in running.statement
 
 
 def test_running_keeps_the_sums_over_the_keys_one_cell_per_key():
@@ -468,7 +468,7 @@ def test_offset_reads_the_ledger_rows_of_each_step():
     assert words[2].endswith(
         "over the reals, weighted_mean.o after the last block is unchanged when O "
         "and l are kept scaled by exp(-m[t]), whatever m holds "
-        "(rescaled_running_sum, exp_of_a_sum, distribute)"
+        "(rescaled_running_sum_between, exp_of_a_sum, distribute)"
     )
     assert not [fact for fact in facts if fact.status.value in ("refuted", "assumed")]
 
@@ -575,7 +575,7 @@ def test_a_log_sum_exp_reads_its_offset_back_out_of_the_log(kernel_):
     assert not [fact for fact in facts if fact.status.value in ("refuted", "assumed")]
     words = [fact.statement for fact in facts if fact.kind == "derivation"][-1]
     assert words.endswith(
-        "and log(l) is read as m + log(l) (rescaled_running_sum, exp_of_a_sum, "
+        "and log(l) is read as m + log(l) (rescaled_running_sum_between, exp_of_a_sum, "
         "distribute, log_of_a_product)"
     )
     decided = [fact for fact in facts if fact.kind == "derivation-decided"][-1]

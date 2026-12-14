@@ -77,6 +77,17 @@ def causal_softmax(
         ) / reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i])
 
 
+@kernel
+def every_fifth_key(
+    x: Arr[Where[i : Fin[n], j : Fin[nk], j % 5 == 0], np.float32],  # noqa: F821
+    y: Arr[Fin[n], np.float32],  # noqa: F821
+):
+    """Every fifth key, in blocks of four: isl states the blocks with a key with an
+    existential, a key of the block that is a multiple of five."""
+    for i in y.dom:
+        y[i] = reduce_sum(x[i, j] for j in x.dom[i])
+
+
 @pytest.fixture(scope="module")
 def attention():
     from lanky.check import import_path
@@ -234,6 +245,204 @@ def test_each_schedule_on_opencl_is_attention_within_single_precision(attention,
     assert worst <= attention.tolerance(data), (name, worst)
 
 
+# {{{ online softmax's hard cases, against the dense float64 reference (#512)
+
+
+def _on(target: str, schedule):
+    if target == "opencl":
+        _opencl()
+        return schedule.retarget("opencl")
+    return schedule
+
+
+def _scored(attention, mask, *, n, rising, sinks=True, seed=3):
+    """Inputs whose scores ``scale * q . k`` are ``rising * j / n`` for key ``j``: all
+    queries are ones, and key ``j`` is ``rising * j / (n * scale * d)`` throughout."""
+    data = attention.make_inputs(mask, n=n, seed=seed, sinks=sinks)
+    q, k = data["q"].numpy(), data["k"].numpy()
+    d = q.shape[-1]
+    scale = float(data["scale"])
+    q[...] = 1
+    keys = np.arange(n, dtype=np.float64)
+    k[...] = (rising(keys) / (scale * d))[None, None, :, None].astype(k.dtype)
+    data["q"], data["k"] = Arr.from_numpy(q), Arr.from_numpy(k)
+    return data
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+@pytest.mark.parametrize("mask", ["dense", "causal", "sliding_window"])
+def test_a_late_maximum_rescales_every_block_before_it(attention, mask, target):
+    """Scores rising along the keys put each row's largest in its last block, so
+    every block before it is rescaled once more by exp(m_old - m_new)."""
+    n = 13
+    data = _scored(attention, mask, n=n, rising=lambda j: 40.0 * j / n)
+    expected = attention.reference(data, mask)
+    out = _compiled(_on(target, attention.streaming(getattr(attention, mask))), data)
+    worst = np.abs(out - expected).max()
+    assert worst <= attention.tolerance(data), (mask, worst)
+    # the row's largest score is its last key's, far above the first block's
+    scores = 40.0 * np.arange(n) / n
+    assert scores[-1] - scores[3] > 20
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+@pytest.mark.parametrize("mask", ["dense", "causal", "sliding_window"])
+def test_valid_scores_all_negative_start_the_maximum_at_the_first_block_not_at_zero(
+    attention, mask, target
+):
+    """Every score of every row is below -200, where exp underflows to 0 in single
+    precision: a maximum started at 0 would leave l at 0 and o at nan."""
+    n = 13
+    data = _scored(
+        attention, mask, n=n, rising=lambda j: -300.0 + 100.0 * j / n, sinks=False
+    )
+    assert np.exp(np.float32(-200.0)) == 0
+    expected = attention.reference(data, mask)
+    out = _compiled(_on(target, attention.streaming(getattr(attention, mask))), data)
+    assert np.isfinite(out).all()
+    worst = np.abs(out - expected).max()
+    assert worst <= attention.tolerance(data), (mask, worst)
+    if mask == "causal":
+        # and with no sink term at all, the maximum starts at the first block's largest
+        del data["sink"]
+        out = _compiled(_on(target, attention.streaming(causal_softmax)), data)
+        worst = np.abs(out - expected).max()
+        assert worst <= attention.tolerance(data), worst
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+@pytest.mark.parametrize("name", ["streamed", "two_slots"])
+def test_partial_first_and_last_blocks_match_the_dense_reference(
+    attention, name, target
+):
+    """n = 13 keys in blocks of 4 and a window of 6: a window row starts and ends
+    inside a block, and the last block of the keys has one key."""
+    assert (attention.BLOCK, attention.WINDOW) == (4, 6)
+    data = attention.make_inputs(n=13, seed=17)
+    out = _compiled(_on(target, getattr(attention, name)), data)
+    worst = np.abs(out - attention.reference(data, "sliding_window")).max()
+    assert worst <= attention.tolerance(data), (name, worst)
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_a_kernel_with_no_sink_starts_from_its_first_block(attention, target):
+    """With no sink term the running maximum starts at the largest score of the
+    row's first block, and the start is not computed again by the block's step."""
+    schedule = attention.streaming(causal_softmax)
+    assert "m[b, h, i, t] = reduce_max(s[b, h, i, j] for j if" in schedule.listing()
+    for n, seed in ((9, 12), (13, 11)):
+        data = attention.make_inputs("causal", n=n, seed=seed, sinks=False)
+        expected = attention.reference(data, "causal")
+        del data["sink"]
+        out = _compiled(_on(target, schedule), data)
+        worst = np.abs(out - expected).max()
+        assert worst <= attention.tolerance(data), (n, worst)
+
+
+# }}}
+
+
+# {{{ the derivation's rows, stated for Lean
+
+
+def _lanky_takes_scripts() -> bool:
+    from lanky.obligations import Hints
+
+    return "script" in getattr(Hints, "__dataclass_fields__", {})
+
+
+def _derivation_rows(schedule):
+    return [fact for fact in schedule.facts() if fact.kind == "derivation"]
+
+
+def test_each_derivation_row_is_stated_for_lean(attention):
+    """Each step's row is a claim Lean is asked: its parts apply one library fact
+    with the program's own store equations as premises, by a script the step wrote."""
+    rows = _derivation_rows(attention.streamed)
+    assert [row.id.rsplit(":", 1)[1] for row in rows] == ["split", "running", "offset"]
+    if not _lanky_takes_scripts():
+        for row in rows:
+            assert row.term.lean_obligation().declined == (
+                "this lanky takes no script on a part; a newer lanky does"
+            )
+        return
+    import lanky.known
+
+    for row in rows:
+        obligation = row.term.lean_obligation()
+        assert not obligation.declined, obligation.declined
+        assert obligation.parts, row.id
+        assert all(part.mathlib and part.hints.script for part in obligation.parts)
+        assert "lean" not in row.provenance, row.provenance
+    assert rows[0].rests_on == ()
+    assert rows[1].rests_on == (lanky.known.running_sum_between.fact_id,)
+    assert rows[2].rests_on == (lanky.known.rescaled_running_sum_between.fact_id,)
+    # nothing unfolds a recurrence: the fact is applied once per state
+    (running,) = rows[1].term.lean_obligation().parts
+    assert running.hints.script.count("have k") == 2
+    assert "induction" not in running.hints.script
+
+
+def test_a_row_whose_blocks_isl_bounds_in_pieces_stays_tested_saying_why():
+    """Every fifth key in blocks of four: the last block with a key is one of two
+    numbers, by the remainder of nk, so isl gives the blocks no one bound and the
+    sum over them no range: the row stays tested, and says which sum."""
+    from loopty import Schedule
+
+    schedule = Schedule(every_fifth_key).split(every_fifth_key.y.j, 4)
+    (row,) = _derivation_rows(schedule)
+    assert row.status.value == "tested"
+    if not _lanky_takes_scripts():
+        pytest.skip("this lanky takes no script on a part; a newer lanky does")
+    declined = row.term.lean_obligation().declined
+    assert (
+        declined == "the sum over t is not over 0 <= t < n as loopty wrote its domain"
+    )
+
+
+def _without_lean(reason: str) -> None:
+    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
+        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
+    pytest.skip(reason)
+
+
+@pytest.fixture(scope="module")
+def lean(tmp_path_factory: pytest.TempPathFactory):
+    """A Lean oracle with an open session and a proof cache of its own."""
+    from lanky.oracles.lean import LeanOracle, ProofCache
+
+    if os.environ.get("LANKY_LEAN_DISABLE"):
+        _without_lean("the Lean oracle is disabled by LANKY_LEAN_DISABLE")
+    oracle = LeanOracle(timeout=float(os.environ.get("LANKY_LEAN_TEST_TIMEOUT", "300")))
+    available, reason = oracle.availability()
+    if not available:
+        _without_lean(f"no Lean oracle here: {reason}")
+    if not oracle.session.start():
+        _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
+    oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
+    yield oracle
+    for session in oracle._pool:
+        session.close()
+    oracle.session.close()
+
+
+@pytest.mark.lean
+def test_the_derivation_rows_are_proved_with_mathlib(attention, lean):
+    from lanky.ledger import Status
+
+    if not lean._mathlib():
+        _without_lean("Mathlib is not imported here (LANKY_LEAN_MATHLIB)")
+    if not _lanky_takes_scripts():
+        pytest.skip("this lanky takes no script on a part; a newer lanky does")
+    for row in _derivation_rows(attention.streamed):
+        proved = lean.establish(row)
+        assert proved.status is Status.PROVED, (
+            row.id,
+            proved.provenance.get("lean_reason"),
+        )
+        assert proved.decided_by == "lean"
+
+
 # }}}
 
 
@@ -288,7 +497,7 @@ def test_one_slot_is_refused_with_the_read_that_sees_it_overwritten(attention):
     with pytest.raises(IllegalCast) as caught:
         attention.one_slot()
     message = str(caught.value)
-    refused = "contract(sliding_window.m, lambda b, h, i, t: h) illegal: "
+    refused = "contract(streamed.m, lambda b, h, i, t: h) illegal: "
     assert message.startswith(refused)
     # the witness: the rescale of block t reads the offset before block t,
     # which the offset after block t has already overwritten in the one slot
@@ -306,10 +515,36 @@ def test_two_slots_keep_every_read(attention):
     facts = [fact for fact in attention.two_slots.facts() if fact.kind == "no-clobber"]
     assert [fact.status.value for fact in facts] == ["decided"] * 3
     assert {fact.statement.split(" sees")[0] for fact in facts} == {
-        "no read of sliding_window.m",
-        "no read of sliding_window.l",
-        "no read of sliding_window.O",
+        "no read of streamed.m",
+        "no read of streamed.l",
+        "no read of streamed.O",
     }
+
+
+def test_the_one_slot_refusal_names_no_internal_statement(attention):
+    """The start of m is two statements a step made on one line: the refusal names
+    it by where it runs, not by an id no line of the file has."""
+    from loopty import IllegalCast
+
+    with pytest.raises(IllegalCast) as caught:
+        attention.one_slot()
+    message = str(caught.value)
+    assert "_start" not in message and "sliding_window.m" not in message
+    assert ("m[b, h, i, t] = sink[h] (attention.py:") in message
+    assert ", the cell before the row's first block) at b=" in message
+
+
+def test_an_array_a_step_made_prints_as_the_file_names_its_schedule(attention):
+    """streamed.m is the array the file writes: not sliding_window.m, an array the
+    kernel does not have."""
+    assert repr(attention.streamed.m) == "streamed.m"
+    rows = [fact.statement for fact in attention.two_slots.facts()]
+    assert any(
+        "contract(streamed.m, lambda b, h, i, t: (h, t % 2))" in row for row in rows
+    )
+    assert not any(
+        "sliding_window.m" in row or "sliding_window.O" in row for row in rows
+    )
 
 
 # }}}
@@ -361,54 +596,73 @@ def _check() -> tuple[list[dict], str]:
 #: prints them without Lean: status, decider, where and statement.
 STORY = [
     (
-        "tested", "interpreter", "attention.py",
+        "tested",
+        "interpreter",
+        "attention.py",
         "split(sliding_window.o.j, 4): over the reals, each of sliding_window.o's "
         "sums over j is the sum over its blocks t of the sum over the j of block t, "
         "j // 4 == t; each j is in one block (fiber_exchange)",
     ),
     (
-        "decided", "isl", "attention.py",
+        "decided",
+        "isl",
+        "attention.py",
         "split(sliding_window.o.j, 4): every block t of sliding_window.o's sums over "
         "j has a key, j // 4 == t",
     ),
     (
-        "tested", "interpreter", "attention.py",
+        "tested",
+        "interpreter",
+        "attention.py",
         "running(sliding_window.o.j.outer, keep=('O', 'l')): over the reals, after a "
         "row's last block each state holds its start and the sum over the row's "
         "blocks, O from 0, l from exp(sink[h]), as sliding_window.o's statement adds "
-        "them (running_sum)",
+        "them (running_sum_between)",
     ),
     (
-        "decided", "isl", "attention.py",
+        "decided",
+        "isl",
+        "attention.py",
         "running(sliding_window.o.j.outer, keep=('O', 'l')): the blocks of each row "
         "(b, h, i) are one after another, so every cell but the first is stored by "
         "the block before it",
     ),
     (
-        "tested", "interpreter", "attention.py",
+        "tested",
+        "interpreter",
+        "attention.py",
         "offset(sliding_window.s, by=running_max, keep='m'): over the reals, "
         "sliding_window.o after the last block is unchanged when O and l are kept "
-        "scaled by exp(-m[t]), whatever m holds (rescaled_running_sum, exp_of_a_sum, "
+        "scaled by exp(-m[t]), whatever m holds (rescaled_running_sum_between, "
+        "exp_of_a_sum, "
         "distribute)",
     ),
     (
-        "decided", "structure", "attention.py",
+        "decided",
+        "structure",
+        "attention.py",
         "offset(sliding_window.s, by=running_max, keep='m'): sliding_window.o reads O "
         "and l as a ratio, so the factor exp(-m) cancels",
     ),
     (
-        "decided", "isl", "attention.py",
-        "no read of sliding_window.m sees its slot overwritten after "
-        "contract(sliding_window.m, lambda b, h, i, t: (h, t % 2)): "
-        "sliding_window.m kept in 2*nkv*2 cells, m[b, h, i, t] in slot (h, t % 2)",
+        "decided",
+        "isl",
+        "attention.py",
+        "no read of streamed.m sees its slot overwritten after "
+        "contract(streamed.m, lambda b, h, i, t: (h, t % 2)): "
+        "streamed.m kept in 2*nkv*2 cells, m[b, h, i, t] in slot (h, t % 2)",
     ),
     (
-        "decided", "isl", "attention.py",
+        "decided",
+        "isl",
+        "attention.py",
         "the order after parallel(sliding_window.o.h) runs every dependence of "
         "sliding_window forward",
     ),
     (
-        "decided", "isl", "attention.py",
+        "decided",
+        "isl",
+        "attention.py",
         "the order after simd(sliding_window.s.j) runs every dependence of "
         "sliding_window forward",
     ),
@@ -416,7 +670,7 @@ STORY = [
 
 #: How many rows the ledger has of each status, without Lean: every row
 #: decided or tested, none assumed, nothing cited beside a program.
-COUNTS = {"decided": 88, "tested": 9}
+COUNTS = {"decided": 88, "tested": 13}
 
 
 def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
@@ -436,7 +690,7 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
     assert statuses == COUNTS, statuses
     # nothing rests on a fact of another file that this ledger does not hold
     assert "UNRESOLVED" not in printed
-    assert "97 facts: 88 decided, 9 tested" in printed
+    assert "101 facts: 88 decided, 13 tested" in printed
     assert "online_softmax" not in printed and "window_stream" not in printed
 
 

@@ -1498,25 +1498,34 @@ def cited_claim_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> t
     for source, schedule in _public_schedules(namespace):
         if source is not obj:
             continue
+        theorems = []
         for rewritten in schedule.rewrites:
             identities = [step.identity for step in rewritten.steps]
             identities += list(getattr(rewritten, "cited", ()))
-            for identity in identities:
-                theorem = identity.theorem
-                path = getattr(theorem, "path", None)
-                if path is None or here is None or Path(path).resolve() == here:
+            theorems += [identity.theorem for identity in identities]
+        # the library fact a derivation step's row applies (loopty.streaming)
+        from loopty.streaming import cited_fact
+
+        for rows in schedule.__dict__.get("_rewrites", ()):
+            step = getattr(rows, "step", None)
+            found = cited_fact(step.kind) if step is not None else None
+            if found is not None:
+                theorems.append(found)
+        for theorem in theorems:
+            path = getattr(theorem, "path", None)
+            if path is None or here is None or Path(path).resolve() == here:
+                continue
+            if theorem.fact_id in seen or not hasattr(theorem, "faithful_fact"):
+                continue
+            module = getattr(theorem, "module", None) or ""
+            reading = theorem.faithful_fact()
+            for fact in (reading, theorem.fact(reading)):
+                if fact.id in seen:
                     continue
-                if theorem.fact_id in seen or not hasattr(theorem, "faithful_fact"):
-                    continue
-                module = getattr(theorem, "module", None) or ""
-                reading = theorem.faithful_fact()
-                for fact in (reading, theorem.fact(reading)):
-                    if fact.id in seen:
-                        continue
-                    seen.add(fact.id)
-                    marked = fact.with_status(fact.status, module=module)
-                    where = module or marked.where
-                    out.append(dataclasses.replace(marked, where=where))
+                seen.add(fact.id)
+                marked = fact.with_status(fact.status, module=module)
+                where = module or marked.where
+                out.append(dataclasses.replace(marked, where=where))
     return tuple(out)
 
 

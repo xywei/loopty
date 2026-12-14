@@ -4664,6 +4664,9 @@ class Schedule:
         The flag a program's checked point sets is no array of the source:
         it is the check's flag.
         """
+        kept = self._kept_path(name)
+        if kept:
+            return kept
         if name in self._handles.root_arrays:
             return self._handles.array_path((), name)
         if any(flag == name for flag, _message in self._term.checks):
@@ -8900,6 +8903,7 @@ class Schedule:
             ),
             reason="lanky.known.fiber_exchange",
             decided=tuple(decided[:1]),
+            blocks=blocks,
         )
         out = self._derive(after, text, recipe, array, step)
         out._blocks = blocks
@@ -9035,9 +9039,10 @@ class Schedule:
             words=(
                 f"{text}: over the reals, after a row's last block each state holds "
                 f"its start and the sum over the row's blocks, {starts}, as "
-                f"{shown}'s statement adds them (running_sum)"
+                f"{shown}'s statement adds them (running_sum_between)"
             ),
-            reason="lanky.known.running_sum",
+            reason="lanky.known.running_sum_between",
+            walk=walk,
             decided=(
                 (
                     f"{text}: the blocks of each row ({spelled_rows}) are one after "
@@ -9139,7 +9144,8 @@ class Schedule:
                 f"{text}: over the reals, {shown} after the last block is unchanged "
                 f"when {states} {kept_as} kept scaled by exp(-{keep}[t]), whatever "
                 f"{keep} holds, and {logs} "
-                "(rescaled_running_sum, exp_of_a_sum, distribute, log_of_a_product)"
+                "(rescaled_running_sum_between, exp_of_a_sum, distribute, "
+                "log_of_a_product)"
             )
             how = (
                 f"{text}: {shown} reads {states} through {through}, so the "
@@ -9149,7 +9155,7 @@ class Schedule:
             words = (
                 f"{text}: over the reals, {shown} after the last block is unchanged "
                 f"when {states} {kept_as} kept scaled by exp(-{keep}[t]), whatever "
-                f"{keep} holds (rescaled_running_sum, exp_of_a_sum, distribute)"
+                f"{keep} holds (rescaled_running_sum_between, exp_of_a_sum, distribute)"
             )
             how = (
                 f"{text}: {shown} reads {states} as a ratio, so the factor "
@@ -9158,8 +9164,10 @@ class Schedule:
         step = Step(
             kind="offset",
             words=words,
-            reason="lanky.known.rescaled_running_sum",
+            reason="lanky.known.rescaled_running_sum_between",
             decided=((how, None, "structure"),),
+            walk=walk2,
+            walk_before=walk,
             kept=kept,
             stmts=(
                 *walk2.offset.start,
@@ -9450,6 +9458,40 @@ class Schedule:
 
     # }}}
 
+    def _bound_name(self) -> str:
+        """The name the kernel's file binds this schedule to, or ``""``."""
+        fn = getattr(self.__dict__.get("_source"), "fn", None)
+        for name, value in list((getattr(fn, "__globals__", None) or {}).items()):
+            if value is self and not name.startswith("_"):
+                return name
+        return ""
+
+    def _kept_path(self, name: str) -> str:
+        """``streamed.m``: an array a math step keeps, by the schedule the file names.
+
+        The schedule is one the kernel's file binds whose last step is a math
+        step and whose steps kept the array; ``""`` for an array no math step
+        keeps, or none the file names.
+        """
+        rewrites = self.__dict__.get("_rewrites", ())
+        kept_names = {kept.name for rows in rewrites for kept in rows.rewritten.kept}
+        if name not in kept_names:
+            return ""
+        fn = getattr(self.__dict__.get("_source"), "fn", None)
+        for bound, value in list((getattr(fn, "__globals__", None) or {}).items()):
+            if bound.startswith("_") or not isinstance(value, Schedule):
+                continue
+            steps = value.__dict__.get("_steps", ())
+            math = ("rewrite", "split", "running", "offset")
+            if not steps or steps[-1][0] not in math:
+                continue
+            if value.__dict__.get("_source") is not self.__dict__.get("_source"):
+                continue
+            held = value.__dict__.get("_rewrites", ())
+            if any(kept.name == name for rows in held for kept in rows.rewritten.kept):
+                return f"{bound}.{name}"
+        return ""
+
     def __getattr__(self, name: str) -> Any:
         """An array a math step kept, and its nest: ``factored.r_pass``, ``.r_pass.c``.
 
@@ -9471,7 +9513,9 @@ class Schedule:
             if table.name in stored
         ]
         if name in kept:
-            return Kept(self.__dict__["_handles"], (name,), name)
+            path = self._kept_path(name)
+            shown = path.rsplit(".", 1)[0] if path else self._bound_name()
+            return Kept(self.__dict__["_handles"], (name,), name, shown)
         hint = f"; the arrays its math steps keep are {_joined(kept)}" if kept else ""
         raise AttributeError(f"'Schedule' object has no attribute {name!r}{hint}")
 
