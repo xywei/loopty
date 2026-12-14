@@ -17,3 +17,29 @@ for (const button of document.querySelectorAll('.codebar button')) {
     setTimeout(() => button.textContent = 'Copy', 1800);
   };
 }
+
+function openListing() {
+  const file = document.getElementById("listing");
+  if (file && location.hash === "#listing") file.open = true;
+}
+addEventListener("hashchange", openListing);
+openListing();
+
+// Let readers jump to the schedule or proof in a long single-file example.
+// Keep controls outside the source so copying still yields the complete file.
+const listing = document.querySelector("#listing .codehilite");
+if (listing) {
+  const functions = [...listing.querySelectorAll("pre .nf")];
+  const picker = document.createElement("select");
+  picker.setAttribute("aria-label", "Jump to function");
+  picker.add(new Option("Top of file", ""));
+  functions.forEach((fn, index) => picker.add(new Option(fn.textContent, index)));
+  picker.onchange = () => {
+    const pre = listing.querySelector("pre");
+    const target = functions[picker.value];
+    pre.scrollTop = target ? pre.scrollTop + target.getBoundingClientRect().top
+      - pre.getBoundingClientRect().top - pre.clientHeight * .32 : 0;
+    pre.scrollLeft = 0;
+  };
+  listing.querySelector(".codebar button").before(picker);
+}

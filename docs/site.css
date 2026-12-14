@@ -120,3 +120,9 @@ header{gap:8px}
 #workers .next{background:#ffe5ad}
 #workers .done{background:#dbeee3}
 #workers .blocked{background:#ffe1d6;color:#823217}
+.step-tools{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem 1.1rem;margin:1.1rem 0;padding:1rem;background:#e3efe8;border-radius:.4rem;font-size:.9em}
+.step-tools a:first-child{padding:.5em .8em;background:var(--green);color:white;text-decoration:none;border-radius:.25rem}
+.step-tools span{flex-basis:100%}
+.listing summary{cursor:pointer;padding:1em;background:#e3efe8;color:var(--green);font-weight:bold}
+.listing pre{max-height:75vh;overflow:auto}
+.listing .codebar select{min-width:0;max-width:55%;margin:0 .5em;padding:.3em;background:#282a36;color:white;font:inherit;border:1px solid #71788c;border-radius:.3em}

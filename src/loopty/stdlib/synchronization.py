@@ -49,3 +49,25 @@ def coalesce(first: Sync, *others: Sync):
     if all(e.resources is not None for e in edges):
         resources = tuple(dict.fromkeys(r for e in edges for r in e.resources))
     return substitute(edges, (replace(first, resources=resources),))
+
+
+def delay(wait: str, *, until: str):
+    """Move a pure completion after a later local event, e.g. independent work.
+
+    Pass to ExecutionPlan.transform for the effect check or to
+    Rendezvous.transform to check fixed matching and progress as well.
+    """
+
+    def apply(plan: ExecutionPlan) -> ExecutionPlan:
+        events = list(plan.events)
+        names = [e.name for e in events]
+        i, j = names.index(wait), names.index(until)
+        event = events[i]
+        if not event.completes or event.asynchronous or event.reads or event.writes:
+            raise ValueError("select a pure wait")
+        if i >= j or event.agent != events[j].agent:
+            raise ValueError("choose a later event on the same agent")
+        events.insert(j, events.pop(i))
+        return replace(plan, events=events)
+
+    return apply
