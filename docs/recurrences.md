@@ -69,6 +69,16 @@ np.testing.assert_array_equal(y, np.polyval(a, x))
 
 The length of `a` is symbolic here, so `a.dom` already gives a loop. You can also write `Fin.loop(a.dom.size)`.
 
+### When you know the degree
+
+The compiler cannot unroll a loop whose count it does not know, so it computes the points `i` one at a time. If every call has the same degree, say so with `assume`:
+
+```python
+plan = Schedule(horner).assume(horner.m == 3)
+```
+
+The bound of the loop over `k` is then the number `2` in the generated code, and the compiler may unroll it and compute several points together. The generated code is still correct only for `m == 3`, so every call checks the sizes it is given, and a call with four coefficients is refused with a `ValueError` that names the assumption and the size it was given. On a complex Horner step of degree 26 over 4,096 points, the loop with a symbolic degree took 112 ns per point and the same loop with `assume` 57 ns, as fast as C written with the degree as a constant; with `with_host_isa(contract=False)` it took 32 ns. A Newton iteration of 40 steps on a degree-6 polynomial went from 1,200 to 600 ns per root (370 ns with the host's instruction set). The values did not change.
+
 ## Choose how to represent a step
 
 | What should happen? | What to write |

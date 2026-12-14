@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Documentation: a short loop whose count is a size runs faster when the
+  schedule fixes it with `assume(k.m == 3)`. The count is then a number in the
+  generated code, which the compiler can unroll and vectorize across the batch,
+  and every call checks it. For a complex Horner step of degree 26 this took
+  112 ns per point to 57 ns, as fast as C with the degree as a constant
+  (docs/recurrences.md).
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's
