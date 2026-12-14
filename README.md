@@ -12,6 +12,8 @@ Run a kernel on NumPy or compile it with Loopy for C or OpenCL. If a transformat
 
 New to parallel computing? [Move six numbers](https://xywei.github.io/loopty/first.html) and [coordinate two workers](https://xywei.github.io/loopty/causality.html) directly in the browser.
 
+[CUDA and OpenCL reference](https://xywei.github.io/loopty/gpu.html) · [Three graph views](https://xywei.github.io/loopty/graphs.html) · [Transformation contracts](https://xywei.github.io/loopty/contracts.html)
+
 ## Computations and schedules
 
 A kernel defines what to compute. A schedule specifies how to run it.

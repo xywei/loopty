@@ -1,5 +1,9 @@
 # Coming from Loopy, Triton or NumPy
 
+Already mapping tiles to hardware? [GPU schedules and generated code](gpu.md)
+compares the OpenCL and CUDA paths and shows how to inspect barrier placement
+and rejected mappings.
+
 Start with one operation you already know. Keep a reference result, then change one scheduling choice at a time. Here the same vector addition has a CPU and a work-group schedule.
 
 ```python

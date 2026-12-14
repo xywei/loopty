@@ -18,6 +18,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Int, Real
 
+from conftest import close_lean
 from loopty import Arr, Fin, Schedule, TraceError, kernel
 from loopty.executor import LoopyExecutor, emit_code
 from loopty.math import as_stated, as_traced, exp, exp2
@@ -282,9 +283,7 @@ def lean(tmp_path_factory: pytest.TempPathFactory):
         _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
     oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
     yield oracle
-    for session in oracle._pool:
-        session.close()
-    oracle.session.close()
+    close_lean(oracle)
 
 
 @pytest.mark.lean

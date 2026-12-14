@@ -1,0 +1,43 @@
+.lab{background:white;border:1px solid var(--rule);padding:clamp(.75rem,3vw,1.4rem);font-size:.95rem;font-variant-numeric:tabular-nums}
+.lab .controls,.lab .key{display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:flex-end}
+.lab label{display:block;font-size:.86rem;font-weight:600}
+.lab select,.lab button{margin:0;min-height:40px;border-radius:4px;padding:.35rem .65rem;font:inherit}
+.lab select{display:block;width:100%;margin-top:.25rem;color:var(--ink);border:1px solid var(--rule);background:white}
+.lab button:not(:disabled):hover{outline:2px solid var(--green);outline-offset:1px}
+.lab button:disabled{opacity:.45;cursor:default}
+.lab input{display:block;accent-color:var(--green);width:100%;margin:0;min-height:36px}
+.lab button:focus-visible,.lab input:focus-visible,.lab select:focus-visible{outline:3px solid #a85524;outline-offset:2px}
+.lab .totals{margin:1.3rem 0;border-block:1px solid var(--rule);padding:1rem 0}
+.lab .totals p{margin:.75em 0 0;font-size:.9rem}
+.lab .bar{display:grid;grid-template-columns:7em 1fr 6em;gap:.4rem;align-items:center;margin-top:.5rem;font-size:.88rem}
+.lab .track{background:#edf1ed}
+.lab .track span{height:1em;background:var(--green);display:block}
+.lab #whole-bar{background:#a85524}
+.lab .bar output{text-align:right}
+.lab .trace{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;text-align:center}
+.lab canvas{display:block;max-width:290px;width:100%;height:auto;margin:.3rem auto}
+.lab .trace span,.lab .key{font-size:.8rem;color:#364d47}
+.lab .key{justify-content:center;margin:.9rem auto}
+.lab .key span::before{content:"";display:inline-block;width:.8em;height:.8em;background:#8ec8b6;margin-right:.4em;vertical-align:baseline}
+.lab .key span:nth-child(2)::before{background:#f5ae55}
+.lab .key span:nth-child(3)::before{background:#173631}
+.lab .key span:last-child::before{background:white;outline:2px solid #794520}
+.lab .note{border-left:3px solid var(--green);background:#edf3ef;padding:.7em 1em;font-size:.9rem}
+.lab #counts{font-size:.9rem}
+.lab #orders{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem}
+.lab #orders strong{display:block;font:1.7rem Georgia,serif}
+.lab #additions,.lab #formula{font: .92rem/1.6 ui-monospace,monospace}
+.lab #formula{font-weight:bold}
+.lab #additions{padding-left:2em}
+.lab #additions li{padding:.45em 0;border-top:1px solid var(--rule)}
+.lab #additions span{display:inline-block;font: .82rem/1.5 system-ui,sans-serif;padding:.12em .5em;margin-left:.5em;background:#edf3ef;color:#006557}
+.lab #additions .inexact{background:#fff1e0;color:#8b3f1c}
+.lab #residual{margin-bottom:0}
+@media(max-width:540px){
+.lab .controls,.lab .key{gap:.5rem}
+.lab .trace{gap:.5rem}
+.lab .bar{font-size:.76rem;grid-template-columns:6.3em 1fr 5.8em}
+.lab #orders{gap:.3rem}
+.lab #orders button{font-size:.78rem;padding:.4rem .15rem;display:flex;flex-direction:column;justify-content:space-between;align-items:center}
+.lab #additions{font-size:.8rem}
+}
