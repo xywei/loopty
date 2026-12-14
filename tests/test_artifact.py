@@ -10,7 +10,6 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.math import asinh, exp, expm1, hypot, log1p, sqrt
 from loopty.artifact import (
     artifact_facts,
     bad_imports,
@@ -21,6 +20,7 @@ from loopty.artifact import (
     scan_machine_code,
     unsafe_flags,
 )
+from loopty.math import asinh, exp, expm1, hypot, log1p, sqrt
 
 
 @kernel

@@ -540,9 +540,13 @@ def _call_parts(calls: Sequence[str], listed: Sequence[str] | None) -> list[str]
     own = [name for name in calls if name not in called]
     parts = []
     if called:
-        parts.append(f"calls {', '.join(called)} from the C library in scalar IEEE form")
+        parts.append(
+            f"calls {', '.join(called)} from the C library in scalar IEEE form"
+        )
     if own:
-        parts.append(f"computes {', '.join(own)} in its own code, with no library call")
+        parts.append(
+            f"computes {', '.join(own)} in its own code, with no library call"
+        )
     return parts
 
 
