@@ -1503,8 +1503,9 @@ def _scalar_dag(
     sharing a whole subtree doesn't create a temporary for every child.
     Other operations, including guards and casts, keep their evaluation site.
     An integer literal is a leaf too: a difference is lowered as a product
-    with ``-1``, which C converts to the other operand's ``double`` exactly,
-    so ``pr * xr - pi * xi`` is still a formula of reals.
+    with ``-1``, which C converts to the other operand's ``double`` (exactly,
+    as any integer up to ``2**53`` in magnitude), so ``pr * xr - pi * xi`` is
+    still a formula of reals. Sharing does not change the conversion.
     """
     uses: dict[int, list[Any]] = {}
     pending = [expr]
