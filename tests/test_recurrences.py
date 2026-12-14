@@ -128,3 +128,47 @@ def test_shared_quotient_and_zero_iterations():
     for run in (ratio, base.compiled()):
         run(x=x, y=y)
         np.testing.assert_array_equal(y, q * q + q)
+
+
+def _complex_horner(degree: int):
+    """``p = p * x + c[d]`` on complex numbers held as real pairs, unrolled in locals.
+
+    Each step reads both parts of the last one twice, so the value of the last
+    step, written out as a tree, doubles with every step.
+    """
+
+    @kernel
+    def chain(
+        cr: Arr[Fin[m], Real],  # noqa: F821
+        ci: Arr[Fin[m], Real],  # noqa: F821
+        xr: Arr[Fin[n], Real],  # noqa: F821
+        xi: Arr[Fin[n], Real],  # noqa: F821
+        yr: Arr[Fin[n], Real],  # noqa: F821
+        yi: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for j in yr.dom:
+            pr = cr[degree]
+            pi = ci[degree]
+            for d in range(degree - 1, -1, -1):
+                pr, pi = (pr * xr[j] - pi * xi[j] + cr[d],
+                          pr * xi[j] + pi * xr[j] + ci[d])
+            yr[j] = pr
+            yi[j] = pi
+
+    return chain
+
+
+def test_a_chain_of_differences_is_computed_once_per_step():
+    # A difference is a product with -1, an integer: the shared formula is
+    # still one of reals, and each step is a scalar of its own.
+    for degree in (4, 8):
+        code = emit_code(Schedule(_complex_horner(degree)))
+        assert code.count("xr[j]") <= 4 * degree + 4, (degree, len(code))
+    chain = _complex_horner(8)
+    rng = np.random.default_rng(3)
+    cr, ci = rng.normal(size=9), rng.normal(size=9)
+    xr, xi = rng.normal(size=16) * 0.5, rng.normal(size=16) * 0.5
+    yr, yi = np.empty(16), np.empty(16)
+    Schedule(chain).compiled()(cr=cr, ci=ci, xr=xr, xi=xi, yr=yr, yi=yi)
+    expect = np.polyval((cr + 1j * ci)[::-1], xr + 1j * xi)
+    np.testing.assert_allclose(yr + 1j * yi, expect, rtol=1e-13, atol=1e-13)
