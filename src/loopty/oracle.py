@@ -27,7 +27,14 @@ or to ``ASSUMED``.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import wraps
+from inspect import signature
+from threading import get_ident
 from typing import Any
 
 import islpy as isl
@@ -37,6 +44,7 @@ __all__ = [
     "TRUST_CLASS",
     "AtSizes",
     "Bijective",
+    "DecisionStats",
     "Empty",
     "IslOracle",
     "IslQuestion",
@@ -50,6 +58,7 @@ __all__ = [
     "is_monotone",
     "is_subset",
     "label_witness",
+    "reuse_decisions",
     "sample_pair",
     "sample_parameters",
     "sample_point",
@@ -91,6 +100,14 @@ def _sample_full(a_set: isl.Set) -> tuple[tuple[int, ...], dict[str, int]] | Non
     """
     if a_set.is_empty():
         return None
+    if isinstance(a_set, isl.UnionSet):
+        # a union over several statements' spaces: one of its sets, sampled
+        pieces = a_set.get_set_list()
+        a_set = next(
+            piece
+            for piece in (pieces.get_at(k) for k in range(pieces.n_set()))
+            if not piece.is_empty()
+        )
     point = a_set.sample_point()
     n_dims = a_set.dim(isl.dim_type.set)
     coordinates = tuple(
@@ -184,11 +201,98 @@ def _identity_like(a_map: isl.Map) -> isl.Map:
     return isl.Map.identity(a_map.get_space().domain().map_from_set())
 
 
+@dataclass(frozen=True, eq=False)
+class _Operand:
+    """The native hash selects a bucket. Require structural equality too."""
+
+    value: isl.Map | isl.Set
+
+    def __hash__(self):
+        return hash(self.value)
+
+    def __eq__(self, other):
+        if not isinstance(other, _Operand):
+            return NotImplemented
+        a, b = self.value, other.value
+        return type(a) is type(b) and a.get_ctx() == b.get_ctx() and a.plain_is_equal(b)
+
+
+@dataclass
+class DecisionStats:
+    """Counts of successful lookups and fresh checks within one scope."""
+
+    hits: int = 0
+    misses: int = 0
+
+
+@dataclass
+class _Session:
+    capacity: int
+    owner: int = field(default_factory=get_ident)
+    entries: OrderedDict = field(default_factory=OrderedDict)
+    stats: DecisionStats = field(default_factory=DecisionStats)
+
+
+_session: ContextVar[_Session | None] = ContextVar("isl_decisions", default=None)
+
+
+@contextmanager
+def reuse_decisions(capacity: int = 128) -> Iterator[DecisionStats]:
+    """Reuse successful isl checks while exploring related schedules.
+
+    Keys are the primitive and structural copies of all its isl operands.
+    A refutation is always recomputed to give this caller its own witness.
+    Each scope starts empty, evicts least recently used entries, and drops
+    its references on exit. Work sent to another thread bypasses this scope.
+    """
+    if type(capacity) is not int or capacity < 1:
+        raise ValueError("capacity must be a positive integer")
+    session = _Session(capacity)
+    token = _session.set(session)
+    try:
+        yield session.stats
+    finally:
+        _session.reset(token)
+        session.entries.clear()
+        session.owner = -1  # an async task may still hold a copied context
+
+
+def _reusable(check):
+    params = signature(check)
+
+    @wraps(check)
+    def wrapped(*args, **kwargs):
+        session = _session.get()
+        if session is None or session.owner != get_ident():
+            return check(*args, **kwargs)
+        if kwargs:
+            args = params.bind(*args, **kwargs).args
+        if not all(type(a) in (isl.Set, isl.Map) for a in args):
+            return check(*args)
+        key = (check, *(_Operand(a.copy()) for a in args))
+        cache = session.entries
+        if key in cache:
+            session.stats.hits += 1
+            cache.move_to_end(key)
+            return cache[key]
+        session.stats.misses += 1
+        verdict = check(*args)
+        if verdict:
+            if len(cache) == session.capacity:
+                cache.popitem(last=False)
+            cache[key] = verdict
+        return verdict
+
+    return wrapped
+
+
+@_reusable
 def is_empty(a_set: isl.Set | isl.Map) -> bool:
     """Is the set (or map) empty? The base question every other one reduces to."""
     return bool(a_set.is_empty())
 
 
+@_reusable
 def is_subset(small: isl.Set, large: isl.Set) -> Verdict:
     """Is every point of ``small`` a point of ``large``?
 
@@ -209,6 +313,7 @@ def is_subset(small: isl.Set, large: isl.Set) -> Verdict:
     )
 
 
+@_reusable
 def is_bijective(a_map: isl.Map) -> Verdict:
     """Is ``a_map`` a bijection between its domain and its range?
 
@@ -246,6 +351,7 @@ def is_bijective(a_map: isl.Map) -> Verdict:
     )
 
 
+@_reusable
 def is_bijection_on(a_map: isl.Map, domain: isl.Set) -> Verdict:
     """Is ``a_map`` defined at every point of ``domain``, and a bijection there?
 
@@ -267,6 +373,7 @@ def is_bijection_on(a_map: isl.Map, domain: isl.Set) -> Verdict:
     return is_bijective(a_map.intersect_domain(domain))
 
 
+@_reusable
 def is_monotone(schedule: isl.Map, deps: isl.Map) -> Verdict:
     """Does ``schedule`` order every dependence forward in time?
 
@@ -507,7 +614,7 @@ def decide(question: IslQuestion) -> Verdict:
         return _decide_at_sizes(question)
     if isinstance(question, Empty):
         obj = question.obj
-        if obj.is_empty():
+        if is_empty(obj):
             return Verdict(True, None, "empty")
         witness, parameters = _witness(obj)
         text = label_witness(witness, question.labels)

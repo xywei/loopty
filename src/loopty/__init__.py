@@ -56,6 +56,7 @@ _IMPORTED_NS = time.time_ns()
 _EXPORTS = {
     "Access": "loopty.term",
     "Arr": "loopty.arr",
+    "Scratch": "loopty.arr",
     "ArrType": "loopty.term",
     "Distinct": "loopty.idx",
     "Fin": "loopty.idx",
@@ -106,6 +107,7 @@ __all__ = [
     "Access",
     "ArrType",
     "Arr",
+    "Scratch",
     "Distinct",
     "Fin",
     "IllegalCast",

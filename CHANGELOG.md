@@ -15,6 +15,57 @@ All notable changes to loopty are recorded here. The format follows
   one hardware axis, which loopy cannot generate, is now reported unbuildable
   with that reason instead of failing inside code generation. See
   [side by side](docs/beside.md).
+- Tests for decode, one query row per head against a thousand cached keys in
+  blocks of 64, the last block partial, walked in order by `split`, `running`
+  and `offset`, against the dense float64 reference: with and without a sink,
+  a late maximum in the last block, and every score negative with no sink.
+  They walk one running state; the step that keeps partial states apart and
+  merges them by a tree (split-K proper) is not in this release, and no row
+  cites lanky's `merged_state` yet. A test reads that fact and its laws
+  (`merge_is_associative`, `merge_is_commutative`, `merge_with_nothing`,
+  `merged_parts`) where lanky has them.
+
+- `Scratch[...]`: an array parameter the kernel writes and reads as its own,
+  which no caller passes. A native call makes it; the term keeps it among the
+  arrays the kernel makes, so a compiled schedule declares it, `contract` may
+  keep it in the cells live at once, and the run compares the outputs alone.
+  The kernel owes that every cell of it read was written before, and a read
+  no earlier write precedes is refuted with the read. In
+  `examples/attention.py` the scores are scratch, and `two_slots` computes
+  each row's scores beside its walk (`fuse(s.i, o.i)`) and keeps one row per
+  head (`contract(s, lambda b, h, i, j: (h, j % WINDOW))`): the score matrix
+  is never held. A statement's sum held in a private temporary now moves
+  with its statement under a fusion, which such a schedule needs.
+- With no start, `offset`'s running maximum starts at the largest exponent of
+  the row's first block, and that block's step copies it rather than taking
+  the maximum again.
+
+- The rows of `split`, `running` and `offset` are stated for Lean: for every
+  instance of the output after the step, what it stores equals what it stored
+  before, with the program's own store equations as hypotheses and one
+  library fact applied per state (`running_sum_between`,
+  `rescaled_running_sum_between`, and Mathlib's
+  `Finset.sum_fiberwise_of_maps_to` for `split`), by a script the step writes.
+  With Lean and Mathlib, the three derivation rows of `examples/attention.py`
+  read `proved`; the library facts the rows apply join the file's ledger.
+  The sets a step builds are stated in isl's own text
+  (`loopty.description.described_by_isl`); a set isl states with an
+  existential leaves its row tested and says which set. What loopty reads off
+  isl's text is given back to isl, and a reading isl does not find equal to
+  the set leaves the row tested, naming the set. The running and offset rows
+  take each instance's cell before its row's first block as a coordinate; a
+  row isl decides, that every instance of the output's statement has exactly
+  one such cell, is what they rest on and name. With a lanky that takes no
+  script on a part the rows stay tested and say so.
+- A statement a step made is named in a message by where it runs, `(attention.py:194,
+  the cell before the row's first block)` (`Stmt.role`), not by an id no line
+  has; an array a step keeps prints by the name the file gives the schedule,
+  `contract(streamed.m, ...)`, not the kernel's `sliding_window.m`.
+- Tests for online softmax's hard cases against the dense float64 reference,
+  on C (and OpenCL where a device is present): a late maximum, all-negative
+  scores with no sink, partial first and last blocks, and the start from the
+  first block with no sink term.
+
 - Compose schedule functions with `loopty.stdlib.transforms.compose` and
   apply named `variants` lazily. The [element guide](docs/elements.html)
   includes runnable examples and checks for related operations.

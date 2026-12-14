@@ -37,7 +37,10 @@ out of every exponential, which puts the rescale into the running sums. Each
 step carries its own reason (a sum regrouped by blocks, a running sum, a
 running sum kept at any scale, which cancels in the ratio), and isl decides
 where it applies (the blocks of a row are one after another, no block is
-empty).
+empty). With Lean and Mathlib each step's row is proved for this kernel from
+one library fact and the program's own store equations, so nothing unfolds
+the loop; without Lean it is tested on drawn inputs. The library facts'
+Python readings are tested, so in effect the rows count as tested.
 The running maximum needs no reason of its own: any offset gives the same
 numbers over the reals, so which one is a schedule's choice.
 ``streamed.listing()`` prints the loop the steps derived, and ``python
@@ -45,9 +48,15 @@ examples/attention.py`` prints it.
 
 The same three steps derive ``dense`` and ``causal``; only the blocks a row
 visits differ. A kernel with no sink term at all derives by them too: the
-running maximum then starts at the largest score of the row's first block.
-The scores are still stored in full here, since ``s`` is an argument of the
-kernel, and the weights ``exp(s - m)`` are computed once for ``l`` and once
+running maximum then starts at the largest score of the row's first block,
+and that block's step copies it rather than taking the maximum again.
+
+The scores are the kernel's scratch, ``s: Scratch[...]``: the kernel writes
+and reads them, and no caller passes them, so a schedule may keep them in the
+cells live at once. ``in_two_slots`` computes each row's scores beside its
+walk, ``fuse(s.i, o.i)``, and keeps one row of them per head, ``(h, j %
+WINDOW)``: the score matrix is never held. ``streamed`` alone keeps them
+whole. The weights ``exp(s - m)`` are still computed once for ``l`` and once
 per output column for ``O``.
 
 The kernels compute in single precision, ``Number = np.float32``, and are
@@ -63,19 +72,20 @@ Run this file three ways::
 What is worth reading here
 --------------------------
 
-*The state in two slots.* The state before block ``t`` is read only by
-block ``t``, and by the row's output after its last block, so ``contract``
+*The scores one row at a time, the state in two slots.* Each row's scores
+are computed just before its walk, and read only by it, so ``contract`` keeps
+them in ``WINDOW`` cells per head. The state before block ``t`` is read only
+by block ``t``, and by the row's output after its last block, so ``contract``
 keeps ``m``, ``l`` and ``O`` in two slots per head, ``(h, t % 2)``, the rows
 of a head one after another. One slot is refused: the new offset ``m[t + 1]``
 would overwrite the old one before the block's rescale ``exp(m[t] - m[t +
 1])`` reads it, and the refusal names that read and the store that
 overwrote its slot.
 
-*A CPU schedule, and a search.* ``cpu`` runs the heads on the host's threads
-and a row's scores in its vector lanes, built for the host's own
-instruction set. ``tiles_of(rows)`` is FlashAttention's tile: a tile of query
-rows walks the key blocks together, each row's state in two slots of its
-own. ``search_tiles`` tries the sizes in ``TILES`` on C; each candidate
+*A CPU schedule, and a search.* ``cpu`` runs the heads on the host's threads,
+built for the host's own instruction set. ``tiles_of(rows)`` is FlashAttention's
+tile: a tile of query rows walks the key blocks together, each row's state in
+two slots of its own. ``search_tiles`` tries the sizes in ``TILES`` on C; each candidate
 passes the same gates (its facts, the compiled artifact, the accuracy
 against a high-precision reference) before it is timed.
 """
@@ -89,6 +99,7 @@ from loopty import (
     Fin,
     IllegalCast,
     Schedule,
+    Scratch,
     Where,
     kernel,
     reduce_sum,
@@ -120,7 +131,7 @@ def dense(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], Number],
+    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], Number],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """Every query sees every key."""
@@ -141,8 +152,8 @@ def causal(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
-                 j <= i], Number],
+    s: Scratch[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
+                     j <= i], Number],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """A query sees the keys up to its own position."""
@@ -163,8 +174,8 @@ def sliding_window(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
-                 i - WINDOW < j, j <= i], Number],
+    s: Scratch[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
+                     i - WINDOW < j, j <= i], Number],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """A query sees the last WINDOW keys up to its own position, as gpt-oss's
@@ -200,9 +211,12 @@ streamed = streaming(sliding_window)
 
 
 def in_two_slots(schedule: Schedule) -> Schedule:
-    """Each head's state in two slots: the block before, and the block being added."""
+    """Each row's scores beside its walk, one row per head, and each head's state in
+    two slots: the block before, and the block being added."""
     return (
-        schedule.contract(streamed.m, lambda b, h, i, t: (h, t % 2))
+        schedule.fuse(sliding_window.s.i, sliding_window.o.i)
+        .contract(sliding_window.s, lambda b, h, i, j: (h, j % WINDOW))
+        .contract(streamed.m, lambda b, h, i, t: (h, t % 2))
         .contract(streamed.l, lambda b, h, i, t: (h, t % 2))
         .contract(streamed.O, lambda b, h, i, t, e: (h, t % 2, e))
     )
@@ -218,12 +232,9 @@ def one_slot() -> Schedule:
 
 
 #: The heads on the host's threads, built for the host's instruction set.
-cpu = (
-    two_slots.parallel(sliding_window.s.h)
-    .simd(sliding_window.s.j)
-    .parallel(sliding_window.o.h)
-    .with_host_isa()
-)
+#: (No vector lanes on the score loop: loopy refuses simd(sliding_window.s.j),
+#: since the row of scores it would copy per lane is read after the loop.)
+cpu = two_slots.parallel(sliding_window.o.h).with_host_isa()
 
 #: Query rows per tile, the sizes the search tries.
 TILES = (2, 4, 8)
@@ -278,8 +289,9 @@ def search_tiles(inputs=None, **options):
 def make_inputs(
     mask="sliding_window", nb=1, nkv=2, n=11, d=4, seed=0, dtype=Number, sinks=True
 ):
-    """Random queries, keys and values, a sink per head (or none: -inf), and
-    arrays for s and o."""
+    """Random queries, keys and values, a sink per head (or none: -inf), and an
+    array for o; the scores s are the kernel's own scratch."""
+    del mask  # every mask takes the same inputs
     rng = np.random.default_rng(seed)
     nh = GROUP * nkv
     # drawn either way, so that with and without sinks the queries, keys and
@@ -287,18 +299,12 @@ def make_inputs(
     sink = rng.normal(size=nh)
     if not sinks:
         sink = np.full(nh, -np.inf)
-    scores = globals()[mask].arg_types["s"].domain
-    if scores is None:
-        s = Arr.zeros((nb, nh, n, n), dtype)
-    else:
-        s = Arr.zeros(scores, dtype, nb=nb, nkv=nkv, n=n)
     return {
         "q": Arr.from_numpy(rng.normal(size=(nb, nh, n, d)).astype(dtype)),
         "k": Arr.from_numpy(rng.normal(size=(nb, nkv, n, d)).astype(dtype)),
         "v": Arr.from_numpy(rng.normal(size=(nb, nkv, n, d)).astype(dtype)),
         "sink": Arr.from_numpy(sink.astype(dtype)),
         "scale": dtype(1 / np.sqrt(d)),
-        "s": s,
         "o": Arr.zeros((nb, nh, n, d), dtype),
     }
 

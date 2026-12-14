@@ -2851,9 +2851,19 @@ def kernel_definedness_facts(
     cannot list (an index that is not affine, the length of a ragged row)
     leaves the array without one too. A program's arrays are its
     :func:`definedness_facts`'.
+
+    A kernel's scratch (``Scratch[...]``, :attr:`loopty.term.Term.scratch`)
+    holds nothing when it is called, so its fact is owed: a read that no
+    earlier write precedes is refuted, with the read.
     """
-    if term.scopes or term.temporaries:
+    if term.scopes or set(dict(term.temporaries)) - set(term.scratch):
         return []
+    if term.temporaries:
+        import dataclasses
+
+        term = dataclasses.replace(
+            term, params=(*term.params, *term.temporaries), temporaries=()
+        )
     from loopty.obligations import defined_obligation, stated_writers, written_before
 
     facts: list[Fact] = []
@@ -2877,7 +2887,9 @@ def kernel_definedness_facts(
         if not places:
             continue
         try:
-            found = written_before(term, array, writers, places)
+            found = written_before(
+                term, array, writers, places, owed=array in term.scratch
+            )
         except Exception:  # noqa: BLE001 - a question isl cannot be asked owes nothing
             found = None
         if found is None:
@@ -2898,6 +2910,9 @@ def kernel_definedness_facts(
                     question,
                     description=(
                         f"reads of {array} that no earlier write of it precedes"
+                    ),
+                    explain=partial(
+                        _unwritten_read, _names(term), array, tuple(places), question
                     ),
                     lean=Stated(
                         partial(
@@ -2921,6 +2936,60 @@ def kernel_definedness_facts(
             )
         )
     return facts
+
+
+def _unwritten_read(
+    named: Named, array: str, places: Sequence[tuple], question: Any, verdict: Any
+) -> str:
+    """``t[0] is read by y[i] = t[i] + x[i] (f.py:3) at i=0 before any statement
+    writes it (at n=1)``: the cell, the read and its instance, in words.
+
+    ``question`` is :func:`loopty.obligations.written_before`'s union of the
+    reads no write precedes, one set ``read{k}`` per place; the witness is a
+    point of the first of them that is not empty, as the oracle samples it.
+    The empty string, and the oracle's own words, where the witness cannot be
+    put so.
+    """
+    import islpy as isl
+    from lanky.terms import evaluate
+
+    from loopty.oracle import _at_text
+
+    witness = getattr(verdict, "witness", None)
+    if not isinstance(witness, tuple) or not isinstance(question, isl.UnionSet):
+        return ""
+    sets = question.get_set_list()
+    found = next(
+        (
+            piece
+            for piece in (sets.get_at(k) for k in range(sets.n_set()))
+            if not piece.is_empty()
+        ),
+        None,
+    )
+    name = found.get_tuple_name() if found is not None else None
+    if not name or not name.startswith("read") or not name[4:].isdigit():
+        return ""
+    stmt, indices, inames, _ = places[int(name[4:])]
+    if len(inames) != len(witness):
+        return ""
+    values = dict(zip(inames, witness, strict=True))
+    values.update(getattr(verdict, "parameters", None) or {})
+    try:
+        cell = ", ".join(str(int(evaluate(index, values))) for index in indices)
+    except Exception:  # noqa: BLE001 - words, never a failure
+        return ""
+    spelled = dict(zip(stmt.inames, stmt.spelled or stmt.inames, strict=False))
+    at = ", ".join(
+        f"{spelled.get(loop, loop)}={value}"
+        for loop, value in zip(inames, witness, strict=True)
+    )
+    sizes = _at_text(getattr(verdict, "parameters", None)).removeprefix(" at ")
+    sizes = f" (at {sizes.strip('[]')})" if sizes else ""
+    return (
+        f"{array}[{cell}] is read by {named(stmt.id)} at {at} before any statement "
+        f"writes it{sizes}"
+    )
 
 
 def _defined_text(
@@ -4462,6 +4531,16 @@ def facts_for(
     """
     owner = owner or term.name
     key = {"module": module, "line": line}
+    if term.scratch and not term.scopes and not (
+        set(dict(term.temporaries)) - set(term.scratch)
+    ):
+        # a kernel's scratch owes what an array of its own owes: its accesses
+        # in bounds, its writes distinct, and every read written before
+        import dataclasses
+
+        term = dataclasses.replace(
+            term, params=(*term.params, *term.temporaries), temporaries=()
+        )
     declared = dict.fromkeys(
         typ.layout
         for _, typ in (*term.params, *term.temporaries)

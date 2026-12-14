@@ -30,6 +30,15 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
+    "Performance walkthroughs": {
+        "showcases": "Compare with libraries",
+        "step-01": "01 · Exchange neighbors",
+        "step-02": "02 · Factor a contraction",
+        "step-03": "03 · Pack a CPU matrix",
+        "step-04": "04 · Fuse GPU outputs",
+        "step-05": "05 · Exchange fewer messages",
+        "step-06": "06 · Integrate rays",
+    },
     "Explore": {
         "elements": "Elements ↗",
         "graphs": "Three graph views",
@@ -37,8 +46,11 @@ GROUPS = {
         "mesh": "Program a mesh",
         "elements-guide": "How elements fit",
         "locals": "Local values & arrays",
+        "recurrences": "Loops and recurrences",
+        "rays": "Batch a quadrature rule",
         "coordinates": "Follow a point",
         "host": "CPU builds & SIMD",
+        "host-vectors": "Explicit CPU vectors",
         "studies": "Optimization studies",
         "resources": "Hardware limits",
         "observations": "Compare results",
@@ -49,6 +61,7 @@ GROUPS = {
         "compilation": "Compilation and launches",
         "execution": "Execution plans",
         "effects": "Synchronization",
+        "progress": "Can both workers finish?",
         "composing": "Composition",
         "invariants": "What can change?",
         "laws": "Order laws",
@@ -68,6 +81,7 @@ GROUPS = {
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",
+        "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",
         "precompute-search": "Precompute or recompute",
     },
@@ -106,6 +120,10 @@ def catalogue():
     return {item["name"]: item for group in groups for item in group["items"]}
 
 
+def program(slug):
+    return ROOT / "examples" / "steps" / (slug.replace("-", "_") + ".py")
+
+
 def render(slug, title):
     if slug == "elements":
         return (
@@ -114,6 +132,13 @@ def render(slug, title):
             .replace("<nav>", '<nav><a href="index.html">Documentation</a>', 1)
         )
     source = (DOCS / f"{slug}.md").read_text()
+    if slug.startswith("step-"):
+        code = program(slug).read_text()
+        source += (
+            '\n\n<details class="listing" id="listing"><summary>'
+            'Read the complete annotated program</summary>\n\n'
+            f"```python\n{code.rstrip()}\n```\n\n</details>\n"
+        )
     body = markdown.markdown(
         source,
         extensions=["toc", "fenced_code", "tables", "codehilite", "sane_lists"],
@@ -135,17 +160,27 @@ def render(slug, title):
 
     body = re.sub('<div class="codehilite">', toolbar, body)
     body = re.sub(r'href="([^"]+)"', resolve_link, body)
+    if slug.startswith("step-"):
+        name = program(slug).name
+        tools = (
+            '<div class="step-tools">'
+            f'<a href="{name}" download>Download {name}</a>'
+            '<a href="#listing">Read the full file ↓</a>'
+            f'<span>Run <code>python {name}</code> for the small check.</span>'
+            '</div>'
+        )
+        body = body.replace("</h1>", "</h1>" + tools, 1)
     nav = ""
     for group, pages in GROUPS.items():
         nav += f"<strong>{group}</strong>"
         for key, label in pages.items():
             current = ' aria-current="page"' if key == slug else ""
             nav += f'<a href="{key}.html"{current}>{label}</a>'
-    embedded = {"causality": "cases", "graphs": "graph-data"}
+    embedded = {"causality": "cases", "graphs": "graph-data", "progress": "protocol"}
     if slug in embedded:
         data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
-    if slug in ("first", "causality", "graphs", "lab", "coordinates"):
+    if slug in ("first", "causality", "graphs", "lab", "coordinates", "progress"):
         body += f'<script src="{slug}.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
@@ -187,6 +222,7 @@ def main():
         "code.js",
         "first.js",
         "coordinates.js",
+        "progress.js",
         "causality.js",
         "causality.css",
         "graphs.js",
@@ -200,11 +236,17 @@ def main():
         for group in GROUPS.values()
         for slug, label in group.items()
     }
+    programs = {}
+    for page in pages:
+        if page.startswith("step-"):
+            path = program(Path(page).stem)
+            programs[path.name] = path.read_bytes()
+            (SITE / path.name).write_bytes(programs[path.name])
     cards = catalogue()
     for name, page in pages.items():
         for href in re.findall(r'<a [^>]*?href="([^"]+)"', page):
             link = urlsplit(href)
-            if link.scheme:
+            if link.scheme or link.path in programs:
                 continue
             target = pages[link.path or name]
             if link.path == "elements.html" and link.fragment in cards:

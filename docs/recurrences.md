@@ -1,0 +1,89 @@
+# Carry a value from one step to the next
+
+A *recurrence* uses the previous answer as input to the next step. Imagine calculating square roots on paper, with a separate column of guesses for each number. You can work on several columns at once. Within one column you need the previous guess before you can write the next one.
+
+| Step | Input 1 | Input 2 | Input 4 |
+| --- | ---: | ---: | ---: |
+| Start | 1 | 1 | 1 |
+| First guess | 1 | 1.5 | 2.5 |
+| Second guess | 1 | 1.41667 | 2.05 |
+| Sixth guess | 1 | 1.41421 | 2 |
+
+## Newton's method with six updates
+
+Use the output cell `y[i]` to hold the current guess. `Fin.loop(6)` keeps the six updates as one loop in the generated code. Run the example in a [development checkout](setup.md).
+
+```python
+from __future__ import annotations
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel
+from loopty.executor import emit_code
+
+@kernel
+def root(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = 1.0
+        for step in Fin.loop(6):
+            y[i] = 0.5 * (y[i] + x[i] / y[i])
+
+x = np.array([1., 2., 4.])
+y = np.empty_like(x)
+plan = Schedule(root).simd(root.i)
+print(emit_code(plan))
+plan.compiled()(x=x, y=y)
+np.testing.assert_allclose(y, np.sqrt(x), rtol=1e-14)
+```
+
+Each step averages the guess and the input divided by the guess. Six updates work well for these inputs. The accuracy depends on the starting guess and input range.
+
+`simd(root.i)` asks the compiler to process independent columns together. Try `Schedule(root).simd(root.step)` instead. Loopty raises `IllegalCast` and shows two steps writing the same cell. The write from an earlier step has to reach the next read.
+
+## Horner's method with a variable number of steps
+
+Start with zero. Read the coefficients from highest degree to lowest. At each step multiply the current value by `x` and add the next coefficient. With `[2, -3, 1]` the successive values are `2`, `2*x - 3` and `(2*x - 3)*x + 1`.
+
+```python
+from __future__ import annotations
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel
+
+@kernel
+def horner(
+    x: Arr[Fin[n], Real],
+    a: Arr[Fin[m], Real],
+    y: Arr[Fin[n], Real],
+):
+    for i in y.dom:
+        y[i] = 0.0
+        for k in a.dom:
+            y[i] = y[i] * x[i] + a[k]
+
+x = np.array([-2., 0., 0.5, 3.])
+a = np.array([2., -3., 1.])
+y = np.empty_like(x)
+Schedule(horner).compiled()(x=x, a=a, y=y)
+np.testing.assert_array_equal(y, np.polyval(a, x))
+```
+
+The length of `a` is symbolic here, so `a.dom` already gives a loop. You can also write `Fin.loop(a.dom.size)`.
+
+## Choose how to represent a step
+
+| What should happen? | What to write |
+| --- | --- |
+| Reuse a number in one formula | Bind a Python name such as `v = x[i] + 1.0` and write `y[i] = v * v`. |
+| Build a short formula while tracing | Use `range(3)` or `Fin[3]`. Python visits all three iterations. |
+| Keep a loop in the schedule | Use `Fin.loop(3)` or a symbolic domain. Carry the value in an output cell or a [kernel-local array](locals.md). |
+
+Loopty traces a scheduled loop by visiting one representative step. Reassigning a Python variable created outside that loop to carry state raises a tracing error. Indexing the state lets Loopty check which steps can run together.
+
+When lowering a single unconditional formula over read-only double-precision inputs, Loopty can store repeated additions, products and divisions in private scalar temporaries. A value used twice becomes one calculation with two consumers. The resulting dependency diagram is a directed acyclic graph (DAG). Each arrow points from a calculation to a later use.
+
+```text
+x[i] + 1.0  →  v  ─┬→  first factor   ─┐
+                   └→  second factor  ─┴→  v * v
+```
+
+This sharing applies to generated code. Building long expressions in Python can still cost time during tracing. Use a scheduled loop for many repeated steps.

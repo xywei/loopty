@@ -3531,6 +3531,22 @@ def _streaming_top(expr: Any) -> list[Any]:
     return _top_reductions(expr)
 
 
+def _one_first_cell(text: str, shown: str, term: Any, walk: Any) -> tuple[str, Any]:
+    """The decided row that each instance has one cell before its row's first block.
+
+    The running and offset rows, stated for Lean, take that cell as a
+    coordinate of each instance; this row is what makes the statement one
+    about every instance (:func:`loopty.streaming.first_cells_refuting`).
+    """
+    from loopty.streaming import first_cells_refuting, output_instances
+
+    return (
+        f"{text}: every instance of {shown}'s statement has exactly one cell before "
+        "its row's first block",
+        first_cells_refuting(walk.first, output_instances(term, walk), walk.t),
+    )
+
+
 def _streaming_shown(expr: Any, spelled: Mapping[str, str]) -> str:
     from loopty.streaming import _shown
 
@@ -4802,6 +4818,9 @@ class Schedule:
         The flag a program's checked point sets is no array of the source:
         it is the check's flag.
         """
+        kept = self._kept_path(name)
+        if kept:
+            return kept
         if name in self._handles.root_arrays:
             return self._handles.array_path((), name)
         if any(flag == name for flag, _message in self._term.checks):
@@ -9335,6 +9354,7 @@ class Schedule:
             ),
             reason="lanky.known.fiber_exchange",
             decided=tuple(decided[:1]),
+            blocks=blocks,
         )
         out = self._derive(after, text, recipe, array, step)
         out._blocks = blocks
@@ -9470,9 +9490,10 @@ class Schedule:
             words=(
                 f"{text}: over the reals, after a row's last block each state holds "
                 f"its start and the sum over the row's blocks, {starts}, as "
-                f"{shown}'s statement adds them (running_sum)"
+                f"{shown}'s statement adds them (running_sum_between)"
             ),
-            reason="lanky.known.running_sum",
+            reason="lanky.known.running_sum_between",
+            walk=walk,
             decided=(
                 (
                     f"{text}: the blocks of each row ({spelled_rows}) are one after "
@@ -9493,7 +9514,9 @@ class Schedule:
                     ),
                     None,
                 ),
+                _one_first_cell(text, shown, after, walk),
             ),
+            needs=(2,),
             kept=kept,
             stmts=tuple(
                 identifier
@@ -9574,7 +9597,8 @@ class Schedule:
                 f"{text}: over the reals, {shown} after the last block is unchanged "
                 f"when {states} {kept_as} kept scaled by exp(-{keep}[t]), whatever "
                 f"{keep} holds, and {logs} "
-                "(rescaled_running_sum, exp_of_a_sum, distribute, log_of_a_product)"
+                "(rescaled_running_sum_between, exp_of_a_sum, distribute, "
+                "log_of_a_product)"
             )
             how = (
                 f"{text}: {shown} reads {states} through {through}, so the "
@@ -9584,7 +9608,7 @@ class Schedule:
             words = (
                 f"{text}: over the reals, {shown} after the last block is unchanged "
                 f"when {states} {kept_as} kept scaled by exp(-{keep}[t]), whatever "
-                f"{keep} holds (rescaled_running_sum, exp_of_a_sum, distribute)"
+                f"{keep} holds (rescaled_running_sum_between, exp_of_a_sum, distribute)"
             )
             how = (
                 f"{text}: {shown} reads {states} as a ratio, so the factor "
@@ -9593,11 +9617,18 @@ class Schedule:
         step = Step(
             kind="offset",
             words=words,
-            reason="lanky.known.rescaled_running_sum",
-            decided=((how, None, "structure"),),
+            reason="lanky.known.rescaled_running_sum_between",
+            decided=(
+                _one_first_cell(text, shown, after, walk2),
+                (how, None, "structure"),
+            ),
+            needs=(0,),
+            walk=walk2,
+            walk_before=walk,
             kept=kept,
             stmts=(
                 *walk2.offset.start,
+                *walk2.offset.copies,
                 walk2.offset.step,
                 *(
                     identifier
@@ -9622,7 +9653,7 @@ class Schedule:
         derived, each statement with the step that made it, so a reader sees
         the state FlashAttention keeps without writing it.
         """
-        from loopty.streaming import listing
+        from loopty.streaming import FIRST_BLOCK, listing
 
         roles: dict[str, str] = {}
         walk = self.__dict__.get("_walk")
@@ -9631,6 +9662,8 @@ class Schedule:
             for state in states:
                 for identifier in state.start:
                     roles[identifier] = "the cell before the row's first block"
+                for identifier in state.copies:
+                    roles[identifier] = FIRST_BLOCK.format(keep=state.name)
                 roles[state.step] = "each block of the row, after the one before"
             for identifier in walk.stmts:
                 roles[identifier] = "after the row's last block"
@@ -9885,6 +9918,40 @@ class Schedule:
 
     # }}}
 
+    def _bound_name(self) -> str:
+        """The name the kernel's file binds this schedule to, or ``""``."""
+        fn = getattr(self.__dict__.get("_source"), "fn", None)
+        for name, value in list((getattr(fn, "__globals__", None) or {}).items()):
+            if value is self and not name.startswith("_"):
+                return name
+        return ""
+
+    def _kept_path(self, name: str) -> str:
+        """``streamed.m``: an array a math step keeps, by the schedule the file names.
+
+        The schedule is one the kernel's file binds whose last step is a math
+        step and whose steps kept the array; ``""`` for an array no math step
+        keeps, or none the file names.
+        """
+        rewrites = self.__dict__.get("_rewrites", ())
+        kept_names = {kept.name for rows in rewrites for kept in rows.rewritten.kept}
+        if name not in kept_names:
+            return ""
+        fn = getattr(self.__dict__.get("_source"), "fn", None)
+        for bound, value in list((getattr(fn, "__globals__", None) or {}).items()):
+            if bound.startswith("_") or not isinstance(value, Schedule):
+                continue
+            steps = value.__dict__.get("_steps", ())
+            math = ("rewrite", "split", "running", "offset")
+            if not steps or steps[-1][0] not in math:
+                continue
+            if value.__dict__.get("_source") is not self.__dict__.get("_source"):
+                continue
+            held = value.__dict__.get("_rewrites", ())
+            if any(kept.name == name for rows in held for kept in rows.rewritten.kept):
+                return f"{bound}.{name}"
+        return ""
+
     def __getattr__(self, name: str) -> Any:
         """An array a math step kept, and its nest: ``factored.r_pass``, ``.r_pass.c``.
 
@@ -9906,7 +9973,9 @@ class Schedule:
             if table.name in stored
         ]
         if name in kept:
-            return Kept(self.__dict__["_handles"], (name,), name)
+            path = self._kept_path(name)
+            shown = path.rsplit(".", 1)[0] if path else self._bound_name()
+            return Kept(self.__dict__["_handles"], (name,), name, shown)
         hint = f"; the arrays its math steps keep are {_joined(kept)}" if kept else ""
         raise AttributeError(f"'Schedule' object has no attribute {name!r}{hint}")
 
@@ -13033,6 +13102,13 @@ def _with_bound_maps(
     out = dict(pieces)
     for insn in entry.instructions:
         if insn.id in out or not mapped & insn.within_inames:
+            continue
+        # a statement's sum held once in a private temporary, ``m_step_sum0``
+        # (loopty.lower), is computed at the statement's instance and moves
+        # with it
+        owners = [key for key in pieces if insn.id.startswith(f"{key}_sum")]
+        if owners:
+            out[insn.id] = pieces[max(owners, key=len)]
             continue
         written = set(insn.assignee_var_names())
         bounded = [

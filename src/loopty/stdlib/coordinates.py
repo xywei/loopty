@@ -6,8 +6,9 @@ from dataclasses import dataclass
 
 import islpy as isl
 
+from loopty import window
 from loopty.affine_handles import _statements
-from loopty.footprints import _points_at
+from loopty.footprints import _exact_access, _points_at
 from loopty.handles import Array, Call, Statement
 from loopty.order import _common_domain
 from loopty.schedule import Schedule
@@ -87,19 +88,55 @@ def _traversal(schedule: Schedule, sid: str) -> isl.Map:
     return schedule._reindex.intersect_domain(schedule._origin).apply_range(projection)
 
 
+def _uses(before: Schedule, after: Schedule, producer: str, reader: str) -> isl.Map:
+    """Join direct writes and reads through the original logical cell."""
+    term = before.term
+    name = term.stmt(producer).assignee.array
+    if producer not in after._gone or name not in after.substituted:
+        raise ValueError("at= requires a producer removed by substitution")
+    if term.evaluations or term.reflected:
+        raise ValueError("correspondence needs exact affine accesses")
+    # Leave this producer visible. Expand other substituted arrays so the
+    # surviving statement includes uses through an intermediate as well.
+    through = tuple(a for a in after.substituted if a != name)
+    if through:
+        from loopty.storage_input import composed_source
+
+        term = composed_source(term, through)
+    pair = [term.stmt(producer), term.stmt(reader)]
+    writes = reads = None
+    for access in window.accesses(term, name, pair):
+        cells = _exact_access(access, before._origin_layout, name)
+        cells = cells.intersect_domain(before._origin)
+        if access.kind == "write":
+            writes = cells
+        elif access.stmt.id == reader:
+            reads = cells if reads is None else reads.union(cells)
+    if reads is None:
+        raise ValueError("at= must select a reader of the substituted array")
+    if (
+        writes is None
+        or not writes.is_injective()
+        or not reads.range().is_subset(writes.range())
+    ):
+        raise ValueError("each read needs a unique producer")
+    return writes.apply_range(reads.reverse())
+
+
 def correspondence(
     before: Schedule,
     after: Schedule,
     *,
     of: Array | Call | Statement | None = None,
+    at: Array | Call | Statement | None = None,
 ) -> Correspondence:
-    """Match one statement across two schedules by original instance identity.
+    """Match statement instances or follow a substitution into a reader.
 
     Coordinates follow loop order, including parallel axes. This describes
     the schedule's represented domain, without inferring a serial execution
     order, reduction terms, values, or which data-dependent guards succeed.
     """
-    _common_domain(before, after)
+    _common_domain(before, after, allow_removed=True)
     if of is None:
         ids = [sid for sid in before._layout.stmt_ids if sid not in before._gone]
     else:
@@ -107,7 +144,16 @@ def correspondence(
     if len(ids) != 1:
         raise ValueError("select one scheduled statement with of=")
     (sid,) = ids
-    left, right = _traversal(before, sid), _traversal(after, sid)
-    return Correspondence(
-        left.range(), right.range(), left.reverse().apply_range(right)
-    )
+    left = _traversal(before, sid)
+    links = left.reverse()
+    if at is not None:
+        readers = _statements(after, at, "correspondence")
+        if len(readers) != 1:
+            raise ValueError("select one scheduled reader with at=")
+        (reader,) = readers
+        links = links.apply_range(_uses(before, after, sid, reader))
+        sid = reader
+    elif sid in after._gone:
+        raise ValueError("select a reader of the substituted value with at=")
+    right = _traversal(after, sid)
+    return Correspondence(left.range(), right.range(), links.apply_range(right))

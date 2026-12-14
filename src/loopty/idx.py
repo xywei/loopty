@@ -131,6 +131,21 @@ class _TracedFin(FinType):
 class Fin:
     """Build lanky's finite sort, adding statement loops inside a kernel trace."""
 
+    @staticmethod
+    def loop(bound: Any) -> FinType:
+        """Iterate a statement loop, keeping even a fixed count in the trace.
+
+        As with a symbolic array domain, carry state in an array element.
+        Use ordinary Python iteration for trace-time scalar updates.
+        """
+        if isinstance(bound, Integral) and not isinstance(bound, bool):
+            if bound < 0:
+                raise ValueError("Fin.loop needs a nonnegative count")
+            return _TracedFin(int(bound))
+        if isinstance(bound, prim.ExpressionNode):
+            return Fin[bound]
+        raise TypeError("Fin.loop needs an integer or symbolic count")
+
     def __class_getitem__(cls, bound: Any) -> FinType:
         if isinstance(bound, Integral):
             return LankyFin[int(bound)]

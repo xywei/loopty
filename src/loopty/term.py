@@ -368,7 +368,9 @@ class Stmt:
     ``q_0``. A message that names an instance names it by both, ``R[i, a,
     b] = -R[i, a - 2, b + 2] (l2p.py:269) at i=0, a=3, b=7``, rather than
     by ``id``. Both are empty for a term written by hand, which is then
-    named by ``id``.
+    named by ``id``. ``role`` says in words where a statement a schedule's
+    step made runs, ``the cell before the row's first block``, which names
+    it where its text and line are another statement's too.
 
     ``unrolled`` lists the sums over a ``Fin`` of a number whose terms the
     statement adds one by one, each as ``(binder, count)``:
@@ -394,6 +396,7 @@ class Stmt:
     spelled: tuple[str, ...] = ()
     unrolled: tuple[tuple[str, int], ...] = ()
     path: tuple[tuple[Expression, isl.Set], ...] = ()
+    role: str = ""
 
     def __post_init__(self) -> None:
         _check_domains(self.domain, self.loop_domain, f"statement {self.id}")
@@ -877,6 +880,9 @@ class Term:
     post: Expression | None
     reflected: tuple[tuple[str, Expression], ...] = ()
     temporaries: tuple[tuple[str, ArrType], ...] = ()
+    #: The temporaries a kernel declares ``Scratch[...]``: its own arrays, which
+    #: no caller passes and which it reads only where it wrote them.
+    scratch: tuple[str, ...] = ()
     offsets: tuple[tuple[str, str | None], ...] = ()
     where: str = ""
     temporaries_like: tuple[tuple[str, str], ...] = ()

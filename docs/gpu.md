@@ -249,3 +249,5 @@ for seed in 1753 2111 3539; do
         --relu --pipeline-pairs --cuda-graph --dgemm --seed "$seed"
 done
 ```
+
+[Performance walkthroughs](showcases.md) include a neighbor exchange and a fused GPU output.

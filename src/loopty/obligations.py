@@ -1134,7 +1134,11 @@ def stated_writers(term: Term, writers: Sequence[Stmt]) -> list[Stmt]:
 
 
 def written_before(
-    term: Term, array: str, writers: Sequence[Stmt], places: Sequence[tuple]
+    term: Term,
+    array: str,
+    writers: Sequence[Stmt],
+    places: Sequence[tuple],
+    owed: bool = False,
 ) -> tuple[Any, list[list[Any]]] | None:
     """Whether every read of ``array`` sees a cell an earlier instance wrote.
 
@@ -1192,7 +1196,10 @@ def written_before(
         else:
             missing = read_points
         missing = flow.assume_sizes(missing, sizes)
-        if not missing.is_empty():
+        if not missing.is_empty() and not owed:
+            # a read of what the array held when the kernel was called; a
+            # scratch holds nothing then, and its fact is ``owed``: the reads
+            # no earlier write precedes are the question, which refutes it
             return None
         relations.append(per_writer)
         piece = isl.UnionSet.from_set(missing.set_tuple_name(f"read{k}"))

@@ -1494,11 +1494,47 @@ def _shared_sums(
     )
 
 
-def _share_calls(
+def _scalar_dag(
+    expr: Any, builder: _Builder, written: set[str], key: _Keys
+) -> tuple[list[Any], ...]:
+    """Group uses in a single binary64 formula over immutable input elements.
+
+    Stop at array reads. Count outgoing edges once per distinct parent, so
+    sharing a whole subtree doesn't create a temporary for every child.
+    Other operations, including guards and casts, keep their evaluation site.
+    """
+    uses: dict[int, list[Any]] = {}
+    pending = [expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, prim.Subscript):
+            if not isinstance(node.aggregate, prim.Variable):
+                return ()
+            name = node.aggregate.name
+            if (
+                name in written or name not in builder.arr_types
+                or compiled_storage(builder.arr_types[name].dtype) != np.float64
+                or not all(isinstance(i, prim.Variable | int) for i in node.index_tuple)
+            ):
+                return ()
+        elif isinstance(node, prim.Sum | prim.Product | prim.Quotient):
+            group = uses.setdefault(key(node), [])
+            group.append(node)
+            if len(group) == 1:
+                if isinstance(node, prim.Quotient):
+                    pending.extend((node.numerator, node.denominator))
+                else:
+                    pending.extend(node.children)
+        elif type(node) not in (float, np.float64):
+            return ()
+    return tuple(group for group in uses.values() if len(group) > 1)
+
+
+def _share_scalars(
     insns: list[Any], builder: _Builder, statements: dict[str, str],
-    owners: dict[str, str],
+    owners: dict[str, str], *, math_calls: bool,
 ) -> list[Any]:
-    """Compute repeated elementary calls once per point in one loop nest.
+    """Share arithmetic within one statement and math calls across statements.
 
     Group consumers only when they have identical loops and predecessors.
     Leave conditional bodies, reductions and external calls untouched. The
@@ -1508,10 +1544,15 @@ def _share_calls(
     """
     written = {name for insn in insns for name in insn.assignee_var_names()}
     calls: dict[tuple, list[tuple[Any, Any]]] = {}
+    groups = []
     key = _Keys()
     skip = (LoopyReduction, prim.If, prim.LogicalAnd, prim.LogicalOr)
     for insn in insns:
         if insn.id not in statements or insn.predicates:
+            continue
+        for uses in _scalar_dag(insn.expression, builder, written, key):
+            groups.append([(node, insn) for node in uses])
+        if not math_calls:
             continue
         candidates = []
         for node in walk(insn.expression):
@@ -1532,15 +1573,16 @@ def _share_calls(
     replacements: dict[str, dict[int, str]] = {}
     definitions = {}
     taken = {insn.id for insn in insns}
-    for uses in calls.values():
+    for uses in [*calls.values(), *groups]:
         if len(uses) < 2:
             continue
-        name = builder.fresh_argument(f"shared_call_{len(definitions)}")
+        kind = "call" if isinstance(uses[0][0], prim.Call) else "scalar"
+        name = builder.fresh_argument(f"shared_{kind}_{len(definitions)}")
         while name in taken:
             name = builder.fresh_argument(name + "_")
         taken.add(name)
-        for call, insn in uses:
-            replacements.setdefault(insn.id, {})[id(call)] = name
+        for node, insn in uses:
+            replacements.setdefault(insn.id, {})[id(node)] = name
         definitions[name] = uses[0]
     if not definitions:
         return insns
@@ -1553,20 +1595,25 @@ def _share_calls(
         def get_cache_key(self, expr: Any) -> int:
             return id(expr)
 
+        def expand(self, expr: Any) -> Any:
+            return getattr(super(), expr.mapper_method)(expr)
+
         def map_call(self, expr: Any) -> Any:
             if (name := self.names.get(id(expr))) is not None:
                 return prim.Variable(name)
-            return super().map_call(expr)
+            return self.expand(expr)
+
+        map_sum = map_product = map_quotient = map_call
 
     def replace(insn: Any, body: Any) -> Any:
         depends = insn.depends_on | (definitions.keys() & _names_in(body))
         return insn.copy(expression=body, depends_on=frozenset(depends))
 
-    builder.shared_calls.update(definitions)
+    builder.shared_scalars.update(definitions)
     out = []
-    for name, (call, insn) in definitions.items():
+    for name, (node, insn) in definitions.items():
         mapper = ByName(insn.id)
-        body = prim.Call(call.function, tuple(mapper(p) for p in call.parameters))
+        body = mapper.expand(node)
         owners[name] = statements[insn.id]
         out.append(replace(insn.copy(id=name, assignee=prim.Variable(name)), body))
     for insn in insns:
@@ -3330,7 +3377,7 @@ class _Builder:
         #: The private temporaries that hold a statement's sums once each
         #: (:func:`_shared_sums`).
         self.shared_sums: set[str] = set()
-        self.shared_calls: set[str] = set()
+        self.shared_scalars: set[str] = set()
         self._renames: list[dict[str, str]] = []
         #: The statement whose expressions are being lowered, which is the
         #: other half of a reduction's key.
@@ -4967,8 +5014,10 @@ def lower_generic(
     _refuse_redefined_inames(merged, term)
     insns = _restore_narrower_domains(insns, own_domains, merged)
     called = _called_functions(term)
-    if called & MATH_FUNCTIONS:
-        insns = _share_calls(insns, builder, statement_of, sum_statements)
+    insns = _share_scalars(
+        insns, builder, statement_of, sum_statements,
+        math_calls=bool(called & MATH_FUNCTIONS),
+    )
 
     args, array_args, value_args, outputs = _arguments(
         term, builder, domains, count_ids, insns
@@ -5570,7 +5619,7 @@ def _arguments(
         and name not in temporaries
         and name not in tables
         and name not in builder.shared_sums
-        and name not in builder.shared_calls
+        and name not in builder.shared_scalars
     ]
     scalars = {name for name, typ in term.params if not isinstance(typ, ArrType)}
 
@@ -5736,7 +5785,7 @@ def _arguments(
     for name, values in term.tables:
         args.append(_table(name, values, builder.target))
         declared.add(name)
-    for name in sorted(builder.shared_sums | builder.shared_calls):
+    for name in sorted(builder.shared_sums | builder.shared_scalars):
         args.append(
             lp.TemporaryVariable(
                 name, None, shape=(), address_space=lp.AddressSpace.PRIVATE

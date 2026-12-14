@@ -110,3 +110,19 @@ header{gap:8px}
 #points button[aria-pressed="true"]{background:#78421a;color:white}
 #points button:hover:enabled{border-color:currentColor}
 #points output{font-weight:600;font-size:.94em}
+#protocol-lab{border:1px solid var(--rule);padding:1em;border-radius:10px;background:white}
+#protocol-lab :is(select,button){max-width:100%;font:inherit;padding:.3em .6em;margin:.2em 0}
+#workers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:1em;margin:1em 0}
+#workers section{padding:1em;background:#f4f6f2}
+#workers section div{white-space:pre-line;font:15px/1.6 monospace}
+#workers ol{padding:0;list-style:none}
+#workers li{padding:.35em .6em}
+#workers .next{background:#ffe5ad}
+#workers .done{background:#dbeee3}
+#workers .blocked{background:#ffe1d6;color:#823217}
+.step-tools{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem 1.1rem;margin:1.1rem 0;padding:1rem;background:#e3efe8;border-radius:.4rem;font-size:.9em}
+.step-tools a:first-child{padding:.5em .8em;background:var(--green);color:white;text-decoration:none;border-radius:.25rem}
+.step-tools span{flex-basis:100%}
+.listing summary{cursor:pointer;padding:1em;background:#e3efe8;color:var(--green);font-weight:bold}
+.listing pre{max-height:75vh;overflow:auto}
+.listing .codebar select{min-width:0;max-width:55%;margin:0 .5em;padding:.3em;background:#282a36;color:white;font:inherit;border:1px solid #71788c;border-radius:.3em}
