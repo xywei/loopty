@@ -8388,15 +8388,22 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         sizes |= _free_size_names([_fin_bound_of(returns)])
     if result is not None:
         params.append((result.name, result.type))
+    # a parameter written Scratch[...] is the kernel's own array: no caller
+    # passes it, and the term keeps it with the arrays a kernel makes
+    scratch = set(getattr(kernel, "scratch", ()) or ())
+    made = tuple((pname, typ) for pname, typ in params if pname in scratch)
+    params = [(pname, typ) for pname, typ in params if pname not in scratch]
     term = Term(
         name=name,
         params=tuple(params),
+        # the kernel's scratch, then the temporaries its body declares
+        temporaries=(*made, *tracer.temporaries.items()),
+        scratch=tuple(pname for pname, _ in made),
         sizes=tuple(sorted(sizes - set(types))),
         stmts=tuple(tracer.stmts),
         post=post,
         reflected=tracer.reflections.items(),
         tables=tuple(tracer.tables.items()),
-        temporaries=tuple(tracer.temporaries.items()),
         temporaries_like=tuple(tracer.inherits.items()),
         calls=tuple(tracer.calls),
         evaluations=tracer.evaluations,

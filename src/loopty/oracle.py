@@ -100,6 +100,14 @@ def _sample_full(a_set: isl.Set) -> tuple[tuple[int, ...], dict[str, int]] | Non
     """
     if a_set.is_empty():
         return None
+    if isinstance(a_set, isl.UnionSet):
+        # a union over several statements' spaces: one of its sets, sampled
+        pieces = a_set.get_set_list()
+        a_set = next(
+            piece
+            for piece in (pieces.get_at(k) for k in range(pieces.n_set()))
+            if not piece.is_empty()
+        )
     point = a_set.sample_point()
     n_dims = a_set.dim(isl.dim_type.set)
     coordinates = tuple(
