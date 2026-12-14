@@ -42,6 +42,10 @@ at once, so we time the whole operation.
 
 ## Read the schedule by following one answer
 
+Follow the checked schedule. Choose a cell and drag the slider back to see where it came from. Gold marks coordinates that moved or changed.
+
+<div id="trace"></div>
+
 Take output cell `C[133,70]` in a square product with 1,024 terms per
 dot product. The first three calls to `assume` fix the dimensions. The
 example allocates arrays of exactly these sizes. With `OPTIONS["three"]`,
@@ -147,10 +151,29 @@ original choices and all alternatives.
 
 The earlier results above used the original benchmark drivers. The single
 file implements the same three-stage idea with different indexing code,
-adds spare-slot layouts and compares more library algorithms. An offline
-SM90 build with CUDA 12.9 compiled all eight candidates without register
-spills. In that build the `three` and `spare` kernels each needed 128
-registers per thread. That observation alone cannot predict their speed.
+adds spare-slot layouts and compares more library algorithms. Here are
+the results from that file on one Hopper GPU with CuPy 14.2 and CUDA 13.2.
+Each row reports median microseconds over three inputs. Pick the fastest
+library path separately on every input before taking its median.
+
+| Output side | Terms | Fixed choice | Example | Library | Faster on |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 1,024 | 32 | `small` | 9.96 | 11.72 | 3 of 3 |
+| 1,024 | 1,024 | `four` | 49.90 | 49.97 | 2 of 3 |
+| 4,096 | 4,096 | `wide_three` | 3,062.26 | 2,968.42 | 0 of 3 |
+
+The thin product wins by 1.18×. A 64 × 32 block needs only two panels
+of 16 terms each. Saving a trip through device memory for the output
+matters more when the dot product is short. At 1,024 terms the difference
+is about 0.1%, effectively a tie. At 4,096 terms the wider block
+reuses data across 128 rows but needs 216 registers per thread. The
+library wins by about 3%. A register count alone cannot tell us why.
+
+The [measurements](device-runs/step04-gpu.csv) include two tuning runs
+on seed 4041. We kept `four` and `wide_three` from the first of those
+runs and used the earlier thin-product geometry for `small`. A broader
+search favored five stages at 4,096 on that seed. That variation is one
+reason to freeze the choices before measuring on fresh inputs.
 
 Use a Hopper GPU with CuPy, CUDA 13, `nvcc`, cuBLAS and cuBLASLt. The
 program prints one JSON record per shape. Start with a tuning run.
@@ -161,12 +184,13 @@ python step_04.py --gpu --sizes 1024 4096 --seed 4041 --sweep
 
 Find `candidate` in each record. Lock those names in size order with
 `--pick` before testing fresh inputs. The following command illustrates
-a choice of `three` at both sizes. For a thin product add `--depth 32`
-to both commands. This option sets the total number of terms per output.
+the choices in the table. The `--depth` option sets the total number of
+terms per output.
 
 ```sh
 for seed in 4042 4043 4044; do
-    python step_04.py --gpu --sizes 1024 4096 --seed "$seed" --pick three three
+    python step_04.py --gpu --sizes 1024 4096 --seed "$seed" --pick four wide_three
+    python step_04.py --gpu --sizes 1024 --depth 32 --seed "$seed" --pick small
 done
 ```
 

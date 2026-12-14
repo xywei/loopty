@@ -1,0 +1,467 @@
+{
+  "sha256": "0ac8c5bbab172909b68355381d1bac75977d54cc3bb2f484020f92c3a173f5ac",
+  "traces": [
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 133,
+        "j": 70
+      },
+      "sizes": {
+        "m": 1024,
+        "n": 1024,
+        "k": 1024
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 133,
+            "j": 70
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(linear.m == 1024)",
+          "coordinates": {
+            "i": 133,
+            "j": 70
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(linear.n == 1024)",
+          "coordinates": {
+            "i": 133,
+            "j": 70
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(linear.k == 1024)",
+          "coordinates": {
+            "i": 133,
+            "j": 70
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(linear.i, 64)",
+          "coordinates": {
+            "i.outer": 2,
+            "i.inner": 5,
+            "j": 70
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(linear.j, 64)",
+          "coordinates": {
+            "i.outer": 2,
+            "i.inner": 5,
+            "j.outer": 1,
+            "j.inner": 6
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(linear.t, 8)",
+          "coordinates": {
+            "i.outer": 2,
+            "i.inner": 5,
+            "j.outer": 1,
+            "j.inner": 6
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(linear.i.outer, linear.j.outer, linear.i.inner, linear.j.inner)",
+          "coordinates": {
+            "i.outer": 2,
+            "j.outer": 1,
+            "i.inner": 5,
+            "j.inner": 6
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 63,
+        "j": 63
+      },
+      "sizes": {
+        "m": 1024,
+        "n": 1024,
+        "k": 1024
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 63,
+            "j": 63
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(linear.m == 1024)",
+          "coordinates": {
+            "i": 63,
+            "j": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(linear.n == 1024)",
+          "coordinates": {
+            "i": 63,
+            "j": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(linear.k == 1024)",
+          "coordinates": {
+            "i": 63,
+            "j": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(linear.i, 64)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 63,
+            "j": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(linear.j, 64)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 63,
+            "j.outer": 0,
+            "j.inner": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(linear.t, 8)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 63,
+            "j.outer": 0,
+            "j.inner": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(linear.i.outer, linear.j.outer, linear.i.inner, linear.j.inner)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 63,
+            "j.inner": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 64,
+        "j": 64
+      },
+      "sizes": {
+        "m": 1024,
+        "n": 1024,
+        "k": 1024
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 64,
+            "j": 64
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(linear.m == 1024)",
+          "coordinates": {
+            "i": 64,
+            "j": 64
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(linear.n == 1024)",
+          "coordinates": {
+            "i": 64,
+            "j": 64
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(linear.k == 1024)",
+          "coordinates": {
+            "i": 64,
+            "j": 64
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(linear.i, 64)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0,
+            "j": 64
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(linear.j, 64)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0,
+            "j.outer": 1,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(linear.t, 8)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0,
+            "j.outer": 1,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(linear.i.outer, linear.j.outer, linear.i.inner, linear.j.inner)",
+          "coordinates": {
+            "i.outer": 1,
+            "j.outer": 1,
+            "i.inner": 0,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

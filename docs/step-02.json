@@ -1,0 +1,732 @@
+{
+  "sha256": "0ae5660c8fca896fed9c8334391c59272fa8b35671b5c0647ced1374e643fdf9",
+  "traces": [
+    {
+      "array": "V",
+      "statement": "S0_V",
+      "point": {
+        "r": 2,
+        "j": 13
+      },
+      "sizes": {
+        "m": 4,
+        "n": 24
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": null,
+          "tags": {},
+          "evidence": [],
+          "description": "This statement has not been introduced yet."
+        },
+        {
+          "edit": "rewrite(dense.Y, by=two_passes, keep=('V',))",
+          "coordinates": {
+            "V.r": 2,
+            "V.j": 13
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "This edit introduces the selected statement."
+        },
+        {
+          "edit": "assume(dense.n % 8 == 0)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j": 13
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(dense.V.j, 8)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j.outer": 1,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(dense.j, 8)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j.outer": 1,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(dense.V.j.outer, dense.V.r)",
+          "coordinates": {
+            "V.j.outer": 1,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "interchange(dense.j.outer, dense.i)",
+          "coordinates": {
+            "V.j.outer": 1,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(dense.V.j.outer, dense.j.outer)",
+          "coordinates": {
+            "j.outer": 1,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(dense.V, lambda r, j: (r, j % 8))",
+          "coordinates": {
+            "j.outer": 1,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          2,
+          13
+        ],
+        "slot": [
+          2,
+          5
+        ],
+        "previous": [
+          2,
+          5
+        ],
+        "next": [
+          2,
+          21
+        ],
+        "writer": "V via S0_V(r=2, j=13)",
+        "readers": 4,
+        "first_read": "Y via S0(i=0, j=13)",
+        "last_read": "Y via S0(i=3, j=13)"
+      }
+    },
+    {
+      "array": "V",
+      "statement": "S0_V",
+      "point": {
+        "r": 2,
+        "j": 5
+      },
+      "sizes": {
+        "m": 4,
+        "n": 24
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": null,
+          "tags": {},
+          "evidence": [],
+          "description": "This statement has not been introduced yet."
+        },
+        {
+          "edit": "rewrite(dense.Y, by=two_passes, keep=('V',))",
+          "coordinates": {
+            "V.r": 2,
+            "V.j": 5
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "This edit introduces the selected statement."
+        },
+        {
+          "edit": "assume(dense.n % 8 == 0)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(dense.V.j, 8)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j.outer": 0,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(dense.j, 8)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j.outer": 0,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(dense.V.j.outer, dense.V.r)",
+          "coordinates": {
+            "V.j.outer": 0,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "interchange(dense.j.outer, dense.i)",
+          "coordinates": {
+            "V.j.outer": 0,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(dense.V.j.outer, dense.j.outer)",
+          "coordinates": {
+            "j.outer": 0,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(dense.V, lambda r, j: (r, j % 8))",
+          "coordinates": {
+            "j.outer": 0,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          2,
+          5
+        ],
+        "slot": [
+          2,
+          5
+        ],
+        "previous": null,
+        "next": [
+          2,
+          13
+        ],
+        "writer": "V via S0_V(r=2, j=5)",
+        "readers": 4,
+        "first_read": "Y via S0(i=0, j=5)",
+        "last_read": "Y via S0(i=3, j=5)"
+      }
+    },
+    {
+      "array": "V",
+      "statement": "S0_V",
+      "point": {
+        "r": 2,
+        "j": 21
+      },
+      "sizes": {
+        "m": 4,
+        "n": 24
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": null,
+          "tags": {},
+          "evidence": [],
+          "description": "This statement has not been introduced yet."
+        },
+        {
+          "edit": "rewrite(dense.Y, by=two_passes, keep=('V',))",
+          "coordinates": {
+            "V.r": 2,
+            "V.j": 21
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "This edit introduces the selected statement."
+        },
+        {
+          "edit": "assume(dense.n % 8 == 0)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j": 21
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(dense.V.j, 8)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j.outer": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(dense.j, 8)",
+          "coordinates": {
+            "V.r": 2,
+            "V.j.outer": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(dense.V.j.outer, dense.V.r)",
+          "coordinates": {
+            "V.j.outer": 2,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "interchange(dense.j.outer, dense.i)",
+          "coordinates": {
+            "V.j.outer": 2,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(dense.V.j.outer, dense.j.outer)",
+          "coordinates": {
+            "j.outer": 2,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(dense.V, lambda r, j: (r, j % 8))",
+          "coordinates": {
+            "j.outer": 2,
+            "V.r": 2,
+            "V.j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          2,
+          21
+        ],
+        "slot": [
+          2,
+          5
+        ],
+        "previous": [
+          2,
+          13
+        ],
+        "next": null,
+        "writer": "V via S0_V(r=2, j=21)",
+        "readers": 4,
+        "first_read": "Y via S0(i=0, j=21)",
+        "last_read": "Y via S0(i=3, j=21)"
+      }
+    },
+    {
+      "array": "Y",
+      "statement": "S0",
+      "point": {
+        "i": 3,
+        "j": 13
+      },
+      "sizes": {
+        "m": 4,
+        "n": 24
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 3,
+            "j": 13
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "rewrite(dense.Y, by=two_passes, keep=('V',))",
+          "coordinates": {
+            "i": 3,
+            "j": 13
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Change the formula. The coordinates alone cannot prove it."
+        },
+        {
+          "edit": "assume(dense.n % 8 == 0)",
+          "coordinates": {
+            "i": 3,
+            "j": 13
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "split(dense.V.j, 8)",
+          "coordinates": {
+            "i": 3,
+            "j": 13
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "split(dense.j, 8)",
+          "coordinates": {
+            "i": 3,
+            "j.outer": 1,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "interchange(dense.V.j.outer, dense.V.r)",
+          "coordinates": {
+            "i": 3,
+            "j.outer": 1,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "interchange(dense.j.outer, dense.i)",
+          "coordinates": {
+            "j.outer": 1,
+            "i": 3,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "fuse(dense.V.j.outer, dense.j.outer)",
+          "coordinates": {
+            "j.outer": 1,
+            "i": 3,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(dense.V, lambda r, j: (r, j % 8))",
+          "coordinates": {
+            "j.outer": 1,
+            "i": 3,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

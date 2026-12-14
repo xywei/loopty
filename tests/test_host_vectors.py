@@ -4,9 +4,10 @@ import numpy as np
 import pytest
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, kernel
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.executor import emit_code
 from loopty.math import abs, cosh, sqrt
+from loopty.schedule import IllegalCast
 from loopty.stdlib.host_vectors import vectorize
 
 
@@ -136,3 +137,116 @@ def test_unsupported_edits_and_precision():
     outer = vectorize(Schedule(samples).parallel(samples.i), samples.j, 4)
     assert "#pragma omp parallel for" in outer.source
     assert "vector_size(32)" in outer.source
+
+
+@kernel
+def dots(
+    a: Arr[Fin[m], Fin[n], Real.reassoc],  # noqa: F821
+    b: Arr[Fin[n], Real.reassoc],  # noqa: F821
+    y: Arr[Fin[m], Real.reassoc],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = reduce_sum(a[i, j] * b[j] for j in b.dom)
+
+
+@kernel
+def strict(
+    x: Arr[Fin[m], Fin[n], Real.exact],  # noqa: F821
+    y: Arr[Fin[m], Real.exact],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = reduce_sum(x[i, j] for j in x.dom[i])
+
+
+@kernel
+def reciprocal(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = 1.0 / x[i]
+
+
+@pytest.mark.parametrize("masked", [False, True])
+@pytest.mark.parametrize("width", [2, 4, 8])
+def test_lane_sums(width, masked):
+    plan = Schedule(dots).realize(dots.y, tree=True)
+    op = vectorize(plan, dots.j, width, masked=masked)
+    assert op.schedule.reassociated == {"y"}
+    assert op.masked == masked
+    assert "ltv_sum += ltv_result" in op.source
+    assert ("ltv_count" in op.source) == masked
+    run = op.compiled()
+    rng = np.random.default_rng(13)
+    for n in (0, 1, width - 1, width, width + 1, 2 * width + 3):
+        x = rng.normal(size=3 * n + 2)
+        x[0] = x[-1] = np.nan
+        a = x[1:-1].reshape(3, n)
+        b = rng.normal(size=n)
+        result = np.full(5, -2.0)
+        run(a=a, b=b, y=result[1:-1])
+        np.testing.assert_allclose(result[1:-1], a @ b, atol=1e-14, rtol=1e-14)
+        np.testing.assert_array_equal(result[[0, -1]], -2.0)
+
+
+def test_vector_sum_permissions():
+    with pytest.raises(ValueError, match="realize"):
+        vectorize(Schedule(dots), dots.j, 4)
+    with pytest.raises(ValueError, match="realize"):
+        vectorize(Schedule(dots).realize(dots.y, tree=False), dots.j, 4)
+    with pytest.raises(IllegalCast, match="exact"):
+        Schedule(strict).realize(strict.y)
+    with pytest.raises(ValueError, match="only reduction axis"):
+        vectorize(Schedule(dots).realize(dots.y), dots.i, 4)
+    with pytest.raises(ValueError, match="masked"):
+        vectorize(Schedule(scale), scale.i, 4, masked=1)
+
+
+def test_masked_loads_and_stores():
+    op = vectorize(Schedule(reciprocal), reciprocal.i, 4, masked=True)
+    assert "ltv_x0[ltv_j] = ltv_x0[0]" in op.source
+    call = op.compiled()
+    for n in range(10):
+        x = np.arange(1.0, n + 1.0)
+        out = np.full(n + 2, 77.0)
+        call(x=x, y=out[1:-1])
+        np.testing.assert_array_equal(out[1:-1], 1 / x)
+        np.testing.assert_array_equal(out[[0, -1]], 77.0)
+
+
+@kernel
+def positive_root(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in y.dom:
+        if x[i] > 0.0:
+            y[i] = sqrt(x[i])
+
+
+def test_masked_predicate_compacts_and_scatters():
+    op = vectorize(Schedule(positive_root), positive_root.i, 4, masked=True)
+    assert "ltv_pos" in op.source
+    call = op.compiled()
+    x = np.array([-1.0, 4.0, -2.0, 16.0, -2.0, -3.0, -4.0, -5.0, 25.0, -6.0, 36.0])
+    for n in (0, 1, 3, 4, 5, 8, 10, 11):
+        out = np.full(13, -10.0)
+        call(x=x[:n], y=out[1 : n + 1])
+        expected = np.full_like(out, -10.0)
+        np.sqrt(x[:n], out=expected[1 : n + 1], where=x[:n] > 0)
+        np.testing.assert_array_equal(out, expected)
+
+
+@kernel
+def columns(
+    a: Arr[Fin[m], Fin[n], Real],  # noqa: F821
+    b: Arr[Fin[m], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for j in y.dom:
+        y[j] = reduce_sum(a[i, j] * b[i] for i in b.dom)
+
+
+def test_strided_reduction_refused():
+    with pytest.raises(ValueError, match="stride-one"):
+        vectorize(Schedule(columns).realize(columns.y), columns.i, width=4)

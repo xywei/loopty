@@ -191,3 +191,32 @@ Each timed batch repeats the same two-step problem on fixed input. The
 code shuffles the order per round and reports the median of the slower
 rank's time per call. Compilation, setup and validation happen outside
 the timed region.
+
+## What changed across two machines?
+
+We ran one rank per machine with MPICH 5.0.2 and mpi4py 4.1.2.
+`--separate-nodes` asks MPI to form groups that can share memory and
+rejects a placement if any group has more than one rank. Replace the
+host names with two machines in your allocation. Give each rank one core.
+
+```sh
+mpiexec -hosts host-a,host-b -n 2 python step_05.py --mpi --separate-nodes --rows 32 --width 64 --rounds 31 --batch 100
+mpiexec -hosts host-a,host-b -n 2 python step_05.py --mpi --separate-nodes --rows 128 --width 4096 --rounds 31 --batch 8
+```
+
+Each entry gives the first run and a repeat in microseconds. We added
+the placement check for the repeat. The grid sizes are per rank.
+
+| Schedule | 32 × 64 | 128 × 4,096 |
+| --- | ---: | ---: |
+| Two exchanges | 203.68 / 210.73 | 1,849.59 / 1,777.44 |
+| One exchange | 116.53 / 119.87 | 1,655.88 / 1,615.92 |
+| Persistent | 90.31 / 88.08 | 1,509.15 / 1,494.44 |
+| Wait first | 105.53 / 103.26 | 1,533.62 / 1,510.05 |
+| Overlap | 94.83 / 93.01 | 1,474.57 / 1,455.18 |
+
+The small grid favors reusing requests and keeping the computation
+together. In the repeat this saved 122.65 µs per pair of updates, a
+2.39× speedup. On the larger grid, doing interior work while messages
+were in flight saved about 55 µs compared with waiting first. Only
+that last comparison isolates the effect of moving the wait.

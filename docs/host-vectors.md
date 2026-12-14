@@ -11,14 +11,14 @@ column      0   1   2   3     4   5   6   | next row
 
 The [host vector adapter](../src/loopty/stdlib/host_vectors.py) emits a
 vector load, arithmetic and a vector store in C for each complete group.
-The original loop handles the tail. This lets us try a specific group
+By default the original loop handles the tail. This lets us try a specific group
 size without requiring padding or reading beyond a row.
 
 ## A row of distances
 
 Each row below has a different center. For every horizontal coordinate
 `x`, find its distance from that center at a vertical separation of one.
-Save both blocks in one file and run it in a [development checkout](setup.md)
+Save the next two blocks in one file and run it in a [development checkout](setup.md)
 with GCC or Clang.
 
 ```python
@@ -77,14 +77,112 @@ for n in (1, 4, 7, 8):
    evaluates just those three distances. Even the square root runs only on
    active data.
 
+## Add a row of products
+
+A **reduction** combines many values into one. Take the dot product of
+each row with the same vector. Save this example as a separate file.
+
+```python
+from __future__ import annotations
+
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.stdlib.host_vectors import vectorize
+
+@kernel
+def dots(
+    a: Arr[Fin[m], Fin[n], Real.reassoc],
+    b: Arr[Fin[n], Real.reassoc],
+    y: Arr[Fin[m], Real.reassoc],
+):
+    for i in y.dom:
+        y[i] = reduce_sum(a[i, j] * b[j] for j in b.dom)
+
+base = Schedule(dots).with_host_isa(contract=False)
+tree = base.realize(dots.y, tree=True)
+op = vectorize(tree, dots.j, width=4, masked=True)
+print(op.schedule.reassociated, op.source)
+a = np.arange(1., 15.).reshape(2, 7)
+b = np.ones(7)
+y = np.empty(2)
+op.compiled()(a=a, b=b, y=y)
+np.testing.assert_array_equal(y, [28., 77.])
+```
+
+For the first row, picture four people each keeping a running total.
+They read four numbers at a time. A mask tells the fourth person to
+skip the final turn.
+
+```text
+                         Lane 0   Lane 1   Lane 2   Lane 3
+First four products         1        2        3        4
+Last three products         5        6        7        —
+Each lane's total           6        8       10        4
+Combine lanes               6 + 8 + 10 + 4 = 28
+```
+
+Every index `j` has a unique group `j // 4` and lane `j % 4`.
+Each product therefore enters exactly one partial sum. An empty row
+contributes zero. With `masked=False` the implementation combines the
+complete groups first, then adds the remaining products one by one.
+
+Both versions can change rounding. `Real.reassoc` allows regrouping
+the additions. `realize(dots.y, tree=True)` explicitly requests this
+choice and records it on the schedule. Loopty refuses a tree for an
+exact floating-point sum. The `contract=False` setting separately
+keeps products and additions from fusing. Compare against a suitable
+numerical reference for your data, especially if terms nearly cancel.
+
+## Skip individual lanes safely
+
+A **mask** says which positions are active. A partial group uses only
+its first few positions. A data-dependent condition can leave gaps.
+Here a negative input must leave its output untouched.
+
+```python
+from __future__ import annotations
+
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel
+from loopty.math import sqrt
+from loopty.stdlib.host_vectors import vectorize
+
+@kernel
+def roots(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        if x[i] > 0.0:
+            y[i] = sqrt(x[i])
+
+op = vectorize(Schedule(roots), roots.i, width=4, masked=True)
+x = np.array([-1., 4., -2., 16., 25.])
+y = np.full_like(x, -9.)
+op.compiled()(x=x, y=y)
+np.testing.assert_array_equal(y, [-9., 2., -9., 4., 5.])
+```
+
+The first group has active positions 1 and 3. The generated loop
+collects these positions, computes the square roots together and stores
+only those two answers. Empty groups skip the calculation. To fill unused
+arithmetic lanes it repeats the first valid input, avoiding a spurious
+square root of a negative number. For an unguarded tail, a bounded copy
+reads only the active bytes. A masked sum excludes filler terms before
+accumulation.
+
+This implements masks in portable GCC and Clang vector code. The extra
+indexing can cost more than a scalar loop. Inspect the emitted code and
+measure the workload before relying on a gain.
+
 ## What the adapter supports
 
 Apply `vectorize` as the last step on a C schedule. You can first use
 `assume`, `interchange`, `parallel` on an outer loop and `with_host_isa`.
-The adapter accepts one unconditional assignment over a rectangular domain
-of doubles, with 2, 4 or 8 lanes. Inputs may be scalar parameters, values
-shared by every lane, or consecutive elements along the last axis. A
-transpose, reduction, guard or extra temporary needs a different lowering.
+Choose one pointwise store or one unguarded sum over a single reduction
+axis on a rectangular domain of doubles, with 2, 4 or 8 lanes. Inputs
+may be scalar parameters, values shared by every lane, or consecutive
+elements along the last axis. A transpose, nested reduction, additional
+temporary or multiple writes needs a different lowering.
 
 Addition, subtraction, multiplication and division use C vector arithmetic.
 The adapter applies `sqrt`, `abs`, `sin`, `cos`, `exp`, `log`, `sinh`

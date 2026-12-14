@@ -4,6 +4,7 @@
 # ///
 """Build the site with uv run --script scripts/build_docs.py."""
 
+import hashlib
 import json
 import re
 from html import escape
@@ -50,6 +51,8 @@ GROUPS = {
         "rays": "Batch a quadrature rule",
         "coordinates": "Follow a point",
         "host": "CPU builds & SIMD",
+        "tiles": "Register tiles and packing",
+        "explain": "Explain a schedule",
         "host-vectors": "Explicit CPU vectors",
         "studies": "Optimization studies",
         "resources": "Hardware limits",
@@ -170,6 +173,14 @@ def render(slug, title):
             '</div>'
         )
         body = body.replace("</h1>", "</h1>" + tools, 1)
+    if '<div id="trace"></div>' in body:
+        data = (DOCS / f"{slug}.json").read_text()
+        digest = hashlib.sha256(program(slug).read_bytes()).hexdigest()
+        if digest != json.loads(data)["sha256"]:
+            raise ValueError(f"{slug} changed, run python -m scripts.walkthroughs")
+        safe = data.replace("<", r"\u003c")
+        body += f'<script id="visits" type="application/json">{safe}</script>'
+        body += '<script src="trace.js"></script>'
     nav = ""
     for group, pages in GROUPS.items():
         nav += f"<strong>{group}</strong>"
@@ -194,7 +205,7 @@ def render(slug, title):
         ]
         names = escape(" ".join(operations))
         body += f'<script src="inspect.js" data-operations="{names}"></script>'
-    style = ""
+    style = '<link rel="stylesheet" href="trace.css">' if 'id="visits"' in body else ""
     if slug in ("causality", "graphs", "lab"):
         style = f'<link rel="stylesheet" href="{slug}.css">'
     return f"""<!doctype html>
@@ -223,6 +234,8 @@ def main():
         "first.js",
         "coordinates.js",
         "progress.js",
+        "trace.js",
+        "trace.css",
         "causality.js",
         "causality.css",
         "graphs.js",

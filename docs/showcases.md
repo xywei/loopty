@@ -12,11 +12,16 @@ libraries are only needed for the corresponding experiments.
 | Step | What changes? | One measured result | Where to be careful |
 | --- | --- | --- | --- |
 | [01 · Exchange neighbors](step-01.md) | Move each value once | 227 vs 453 µs for two cuBLAS copies | A plain indexed read ties the shuffle |
-| [02 · Factor a contraction](step-02.md) | Share partial sums | 6.19× vs OpenBLAS at 8 and 1.83× vs cuBLAS at 32 | oneMKL leads at 256 and cuBLAS leads at 128 |
-| [03 · Pack a CPU matrix](step-03.md) | Reuse a small rectangle of numbers | 1.53× vs NumPy at 32 on AVX2, 1.28× at 1,024 on AVX-512 | Compilation can outweigh a small warm gain |
-| [04 · Fuse GPU outputs](step-04.md) | Finish the output before writing it | 49.21 vs 50.58 µs for the fastest cuBLASLt path at 1,024 | The selected schedule loses at 4,096 |
-| [05 · Exchange fewer messages](step-05.md) | Use two boundary rows for two updates | 1.55× vs two MPI Sendrecv exchanges | Splitting the work to overlap communication cost more |
-| [06 · Integrate reflected rays](step-06.md) | Use a symmetric quadrature rule | 1.96× vs a full C traversal | Requires mirrored midpoints and offsets |
+| [02 · Factor a contraction](step-02.md) | Share partial sums | 1.59× vs cuBLAS at 128 on Hopper | Only 1.03× at 256 on GPU. On CPU oneMKL leads at 256 |
+| [03 · Pack a CPU matrix](step-03.md) | Reuse a small rectangle of numbers | 1.31× vs NumPy at 128 and 1.26× at 1,024 on AVX-512 | Most small AVX2 cases favor NumPy |
+| [04 · Fuse GPU outputs](step-04.md) | Finish the output before writing it | 1.18× vs the fastest library path at 1,024 × 1,024 × 32 | Tie at 1,024 cubed and a loss at 4,096 cubed |
+| [05 · Exchange fewer messages](step-05.md) | Use two boundary rows for two updates | 2.39× vs two MPI exchanges across two machines | A larger grid favors overlapping work with communication |
+| [06 · Integrate reflected rays](step-06.md) | Use a symmetric quadrature rule | 1.94× vs a full C traversal | Requires mirrored midpoints and offsets |
+
+In Steps 02 through 04, use **Back** to undo one change in the diagram.
+Follow a single value from the original formula to its final loop position.
+[Export your own walkthrough](explain.md) or try [register tiles](tiles.md)
+and [vector instructions](host-vectors.md) in a CPU schedule.
 
 ## How to read the numbers
 

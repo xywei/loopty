@@ -480,6 +480,113 @@ extern "C" __global__ void fused(
     __syncthreads();
     tile(A+i*N, panel, Y+i*N+j);
 }
+// For a long dot product, divide the terms among P warps. Each warp
+// owns chunks numbered warp, warp+P, ... . Quotient and remainder
+// prove that every group of four terms belongs to exactly one warp.
+// Each lane writes two partial sums. The first warp combines them after
+// a block barrier. This changes FP64 grouping, so check every result.
+#ifdef P
+extern "C" __global__ void partial(
+        const double *L, const double *R, double *C) {
+    unsigned warp=threadIdx.x/32, lane=threadIdx.x%32, g=lane/4, q=lane%4;
+    unsigned i=blockIdx.y*8+g, j=blockIdx.x*8;
+    double x=0, y=0;
+    #pragma unroll
+    for (int k=warp*4;k<N;k+=4*P) {
+        double a=L[i*N+k+q], b=R[(j+g)*N+k+q];
+        asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 "
+                     "{%0,%1}, {%2}, {%3}, {%0,%1};"
+                     : "+d"(x), "+d"(y) : "d"(a), "d"(b));
+    }
+    __shared__ double sx[P][32], sy[P][32];
+    sx[warp][lane]=x;
+    sy[warp][lane]=y;
+    __syncthreads();
+    if (warp==0) {
+        #pragma unroll
+        for (int r=1;r<P;r++) {
+            x+=sx[r][lane];
+            y+=sy[r][lane];
+        }
+        C[i*N+j+2*q]=x;
+        C[i*N+j+2*q+1]=y;
+    }
+}
+#endif
+#if defined(H) && defined(W)
+
+// Reuse fragments. A warp loads a 16x8 A fragment and a B fragment
+// for each group of 8 columns. H and W count fragments. Increasing W
+// reuses each A value W times. Increasing H reuses each B value H times.
+// With fewer tiles there are also fewer warps to keep the device busy.
+extern "C" __global__ void wide_partial(
+        const double *L, const double *R, double *C) {
+    unsigned warp=threadIdx.x/32, lane=threadIdx.x%32, g=lane/4, q=lane%4;
+    unsigned i=blockIdx.y*(16*H), j=blockIdx.x*(8*W);
+    double acc[H][W][4] = {};
+    // Compare interleaved chunks with consecutive intervals. Both cover
+    // [0,N) exactly, as 8*P divides N. Consecutive intervals change
+    // rounding again but can reuse neighboring memory transactions.
+    #ifdef INTERVAL
+    int first=warp*(N/P), increment=8;
+    #else
+    int first=warp*8, increment=8*P;
+    #endif
+    #pragma unroll
+    for (int z=0;z<N/(8*P);z++) {
+        int k=first + z*increment;
+        double a[H][4], b[W][2];
+        #pragma unroll
+        for (int x=0;x<H;x++) {
+            #pragma unroll
+            for (int r=0;r<4;r++)
+                a[x][r]=L[(i+16*x+g+8*(r%2))*N+k+q+4*(r/2)];
+        }
+        #pragma unroll
+        for (int y=0;y<W;y++) {
+            #pragma unroll
+            for (int r=0;r<2;r++)
+                b[y][r]=R[(j+8*y+g)*N+k+q+4*r];
+        }
+        #pragma unroll
+        for (int x=0;x<H;x++) {
+            #pragma unroll
+            for (int y=0;y<W;y++) {
+                double *d=acc[x][y];
+                asm volatile("mma.sync.aligned.m16n8k8.row.col.f64.f64.f64.f64.rn "
+                      "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                      : "+d"(d[0]), "+d"(d[1]), "+d"(d[2]), "+d"(d[3])
+                      : "d"(a[x][0]), "d"(a[x][1]), "d"(a[x][2]), "d"(a[x][3]),
+                        "d"(b[y][0]), "d"(b[y][1]));
+            }
+        }
+    }
+    // Same split across warps as partial(). A fixed (x,y,r) is
+    // contiguous across the 32 lanes of one warp in shared memory.
+    __shared__ double sums[H][W][4][P][32];
+    #pragma unroll
+    for(int x=0;x<H;x++)
+        for(int y=0;y<W;y++)
+            for(int r=0;r<4;r++)
+                sums[x][y][r][warp][lane]=acc[x][y][r];
+    __syncthreads();
+    // Share the final work too. Each pair number identifies one of
+    // H*W fragments and one of its two groups of eight rows. Assign
+    // pair numbers by remainder modulo P, exactly once per group.
+    for(unsigned pair=warp;pair<H*W*2;pair+=P) {
+        int x=pair/(2*W), y=(pair/2)%W, r=(pair%2)*2;
+        double left=0, right=0;
+        #pragma unroll
+        for(int w=0;w<P;w++) {
+            left+=sums[x][y][r][w][lane];
+            right+=sums[x][y][r+1][w][lane];
+        }
+        unsigned pos=(i+16*x+g+8*(r/2))*N+j+8*y+2*q;
+        // cudaMalloc is aligned and pos is even.
+        *reinterpret_cast<double2 *>(C+pos)=make_double2(left,right);
+    }
+}
+#endif
 """
 
 
@@ -487,7 +594,7 @@ extern "C" __global__ void fused(
 def gpu(n, data):
     import cupy as cp
 
-    # Bind each output in advance. The four competitors receive identical
+    # Bind each output in advance. All competitors receive identical
     # resident inputs. Both library orders use cuBLAS DGEMM (double).
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
@@ -558,6 +665,33 @@ def gpu(n, data):
                 "cuBLAS-1": left,
                 "cuBLAS-0": right,
             }
+            if n >= 64:
+                for warps in (2, 4, 8, 16):
+                    kernel = cp.RawKernel(source, "partial", options=(f"-DP={warps}",))
+
+                    def split_k(fn=kernel, workers=32 * warps):
+                        fn((blocks, blocks), (workers,), (b, u, v))
+                        fn((blocks, blocks), (workers,), (a, v, y))
+
+                    calls[f"split{warps}"] = split_k
+            if n >= 128 and int(cp.cuda.Device().compute_capability) >= 90:
+                for h, w in ((1, 2), (2, 2)):
+                    for p in (4, 8):
+                        if h * w * p > 48:
+                            continue
+                        for suffix, flags in (("", ()), ("c", ("-DINTERVAL",))):
+                            kernel = cp.RawKernel(
+                                source,
+                                "wide_partial",
+                                options=(f"-DH={h}", f"-DW={w}", f"-DP={p}", *flags),
+                            )
+                            grid = (n // (8 * w), n // (16 * h))
+
+                            def larger(fn=kernel, workers=32 * p, tiles=grid):
+                                fn(tiles, (workers,), (b, u, v))
+                                fn(tiles, (workers,), (a, v, y))
+
+                            calls[f"warp{16 * h}x{8 * w}s{p}{suffix}"] = larger
             graphs = {}
             repeats = 64
             for name, call in calls.items():
@@ -653,6 +787,15 @@ def main():
         if n not in (8, 16, 32, 64, 128, 256):
             parser.error("use 8, 16, 32, 64, 128 or 256")
         compare(plan, args, n)
+
+
+def walkthrough():
+    """Follow individual cells in the online diagram or print each report."""
+    plan = panels(Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",)))
+    sizes = {"m": 4, "n": 24}
+    for j in (13, 5, 21):
+        yield plan.explain(of=plan.V, point={"r": 2, "j": j}, sizes=sizes)
+    yield plan.explain(of=dense.Y, point={"i": 3, "j": 13}, sizes=sizes)
 
 
 if __name__ == "__main__":
