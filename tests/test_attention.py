@@ -462,9 +462,8 @@ def test_a_set_isl_built_is_stated_only_as_loopty_reads_it_back(monkeypatch):
 def test_a_row_over_a_set_loopty_misreads_stays_tested_saying_which_set(monkeypatch):
     """With a misreading of isl's text, the split row is not stated for Lean: it
     stays tested, and says which set it could not state."""
-    from loopty import Schedule
-
     import loopty.description as description
+    from loopty import Schedule
 
     if not _lanky_takes_scripts():
         pytest.skip("this lanky takes no script on a part; a newer lanky does")

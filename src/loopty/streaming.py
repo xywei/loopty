@@ -1032,7 +1032,7 @@ def first_cells_refuting(first: isl.Set, instances: isl.Set, t: str) -> isl.Set:
 
 
 def output_instances(term: Term, walk: Walk) -> isl.Set:
-    """The instances of the output's statements a walk reads, over its loops but ``t``."""
+    """The instances of the statements a walk's output is, over its loops but ``t``."""
     others = [loop for loop in walk.loops if loop != walk.t]
     found: isl.Set | None = None
     for identifier in walk.stmts:
