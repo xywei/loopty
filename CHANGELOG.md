@@ -18,6 +18,12 @@ All notable changes to loopty are recorded here. The format follows
   processor's instruction is named apart ("computes sqrt in its own code").
   It now also names `hypot`, `asinh`, `log1p`, `expm1` and every other
   function of the C library a kernel calls, by its C symbol.
+- A CUDA launch passes the parameters of the device function loopy generates,
+  in its order (`CudaKernel.signature`), instead of one value per declared
+  argument. Before, an argument loopy leaves out of the signature (a size read
+  only from another array's extent, an array the body never reads) shifted
+  every later launch value. A generated parameter no argument fills is refused
+  when the kernel is built (#574).
 - Derive tile reads, writes and worker transfers with
   `loopty.stdlib.placement.partition`. Inspect placement and collective
   protocols in the same offline walkthrough as the schedule.

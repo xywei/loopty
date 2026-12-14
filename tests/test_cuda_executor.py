@@ -125,3 +125,80 @@ def test_without_cuda_core_the_extra_is_named(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(builtins, "__import__", no_cuda)
     with pytest.raises(ImportError, match=r'pip install "loopty\[cuda\]"'):
         executor._cuda_core()
+
+
+def _kernel_with_an_unread_argument() -> object:
+    """``y = 2 x``, declared ``(nout, x, unused, n, y)``; the body reads x, n, y."""
+    import loopy as lp
+
+    from loopty.cuda import CudaTarget
+
+    knl = lp.make_kernel(
+        "{[i]: 0 <= i < n}",
+        "y[i] = 2 * x[i]",
+        [lp.ValueArg("nout", np.int32),
+         lp.GlobalArg("x", np.float64, shape=("n",)),
+         lp.GlobalArg("unused", np.float64, shape=("nout",)),
+         lp.ValueArg("n", np.int32),
+         lp.GlobalArg("y", np.float64, shape=("n",))],
+        target=CudaTarget("sm_90"), lang_version=(2018, 2))
+    return lp.split_iname(knl, "i", 128, outer_tag="g.0", inner_tag="l.0")
+
+
+def _fake_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    import loopty.cuda.build
+
+    fake = Build("k", None, b"cubin bytes", (), "", "", cached=False)
+    monkeypatch.setattr(
+        loopty.cuda.build, "build_kernel", lambda t_unit, **kwargs: fake)
+
+
+def test_the_launch_values_follow_the_generated_signature(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # loopy writes the device function with the arguments its body reads:
+    # (x, n, y). A launch lays out exactly those, in that order.
+    _fake_build(monkeypatch)
+    kernel = CudaKernel(_kernel_with_an_unread_argument())
+    arrays = {"x": _array((256,), 8, "f", pointer=1 << 20),
+              "unused": _array((8,), 8, "f", pointer=2 << 20),
+              "y": _array((256,), 8, "f", pointer=3 << 20)}
+    packed = kernel.pack(arrays, {}, device=0)
+    assert packed.values == (np.uint64(1 << 20), np.int32(256), np.uint64(3 << 20))
+    assert kernel.signature == ("x", "n", "y")
+    assert [type(v) for v in packed.values] == [np.uint64, np.int32, np.uint64]
+    assert packed.sizes == {"n": 256, "nout": 8}
+    # An argument the body does not read is still checked as declared.
+    bad = {**arrays, "unused": _array((8,), 4, "f", pointer=2 << 20)}
+    with pytest.raises(ValueError, match="reads unused as float64"):
+        kernel.pack(bad, {}, device=0)
+
+
+def test_every_declared_argument_is_in_the_gemm_signature(gemm: CudaKernel) -> None:
+    assert gemm.signature == tuple(a.name for a in gemm.arguments)
+
+
+def test_a_parameter_no_argument_fills_is_refused_when_built(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # A temporary in global memory is a parameter of loopy's device function
+    # that its caller allocates; a call of loopty's has nothing to pass there.
+    import loopy as lp
+
+    from loopty.cuda import CudaTarget
+
+    knl = lp.make_kernel(
+        "{[i]: 0 <= i < n}",
+        """
+        t[i] = 2 * x[i]
+        y[i] = t[i] + 1
+        """,
+        [lp.GlobalArg("x", np.float64, shape=("n",)),
+         lp.GlobalArg("y", np.float64, shape=("n",)),
+         lp.TemporaryVariable("t", np.float64, shape=("n",),
+                              address_space=lp.AddressSpace.GLOBAL),
+         lp.ValueArg("n", np.int32)],
+        target=CudaTarget("sm_90"), lang_version=(2018, 2))
+    knl = lp.split_iname(knl, "i", 128, outer_tag="g.0", inner_tag="l.0")
+    _fake_build(monkeypatch)
+    with pytest.raises(ValueError, match=r"takes t, which is not an argument") as err:
+        CudaKernel(knl)
+    assert "void loopy_kernel(double const *__restrict__ x" in str(err.value)
