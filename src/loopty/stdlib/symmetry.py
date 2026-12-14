@@ -1,4 +1,4 @@
-"""Check the simultaneous reflection of two axes in a finite vector sum.
+"""Check a joint permutation of two axes in a finite vector sum.
 
 The checker works on the scheduled Loopy assignments. Its parity argument
 is over reals where every operation is defined. A prepared specialization
@@ -23,7 +23,7 @@ from loopty import Schedule
 from loopty.named import as_isl_set
 from loopty.term import ArrType
 
-__all__ = ["Reflection", "reflect"]
+__all__ = ["Permutation", "Reflection", "permute", "reflect"]
 
 
 def _shape(schedule, entry):
@@ -91,7 +91,7 @@ def _access(expr):
 
 
 def _sign(expr, read):
-    """Return +1 for even and -1 for odd under simultaneous index reversal."""
+    """Return +1 for even and -1 for odd under a joint permutation."""
     if isinstance(expr, p.Subscript):
         return read(*_access(expr))
     if isinstance(expr, (int, float, np.integer, np.floating)) and math.isfinite(expr):
@@ -117,7 +117,7 @@ def _sign(expr, read):
     raise ValueError(f"cannot establish parity for {expr}")
 
 
-def _check(schedule, output):
+def _check(schedule, output, inputs):
     if schedule.target != "c" or any(
         step not in {"simd", "with_host_isa", "realize", "interchange"}
         for step, _, _ in schedule._steps
@@ -128,12 +128,16 @@ def _check(schedule, output):
     shape = _shape(schedule, entry)
     params = dict(schedule.term.params)
     if output not in schedule.reassociated:
-        raise ValueError("reflection requires realize(output, tree=True)")
+        raise ValueError("a permutation requires realize(output, tree=True)")
     if output not in params or params[output].dtype not in (Real, Real.reassoc):
         raise ValueError("expected a reassociable floating-point output")
     column = shape[output]
     (row,) = set(schedule.term.sizes) - {column}
-    signs = dict.fromkeys(params.keys() - {output}, -1)
+    signs = dict(inputs)
+    if len(signs) != len(inputs) or signs.keys() != params.keys() - {output}:
+        raise ValueError("give each input array exactly one sign")
+    for sign in signs.values():
+        _validate_sign(sign)
     producers = {}
     init = update = None
     for insn in entry.instructions:
@@ -179,8 +183,7 @@ def _check(schedule, output):
                 raise ValueError("output needs a full zero initialization")
             init = insn.id
         elif name == output:
-            if _sign(expr, read) != 1:
-                raise ValueError("the summand must be even under joint reversal")
+            output_sign = _sign(expr, read)
         else:
             if name in signs or name not in entry.temporary_variables:
                 raise ValueError("each local array must have one defining assignment")
@@ -188,25 +191,67 @@ def _check(schedule, output):
             producers[name] = insn.id
     if update is None or set(producers) != set(entry.temporary_variables):
         raise ValueError("expected one sum with fully defined local arrays")
-    return shape, tuple(sorted(signs.items()))
+    return shape, tuple(sorted(signs.items())), output_sign
+
+
+def _validate_sign(sign):
+    if type(sign) is not int or sign not in (-1, 1):
+        raise ValueError("each sign must be +1 or -1")
 
 
 @dataclass(frozen=True)
-class Reflection:
-    """A checked parity derivation, conditional on antisymmetric input vectors."""
+class Permutation:
+    """A bijection of a finite axis. Index i moves to image[i]."""
 
+    image: tuple[int, ...]
+
+    def __post_init__(self):
+        image = tuple(self.image)
+        if (
+            not image
+            or any(type(i) is not int and not isinstance(i, np.integer) for i in image)
+            or set(image) != set(range(len(image)))
+        ):
+            raise ValueError("expected a nonempty permutation of 0 through n-1")
+        object.__setattr__(self, "image", tuple(map(int, image)))
+
+    def then(self, other: Permutation) -> Permutation:
+        """Move each index by self, then by other."""
+        if len(other.image) != len(self.image):
+            raise ValueError("permutations must have the same extent")
+        return Permutation(tuple(other.image[i] for i in self.image))
+
+    def cycles(self) -> tuple[tuple[int, ...], ...]:
+        """Each index once, with the smallest index first in each cycle."""
+        seen, cycles = set(), []
+        for start in range(len(self.image)):
+            if start in seen:
+                continue
+            i, cycle = start, []
+            while i not in seen:
+                cycle.append(i)
+                seen.add(i)
+                i = self.image[i]
+            cycles.append(tuple(cycle))
+        return tuple(cycles)
+
+
+@dataclass(frozen=True)
+class _SignedSum:
     schedule: Schedule
     output: str
     parity: tuple[tuple[str, int], ...] = field(init=False)
+    output_sign: int = field(init=False)
     _shape: Mapping[str, str] = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self):
-        shape, parity = _check(self.schedule, self.output)
+    def _derive(self, inputs):
+        shape, parity, output_sign = _check(self.schedule, self.output, inputs)
         object.__setattr__(self, "_shape", MappingProxyType(shape))
         object.__setattr__(self, "parity", parity)
+        object.__setattr__(self, "output_sign", output_sign)
 
     def prepare(self, *, rtol, atol, **buffers):
-        """Check fixed inputs and compare one full call before reusing a half call."""
+        """Check fixed inputs and validate reconstruction against a full call."""
         if any(not math.isfinite(t) or t < 0 for t in (rtol, atol)):
             raise ValueError("expected finite nonnegative tolerances")
         if buffers.keys() != dict(self.schedule.term.params).keys():
@@ -221,31 +266,33 @@ class Reflection:
             if name != self.output:
                 # Test the actual copy we keep, never the caller's mutable view.
                 x = a.copy()
-                if not np.isfinite(x).all() or not np.array_equal(x, -x[::-1]):
-                    raise ValueError(f"{name} must equal its negated reversal")
+                self._validate_input(name, x)
                 x.flags.writeable = False
                 fixed[name] = x
         out = buffers[self.output]
         if not out.flags.c_contiguous or not out.flags.writeable:
             raise ValueError("output needs contiguous writable storage")
         width = out.size
-        split = (width + 1) // 2
+        indices, count, expand = self._reconstruction(width)
         whole = np.empty(width)
         kernel = self.schedule.compiled()
         kernel(**fixed, **{self.output: whole})
-        prefix = {
-            name: x[:split] if self._shape[name] == self._shape[self.output] else x
+        # The reduction keeps every term. Restrict only arrays indexed
+        # along the output axis. Advanced indexing makes a private copy.
+        reduced = {
+            name: x[indices] if self._shape[name] == self._shape[self.output] else x
             for name, x in fixed.items()
         }
-        half = np.empty(split)
-        step = kernel.prepare(**prefix, **{self.output: half})
-        if not np.isfinite(whole).all() or not np.allclose(
-            whole,
-            np.concatenate((half, half[: width // 2][::-1])),
-            rtol=rtol,
-            atol=atol,
+        values = np.empty(count)
+        step = kernel.prepare(**reduced, **{self.output: values})
+        check = np.empty_like(whole)
+        expand(values, check)
+        if (
+            not np.isfinite(whole).all()
+            or not np.isfinite(check).all()
+            or not np.allclose(check, whole, rtol=rtol, atol=atol)
         ):
-            raise ValueError("reflected FP64 result failed the full comparison")
+            raise ValueError("reconstructed FP64 result failed the full comparison")
 
         def store():
             if (
@@ -255,8 +302,7 @@ class Reflection:
                 or not out.flags.writeable
             ):
                 raise ValueError("output changed layout or permissions")
-            out[:split] = half
-            out[split:] = half[: width // 2][::-1]
+            expand(values, out)
             return {self.output: out}
 
         def run():
@@ -267,6 +313,106 @@ class Reflection:
         return run
 
 
+@dataclass(frozen=True)
+class Reflection(_SignedSum):
+    """A jointly even sum with antisymmetric inputs and a contiguous half-grid."""
+
+    def __post_init__(self):
+        self._derive(
+            tuple((n, -1) for n, _ in self.schedule.term.params if n != self.output)
+        )
+        if self.output_sign != 1:
+            raise ValueError("the summand must be even under joint reversal")
+
+    def _validate_input(self, name, x):
+        if not np.isfinite(x).all() or not np.array_equal(x, -x[::-1]):
+            raise ValueError(f"{name} must equal its negated reversal")
+
+    def _reconstruction(self, width):
+        split = (width + 1) // 2
+
+        def expand(values, out):
+            out[:split] = values
+            out[split:] = values[: width // 2][::-1]
+
+        return slice(split), split, expand
+
+
 def reflect(schedule: Schedule, output) -> Reflection:
     """Specialize a jointly even vector sum for reflected input grids."""
     return Reflection(schedule, schedule._array(output, "reflect"))
+
+
+@dataclass(frozen=True)
+class _PermutedSum(_SignedSum):
+    reduction: Permutation
+    columns: Permutation
+    inputs: tuple[tuple[str, int], ...]
+
+    def __post_init__(self):
+        if not all(isinstance(p, Permutation) for p in (self.reduction, self.columns)):
+            raise TypeError("supply a Permutation for both reduction and columns")
+        self._derive(self.inputs)
+
+    @property
+    def representatives(self) -> tuple[int, ...]:
+        """One output index for each orbit of the column permutation."""
+        return tuple(cycle[0] for cycle in self.columns.cycles())
+
+    def _validate_input(self, name, x):
+        column = self._shape[name] == self._shape[self.output]
+        action = self.columns if column else self.reduction
+        if len(action.image) != len(x):
+            raise ValueError(f"{name} extent differs from its permutation")
+        if not np.isfinite(x).all() or not np.array_equal(
+            x[list(action.image)], dict(self.parity)[name] * x
+        ):
+            raise ValueError(f"{name} fails the signed permutation")
+
+    def _reconstruction(self, width):
+        if width != len(self.columns.image):
+            raise ValueError("output extent differs from the column permutation")
+        cycles = self.columns.cycles()
+        representatives = [cycle[0] for cycle in cycles]
+        owners = np.empty(width, dtype=np.intp)
+        factors = np.ones(width)
+        for slot, cycle in enumerate(cycles):
+            indices = list(cycle)
+            owners[indices] = slot
+            if self.output_sign < 0:
+                if len(cycle) % 2:
+                    # A lap negates the starting value, forcing it to zero
+                    # over the reals. Check this prediction in FP64 too.
+                    factors[indices] = 0
+                else:
+                    factors[indices[1::2]] = -1
+
+        def expand(values, out):
+            np.take(values, owners, out=out, mode="clip")
+            if self.output_sign < 0:
+                np.multiply(out, factors, out=out)
+
+        return representatives, len(cycles), expand
+
+
+def permute(
+    schedule: Schedule,
+    output,
+    *,
+    reduction: Permutation,
+    columns: Permutation,
+    signs: Mapping,
+) -> _PermutedSum:
+    """Specialize a vector sum by a simultaneous signed permutation.
+
+    Give each input array handle a sign. Its value at the permuted index
+    must equal its original value times that sign. The output sign follows
+    from the expression, and prepare checks the data and the FP64 result.
+    """
+    return _PermutedSum(
+        schedule,
+        schedule._array(output, "permute"),
+        reduction,
+        columns,
+        tuple((schedule._array(a, "permute"), sign) for a, sign in signs.items()),
+    )
