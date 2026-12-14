@@ -84,3 +84,29 @@ header{gap:8px}
 .routes>div+div a{color:#234775}
 .routes a:hover{outline:0;text-decoration-thickness:2px}
 @media(max-width:760px){.routes{flex-direction:column}}
+
+/* Pygments supplies the token colours. Let the code inherit its dark canvas. */
+.codehilite{border-radius:10px;overflow:hidden;margin:1.2em 0}
+.codehilite pre,.codehilite code{background:transparent;color:inherit;border:0;margin:0;line-height:1.65}
+.codehilite .codebar{display:flex;align-items:center;justify-content:space-between;padding:.55em 1.2em;background:#1d202b;color:#ced4e3;font:13px ui-monospace,monospace}
+.codebar button{margin:0;padding:4px 10px;border-color:#71788c;color:white;background:transparent;font:inherit}
+.codebar button:hover{background:#44475a}
+.codehilite .c,.codehilite .c1,.codehilite .cm,.codehilite .ch{color:#a9b5cf}
+.codehilite ::selection{color:white;background:#555e8b}
+.stepper{margin:1em 0;padding:1em;border:1px solid var(--rule);border-radius:10px;background:#f5f8f6;font-size:.9em}
+.stepper button:disabled{opacity:.5;cursor:default}
+.stepper strong{display:inline-block;margin-left:.5em}
+.stepper code{display:inline-block;padding:.1em .45em;margin:.15em}
+.stepper .changed{background:#ffebc4;color:#663d05}
+.stepper div{margin-top:.5em}
+#points{padding:1em;border:1px solid var(--rule);border-radius:12px;background:white}
+#points label{display:inline-block;margin-right:1em}
+#points select{font:inherit;color:var(--green)}
+#points .arrays{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:1em;margin:1em 0}
+#points .coordinates{display:grid;grid-template-columns:repeat(var(--cols,3),1fr);gap:4px}
+#points button{margin:0;background:#e5f2ee;border:1px solid transparent;font:14px monospace;padding:.75em 0}
+#points button[data-block="1"]{background:#e4eafa;color:#33477c}
+#points button:disabled{background:#fafaf6;border:1px dashed #ced9d1;cursor:default}
+#points button[aria-pressed="true"]{background:#78421a;color:white}
+#points button:hover:enabled{border-color:currentColor}
+#points output{font-weight:600;font-size:.94em}

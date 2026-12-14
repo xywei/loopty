@@ -19,17 +19,22 @@ def entries(section):
 
 def test_elements_are_unique_linked_and_importable():
     links = {}
-    for _, _, _, rows in entries("data"):
-        for path, fragment, _, _, related, *label in rows:
+    for group in entries("data"):
+        for item in group["items"]:
+            path = item["path"]
+            assert (ROOT / "docs" / (item["guide"] + ".md")).exists()
             parts = path.split(".")
             end = 2 if parts[0] in ("cuda", "stdlib") else 1
             obj = importlib.import_module("loopty." + ".".join(parts[:end]))
             for part in parts[end:]:
                 obj = getattr(obj, part)
-            name = label[0] if label else parts[-1]
+            name = item["name"]
             assert name not in links
-            links[name] = related.split()
-            ast.parse(fragment)
+            assert item["role"]
+            links[name] = item["links"].split() + item.get("parts", [])
+            for alias in item.get("aliases", ()):
+                assert hasattr(importlib.import_module("loopty").Schedule, alias)
+            ast.parse(item["use"])
     for name, others in links.items():
         assert name not in others
         assert set(others) <= links.keys()
@@ -39,4 +44,20 @@ def test_elements_are_unique_linked_and_importable():
 def test_guide_recipe(tmp_path, name, description, lines):
     path = tmp_path / (name.split()[0].lower() + "_recipe.py")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    import_path(str(path))
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param(item, id=item["name"])
+        for group in entries("data")
+        for item in group["items"]
+    ],
+)
+def test_element_example(tmp_path, item):
+    if item["name"] == "tabulate":
+        pytest.importorskip("mpmath")
+    path = tmp_path / ("card_" + item["name"].replace(".", "_") + ".py")
+    path.write_text(item["use"] + "\n", encoding="utf-8")
     import_path(str(path))

@@ -875,3 +875,14 @@ def test_every_candidate_of_the_search_keeps_its_facts(attention):
 
 
 # }}}
+
+
+def test_lanes_over_the_output_columns_are_refused_or_keep_the_state_right(attention):
+    from loopty import IllegalCast
+
+    k = attention.sliding_window
+    heads = attention.two_slots.parallel(k.o.h)
+    with pytest.raises(IllegalCast, match="writes .*read by") as error:
+        heads.simd(k.o.e)
+    assert error.value.fact.kind == "host-independence"
+    assert len(error.value.instances) == 2

@@ -147,3 +147,22 @@ def test_a_call_whose_safety_the_values_decide_is_not_prepared() -> None:
     idx = np.arange(4, dtype=call.dtypes["idx"])
     with pytest.raises(ValueError, match="ordinary call"):
         call.prepare(idx=idx, x=np.arange(240.0), y=np.zeros(4))
+
+
+def test_prepared_host_binding_checks_layout_before_reusing_pointers():
+    x, y, z = np.arange(4.0), np.ones(4), np.zeros(4)
+    step = Schedule(axpy).compiled().prepare(x=x, y=y, z=z)
+    assert step._bound is not None
+    x[:] = 5
+    step()
+    np.testing.assert_array_equal(z, np.full(4, 11.0))
+    z.flags.writeable = False
+    with pytest.raises(ValueError, match="prepare again"):
+        step()
+
+
+def test_prepared_empty_arrays_fall_back_to_executor():
+    x, y, z = (np.zeros(0) for _ in range(3))
+    step = Schedule(axpy).compiled().prepare(x=x, y=y, z=z)
+    assert step._bound is None
+    assert step()["z"] is z

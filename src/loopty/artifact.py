@@ -377,6 +377,50 @@ def loaded_build(schedule: Any, arguments: Mapping[str, Any]) -> Build:
     return build
 
 
+@dataclass(frozen=True)
+class VectorizationReport:
+    """Compiler remarks for a diagnostic rebuild of the emitted C source."""
+
+    compiler: str
+    flags: tuple[str, ...]
+    source: str
+    remarks: str
+
+    def __str__(self) -> str:
+        return self.remarks or "The compiler produced no vectorization remarks."
+
+
+def vectorization_report(
+    schedule: Any, arguments: Mapping[str, Any]
+) -> VectorizationReport:
+    """Run a checked host call on copies, then replay the build with diagnostics.
+
+    Locations in the compiler output refer to ``source``. A compiler can
+    report several attempts for the same line, including failed alternatives.
+    """
+    if schedule.target != "c":
+        raise ValueError("vectorization remarks require a host C schedule")
+    build = loaded_build(schedule, arguments)
+    if build.declined:
+        raise ValueError(build.declined)
+    if len(build.symbols) != 1:
+        raise ValueError("inspect one compiled C function at a time")
+    if build.compiler == "clang":
+        flags = ["-Rpass=loop-vectorize", "-Rpass-missed=loop-vectorize",
+                 "-Rpass-analysis=loop-vectorize"]
+    elif build.compiler == "gcc":
+        flags = ["-fopt-info-vec-all"]
+    else:
+        raise ValueError(f"expected GCC or Clang, got {build.version}")
+    with tempfile.TemporaryDirectory() as directory:
+        Path(directory, "kernel.c").write_text(build.code)
+        cmd = _shared(build, "kernel.c", "diagnostic.so", flags)
+        status, _, diagnostics = _run(cmd, cwd=directory)
+    if status:
+        raise RuntimeError(f"diagnostic build failed: {diagnostics}")
+    return VectorizationReport(build.version, tuple(cmd), build.code, diagnostics)
+
+
 def _shared(build: Build, source: str, out: str, extra: Sequence[str]) -> list[str]:
     """The command building ``source`` into the library ``out``, as codepy does."""
     return [*build.command, *extra, *build.link, source, *build.libraries, "-o", out]
@@ -552,7 +596,11 @@ def artifact_facts(
         )
     assumption = assumption_fact(build.compiler)
     exact, free = _accumulations(schedule.term)
-    contraction_off = not allows_contraction(schedule.term)
+    contraction_off = (
+        not allows_contraction(schedule.term)
+        or "-ffp-contract=off"
+        in (schedule.kernel.default_entrypoint.options.build_options or ())
+    )
     calls = _library_calls(schedule.term)
     parts = []
     if exact:

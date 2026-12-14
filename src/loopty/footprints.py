@@ -25,6 +25,32 @@ def _at(relation: isl.Map, coordinates: tuple[int, ...]) -> isl.Set:
     return relation.range()
 
 
+def _points_at(
+    relation: isl.Map, coordinates: tuple[int, ...], sizes: dict[str, int]
+) -> tuple[tuple[int, ...], ...]:
+    names = relation.get_var_names(isl.dim_type.param)
+    if set(sizes) != set(names) or any(type(v) is not int for v in sizes.values()):
+        raise ValueError(f"expected integer values for parameters {names}")
+    for i, name in enumerate(names):
+        relation = relation.fix_val(isl.dim_type.param, i, sizes[name])
+    cells = _at(relation, coordinates)
+    if not cells.is_bounded():
+        raise ValueError("cannot enumerate an unbounded image")
+    rank = cells.dim(isl.dim_type.set)
+    result = []
+
+    def add(p: isl.Point) -> None:
+        result.append(
+            tuple(
+                p.get_coordinate_val(isl.dim_type.set, i).to_python()
+                for i in range(rank)
+            )
+        )
+
+    cells.foreach_point(add)
+    return tuple(sorted(result))
+
+
 @dataclass(frozen=True)
 class TileLayout:
     """The captured, parameter-free cell-to-offset map for a transfer adapter."""
@@ -54,26 +80,7 @@ class TileFootprint:
 
     def cells(self, *tile: int, **sizes: int) -> tuple[tuple[int, ...], ...]:
         """Enumerate a single tile at concrete sizes in lexicographic order."""
-        names = self.relation.get_var_names(isl.dim_type.param)
-        if set(sizes) != set(names) or any(type(v) is not int for v in sizes.values()):
-            raise ValueError(f"expected integer values for parameters {names}")
-        relation = self.relation
-        for i, name in enumerate(names):
-            relation = relation.fix_val(isl.dim_type.param, i, sizes[name])
-        cells = _at(relation, tile)
-        rank = cells.dim(isl.dim_type.set)
-        result = []
-
-        def add(p: isl.Point) -> None:
-            result.append(
-                tuple(
-                    p.get_coordinate_val(isl.dim_type.set, i).to_python()
-                    for i in range(rank)
-                )
-            )
-
-        cells.foreach_point(add)
-        return tuple(sorted(result))
+        return _points_at(self.relation, tile, sizes)
 
     def layout(self, *steps: Any, capacity: int) -> TileLayout:
         """Compose static index maps and check capacity and per-tile injectivity.

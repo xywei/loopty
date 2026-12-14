@@ -56,11 +56,10 @@ stated of the kernel's outputs instead. Nor can an array function
 (:mod:`loopty.xp`) call one; a kernel's body does.
 
 The entries loopty ships are :func:`bessel_j` and :func:`bessel_y`, of an
-integer order, :func:`expm1` and :func:`log1p`, which :mod:`loopty.math`
-exports, and :func:`hankel1`, written in Python over the two Bessel
-functions. Their reference runs call scipy, which is optional: without it a
-native call says ``the reference run of bessel_j needs scipy``, and the
-compiled run needs nothing.
+integer order, :func:`expm1`, :func:`log1p`, :func:`hypot` and
+:func:`asinh`, which :mod:`loopty.math` exports, and :func:`hankel1`,
+written in Python over the two Bessel functions. The Bessel references
+call scipy, an optional dependency needed only for their native runs.
 
 A call's term is ``bessel_j(n, x)``, a call of the function's name, which is
 what the interpreter, the promotion of types, the trace's refusals, the
@@ -92,10 +91,12 @@ import pymbolic.primitives as prim
 __all__ = [
     "LibraryError",
     "LibraryFunction",
+    "asinh",
     "bessel_j",
     "bessel_y",
     "expm1",
     "hankel1",
+    "hypot",
     "library",
     "log1p",
     "registered",
@@ -1128,6 +1129,33 @@ def expm1(x: float) -> float:
 def log1p(x: float) -> float:
     """``log(1 + x)``, accurate where ``x`` is small: numpy's and the C library's."""
     return np.log1p(x)
+
+
+@library(
+    c="hypot",
+    c_float32="hypotf",
+    opencl="hypot",
+    opencl_float32="hypot",
+    within=1e-6,
+)
+def hypot(x: float, y: float) -> float:
+    """Length of a two-component vector, without explicitly squaring the inputs."""
+    # Match the library signature even for small integers, which NumPy
+    # may otherwise compute in half precision.
+    single = isinstance(x, np.float32) and isinstance(y, np.float32)
+    return np.hypot(x, y, dtype=np.float32 if single else np.float64)
+
+
+@library(
+    c="asinh",
+    c_float32="asinhf",
+    opencl="asinh",
+    opencl_float32="asinh",
+    within=1e-6,
+)
+def asinh(x: float) -> float:
+    """Inverse hyperbolic sine, including arguments close to zero."""
+    return np.arcsinh(x, dtype=np.float32 if isinstance(x, np.float32) else np.float64)
 
 
 # }}}

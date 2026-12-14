@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+
+from loopty.handles import Handle
+from loopty.stdlib.contracts import Trial, _trial
+from loopty.stdlib.observations import Report, Result, compare
 
 if TYPE_CHECKING:
     from loopty import Schedule
 
 
+Check = Callable[["Schedule", "Schedule"], Result]
 Transform = Callable[["Schedule"], "Schedule"]
 
 
@@ -90,3 +96,81 @@ def law[Result](
         return by(_apply(left, base), _apply(right, base))
 
     return check
+
+
+def at[H: Handle](region: H, edit: Callable[[Schedule, H], Schedule]) -> Transform:
+    """Bind a handle to a local edit, resolving against each input schedule.
+
+    The step still checks the handle's availability and legality. Passing a
+    handle selects the region of interest without restricting Python effects.
+    """
+    if not isinstance(region, Handle):
+        raise TypeError("select a region with a loop, array or expression handle")
+
+    def apply(schedule: Schedule) -> Schedule:
+        schedule._own(region, "at")
+        return _apply(lambda s: edit(s, region), schedule)
+
+    return apply
+
+
+class Changed(ValueError):
+    """An edit produced a schedule that failed a requested observation."""
+
+    def __init__(self, report: Report):
+        self.report = report
+        changed = [k for k, v in report.results.items() if not v.equal]
+        super().__init__("changed observations: " + ", ".join(changed))
+
+
+def preserving(step: Transform, **checks: Check) -> Transform:
+    """Guard one step or a whole recipe by its before and after observations."""
+    if not checks:
+        raise ValueError("supply at least one comparison")
+
+    def apply(base: Schedule) -> Schedule:
+        result = _apply(step, base)
+        report = compare(base, result, **checks)
+        if not report.equal:
+            raise Changed(report)
+        return result
+
+    return apply
+
+
+@dataclass(frozen=True)
+class Interaction:
+    forward: Trial[Schedule]
+    reverse: Trial[Schedule]
+    report: Report | None
+
+    @property
+    def individually_valid(self) -> bool:
+        return self.forward.first is not None and self.reverse.first is not None
+
+    @property
+    def commutes(self) -> bool:
+        return self.report is not None and self.report.equal
+
+
+def compare_transforms(
+    base: Schedule, first: Transform, second: Transform, **checks: Check
+) -> Interaction:
+    """Attempt both orders. Compare endpoints only when both routes finish.
+
+    A refused step keeps its exception, including any fact or witness.
+    Unsupported endpoint observations propagate to the caller.
+    """
+    from loopty import IllegalCast
+    from loopty.rewriting import IllegalRewrite
+
+    if not checks:
+        raise ValueError("supply at least one comparison")
+    refusals = (ValueError, IllegalCast, IllegalRewrite)
+    a, b = compose(first), compose(second)
+    forward = _trial(base, a, b, refusals)
+    reverse = _trial(base, b, a, refusals)
+    report = None
+    if forward.result is not None and reverse.result is not None:
+        report = compare(forward.result, reverse.result, **checks)
+    return Interaction(forward, reverse, report)

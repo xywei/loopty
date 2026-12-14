@@ -1,5 +1,6 @@
 (() => {
   const id = name => document.getElementById(name);
+  if (!id('graph-data')) return;
   const {plans, costs, flow, inputs, commutes} = JSON.parse(id('graph-data').textContent);
   const network = id('network'), svg = network.querySelector('svg'), reading = id('reading');
   const titles = {wide:'Group barrier', ab:'Direct for a, b', cd:'Direct for c, d',
@@ -161,4 +162,114 @@
   id('graphs').hidden = false;
   render();
   new ResizeObserver(draw).observe(network);
+})();
+
+// Local reports use a neighborhood view, including cycles and parallel edges.
+(() => {
+  const id = key => document.getElementById(key);
+  const panel = id('portable');
+  const modes = {values:'Values', execution:'Execution', derivations:'Derivations'};
+  function add(parent, tag, text) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+  function validate(data) {
+    const text = x => typeof x === 'string';
+    const tuple = (xs, length) => Array.isArray(xs) && xs.length === length && xs.every(text);
+    if (data.format !== 'loopty.graphs.v1' || !text(data.title)
+        || !(data.conflict === null || text(data.conflict))) throw Error('Invalid report');
+    for (const mode of Object.keys(modes)) {
+      const {caption, nodes, edges} = data.views[mode];
+      if (!text(caption) || !nodes || typeof nodes !== 'object' || Array.isArray(nodes)
+          || !Object.values(nodes).every(v => tuple(v, 2)) || !Array.isArray(edges)
+          || !edges.every(e => tuple(e, 3) && Object.hasOwn(nodes,e[0]) && Object.hasOwn(nodes,e[1]))) {
+        throw Error('Invalid graph');
+      }
+    }
+  }
+  function show(data) {
+    validate(data);
+    panel.replaceChildren();
+    add(panel, 'strong', data.title);
+    if (data.conflict) add(panel, 'p', 'Reported conflict · ' + data.conflict).className = 'conflict';
+    const tabs = add(panel, 'div', '');
+    const caption = add(panel, 'p', '');
+    const select = add(add(panel, 'label', 'Inspect node '), 'select', '');
+    const detail = add(panel, 'div', '');
+    detail.setAttribute('aria-live', 'polite');
+    const buttons = new Map();
+    let mode, step;
+    const remember = {};
+    function focus(key) {
+      select.value = key;
+      remember[mode] = key;
+      if (key.startsWith('step/')) step = key;
+      const {nodes, edges} = data.views[mode];
+      detail.replaceChildren();
+      const connected = (heading, index) => {
+        const row = add(detail, 'div', '');
+        add(row, 'small', heading);
+        for (const edge of edges) {
+          if (edge[index] !== key) continue;
+          const target = edge[1-index];
+          const link = add(row, 'button', nodes[target][0]);
+          add(link, 'small', edge[2]);
+          link.onclick = () => {focus(target); select.focus({preventScroll:true});};
+        }
+        if (row.childElementCount === 1) row.append('None');
+      };
+      connected('Incoming ↓', 1);
+      const active = add(detail, 'section', '');
+      add(active, 'strong', nodes[key][0]);
+      add(active, 'pre', nodes[key][1]);
+      connected('↓ Outgoing', 0);
+    }
+    function open(name) {
+      mode = name;
+      for (const [key,button] of buttons) button.setAttribute('aria-pressed', key === name);
+      const {nodes, edges} = data.views[name];
+      const keys = Object.keys(nodes);
+      caption.textContent = keys.length + ' nodes · ' + edges.length + ' edges · ' + data.views[name].caption;
+      select.replaceChildren();
+      keys.forEach((key,i) => select.add(new Option((i+1) + ' · ' + nodes[key][0], key)));
+      select.disabled = !keys.length;
+      if (keys.length) focus(step && Object.hasOwn(nodes, step) ? step : remember[name] ?? keys[0]);
+      else detail.textContent = 'No nodes in this view.';
+    }
+    for (const [mode,label] of Object.entries(modes)) {
+      const b = add(tabs, 'button', label);
+      b.onclick = () => open(mode);
+      buttons.set(mode,b);
+    }
+    select.onchange = () => focus(select.value);
+    open('values');
+    panel.hidden = false;
+  }
+  if (id('saved-graphs')) {
+    show(JSON.parse(id('saved-graphs').textContent));
+    return;
+  }
+  const file = id('open-graphs'), restore = id('restore-graphs'), error = id('graph-error');
+  file.onchange = async () => {
+    const input = file.files[0];
+    if (!input) return;
+    try {
+      const data = JSON.parse(await input.text());
+      if (input !== file.files[0]) return;
+      show(data);
+      id('graphs').hidden = true;
+      restore.hidden = false;
+      error.textContent = '';
+    } catch {
+      error.textContent = 'Could not open this file. Choose JSON from export_graphs.';
+    }
+  };
+  restore.onclick = () => {
+    file.value = '';
+    panel.hidden = restore.hidden = true;
+    id('graphs').hidden = false;
+    error.textContent = '';
+  };
 })();
