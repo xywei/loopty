@@ -16,8 +16,13 @@ All notable changes to loopty are recorded here. The format follows
   read `proved`; the library facts the rows apply join the file's ledger.
   The sets a step builds are stated in isl's own text
   (`loopty.description.described_by_isl`); a set isl states with an
-  existential leaves its row tested and says which set. With a lanky that
-  takes no script on a part the rows stay tested and say so.
+  existential leaves its row tested and says which set. What loopty reads off
+  isl's text is given back to isl, and a reading isl does not find equal to
+  the set leaves the row tested, naming the set. The running and offset rows
+  take each instance's cell before its row's first block as a coordinate; a
+  row isl decides, that every instance of the output's statement has exactly
+  one such cell, is what they rest on and name. With a lanky that takes no
+  script on a part the rows stay tested and say so.
 - A statement a step made is named in a message by where it runs, `(attention.py:194,
   the cell before the row's first block)` (`Stmt.role`), not by an id no line
   has; an array a step keeps prints by the name the file gives the schedule,
@@ -26,6 +31,9 @@ All notable changes to loopty are recorded here. The format follows
   on C (and OpenCL where a device is present): a late maximum, all-negative
   scores with no sink, partial first and last blocks, and the start from the
   first block with no sink term.
+- A strict expected-failure test pins #557: lanes over o's columns of the
+  two-slot attention state are decided legal, and the kernel they build is
+  wrong; only the compared row refutes it.
 
 - Compose schedule functions with `loopty.stdlib.transforms.compose` and
   apply named `variants` lazily. The [element guide](docs/elements.html)
