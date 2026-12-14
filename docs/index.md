@@ -82,6 +82,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |
+| Can two independent calls share one launch? | [Run them side by side](beside.md) |
 | Which input cells belong to this tile? | [Compute its footprint](footprints.md) |
 | Where does a tile fit on a device? | [Memory spaces and layouts](hardware.md) |
 | Can a library function implement this part? | [Replace a scalar expression](implementation.md) |
