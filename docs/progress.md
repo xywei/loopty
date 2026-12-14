@@ -61,3 +61,34 @@ python -m scripts.export_tla blocked --early-wait
 ```
 
 The variable `done` records completed events. Weak fairness of `Step` rules out pausing forever while a step remains enabled. The property `<>Complete` means “eventually all events finish.” TLC 1.7.4 explored 17 distinct states in the working version and found a deadlock after exploring four distinct states in the early-wait version. These counts describe this eight-event model. The MPI run separately checks one implementation and input.
+
+## How many ranks need to change?
+
+The working example moves both waits. Could we repair the deadlock by
+editing just one rank? [This optional Prolog program](../examples/distributed/order.pl)
+assigns positions 1 through 8 to the original events. It keeps the send
+first and the receive wait last on each rank. The two middle events can
+trade places. Each trade costs one. The solver looks for a feasible order
+with the fewest trades.
+
+With SWI-Prolog installed, run the following from the checkout root.
+
+```bash
+swipl -q -s examples/distributed/order.pl -g main -t halt | python -m examples.distributed.propose
+```
+
+One solution leaves rank 0 alone. Rank 1 posts its receive early. Now rank
+0 can finish its send and post the receive that lets rank 1 finish too.
+
+```text
+0 send0 sent0 receive0 received0
+1 send1 receive1 sent1 received1
+```
+
+The [Python side](../examples/distributed/propose.py) accepts only a
+permutation. It keeps the original events and their buffers, discards
+incidental ordering between ranks, and checks both memory effects and
+progress. Try piping `echo '[1,2,3,4,5,6,7,8]'` into the same Python
+command. It rejects the original order. Zero edits fail and one works,
+so one is minimal for this choice of edits. This says nothing about which
+order runs fastest.

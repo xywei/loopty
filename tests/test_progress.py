@@ -67,3 +67,15 @@ def test_matching(pairs, error):
 def test_published_model():
     assert json.loads(Path("docs/progress.json").read_text()) == walkthrough()
     assert "Requires == <<{}, {1}, {2, 6, 1}" in model(exchange(), MATCHES)
+
+
+def test_recheck_external_order():
+    from examples.distributed.propose import reorder
+
+    with pytest.raises(ValueError, match="permutation"):
+        reorder([1] * 8)
+    with pytest.raises(ValueError, match="cyclic rendezvous"):
+        reorder(list(range(1, 9)))
+    candidate = reorder([1, 4, 5, 6, 2, 7, 3, 8])
+    assert candidate.reference == exchange(early_wait=True).events
+    assert check_progress(candidate, MATCHES).ok
