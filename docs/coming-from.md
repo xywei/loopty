@@ -1,5 +1,7 @@
 # Coming from Loopy, Triton or NumPy
 
+[Loopty ❤️ Loopy](loopy.md) follows one example through both Python interfaces and explains how they fit together.
+
 Already mapping tiles to hardware? [GPU schedules and generated code](gpu.md)
 compares the OpenCL and CUDA paths and shows how to inspect barrier placement
 and rejected mappings.

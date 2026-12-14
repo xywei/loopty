@@ -91,3 +91,46 @@ def test_finite_requirements_still_apply():
         check_repeated(pair, plan, groups, bindings={})
     with pytest.raises(ValueError, match="bounded"):
         check_repeated(pair, plan, isl.Set("{[g]}"), bindings=views())
+
+
+def test_pipeline_reuse_needs_the_right_bank_and_complete_chain():
+    fill = ExecutionPlan((Event("fill", "a", writes=("tile",)),))
+    tile = {"tile": (View("sram"), isl.Map("{ [g] -> [g%2] }"))}
+
+    def run(edges, domain=groups):
+        return check_repeated(
+            pair, fill, domain, bindings=tile, handoffs={"sram": isl.Map(edges)}
+        )
+
+    assert run("{ [g] -> [g+2] }").ok
+    assert not run("{ [g] -> [g+4] }").ok
+    # Never infer a path through an absent intermediate group.
+    assert not run("{ [g] -> [g+1] }", isl.Set("{ [g] : g = 0 or g = 2 }")).ok
+    assert not run("{ [g] -> [g+2] : g != 2 }").ok
+    for edge in ("{ [g] -> [g-1] }", "{ [g] -> [g] }"):
+        with pytest.raises(ValueError, match="advance"):
+            run(edge)
+    with pytest.raises(ValueError, match="parameters"):
+        run("[m] -> { [g] -> [g+m] }")
+    with pytest.raises(ValueError, match="coordinates"):
+        run("{ [g] -> [g,1] }")
+
+
+def test_handoffs_are_allocation_scoped_and_do_not_hide_local_aliases():
+    plan = direct(pair)
+    layout = views()
+    layout["slot/a"] = (View("sram"), isl.Map("{ [g] -> [0] }"))
+    layout["y/a"] = (View("out"), isl.Map("{ [g] -> [0] }"))
+    order = {"sram": isl.Map("{ [g] -> [g+1] }")}
+
+    def verify():
+        return check_repeated(pair, plan, groups, bindings=layout, handoffs=order)
+
+    assert not verify().ok
+    order["out"] = order["sram"]
+    assert verify().ok
+    layout["slot/b"] = layout["slot/a"]
+    assert not verify().ok
+    order["typo"] = order["sram"]
+    with pytest.raises(ValueError, match="unknown allocation"):
+        verify()

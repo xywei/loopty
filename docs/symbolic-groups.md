@@ -106,3 +106,37 @@ declarations raise an exception. A valid declaration with an alias returns
 a failed verdict. The caller supplies complete footprints in common
 element units and identifies the physical allocations. Check allocation
 capacity, emitted addresses and inter-group protocols separately.
+
+## Reuse two banks in a pipeline
+
+The bank example fails because group 2 can start writing before group 0
+finishes. Let each group signal the next **user of the same bank**.
+While group 0 works in bank 0, group 1 can still work in bank 1.
+
+```text
+bank 0      0 → 2 → 4 → 6
+bank 1      1 → 3 → 5 → 7
+```
+
+Continue with `fill` and `tile` above. A handoff is a guarantee supplied
+by the implementation. All accesses to that allocation by the earlier
+instance must complete and become visible before the later instance
+accesses it.
+
+```python
+reuse = isl.Map("{ [g] -> [g+2] }")
+verdict = check_repeated(pair, fill, groups, bindings=tile,
+                         handoffs={"sram": reuse})
+assert verdict.ok
+```
+
+The checker restricts the edges to existing instances before following
+paths. For example, group 0 can reach group 4 through group 2. A missing
+group 2 breaks that path. When isl cannot establish an exact transitive
+closure, only direct edges count. Every edge must advance in lexicographic
+order. An order on one allocation leaves other allocations independent.
+
+This check covers overlapping accesses under the declared whole-instance
+guarantees. It cannot establish device progress, emit a barrier, or justify
+a handoff that releases the bank before the last reader. For finer-grained
+release points, use the [instruction stream example](adapter.md).

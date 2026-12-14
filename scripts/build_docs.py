@@ -27,11 +27,15 @@ GROUPS = {
         "glossary": "Illustrated glossary",
         "quickstart": "Quickstart",
         "setup": "Installation",
+        "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
     "Explore": {
         "elements": "Elements ↗",
         "graphs": "Three graph views",
+        "studies": "Optimization studies",
+        "resources": "Hardware limits",
+        "observations": "Compare results",
         "contracts": "Transform contracts",
         "symbolic-groups": "Symbolic group checks",
         "inspect": "Schedule inspector",
@@ -124,9 +128,9 @@ def render(slug, title):
         groups = json.loads(elements.split(marker)[1].split("</script>")[0])
         operations = [
             path.split(".")[-1]
-            for _, _, _, rows in groups
-            for path, *_ in rows
-            if path.startswith("schedule.Schedule.")
+            for group in groups
+            for entry in group["items"]
+            if (path := entry["path"]).startswith("schedule.Schedule.")
         ]
         names = escape(" ".join(operations))
         body += f'<script src="inspect.js" data-operations="{names}"></script>'
