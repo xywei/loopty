@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Documentation: a short loop whose count is a size runs faster when the
+  schedule fixes it with `assume(k.m == 3)`. The count is then a number in the
+  generated code, which the compiler can unroll and vectorize across the batch,
+  and every call checks it. For a complex Horner step of degree 26 this took
+  112 ns per point to 57 ns, as fast as C with the degree as a constant
+  (docs/recurrences.md).
 - Every kernel the C target builds has `-fno-math-errno` beside `-fwrapv`
   (`loopty.lower.C_FLAGS`): a math call sets no `errno`, so the compiler may
   make a call whose inputs do not change in a loop once before it, and `sqrt`
