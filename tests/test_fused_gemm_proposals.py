@@ -91,3 +91,34 @@ def test_pipeline_pairs_change_only_the_unroll_hint():
         assert replace(after, movement=replace(after.movement, unroll=1)) == before
         assert p.build(before).launch == p.build(after).launch
     assert not dict(bench.pipeline_pairs(problem(65, 64, 8)))
+
+
+def test_direct_baseline_binds_once_and_reverses_operands(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    lib = Mock()
+    lib.cublasCreate_v2.return_value = 0
+    lib.cublasSetStream_v2.return_value = 0
+    lib.cublasDgemm_v2.side_effect = [0, 1]
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: lib)
+    cp = Mock()
+    cp.cuda.get_current_stream.return_value.ptr = 42
+
+    def array(shape, ptr):
+        return SimpleNamespace(shape=shape, data=SimpleNamespace(ptr=ptr))
+
+    a, b, out = array((3, 5), 1), array((5, 7), 2), array((3, 7), 3)
+    post = Mock()
+    with pytest.raises(RuntimeError, match="DGEMM failed"):
+        with bench._dgemm(cp, a, b, out, post) as call:
+            assert call() is out
+            call()
+    lib.cublasSetStream_v2.assert_called_once()
+    lib.cublasDestroy_v2.assert_called_once()
+    post.assert_called_once()
+    args = lib.cublasDgemm_v2.call_args.args
+    assert args[1:6] == (0, 0, 7, 3, 5)
+    assert (args[7].value, args[9].value, args[12].value) == (2, 1, 3)
+    assert (args[8], args[10], args[13]) == (7, 5, 7)

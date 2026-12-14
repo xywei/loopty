@@ -196,3 +196,56 @@ On a compatible device, time complete operations with
 Inspect `lt_unavailable` and `split_unavailable` before drawing a comparison
 with cuBLASLt. Keep the first-call measurements separate from the steady-state
 CUDA graph samples. The table above contains no device timings.
+
+## Measure against cuBLAS and cuBLASLt
+
+The [per-seed measurements](device-runs/panels.csv) cover the complete
+resident FP64 operation `max(A @ B + bias, 0)` on one Hopper GPU. The bias is
+a length-N vector broadcast over rows. The benchmark uses CuPy 14.2, CUDA
+runtime 13.2 and CUDA graph replay. The offline disassembly above uses a
+different compiler build. It cannot identify the precise instructions
+executed in this run.
+
+We selected one of the six schedules at each size by the median of three
+seed medians. We then ran all six again on three fresh seeds, adding a
+direct cuBLAS DGEMM control. The bold entries are the selections carried
+forward, even where another schedule did better on the fresh seeds.
+
+| Complete operation | 1,024 × 1,024 | 4,096 × 4,096 |
+| --- | ---: | ---: |
+| Three stages, unroll 3 | **49.21 µs** | 3,443.93 µs |
+| Large tile, unroll 2 | 70.41 µs | **3,551.36 µs** |
+| cuBLAS DGEMM + bias and ReLU kernel | 53.71 µs | 3,575.88 µs |
+| cuBLASLt with bias + ReLU kernel | 50.58 µs | 3,471.32 µs |
+| cuBLASLt with both operations fused | 90.28 µs | 7,196.71 µs |
+
+At 1,024 the selected schedule took 2.7% less time than the fastest
+vendor median and led on each holdout seed. At 4,096 the selected schedule
+took 2.3% more time. Even its ranking against the split cuBLASLt path
+changed across seeds. The three-stage candidate's lower holdout median
+at 4,096 is a reason to retest it. Selecting it after seeing those
+measurements would reuse the evaluation data for tuning.
+
+Each seed uses 11 shuffled rounds of CUDA events, with 16 graph replays
+per sample at 1,024 and three at 4,096. The CSV separates eager first-call
+wall time from the median device time per replay. The vendor paths include
+the entire output operation. cuBLASLt selects among supported algorithms
+and bias modes, recorded per seed. Every first call and captured replay
+used for validation passed the NumPy comparison at `rtol=1e-12` and
+`atol=1e-10`. This experiment covers two square shapes and this epilogue.
+
+Run each seed in a separate process. The optional `--dgemm` control uses
+`libcublas.so.13` on Linux. It binds the handle to the stream before
+capture and passes the row-major operands in reverse order for column-major
+DGEMM.
+
+```sh
+for seed in 647 899 156; do
+    python -m benchmarks.fused_gemm 1024x1024x1024 4096x4096x4096 \
+        --relu --pipeline-pairs --cuda-graph --seed "$seed"
+done
+for seed in 1753 2111 3539; do
+    python -m benchmarks.fused_gemm 1024x1024x1024 4096x4096x4096 \
+        --relu --pipeline-pairs --cuda-graph --dgemm --seed "$seed"
+done
+```
