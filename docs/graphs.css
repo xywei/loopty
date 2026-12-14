@@ -29,3 +29,11 @@
 #graphs .critical{color:#6f42a2}
 #network .critical path{stroke-width:3}
 #network button.failed:not([aria-pressed=true]){background:#fff1e0}
+#portable{padding:1rem;border:1px solid var(--rule);background:white}
+#portable select{display:block;color:var(--green);max-width:100%;padding:.5em;background:white;border:1px solid var(--rule)}
+#portable [aria-live]>div{padding:.75rem 0}
+#portable small{display:block;letter-spacing:.02em}
+#portable button small{font: .77rem monospace;margin-top:.25rem}
+#portable section{border-left:3px solid var(--green);padding:.7rem 1rem;background:#e3efe8}
+#portable section pre{white-space:pre-wrap;background:transparent;border:none;padding:0;margin:.25em 0}
+#portable .conflict,#graph-error{color:#8b3f1c}

@@ -67,3 +67,38 @@ Check the [profile](../loopty-gpu-profiling/SKILL.md) before attributing a win.
   Call `restart.run(...)` with fresh arrays and reference to recheck and
   remeasure previous recipes. [Benchmark](../loopty-benchmarking/SKILL.md)
   promising results independently on held-out inputs and nearby sizes.
+
+## Combine independent proposals
+
+When parallel agent work is authorized, give proposers the same source
+revision, plan, numerical contract and remaining budget. Partition by
+hypothesis, for example placement versus synchronization. Ask each for a
+named replayable edit, its preconditions and expected effect, plus a
+counterexample or disconfirming measurement. Keep proposals separate
+until they can be replayed against that common parent.
+
+For finite `ExecutionPlan` edits, try both orders with
+[compare_orders](../../../docs/contracts.md). For a batch of proposals,
+run the [pair checker](scripts/check_pairs.py) on a trusted module exporting
+`base` and a dictionary `edits` of pure unary callables. Add the skill's
+scripts directory to `PYTHONPATH` as above.
+
+```sh
+python -m check_pairs my_proposals --budget 12 > pairs.json
+```
+
+Each pair consumes one comparison from this budget. Report untried pairs.
+The report carries the source events and guarantees, reference order,
+proposal names, first refusal and stage per direction. Preserve the proposal
+module and commit ID alongside the report. A successful diamond proves
+agreement for these plan objects only. Recheck every prefix of the actual
+combined recipe, including combinations of three or more edits. Keep a
+valid single branch when a merge fails. For `Schedule` changes, use
+`compare_order` or `compare_slots` only for the corresponding observation
+and repeat the numerical checks on the compiled result.
+
+Select a winner per shape on tuning seeds, freeze its recipe, then compare
+that selection with the complete vendor operation on new seeds. Record
+first call, steady-state samples, dtype, error, toolchain and launch mode.
+Keep measured hardware results separate from modeled costs. If a different
+candidate wins on the fresh seeds it is a hypothesis for the next round.

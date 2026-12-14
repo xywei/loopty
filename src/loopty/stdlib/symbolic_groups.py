@@ -1,4 +1,4 @@
-"""Check independent repetitions of a finite group plan with isl."""
+"""Check repeated finite group plans and explicitly ordered reuse with isl."""
 
 from __future__ import annotations
 
@@ -42,20 +42,45 @@ def _addresses(instances, view, offsets):
     return relative.apply_range(shift)
 
 
+def _ordered_pairs(instances: isl.Set, edges: isl.Map) -> isl.Map:
+    """Accept only proven paths between distinct instances in a forward DAG."""
+    space = instances.get_space()
+    if not isinstance(edges, isl.Map) or not all(
+        s.tuple_is_equal(isl.dim_type.set, space, isl.dim_type.set)
+        for s in (edges.get_space().domain(), edges.get_space().range())
+    ):
+        raise ValueError("handoffs must relate group coordinates")
+    if set(edges.get_var_names(isl.dim_type.param)) - set(
+        instances.get_var_names(isl.dim_type.param)
+    ):
+        raise ValueError("declare handoff parameters on the group domain")
+    direct = edges.intersect_domain(instances).intersect_range(instances)
+    if not direct.is_subset(isl.Map.lex_lt(space)):
+        raise ValueError("handoffs must advance in lexicographic order")
+    paths, exact = direct.transitive_closure()
+    # isl can return an overapproximation. Extra paths would mask races.
+    known = paths if exact else direct
+    return known.union(known.reverse())
+
+
 def check_repeated(
     group: Group,
     plan: ExecutionPlan,
     instances: isl.Set,
     *,
     bindings: Mapping[str, tuple[View, isl.Map]],
+    handoffs: Mapping[str, isl.Map] | None = None,
 ) -> oracle.Verdict:
-    """Can independent instances run concurrently with these physical views?
+    """Can instances safely share these physical views under declared handoffs?
 
     A binding maps each instance to every element touched for that resource.
     Only one instance's accesses to the same resource inherit plan order.
     Treat different logical resources as distinct even within one instance,
     except when both are read-only. The caller supplies allocation identities,
     the complete footprints and the assumption of independent agents.
+    Each handoff maps earlier to later instances for a named allocation.
+    It guarantees completion and publication of all earlier accesses to
+    that allocation before the later instance can access it.
     """
     members = set(group.members)
     if any(e.agent not in members for e in plan.events) or any(
@@ -70,6 +95,11 @@ def check_repeated(
     if names != bindings.keys():
         raise ValueError("bind exactly the resources used by the plan")
     addresses = {name: _addresses(instances, *bindings[name]) for name in names}
+    orders = {}
+    for pool, edges in (handoffs or {}).items():
+        if pool not in {view.allocation for view, _ in bindings.values()}:
+            raise ValueError(f"unknown allocation {pool}")
+        orders[pool] = _ordered_pairs(instances, edges)
     for a, b in combinations_with_replacement(sorted(names), 2):
         if a not in writes and b not in writes:
             continue
@@ -79,6 +109,8 @@ def check_repeated(
         same_cell = addresses[a].apply_range(addresses[b].reverse())
         if a == b:
             same_cell = same_cell.subtract(instances.identity())
+        if pool in orders:
+            same_cell = same_cell.subtract(orders[pool])
         result = oracle.decide(oracle.Empty(same_cell))
         if not result.ok:
             return oracle.Verdict(
@@ -87,4 +119,9 @@ def check_repeated(
                 f"{a} and {b} overlap in {pool}: {result.detail}",
                 result.parameters,
             )
-    return oracle.Verdict(True, detail="independent group instances")
+    return oracle.Verdict(
+        True,
+        detail="ordered reuse under declared handoffs"
+        if orders
+        else "independent group instances",
+    )

@@ -6,6 +6,8 @@ Write numerical kernels in typed Python. Compose schedules, explore implementati
 
 <div class="paths routes"><div><b>Learn parallel computing</b><p>Start with a table of six numbers. No installation needed.</p><a href="first.md">Move six numbers →</a><a href="causality.md">Coordinate two workers →</a><a href="lab.md">Experiment with memory and rounding →</a></div><div><b>Develop GPU kernels</b><p>Go directly to launch geometry, data placement and synchronization.</p><a href="gpu.md">CUDA and OpenCL mapping →</a><a href="coming-from.md">From Loopy or Triton →</a><a href="symbolic-groups.md">Check cross-group aliasing →</a></div></div>
 
+[Loopty ❤️ Loopy](loopy.md) shows how Loopty builds on Loopy’s model of loops and transformations. Explore [four optimization studies](studies.md) to see how traversal, arithmetic and memory choices affect real kernels.
+
 Use the [illustrated glossary](glossary.md) for terminology or browse the [Elements of computation](elements.html) by task, operation or API layer.
 
 ## Three views of a computation
