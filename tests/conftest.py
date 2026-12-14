@@ -55,6 +55,24 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 _MADE: list[str] = []
 
 
+def close_lean(oracle) -> None:
+    """Stop the Lean REPLs a test module's oracle took, at the end of the module.
+
+    ``LeanOracle.close`` stops its sessions and the twins it checked parts in,
+    which the oracles of a process share, so the next module's oracle starts
+    them again rather than opening more beside them; a lanky without it
+    leaves the twins of a Mathlib session open, and they are closed by hand
+    as before.
+    """
+    close = getattr(oracle, "close", None)
+    if callable(close):
+        close()
+        return
+    for session in getattr(oracle, "_pool", ()):
+        session.close()
+    oracle.session.close()
+
+
 @pytest.fixture(autouse=True)
 def _silence_loopys_own_deprecations() -> Iterator[None]:
     """Let a deprecation from loopty fail the run, and only from loopty.

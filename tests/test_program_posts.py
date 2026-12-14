@@ -25,6 +25,7 @@ from lanky.plugins import registry
 from lanky.prelude import FinType
 from lanky.terms import Comparison, Forall, Subscript, Var, render
 
+from conftest import close_lean
 from loopty.dataflow import KIND, program_stores
 from loopty.unfolding import Unfolded, as_sums, unfolded
 
@@ -313,9 +314,7 @@ def lean(tmp_path_factory: pytest.TempPathFactory) -> Any:
         _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
     oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
     yield oracle
-    for session in oracle._pool:
-        session.close()
-    oracle.session.close()
+    close_lean(oracle)
 
 
 def _mathlib(lean: Any) -> None:
