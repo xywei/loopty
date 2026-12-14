@@ -107,3 +107,12 @@ separate identities and declare the actual participation and memory
 scope of each handoff. A new instruction can use the same checks when
 its effects fit this model. Its numerical semantics and the hardware
 guarantees behind each edge need independent evidence.
+
+## Follow an implementation across views
+
+[Explore all three graphs](graphs.md) for the same exchange. A value edge
+identifies a producer and a use. An execution edge encodes order or
+visibility. A derivation edge represents a proposed transformation and its
+checks. One coarse barrier can add many execution edges without changing
+any value edge. [Transform contracts](contracts.md) let you ask which
+properties of the plan survive an edit.

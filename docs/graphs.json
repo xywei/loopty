@@ -1,0 +1,336 @@
+{
+  "inputs": {
+    "a": 0,
+    "b": 1,
+    "c": 2,
+    "d": 3
+  },
+  "costs": {
+    "send/a": 1,
+    "send/b": 2,
+    "send/c": 5,
+    "send/d": 1,
+    "receive/a": 2,
+    "receive/b": 4,
+    "receive/c": 1,
+    "receive/d": 2
+  },
+  "flow": [
+    [
+      "send/a",
+      "receive/b"
+    ],
+    [
+      "send/b",
+      "receive/a"
+    ],
+    [
+      "send/c",
+      "receive/d"
+    ],
+    [
+      "send/d",
+      "receive/c"
+    ]
+  ],
+  "commutes": true,
+  "plans": {
+    "wide": {
+      "syncs": 16,
+      "order": [
+        [
+          "send/a",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/c"
+        ],
+        [
+          "send/d",
+          "receive/d"
+        ],
+        [
+          "send/a",
+          "receive/b"
+        ],
+        [
+          "send/a",
+          "receive/c"
+        ],
+        [
+          "send/a",
+          "receive/d"
+        ],
+        [
+          "send/b",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/c"
+        ],
+        [
+          "send/b",
+          "receive/d"
+        ],
+        [
+          "send/c",
+          "receive/a"
+        ],
+        [
+          "send/c",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/d"
+        ],
+        [
+          "send/d",
+          "receive/a"
+        ],
+        [
+          "send/d",
+          "receive/b"
+        ],
+        [
+          "send/d",
+          "receive/c"
+        ]
+      ],
+      "critical": [
+        "send/c",
+        "receive/b"
+      ],
+      "output": {
+        "a": 1,
+        "b": 0,
+        "c": 3,
+        "d": 2
+      },
+      "witness": null
+    },
+    "ab": {
+      "syncs": 10,
+      "order": [
+        [
+          "send/a",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/c"
+        ],
+        [
+          "send/d",
+          "receive/d"
+        ],
+        [
+          "send/a",
+          "receive/b"
+        ],
+        [
+          "send/a",
+          "receive/c"
+        ],
+        [
+          "send/a",
+          "receive/d"
+        ],
+        [
+          "send/b",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/c"
+        ],
+        [
+          "send/b",
+          "receive/d"
+        ],
+        [
+          "send/c",
+          "receive/d"
+        ],
+        [
+          "send/d",
+          "receive/c"
+        ]
+      ],
+      "critical": [
+        "send/c",
+        "receive/d"
+      ],
+      "output": {
+        "a": 1,
+        "b": 0,
+        "c": 3,
+        "d": 2
+      },
+      "witness": null
+    },
+    "cd": {
+      "syncs": 10,
+      "order": [
+        [
+          "send/a",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/c"
+        ],
+        [
+          "send/d",
+          "receive/d"
+        ],
+        [
+          "send/a",
+          "receive/b"
+        ],
+        [
+          "send/b",
+          "receive/a"
+        ],
+        [
+          "send/c",
+          "receive/a"
+        ],
+        [
+          "send/c",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/d"
+        ],
+        [
+          "send/d",
+          "receive/a"
+        ],
+        [
+          "send/d",
+          "receive/b"
+        ],
+        [
+          "send/d",
+          "receive/c"
+        ]
+      ],
+      "critical": [
+        "send/c",
+        "receive/b"
+      ],
+      "output": {
+        "a": 1,
+        "b": 0,
+        "c": 3,
+        "d": 2
+      },
+      "witness": null
+    },
+    "both": {
+      "syncs": 4,
+      "order": [
+        [
+          "send/a",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/c"
+        ],
+        [
+          "send/d",
+          "receive/d"
+        ],
+        [
+          "send/a",
+          "receive/b"
+        ],
+        [
+          "send/b",
+          "receive/a"
+        ],
+        [
+          "send/c",
+          "receive/d"
+        ],
+        [
+          "send/d",
+          "receive/c"
+        ]
+      ],
+      "critical": [
+        "send/c",
+        "receive/d"
+      ],
+      "output": {
+        "a": 1,
+        "b": 0,
+        "c": 3,
+        "d": 2
+      },
+      "witness": null
+    },
+    "broken": {
+      "syncs": 3,
+      "order": [
+        [
+          "send/a",
+          "receive/a"
+        ],
+        [
+          "send/b",
+          "receive/b"
+        ],
+        [
+          "send/c",
+          "receive/c"
+        ],
+        [
+          "send/d",
+          "receive/d"
+        ],
+        [
+          "send/b",
+          "receive/a"
+        ],
+        [
+          "send/c",
+          "receive/d"
+        ],
+        [
+          "send/d",
+          "receive/c"
+        ]
+      ],
+      "critical": null,
+      "output": null,
+      "witness": {
+        "before": "send/a",
+        "after": "receive/b",
+        "resource": "slot/a",
+        "reason": "unordered read after write"
+      }
+    }
+  }
+}

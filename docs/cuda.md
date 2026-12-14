@@ -1,5 +1,8 @@
 # The CUDA target (experimental)
 
+For a side-by-side mapping of OpenCL and CUDA, see [GPU schedules and
+generated code](gpu.md). Both source inspection examples run on a CPU host.
+
 In the first example, neighboring workers swap numbers. CUDA calls each
 worker a thread and groups 32 threads into a warp. Within a warp, a
 shuffle lets one thread read a value supplied by another. See the
