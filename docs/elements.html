@@ -1515,8 +1515,8 @@ function showPin() {
   node('div',el,'Pinned · '+e.layer).className='eyebrow';
   node('h2',el,pinned);
   node('p',el,e.purpose);
-  
-  
+
+
 }
 function closeSheet(){
   $('focus').classList.remove('open');
@@ -1624,7 +1624,7 @@ $('compare').onclick=()=>{
     node('div',panel,e.family+' / '+e.layer).className='eyebrow';
     node('h2',panel,name);
     node('b',panel,e.purpose);node('p',panel,e.example);
-    
+
     node('b',panel,'Requirements & limits');
     node('p',panel,e.check);node('pre',panel,e.use);
   }
