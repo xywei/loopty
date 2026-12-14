@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
@@ -124,6 +125,53 @@ def specialize(shape, *, scale, relu):
     )
 
 
+@contextmanager
+def _dgemm(cp, a, b, out, post):
+    """Bind the handle once before capture. Inputs are dense row-major FP64."""
+    import ctypes as ct
+
+    lib = ct.CDLL("libcublas.so.13")
+    handle = ct.c_void_p()
+    if lib.cublasCreate_v2(ct.byref(handle)):
+        raise RuntimeError("cuBLAS handle creation failed")
+    try:
+        stream = ct.c_void_p(cp.cuda.get_current_stream().ptr)
+        if lib.cublasSetStream_v2(handle, stream):
+            raise RuntimeError("cuBLAS stream binding failed")
+        m, k = a.shape
+        n = b.shape[1]
+        if max(m, n, k) >= 2**31:
+            raise ValueError("DGEMM baseline requires int32 dimensions")
+        one, zero = ct.c_double(1), ct.c_double(0)
+        # C^T = B^T A^T in column-major notation.
+        args = (
+            handle,
+            0,
+            0,
+            n,
+            m,
+            k,
+            ct.byref(one),
+            ct.c_void_p(b.data.ptr),
+            n,
+            ct.c_void_p(a.data.ptr),
+            k,
+            ct.byref(zero),
+            ct.c_void_p(out.data.ptr),
+            n,
+        )
+
+        def run():
+            if lib.cublasDgemm_v2(*args):
+                raise RuntimeError("cuBLAS DGEMM failed")
+            post()
+            return out
+
+        yield run
+    finally:
+        lib.cublasDestroy_v2(handle)
+
+
 def _compare(
     shape,
     *,
@@ -136,6 +184,7 @@ def _compare(
     placements=False,
     warp_grids=False,
     pairs=False,
+    dgemm=False,
     cuda_graph,
 ):
     import cupy as cp
@@ -181,6 +230,7 @@ def _compare(
     for name, kernel in plans.items():
         calls[name] = kernel.prepare(a, b, bias=bias, out=out)
 
+    stack = ExitStack()
     vendor = split = None
     reason = None
     if lt:
@@ -193,6 +243,10 @@ def _compare(
         else:
             calls["cuBLASLt_" + vendor.mode] = vendor
     try:
+        if dgemm:
+            baseline = _dgemm(cp, a, b, out, lambda: post(out, bias, n, op.scale, out))
+            # Keep the same initial order as the seeded holdout benchmark.
+            calls = {"dgemm_plus_post": stack.enter_context(baseline), **calls}
         # A fast bias-only algorithm plus a second launch can beat fused
         # ReLU. Include the extra read, write and dispatch in every sample.
         split_reason = None
@@ -261,6 +315,7 @@ def _compare(
             samples_s=samples,
         )
     finally:
+        stack.close()
         if vendor is not None:
             vendor.close()
         if split is not None:
@@ -273,6 +328,11 @@ if __name__ == "__main__":
     parser.add_argument("--relu", action="store_true")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=117)
+    parser.add_argument(
+        "--dgemm",
+        action="store_true",
+        help="add CUDA 13 DGEMM plus a separate output kernel",
+    )
     parser.add_argument("--no-lt", action="store_true")
     parser.add_argument(
         "--geometry",
@@ -310,6 +370,7 @@ if __name__ == "__main__":
                     seed=args.seed,
                     cuda_graph=args.cuda_graph,
                     pairs=args.pipeline_pairs,
+                    dgemm=args.dgemm,
                     scale=args.scale,
                     lt=not args.no_lt,
                     geometry=args.geometry,

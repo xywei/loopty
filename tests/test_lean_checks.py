@@ -42,6 +42,7 @@ from lanky.ledger import Status  # noqa: E402
 from lanky.prelude import Real  # noqa: E402
 from lanky.terms import Var, evaluate, render  # noqa: E402
 
+from conftest import close_lean  # noqa: E402
 from lines import named, said, where  # noqa: E402
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum  # noqa: E402
 from loopty.array_witness import sample_tables  # noqa: E402
@@ -1184,9 +1185,7 @@ def lean(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
         _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
     oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
     yield oracle
-    for session in oracle._pool:
-        session.close()
-    oracle.session.close()
+    close_lean(oracle)
 
 
 #: The facts of each file, collected once for the module: isl decides every

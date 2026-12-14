@@ -77,3 +77,10 @@ header{gap:8px}
 .timings div{display:grid;grid-template-columns:6em 1fr 3em;align-items:center;gap:.5em;margin:.5em 0;font-variant-numeric:tabular-nums}
 .timings span{height:1em;background:#006557}
 .timings div:last-child span{background:#a85524}
+.routes>div{flex:1;min-width:0;background:#e3efe8;border-top:3px solid var(--green);padding:1.25em}
+.routes>div+div{background:#e8edf5;border-color:#36527c}
+.routes p{font-size:.93em;margin:.4em 0 1em}
+.routes a,.routes a+a{display:block;font-size:.92em;background:transparent;border:0;color:var(--green);padding:.28em 0;text-decoration:underline}
+.routes>div+div a{color:#234775}
+.routes a:hover{outline:0;text-decoration-thickness:2px}
+@media(max-width:760px){.routes{flex-direction:column}}
