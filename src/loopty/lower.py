@@ -149,6 +149,8 @@ __all__ = [
     "POWER_INCLUDES",
     "RESERVED_PREFIX",
     "RESERVED_WORDS",
+    "C_FLAGS",
+    "MATH_ERRNO_FLAG",
     "WRAP_FLAG",
     "CheckedOpenCLTarget",
     "ExpressionLowerer",
@@ -191,6 +193,20 @@ NO_CONTRACTION_FLAG = "-ffp-contract=off"
 #: false; ``Nat`` and ``Int`` hold the whole ``int64`` range since #101. GCC and
 #: clang both take it; OpenCL C has no such build option (note 20).
 WRAP_FLAG = "-fwrapv"
+
+#: The C compiler flag that says a math library call sets no ``errno``, set on
+#: every kernel the C target builds. C lets ``sinh`` or ``sqrt`` set
+#: ``errno``, so without it a compiler must make each call where the source
+#: makes it: a call whose inputs do not change in an inner loop stays in that
+#: loop, and ``sqrt`` stays a library call rather than a vector instruction.
+#: No loopty kernel can read ``errno``, and GCC and clang document the flag as
+#: dropping that side effect alone, so it changes no value. A quadrature whose
+#: nodes are mapped by ``sinh`` and ``cosh`` in the outer loop ran 15 times
+#: faster with it (the same outputs, bit for bit).
+MATH_ERRNO_FLAG = "-fno-math-errno"
+
+#: The flags every kernel the C target builds has, before any step's.
+C_FLAGS = (WRAP_FLAG, MATH_ERRNO_FLAG)
 
 #: The type the C target declares its loop counters in. loopy declares them
 #: in its index type, ``int32``, and under :data:`WRAP_FLAG` a 32-bit counter
@@ -5049,7 +5065,7 @@ def lower_generic(
             entry.name, _TableKernel(entry)
         ))
     if target in ("c", None):
-        flags = [WRAP_FLAG] if contraction else [WRAP_FLAG, NO_CONTRACTION_FLAG]
+        flags = [*C_FLAGS] if contraction else [*C_FLAGS, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
     for function, callable_type in (("log2", _RealLog2), ("exp2", _RealExp2)):
         if function in called:

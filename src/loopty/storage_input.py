@@ -439,7 +439,12 @@ def _value(
 
 
 def _abi(source: Any, request: Any, substituted: tuple[str, ...]) -> Any:
-    from loopty.lower import CheckedOpenCLTarget, InKernelOpenCLTarget, InProcessCTarget
+    from loopty.lower import (
+        C_FLAGS,
+        CheckedOpenCLTarget,
+        InKernelOpenCLTarget,
+        InProcessCTarget,
+    )
 
     unit = request.kernel
     _require(
@@ -463,7 +468,7 @@ def _abi(source: Any, request: Any, substituted: tuple[str, ...]) -> Any:
         entry.index_dtype.numpy_dtype == np.dtype("int32")
         and entry.options.allow_fp_reordering
         and entry.options.build_options
-        == (["-fwrapv"] if request.target == "c" else []),
+        == (list(C_FLAGS) if request.target == "c" else []),
         "input index type or target arithmetic options differ",
     )
     _require(

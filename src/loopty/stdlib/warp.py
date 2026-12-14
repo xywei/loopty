@@ -8,6 +8,7 @@ assumed. Source snippets and their operand semantics are trusted inputs.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import islpy as isl
@@ -19,8 +20,7 @@ from loopty.stdlib.fragments import _Fragment, _Split
 __all__ = ["WarpSum", "address", "exchange"]
 
 
-def address(name: str, layout: _Fragment) -> str:
-    """Emit a CUDA macro for a 2D fragment in a row-major array of pitch N."""
+def _indices(layout: _Fragment):
     domain = layout.accesses.source
     count = domain.dim(isl.dim_type.set)
     if count != 4 or len(layout.shape) != 2:
@@ -39,9 +39,15 @@ def address(name: str, layout: _Fragment) -> str:
     for variable in domain.get_var_names(isl.dim_type.set):
         row = row.replace(variable, f"({variable})")
         col = col.replace(variable, f"({variable})")
+    return f"({row})", f"({col})"
+
+
+def address(name: str, layout: _Fragment) -> str:
+    """Emit a CUDA macro for a 2D fragment in a row-major array of pitch N."""
+    row, col = _indices(layout)
     return (
         f"#define {name}(base_i,base_j,lane,slot,tile0,tile1) "
-        f"(((base_i)+({row}))*N+(base_j)+({col}))"
+        f"(((base_i)+{row})*N+(base_j)+{col})"
     )
 
 
@@ -158,6 +164,56 @@ class WarpSum:
                 address("OUT", self.output),
             )
         )
+
+    def emit_registers(
+        self,
+        *inputs: tuple[_Fragment, Callable[[str, str], str]],
+        update: Callable[..., str],
+    ) -> str:
+        """Bind a register instruction to the input and output fragment maps.
+
+        Each input pairs a 2D repeated fragment with a function from two
+        relative CUDA coordinate expressions to a load expression. All
+        operands must use the same lanes and instruction grid. The target
+        receives tuples of register names, accumulator first, and returns
+        a statement updating the accumulator in place. As with emit(), its
+        arithmetic, load bounds and agreement with the ISA are trusted.
+        """
+        lanes, slots, h, w = self.extents
+        if not inputs:
+            raise ValueError("supply at least one input fragment")
+        code = [
+            "        #pragma unroll",
+            "        for (int tile0=0;tile0<H;++tile0) {",
+            "            #pragma unroll",
+            "            for (int tile1=0;tile1<W;++tile1) {",
+        ]
+        args = [tuple(f"acc[tile0][tile1][{r}]" for r in range(slots))]
+        for n, (operand, load) in enumerate(inputs):
+            coords = _indices(operand)
+            domain = operand.accesses.source
+            workers, count, x, y = (
+                domain.dim_max_val(i).to_python() + 1 for i in range(4)
+            )
+            if (workers, x, y) != (lanes, h, w):
+                raise ValueError("input lanes and grid must match the output")
+            expr = load(*coords)
+            if not isinstance(expr, str) or not expr.strip():
+                raise ValueError("expected a CUDA load expression")
+            code.extend(
+                (
+                    f"                double src{n}[{count}];",
+                    "                #pragma unroll",
+                    f"                for (int slot=0;slot<{count};++slot)",
+                    f"                    src{n}[slot]={expr};",
+                )
+            )
+            args.append(tuple(f"src{n}[{r}]" for r in range(count)))
+        statement = update(*args)
+        if not isinstance(statement, str) or not statement.strip():
+            raise ValueError("expected a CUDA update statement")
+        code.extend((statement, "            }", "        }"))
+        return self.emit("\n".join(code))
 
     def emit(self, update: str):
         """Accumulate and store to C at tile origin (i,j) in the caller.

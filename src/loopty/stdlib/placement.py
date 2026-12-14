@@ -1,7 +1,8 @@
-"""Place finite tiles of a scheduled array computation on an ordered group.
+"""Place tiles or symbolic strips of an array computation on an ordered group.
 
-The partition describes logical cells. Placement chooses workers and physical
-scratch slots. The resulting protocol can be inspected before any adapter runs.
+Use regions to inspect symbolic access maps and strips to cut one scheduled
+coordinate into intervals without enumerating cells. Use partition for small
+tiles needing explicit scratch slots and an inspectable execution protocol.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import islpy as isl
 from pymbolic import evaluate
@@ -17,7 +19,7 @@ from loopty import Schedule, window
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
 from loopty.footprints import _grouped, _points_at
-from loopty.handles import Loop
+from loopty.handles import Array, Loop
 from loopty.instructions import Group
 from loopty.stdlib.physical import View
 from loopty.stdlib.progress import Protocol, handoff
@@ -183,21 +185,21 @@ class Partition:
         return Placement(self.schedule, group, space, tuple(work), protocol)
 
 
-def partition(
-    schedule: Schedule, *, at: tuple[Loop, ...], sizes: Mapping[str, int]
-) -> Partition:
-    """Derive all read and write cells per tile at fixed sizes.
+@dataclass(frozen=True)
+class Regions:
+    """Scheduled coordinates to exact logical cells, keyed by array name."""
 
-    Supports independent outputs, immutable dense inputs and exact affine
-    effects. Choose nested outer loops for a hierarchy of tile coordinates.
+    reads: Mapping[str, isl.Map]
+    writes: Mapping[str, isl.Map]
+
+
+def regions(schedule: Schedule, *, at: tuple[Loop, ...]) -> Regions:
+    """Project accesses onto the chosen axes with size parameters still free.
+
+    Interpret the maps under the schedule's assumptions. A map describes
+    accesses only, without assigning ownership or proving independence.
     """
     term = schedule.term
-    if set(sizes) != set(term.sizes) or any(
-        type(v) is not int or v < 0 for v in sizes.values()
-    ):
-        raise ValueError(f"expected nonnegative integer sizes for {term.sizes}")
-    if any(not evaluate(condition, sizes) for condition in schedule.assumptions):
-        raise ValueError("sizes violate a schedule assumption")
     if (
         term.temporaries
         or term.reflected
@@ -209,7 +211,7 @@ def partition(
         raise ValueError(
             "expected direct array effects without temporaries or contracts"
         )
-    reads, writes = defaultdict(list), defaultdict(list)
+    reads, writes = {}, {}
     for name, typ in term.params:
         if not isinstance(typ, ArrType) or any(typ.ragged):
             raise ValueError("expected dense array arguments")
@@ -220,14 +222,53 @@ def partition(
             raise ValueError(f"{name} changes during the computation")
         writing = accesses[0].kind == "write"
         cells = _grouped(schedule, name, typ, at, accesses)
-        # Keep coordinates grouped when projecting the scheduled iteration
-        # space. This also handles a final tile with only a few live points.
-        domain = isl.Map.from_range(cells.relation.domain())
-        # Output coordinates can project away a reduction extent.
-        used = {k: sizes[k] for k in domain.get_var_names(isl.dim_type.param)}
-        for point in _points_at(domain, (), used):
-            dest = writes if writing else reads
-            dest[point].extend(Cell(name, idx) for idx in cells.cells(*point, **used))
+        (writes if writing else reads)[name] = cells.relation
+    return Regions(MappingProxyType(reads), MappingProxyType(writes))
+
+
+def _value(n: int) -> isl.Val:
+    # A symbolic partition can be much larger than a C long.
+    return isl.Val.read_from_str(isl.DEFAULT_CONTEXT, str(n))
+
+
+def _fixed(schedule, at, sizes):
+    term = schedule.term
+    if set(sizes) != set(term.sizes) or any(
+        type(v) is not int or v < 0 for v in sizes.values()
+    ):
+        raise ValueError(f"expected nonnegative integer sizes for {term.sizes}")
+    if any(not evaluate(condition, sizes) for condition in schedule.assumptions):
+        raise ValueError("sizes violate a schedule assumption")
+    effects = regions(schedule, at=at)
+
+    def bind(m):
+        # E.g. the output of a reduction can omit the reduction extent.
+        for i, name in enumerate(m.get_var_names(isl.dim_type.param)):
+            m = m.fix_val(isl.dim_type.param, i, _value(sizes[name]))
+        return m.project_out_all_params()
+
+    return Regions(
+        {k: bind(m) for k, m in effects.reads.items()},
+        {k: bind(m) for k, m in effects.writes.items()},
+    )
+
+
+def partition(
+    schedule: Schedule, *, at: tuple[Loop, ...], sizes: Mapping[str, int]
+) -> Partition:
+    """Derive all read and write cells per tile at fixed sizes.
+
+    Supports independent outputs, immutable dense inputs and exact affine
+    effects. Choose nested outer loops for a hierarchy of tile coordinates.
+    """
+    effects = _fixed(schedule, at, sizes)
+    reads, writes = defaultdict(list), defaultdict(list)
+    for arrays, dest in ((effects.reads, reads), (effects.writes, writes)):
+        for name, relation in arrays.items():
+            domain = isl.Map.from_range(relation.domain())
+            for point in _points_at(domain, (), {}):
+                cells = _points_at(relation, point, {})
+                dest[point].extend(Cell(name, idx) for idx in cells)
     if reads.keys() - writes.keys():
         raise ValueError("every tile must have an output")
     seen = set()
@@ -239,3 +280,125 @@ def partition(
             seen.add(cell)
         tiles.append(Tile(point, tuple(reads[point]), tuple(writes[point])))
     return Partition(schedule, tuple(tiles))
+
+
+@dataclass(frozen=True)
+class RegionCopy:
+    """An exact, possibly nonrectangular set to transfer between workers."""
+
+    source: Worker
+    destination: Worker
+    array: str
+    cells: isl.Set
+
+    @property
+    def count(self) -> int:
+        return self.cells.count_val().to_python()
+
+
+@dataclass(frozen=True)
+class Strip:
+    worker: Worker
+    start: int
+    stop: int
+    reads: Mapping[str, isl.Set]
+    writes: Mapping[str, isl.Set]
+    copies: tuple[RegionCopy, ...]
+
+
+@dataclass(frozen=True)
+class Strips:
+    schedule: Schedule
+    group: Group
+    work: tuple[Strip, ...]
+
+
+def _slice(cells: isl.Set, axis: int, start: int, stop: int) -> isl.Set:
+    cells = cells.lower_bound_val(isl.dim_type.set, axis, _value(start))
+    return cells.upper_bound_val(isl.dim_type.set, axis, _value(stop - 1))
+
+
+def strips(
+    schedule: Schedule,
+    *,
+    at: Loop,
+    group: Group,
+    cuts: tuple[int, ...],
+    sizes: Mapping[str, int],
+    owners: Mapping[Array, int] | None = None,
+) -> Strips:
+    """Assign half-open intervals of one scheduled axis in worker order.
+
+    cuts=(0, 4, 10) gives the first worker coordinates 0..3 and the
+    second 4..9. Equal adjacent cuts leave one worker idle. For inputs
+    in owners, apply the same cuts to the indicated array dimension,
+    e.g. owners={k.image: 0} for row distribution. Other inputs are
+    assumed replicated. Copies describe only the remote input cells.
+
+    The returned sets contain logical indices. Buffers must be distinct.
+    Adapters still choose how to pack data and order communication.
+    """
+    if (
+        len(cuts) != len(group.members) + 1
+        or any(type(x) is not int for x in cuts)
+        or any(a > b for a, b in zip(cuts, cuts[1:]))
+    ):
+        raise ValueError("supply ordered integer cuts defining one interval per worker")
+    effects = _fixed(schedule, (at,), sizes)
+    intervals = tuple(zip(cuts, cuts[1:]))
+    axes = {}
+    for array, axis in (owners or {}).items():
+        name = schedule._array(array, "strips")
+        if name not in effects.reads:
+            raise ValueError(f"{name} must be an input with direct reads")
+        cells = effects.reads[name].range()
+        if type(axis) is not int or not 0 <= axis < cells.dim(isl.dim_type.set):
+            raise ValueError(f"invalid ownership dimension for {name}")
+        if not cells.is_subset(_slice(cells, axis, cuts[0], cuts[-1])):
+            raise ValueError(f"cuts leave some reads of {name} without an owner")
+        axes[name] = axis
+
+    active = isl.Set.empty(isl.Space.set_alloc(isl.DEFAULT_CONTEXT, 0, 1))
+    for relation in effects.writes.values():
+        active = active.union(relation.domain())
+    if not active.is_subset(_slice(active, 0, cuts[0], cuts[-1])):
+        raise ValueError("cuts do not cover all scheduled output coordinates")
+    if any(not m.domain().is_subset(active) for m in effects.reads.values()):
+        raise ValueError("every input access needs an output coordinate")
+
+    seen = {}
+    work = []
+    for index, (start, stop) in enumerate(intervals):
+        worker = Worker(group, index)
+        interval = _slice(active, 0, start, stop)
+
+        def image(arrays):
+            return {
+                name: m.intersect_domain(interval).range().coalesce()
+                for name, m in arrays.items()
+            }
+
+        reads, writes = image(effects.reads), image(effects.writes)
+        for name, cells in writes.items():
+            if name in seen and not seen[name].is_disjoint(cells):
+                raise ValueError(f"multiple workers write {name} at the same cell")
+            seen[name] = cells if name not in seen else seen[name].union(cells)
+        copies = []
+        for name, axis in axes.items():
+            for src, (lo, hi) in enumerate(intervals):
+                if src == index:
+                    continue
+                cells = _slice(reads[name], axis, lo, hi)
+                if not cells.is_empty():
+                    copies.append(RegionCopy(Worker(group, src), worker, name, cells))
+        work.append(
+            Strip(
+                worker,
+                start,
+                stop,
+                MappingProxyType(reads),
+                MappingProxyType(writes),
+                tuple(copies),
+            )
+        )
+    return Strips(schedule, group, tuple(work))

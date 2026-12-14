@@ -34,6 +34,8 @@ Here the generated C computes each elementary call once per iteration. In the em
 
 Loopty shares identical elementary math calls over read-only inputs in unconditional expressions with matching loops and instruction dependencies. This includes repeated calls inside a single output expression. The lowering leaves conditional expressions, reductions and external library calls alone. A variable name by itself does not force every arithmetic expression into a register. Inspect generated code for your target.
 
+A value named in an outer loop and used in an inner one, such as a quadrature node `lam = sinh(x[k])` used for every target `j`, is written by the lowering inside the inner loop. The compiler moves it out, because every C kernel is built with `-fno-math-errno`: a math call then sets no `errno`, so a call whose inputs do not change in a loop may be made once before it. Without the flag the call stays in the inner loop. On a quadrature of 64 nodes over 4,096 targets, the flag took the kernel from 43 to 2.8 ns per node and target, with the same outputs bit for bit. No loopty kernel can read `errno`, so the flag changes no value.
+
 ## An array for each invocation
 
 When a later loop needs values from an earlier one, use the ordinary `Arr` constructors. This kernel makes a row of squares, then adds each entry to its left neighbour.

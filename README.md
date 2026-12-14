@@ -106,6 +106,9 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 
 | If you want to… | Start here |
 | --- | --- |
+| Run a typed kernel with automatic output allocation | [Image edges](https://xywei.github.io/loopty/step-17.html) |
+| Divide work across unequal computers | [Interactive network model](https://xywei.github.io/loopty/step-22.html) |
+| Repeat an agent’s optimization and inspect its evidence | [Recipe replay](https://xywei.github.io/loopty/step-24.html) |
 | See a loop interchange refused and inspect the conflicting iterations | [Stencil walkthrough](https://github.com/xywei/loopty/blob/main/docs/quickstart.md#the-stencil-and-a-transformation-that-is-refused) |
 | Follow a Taylor reconstruction from its mathematical claim to its compiled schedule | [Laplace local-to-particle example](https://github.com/xywei/loopty/blob/main/examples/l2p.py) |
 | Write attention with sinks as the math says it and derive FlashAttention's streaming loop from it by three schedule steps: split the sum into blocks, keep it running, offset it by the running max | [Attention example](https://github.com/xywei/loopty/blob/main/examples/attention.py) |

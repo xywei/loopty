@@ -64,11 +64,14 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 
 #: The compiler flags of each ``--flags`` set, after loopy's own ``-std=c99
-#: -O3 -fPIC``. ``-fwrapv`` is loopty's on the C target, and both sides get it.
+#: -O3 -fPIC``. ``-fwrapv -fno-math-errno`` are loopty's on the C target, and
+#: both sides get them.
 FLAGS = {
-    "default": ["-fwrapv"],
-    "native": ["-fwrapv", "-march=native", "-ffp-contract=off"],
-    "native-fma": ["-fwrapv", "-march=native", "-ffp-contract=fast"],
+    "default": ["-fwrapv", "-fno-math-errno"],
+    "native": ["-fwrapv", "-fno-math-errno", "-march=native", "-ffp-contract=off"],
+    "native-fma": [
+        "-fwrapv", "-fno-math-errno", "-march=native", "-ffp-contract=fast"
+    ],
 }
 
 #: ``mass_ffc``'s tables, as firedrake's PyOP2 test writes them.

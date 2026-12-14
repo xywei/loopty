@@ -1,0 +1,69 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "1e519399c6c7b2a4efd9d166a33123d3969186989ccf7e7cdf46633780053aff",
+  "traces": [
+    {
+      "array": "area",
+      "statement": "S0",
+      "point": {
+        "i": 1
+      },
+      "sizes": {
+        "n": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "rewrite(wall.area, by=difference)",
+          "coordinates": {
+            "i": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Change the formula. The coordinates alone cannot prove it."
+        },
+        {
+          "edit": "simd(wall.i)",
+          "coordinates": {
+            "i": 1
+          },
+          "tags": {
+            "i": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        },
+        {
+          "edit": "with_host_isa(contract=False)",
+          "coordinates": {
+            "i": 1
+          },
+          "tags": {
+            "i": "lanes"
+          },
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

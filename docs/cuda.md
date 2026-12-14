@@ -271,7 +271,16 @@ differs:
   device the kernel runs on.
 
 The sizes are read off the arrays where a shape names one (`128*nbi` rows of
-`A4` give `nbi`), or passed by name. The grid and the block are loopy's. A call
+`A4` give `nbi`), or passed by name. The grid and the block are loopy's.
+
+A launch passes the parameters of the device function loopy writes, in its
+order (`kernel.signature`). loopy leaves out an argument the body does not
+read, such as a size that only names another array's extent, so a kernel
+declared `(nout, x, unused, n, y)` whose body reads `x`, `n` and `y` is
+launched with those three values. Every declared array is still checked
+as above. A parameter of the generated function that no argument fills, such
+as a temporary in global memory, which loopy expects its caller to allocate,
+is refused when the kernel is built, with the generated declaration. A call
 returns once the kernel is queued, on the legacy default stream (the one CuPy
 and PyTorch use unless told otherwise) or on `stream=`, any object with
 `__cuda_stream__`. `kernel.cubin_sha256` is the SHA-256 of the cubin launched,

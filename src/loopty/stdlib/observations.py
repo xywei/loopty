@@ -192,3 +192,63 @@ class SupportIndex:
 
     def refresh(self, facts: Iterable[Fact]) -> SupportIndex:
         return SupportIndex(facts, previous=self)
+
+
+def _finite_fraction(value) -> Fraction:
+    if isinstance(value, np.integer):
+        return Fraction(int(value))
+    if isinstance(value, float | np.floating):
+        if not np.isfinite(value):
+            raise ValueError("expected a finite number")
+        return Fraction(*value.as_integer_ratio())
+    return _rational(value)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ErrorBudget:
+    """A numerical check on a finite sample against a fixed reference.
+
+    Compare each value to an exact rational or a machine number, with
+    abs(error) <= atol + rtol * abs(reference). Use exact arithmetic in
+    the comparison itself, even if subtracting two floats would overflow.
+    This is for small verification samples, outside a timed loop. It does
+    not change a schedule's own arithmetic permissions or certify a domain.
+    """
+
+    atol: float | Fraction = 0
+    rtol: float | Fraction = 0
+
+    def __post_init__(self):
+        for bound in (self.atol, self.rtol):
+            if _finite_fraction(bound) < 0:
+                raise ValueError("tolerances must be nonnegative")
+
+    def __call__(self, got, want) -> ValueComparison:
+        a, b = np.asarray(got, dtype=object), np.asarray(want, dtype=object)
+        if a.shape != b.shape:
+            return ValueComparison(Difference("shape", a.shape, b.shape))
+        if not a.size:
+            raise ValueError("provide a nonempty verification sample")
+        absolute = _finite_fraction(self.atol)
+        relative = _finite_fraction(self.rtol)
+        for i in np.ndindex(a.shape):
+            try:
+                x, y = _finite_fraction(a[i]), _finite_fraction(b[i])
+            except ValueError:
+                return ValueComparison(Difference(i, a[i], b[i]))
+            if abs(x - y) > absolute + relative * abs(y):
+                return ValueComparison(Difference(i, a[i], b[i]))
+        return ValueComparison()
+
+    def against(self, reference, *, observe: Callable):
+        """For preserving(), check each new schedule against the same reference.
+
+        Compare to the specified result even if an earlier edit already used
+        part of the budget. Observe must return the result for that same sample.
+        """
+        expected = np.array(reference, dtype=object, copy=True)
+
+        def check(_before, after):
+            return self(observe(after), expected)
+
+        return check
