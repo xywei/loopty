@@ -1204,6 +1204,8 @@ def _bind_host(executor, call):
     bind a single direct call on the original buffers. More elaborate launch
     plans, packing, copied arguments and unknown Loopy APIs keep the executor.
     """
+    from ctypes import addressof, c_char
+
     from loopy.target.c import c_execution as host
 
     try:
@@ -1238,10 +1240,21 @@ def _bind_host(executor, call):
     except (AttributeError, TypeError, ValueError, NotImplementedError):
         return None
 
+    # Borrow a single byte to query the current address of writable C arrays.
+    # Never retain the view across calls. Even an array with the same shape
+    # can have moved after a resize. Read-only inputs need the NumPy path.
+    borrow = c_char.from_buffer
+
     def run():
         for a, address, shape, strides, dtype, writable in buffers:
-            if (a.ctypes.data != address or a.shape != shape or a.strides != strides
-                    or a.dtype != dtype or a.flags.writeable != writable):
+            if (a.shape != shape or a.strides != strides or a.dtype != dtype
+                    or a.flags.writeable != writable):
+                raise ValueError("prepared buffer changed layout, prepare again")
+            if writable and a.flags.c_contiguous:
+                current = addressof(borrow(a))
+            else:
+                current = a.ctypes.data
+            if current != address:
                 raise ValueError("prepared buffer changed layout, prepare again")
         fn(*pointers)
 

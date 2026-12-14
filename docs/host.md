@@ -95,3 +95,32 @@ schedule construction from compilation and first execution.
 | Did the measured result match the reference? | Maximum absolute error and tolerances |
 | Is one call path faster here? | Warm samples, repeated with another seed |
 | Will a GPU block fit? | [Resource limits and device attributes](resources.md) |
+
+## The cost of checking a pointer
+
+Each prepared call checks that its arrays still have the expected shape,
+strides, dtype, write permission and address. A buffer can move even if it
+later returns to the same shape. For writable C-contiguous arrays the guard
+can briefly borrow a single byte through the buffer protocol to read the
+address. Other arrays keep the NumPy address lookup.
+
+| Arguments including output | NumPy lookup (A) | Buffer lookup (B) |
+| ---: | ---: | ---: |
+| 19 | 41.87 µs | 23.89 µs |
+| 50 | 107.12 µs | 60.58 µs |
+
+These are full warm prepared calls on one CPU. Each input contains 64
+doubles. Both versions produced identical C source per case and matched
+NumPy exactly. The check still scales with argument count.
+
+Repeat on [the baseline](https://github.com/xywei/loopty/tree/6c2c184)
+and this change with Python 3.13, NumPy 2.5.5 and Loopy 2025.2.
+
+```bash
+python -m benchmarks.host_suite --native --n 64 --seed 91 \
+    --cases args19 args50 --rounds 13 --batch-size 30
+```
+
+Run in order ABBA for seed 91 and BAAB for seed 92. Each cell is the
+median of the four [process medians](device-runs/prepared.csv) for one
+guard. The measurements exclude compilation and preparation.
