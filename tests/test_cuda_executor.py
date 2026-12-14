@@ -201,4 +201,4 @@ def test_a_parameter_no_argument_fills_is_refused_when_built(
     _fake_build(monkeypatch)
     with pytest.raises(ValueError, match=r"takes t, which is not an argument") as err:
         CudaKernel(knl)
-    assert "loopy_kernel(" in str(err.value) or "(" in str(err.value)
+    assert "void loopy_kernel(double const *__restrict__ x" in str(err.value)

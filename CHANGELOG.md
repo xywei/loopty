@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A CUDA launch passes the parameters of the device function loopy generates,
+  in its order (`CudaKernel.signature`), instead of one value per declared
+  argument. Before, an argument loopy leaves out of the signature (a size read
+  only from another array's extent, an array the body never reads) shifted
+  every later launch value. A generated parameter no argument fills is refused
+  when the kernel is built (#574).
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's
