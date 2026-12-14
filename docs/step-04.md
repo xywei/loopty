@@ -1,6 +1,7 @@
 # Step 04 · Fuse GPU outputs
 
-[All walkthroughs](showcases.md) · [Previous · Pack a CPU matrix](step-03.md)
+[All walkthroughs](showcases.md) · [Previous · Pack a CPU matrix](step-03.md) · [Next · Exchange fewer messages](step-05.md)
+
 
 Suppose every column of a matrix product needs its own adjustment. Add
 that number (the **bias**) and turn negative answers into zeros (**ReLU**,
@@ -15,19 +16,22 @@ After ReLU           44     0    34
 
 ## Check the answer before choosing a GPU schedule
 
-Run the [linear kernel](../examples/typed_gemm.py) directly in Python.
+With Loopty and NumPy installed, run `python step_04.py`. The first three
+sections contain the computation, schedule and its checks. They run on a
+CPU. The rest of the file implements the GPU instructions and the library
+comparison. You can skip those sections on a first reading.
+
+The tiny example uses a 2 × 4 matrix and a 4 × 3 matrix. It checks both
+output rows against NumPy. From a checkout, try the same checks interactively.
 
 ```python
-import numpy as np
-from examples.typed_gemm import example_inputs, linear
+from examples.steps.step_04 import OPTIONS, schedule, tiny
 
-args = example_inputs()["linear"]
-linear(**args)
-product = args["A"].numpy() @ args["B"].numpy()
-expected = np.maximum(product + args["b"].numpy(), 0)
-np.testing.assert_allclose(args["C"].numpy(), expected)
-np.testing.assert_array_equal(expected[0], [44, 0, 34])
-print(expected[0])
+print(tiny()[0])
+plan = schedule(1024, 1024, 1024, OPTIONS["three"])
+print(*plan.history, sep="\n")
+for fact in plan.facts():
+    print(fact.kind, fact.status.value)
 ```
 
 If we save the product, then read it back to apply the epilogue, every
@@ -36,9 +40,36 @@ epilogue while the running sum is still in a register. Only the final
 answer is stored. Fusion can also increase the number of registers needed
 at once, so we time the whole operation.
 
+## Read the schedule by following one answer
+
+Take output cell `C[133,70]` in a square product with 1,024 terms per
+dot product. The first three calls to `assume` fix the dimensions. The
+example allocates arrays of exactly these sizes. With `OPTIONS["three"]`,
+a **block** of 128 GPU workers owns 64 rows and 64 columns. It advances
+eight terms at a time. Follow term 19 in this calculation.
+
+| Operation | What it divides | Outer coordinate | Inner coordinate |
+| --- | --- | --- | --- |
+| `split(linear.i, 64)` | Row 133 | Block row 2 | Row 5 |
+| `split(linear.j, 64)` | Column 70 | Block column 1 | Column 6 |
+| `split(linear.t, 8)` | Term 19 | Panel 2 | Term 3 |
+
+Multiply the outer coordinate by the split size and add the inner one.
+For instance, `2 × 64 + 5 = 133`. Every cell has exactly one such address.
+The `interchange` puts both block coordinates first, then the two local
+coordinates. This keeps a rectangle of outputs together. Because no cell
+reads another output, blocks can work independently.
+
+Loopty reports four pairs of `bijective` and `monotone` decisions for
+the three splits and this change of traversal. The first checks that all
+work survives exactly once. The second checks that required dependencies
+still point forward. The CUDA code in section 4 implements the same tile
+by hand. Section 3 checks the indexing and buffer arithmetic separately.
+The GPU benchmark checks each implementation against NumPy. Those checks
+allow rounding differences in tensor arithmetic.
+
 ## How much work should a block own?
 
-A block is a team of GPU workers assigned a rectangle of the answer.
 In a 1,024 × 1,024 output, a 128 × 64 rectangle gives 128 teams.
 A 64 × 32 rectangle gives 512 teams. That can help keep a large GPU busy.
 Each team also gets fewer opportunities to reuse a value.
@@ -64,57 +95,88 @@ also include CUDA graph replay, which reuses a recorded sequence of work.
 CuPy's path could not be captured here. At `K=32` the graph result was
 9.61 vs 12.50 µs. At `K=1024` it was 59.21 vs 51.20 µs.
 
-## Try a different pipeline
+## Overlap copying and arithmetic
 
-While one set of numbers is being multiplied, another can be on its way
-from memory. Inspect the [second experiment's schedules](../benchmarks/fused_gemm.py)
-without launching anything.
+A **panel** holds eight terms for every dot product in a block. To update
+64 × 64 running sums, load a 64 × 8 rectangle of A and an 8 × 64 rectangle
+of B. All four warps (groups of 32 threads) share these inputs. Each warp
+computes a 32 × 32 quadrant using small 16 × 8 tensor operations.
 
-```python
-from benchmarks.fused_gemm import pipeline_pairs, specialize
+A **slot** is space for one pair of panels in the block's shared memory.
+In the three-stage schedule, a block starts two more copies before waiting
+for the first. Look at which slot is read just before it is overwritten.
 
-problem = specialize((1024, 1024, 1024), scale=1.0, relu=True)
-tile = dict(pipeline_pairs(problem))["k_three_u3"]
-assert tile.block_shape == (64, 64)
-```
+| Iteration | Start copying | Wait for and use | Slot to protect |
+| ---: | --- | --- | --- |
+| 0 | Panel 0 → slot 0 | — | — |
+| 1 | Panel 1 → slot 1 | — | — |
+| 2 | Panel 2 → slot 2 | Panel 0 | 0 |
+| 3 | Panel 3 → slot 0 | Panel 1 | 1 |
+| 4 | Panel 4 → slot 1 | Panel 2 | 2 |
 
-This block covers 64 × 64 outputs. Four warps use FP64 tensor instructions
-on small fragments. The schedule cycles through three buffers of depth eight
-and unrolls three loop iterations together. This changes several choices at
-once, so compare it with the controls in its own run.
+A block barrier before arithmetic makes the completed copies visible to
+all workers. Another after arithmetic stops a fast worker from overwriting
+a slot while its neighbor is still reading. The `spare` variant adds a
+fourth slot. Panel 3 then lands in slot 3. By the time panel 4 needs slot 0,
+all workers have already passed the barrier before using panel 1. This
+removes one barrier per iteration and costs 8 KiB extra shared memory per
+block. Try timing the exchange on your GPU. More shared memory can reduce
+how many blocks can run together.
 
-| Square side | Selected schedule | cuBLAS DGEMM + output kernel | cuBLASLt bias + separate ReLU | cuBLASLt fused |
-| ---: | ---: | ---: | ---: | ---: |
-| 1,024 | 49.21 µs | 53.71 µs | 50.58 µs | 90.28 µs |
-| 4,096 | 3,551.36 µs | 3,575.88 µs | 3,471.32 µs | 7,196.71 µs |
+## Does the same schedule work at 4,096?
 
-The selected schedule took **2.7% less time** at 1,024. At 4,096 the
-selection was a larger tile with unroll two. It took **2.3% more time**.
-A different candidate looked faster on those fresh seeds. Choosing it now
-would turn the evaluation data into tuning data. See the
-[per-seed results](device-runs/panels.csv).
+In the [earlier pipeline experiment](gpu.md), the original tuning phase
+chose `k_three_u3` at 1,024 and `k_large_u2` at 4,096. These are medians
+in microseconds over three fresh seeds with CUDA graph replay.
 
-## Repeat the experiments
+| Side | Original selection | Three stages, unroll 3 | DGEMM + post | cuBLASLt bias + ReLU kernel | cuBLASLt fused |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 49.21 | 49.21 | 53.71 | 50.58 | 90.28 |
+| 4,096 | 3,551.36 | 3,443.93 | 3,575.88 | 3,471.32 | 7,196.71 |
 
-Use a compatible Hopper GPU with CuPy and cuBLASLt. The runs used CuPy 14.2
-and CUDA runtime 13.2. The current geometry driver explores a larger set
-than the original fixed comparison. Look for `k16_rows1_tiles2x2` and
-`k16_rows1`. Add `--cuda-graph` for device timing.
+At 1,024 the original selection took **2.7% less time** than the fastest
+library median. At 4,096 it took **2.3% more time**. The three-stage
+schedule was also measured at 4,096. It beat the best library result
+on two of three seeds. Comparing per-seed minima gives 3,443.93 µs
+against 3,469.32 µs for the library, a difference of just 0.73%.
+This is a retrospective observation. We need fresh data to check whether
+it holds up. The [full records](device-runs/panels.csv) preserve the
+original choices and all alternatives.
+
+## Try the standalone implementations
+
+The earlier results above used the original benchmark drivers. The single
+file implements the same three-stage idea with different indexing code,
+adds spare-slot layouts and compares more library algorithms. An offline
+SM90 build with CUDA 12.9 compiled all eight candidates without register
+spills. In that build the `three` and `spare` kernels each needed 128
+registers per thread. That observation alone cannot predict their speed.
+
+Use a Hopper GPU with CuPy, CUDA 13, `nvcc`, cuBLAS and cuBLASLt. The
+program prints one JSON record per shape. Start with a tuning run.
 
 ```sh
-for seed in 231 408 583; do
-    python -m benchmarks.fused_gemm 1024x1024x32 1024x1024x64 \
-        1024x1024x128 1024x1024x256 1024x1024x1024 --geometry --relu --seed "$seed"
-done
-for seed in 1753 2111 3539; do
-    python -m benchmarks.fused_gemm 1024x1024x1024 4096x4096x4096 \
-        --relu --pipeline-pairs --cuda-graph --dgemm --seed "$seed"
+python step_04.py --gpu --sizes 1024 4096 --seed 4041 --sweep
+```
+
+Find `candidate` in each record. Lock those names in size order with
+`--pick` before testing fresh inputs. The following command illustrates
+a choice of `three` at both sizes. For a thin product add `--depth 32`
+to both commands. This option sets the total number of terms per output.
+
+```sh
+for seed in 4042 4043 4044; do
+    python step_04.py --gpu --sizes 1024 4096 --seed "$seed" --pick three three
 done
 ```
 
-The second command requires `libcublas.so.13`. It repeats the holdout
-phase of the [pipeline comparison](gpu.md). Both tables aggregate three
-seed medians from 11 shuffled rounds. The pipeline timings use CUDA events
-around 16 graph replays at 1,024 and three at 4,096. Numerical checks use
-NumPy with `rtol=1e-12` and `atol=1e-10`. Try comparing each schedule with
-its own unroll-one control before attributing a gain to unrolling.
+Each candidate competes against a full DGEMM plus one output kernel and
+the available cuBLASLt algorithms for both fused and separate ReLU.
+All paths use the same inputs, output buffer and CUDA stream. Every captured
+graph must match NumPy within `rtol=1e-12`, `atol=1e-10`. The timer covers
+13 shuffled rounds of 16 graph replays per sample at 1,024 and three at
+4,096. Compare `median_us` and inspect the raw `samples_us`. A
+`speedup` greater than one favors the candidate against the fastest library
+path for that input. The separate `first_bound_us` values include lazy
+initialization where applicable. Some library paths have already run during
+algorithm selection.

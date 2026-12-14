@@ -36,6 +36,8 @@ GROUPS = {
         "step-02": "02 · Factor a contraction",
         "step-03": "03 · Pack a CPU matrix",
         "step-04": "04 · Fuse GPU outputs",
+        "step-05": "05 · Exchange fewer messages",
+        "step-06": "06 · Integrate rays",
     },
     "Explore": {
         "elements": "Elements ↗",
@@ -48,6 +50,7 @@ GROUPS = {
         "rays": "Batch a quadrature rule",
         "coordinates": "Follow a point",
         "host": "CPU builds & SIMD",
+        "host-vectors": "Explicit CPU vectors",
         "studies": "Optimization studies",
         "resources": "Hardware limits",
         "observations": "Compare results",
@@ -117,6 +120,10 @@ def catalogue():
     return {item["name"]: item for group in groups for item in group["items"]}
 
 
+def program(slug):
+    return ROOT / "examples" / "steps" / (slug.replace("-", "_") + ".py")
+
+
 def render(slug, title):
     if slug == "elements":
         return (
@@ -125,6 +132,13 @@ def render(slug, title):
             .replace("<nav>", '<nav><a href="index.html">Documentation</a>', 1)
         )
     source = (DOCS / f"{slug}.md").read_text()
+    if slug.startswith("step-"):
+        code = program(slug).read_text()
+        source += (
+            '\n\n<details class="listing" id="listing"><summary>'
+            'Read the complete annotated program</summary>\n\n'
+            f"```python\n{code.rstrip()}\n```\n\n</details>\n"
+        )
     body = markdown.markdown(
         source,
         extensions=["toc", "fenced_code", "tables", "codehilite", "sane_lists"],
@@ -146,6 +160,16 @@ def render(slug, title):
 
     body = re.sub('<div class="codehilite">', toolbar, body)
     body = re.sub(r'href="([^"]+)"', resolve_link, body)
+    if slug.startswith("step-"):
+        name = program(slug).name
+        tools = (
+            '<div class="step-tools">'
+            f'<a href="{name}" download>Download {name}</a>'
+            '<a href="#listing">Read the full file ↓</a>'
+            f'<span>Run <code>python {name}</code> for the small check.</span>'
+            '</div>'
+        )
+        body = body.replace("</h1>", "</h1>" + tools, 1)
     nav = ""
     for group, pages in GROUPS.items():
         nav += f"<strong>{group}</strong>"
@@ -212,11 +236,17 @@ def main():
         for group in GROUPS.values()
         for slug, label in group.items()
     }
+    programs = {}
+    for page in pages:
+        if page.startswith("step-"):
+            path = program(Path(page).stem)
+            programs[path.name] = path.read_bytes()
+            (SITE / path.name).write_bytes(programs[path.name])
     cards = catalogue()
     for name, page in pages.items():
         for href in re.findall(r'<a [^>]*?href="([^"]+)"', page):
             link = urlsplit(href)
-            if link.scheme:
+            if link.scheme or link.path in programs:
                 continue
             target = pages[link.path or name]
             if link.path == "elements.html" and link.fragment in cards:

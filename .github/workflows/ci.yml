@@ -362,10 +362,11 @@ jobs:
           path: ~/.cache/lanky/lean-repl
           key: lean-repl-${{ runner.os }}-lean-${{ env.LANKY_LEAN_VERSION }}-lean-interact-${{ steps.driver.outputs.version }}
 
-      - name: Prove what isl decides in two examples, with Lean
+      - name: Check schedule facts and the contraction identity with Lean
         working-directory: loopty
         run: >-
           uv run --no-sync pytest -q -m lean
           "tests/test_lean_checks.py::test_lean_proves_what_isl_decides_in_every_example[spmv.py]"
           "tests/test_lean_checks.py::test_lean_proves_what_isl_decides_in_every_example[travel.py]"
           tests/test_lean_checks.py::test_lean_tracks_input_versions_across_two_intermediates
+          tests/test_showcases.py::test_distributivity_proof

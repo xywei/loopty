@@ -4,6 +4,9 @@ A CPU can perform the same operation on several values in one instruction.
 These parallel positions are **vector lanes**. A compiler chooses whether
 to use them, even after you establish that iterations can run independently.
 
+For explicit loads, arithmetic and stores on contiguous arrays, try the
+[host vector adapter](host-vectors.md).
+
 ## Ask the compiler about a batch
 
 Think of each column as one ray. At each sample along the rays, scale

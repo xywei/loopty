@@ -12,14 +12,20 @@ Before       8   3      9   6
 After        3   8      6   9
 ```
 
+Run `python step_01.py`. Read the first four numbered sections before the
+GPU code. Start with a pair number `p` and position `j` inside that pair.
+In a flat array the pair begins at `2*p`. Changing its final bit with
+`i ^ 1` maps `2*p` to `2*p+1` and vice versa. The map is its own inverse,
+so no item gets dropped or copied twice.
+
 ## Count the required handoffs
 
-Try two plans. In the first, everyone puts a number on a shared shelf
+From a checkout, try two plans. In the first, everyone puts a number on a shared shelf
 (a scratchpad) before anyone reads. In the second, each person only waits
 for their partner to supply a number.
 
 ```python
-from examples.execution.exchange import direct, scratchpad, simulate
+from examples.steps.step_01 import direct, scratchpad, simulate
 from loopty.instructions import Group
 
 group = Group("row", ("a", "b", "c", "d"))
@@ -60,7 +66,7 @@ The [CUDA adapter](../benchmarks/exchange.py) and
 Adjust the target to your device.
 
 ```sh
-python -m benchmarks.exchange > swap.cu
+python step_01.py --cuda > swap.cu
 nvcc -std=c++14 -O3 -arch=sm_70 swap.cu -lcublas -o swap
 ./swap
 ```

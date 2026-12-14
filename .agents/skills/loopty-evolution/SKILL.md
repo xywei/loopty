@@ -157,3 +157,29 @@ python -m research_record replay manual.json --budget 2 > seeds.json
   Repeat the algebraic rewrites from the versioned driver, check all
   evidence again and remeasure on fresh buffers. Use a new experiment
   record for any held-out seed or changed hardware.
+
+## Turn a measured schedule into a walkthrough
+
+For a worked example, keep the proposal engine outside the downloaded
+program. Start from examples/steps/step_02.py for a finite-sum rewrite
+or step_05.py for a message protocol. Recheck proposed orders with
+Rendezvous.transform, including attached capacity limits. A state limit
+is inconclusive. For an example of an external solver proposing a
+permutation see examples/distributed/order.pl and propose.py.
+
+1. State the shape, precision, permitted arithmetic, resource limits and
+   strongest applicable library path before timing. Include packing and
+   any input-dependent preprocessing on both paths. Use the same timing
+   boundary, thread count, residence and replay mode.
+2. Use separate discovery and evaluation seeds. Record the selected
+   method per shape before evaluating. A change prompted by evaluation
+   requires a new evaluation set. Retain losses and inconclusive ties.
+3. Put the typed kernel, comments explaining each changed index and
+   dependence, derivation, evidence checks, implementation and timing
+   harness in one examples/steps/step_NN.py. Import installed libraries
+   only. Name the assumptions at every handwritten lowering boundary.
+4. Run the copied file from a clean temporary directory. Its default
+   command should check a small example without specialized hardware.
+   Add docs/step-NN.md, register the slug in scripts/build_docs.py and
+   link the result from docs/showcases.md. The site builder publishes
+   the file and highlights its contents automatically.
