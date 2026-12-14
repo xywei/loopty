@@ -487,7 +487,7 @@ dialog::backdrop{background:#10272488}
         "name": "tabulate",
         "purpose": "Approximate a function with a lookup table",
         "example": "If every input lies between −2 and 0, store samples of exp on that interval and use them to approximate later calls.",
-        "check": "Check interval coverage and error separately. A sampled test is not a uniform error proof.",
+        "check": "Install the precision extra with python -m pip install 'loopty[precision]'. Check interval coverage separately. Samples only bound the errors you measured.",
         "guide": "implementation",
         "path": "schedule.Schedule.tabulate",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) * z[i]\nprint(Schedule(blend).tabulate(blend.y, exp, domain=(-2.0, 0.0), degree=6, panels=16).history)",

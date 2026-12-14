@@ -53,6 +53,8 @@ def test_guide_recipe(tmp_path, name, description, lines):
     ],
 )
 def test_element_example(tmp_path, item):
+    if item["name"] == "tabulate":
+        pytest.importorskip("mpmath")
     path = tmp_path / ("card_" + item["name"].replace(".", "_") + ".py")
     path.write_text(item["use"] + "\n", encoding="utf-8")
     import_path(str(path))
