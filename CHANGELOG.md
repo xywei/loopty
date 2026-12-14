@@ -6,6 +6,18 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Every kernel the C target builds has `-fno-math-errno` beside `-fwrapv`
+  (`loopty.lower.C_FLAGS`): a math call sets no `errno`, so the compiler may
+  make a call whose inputs do not change in a loop once before it, and `sqrt`
+  may be a vector instruction. It changes no value. A quadrature whose nodes
+  are mapped by `sinh` and `cosh` ran 15 times faster in the default build
+  (43 to 2.8 ns per node and target, the same outputs bit for bit); before,
+  only `with_host_isa()` had the flag (#558).
+- The `compiled-artifact` statement says a kernel calls a library function
+  only where its build imports one: a `sqrt` the build computes with the
+  processor's instruction is named apart ("computes sqrt in its own code").
+  It now also names `hypot`, `asinh`, `log1p`, `expm1` and every other
+  function of the C library a kernel calls, by its C symbol.
 - A CUDA launch passes the parameters of the device function loopy generates,
   in its order (`CudaKernel.signature`), instead of one value per declared
   argument. Before, an argument loopy leaves out of the signature (a size read

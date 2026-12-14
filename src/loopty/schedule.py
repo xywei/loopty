@@ -5170,15 +5170,15 @@ class Schedule:
 
         loopy builds C with ``-O3`` for a generic processor, so the compiler
         has neither the host's widest vectors nor its fused multiply-add.
-        This step adds ``-march=native``, ``-fno-math-errno`` (a library
-        call such as ``sqrt`` sets no ``errno``, so it may be an instruction
-        and be vectorized), ``-fno-trapping-math`` (no floating-point
-        operation traps, so a loop whose ``where`` holds a division may
-        compute both arms in vector lanes and keep one; neither flag changes
-        a value), and, where every output's class allows a
+        This step adds ``-march=native``, ``-fno-trapping-math`` (no
+        floating-point operation traps, so a loop whose ``where`` holds a
+        division may compute both arms in vector lanes and keep one; it
+        changes no value), and, where every output's class allows a
         contraction (see :func:`loopty.lower.allows_contraction`),
         ``-ffp-contract=fast``, so ``a * b + c`` may be one rounding; a
-        kernel with an ``exact`` output keeps ``-ffp-contract=off``. The flags
+        kernel with an ``exact`` output keeps ``-ffp-contract=off``. Every C
+        build already has ``-fno-math-errno`` (:data:`loopty.lower.C_FLAGS`),
+        which this step keeps once. The flags
         are part of the kernel's build and of the code cache's key, and a
         build for one host is not a build for another. It moves no instance
         and is checked as the steps around it are.
