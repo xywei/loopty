@@ -446,9 +446,13 @@ build, with GCC or clang:
    the kernel and is refuted on the flag anyway, which errs toward refuting.
 
 It states one `compiled-artifact` fact, for example "the C build of pairs (gcc
-14.2.1, -O3 -fwrapv -ffp-contract=off ...) keeps every exact accumulation in
-source order, fuses no multiply-add, enables no unsafe floating-point
-optimization, and calls exp from the C library in scalar IEEE form". It is
+14.2.1, -O3 -fwrapv -fno-math-errno -ffp-contract=off ...) keeps every exact
+accumulation in source order, fuses no multiply-add, enables no unsafe
+floating-point optimization, and calls exp from the C library in scalar IEEE
+form". It names as called only the functions the build imports; one the build
+computes itself, as `sqrt` is the processor's instruction where a call sets no
+`errno`, is named apart: "computes sqrt in its own code, with no library
+call". It is
 `decided` at the trust class of a decision procedure for what it reads, and
 rests on one `assumed` fact: GCC reassociates only under
 `-fassociative-math`, LLVM only where an instruction carries `reassoc`, and

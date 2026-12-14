@@ -13,6 +13,11 @@ All notable changes to loopty are recorded here. The format follows
   are mapped by `sinh` and `cosh` ran 15 times faster in the default build
   (43 to 2.8 ns per node and target, the same outputs bit for bit); before,
   only `with_host_isa()` had the flag (#558).
+- The `compiled-artifact` statement says a kernel calls a library function
+  only where its build imports one: a `sqrt` the build computes with the
+  processor's instruction is named apart ("computes sqrt in its own code").
+  It now also names `hypot`, `asinh`, `log1p`, `expm1` and every other
+  function of the C library a kernel calls, by its C symbol.
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's

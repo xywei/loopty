@@ -40,7 +40,9 @@ where they differ, the check declines. Then, in the kernel's function only:
 every exact accumulation in source order (where the kernel has one), fuses
 no multiply-add (where the kernel pins contraction off), enables no unsafe
 floating-point optimization, and calls the library functions it names in
-their scalar, IEEE form. ``decided`` by ``loopty-artifact`` at the trust
+their scalar, IEEE form; a function the build computes in its own code, as
+``sqrt`` is an instruction where a call sets no ``errno``, is named apart
+and not said to be called. ``decided`` by ``loopty-artifact`` at the trust
 class of a decision procedure for the fragment it reads, resting on one
 ``assumed`` fact about the compilers: GCC reassociates floating-point
 operations only under ``-fassociative-math`` and LLVM only where an
@@ -486,43 +488,62 @@ def _accumulations(term: Any) -> tuple[bool, bool]:
 
 
 def _library_calls(term: Any) -> list[str]:
-    """The library functions the term calls, by the names the C library has."""
+    """The C library's functions the term calls, by the names the C library has.
+
+    A function of :mod:`loopty.math` by its own name, and a library function
+    (:mod:`loopty.library`) by the symbol it calls on the C target.
+    """
     import pymbolic.primitives as prim
 
-    from loopty.lower import walk
+    from loopty.library import registered
+    from loopty.lower import _C_LIBRARY_FUNCTIONS, walk
 
     names = set()
     for stmt in term.stmts:
         for node in walk((stmt.expr, stmt.guard)):
             if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
-                names.add(node.function.name)
-    known = {
-        "exp",
-        "exp2",
-        "log",
-        "log2",
-        "log10",
-        "sqrt",
-        "sin",
-        "cos",
-        "tan",
-        "sinh",
-        "cosh",
-        "tanh",
-        "asin",
-        "acos",
-        "atan",
-        "atan2",
-        "pow",
-        "erf",
-        "erfc",
-        "floor",
-        "ceil",
-        "fmin",
-        "fmax",
-        "fabs",
-    }
-    return sorted(names & known)
+                name = node.function.name
+                entry = registered(name)
+                if entry is not None:
+                    name = entry.symbol("c")
+                if name in _C_LIBRARY_FUNCTIONS:
+                    names.add(name)
+    return sorted(names)
+
+
+def _imported(name: str, listed: Sequence[str]) -> bool:
+    """Whether a library imports ``name``: itself, its ``float`` or complex
+    form, or ``sincos`` for ``sin`` and ``cos``."""
+    symbols = {symbol.split("@", 1)[0] for symbol in listed}
+    forms = {name, f"{name}f", f"c{name}"}
+    if name in ("sin", "cos"):
+        forms.add("sincos")
+    return bool(symbols & forms)
+
+
+def _call_parts(calls: Sequence[str], listed: Sequence[str] | None) -> list[str]:
+    """What the statement says of the library functions the kernel calls.
+
+    Those the build imports are called from the C library; the rest it
+    computes in its own code, as ``sqrt`` is an instruction where a call sets
+    no ``errno`` (:data:`loopty.lower.MATH_ERRNO_FLAG`). Where the imports are
+    not read, the statement says either.
+    """
+    if not calls:
+        return []
+    if listed is None:
+        return [
+            f"computes {', '.join(calls)} by the C library's scalar IEEE "
+            "functions or in its own code"
+        ]
+    called = [name for name in calls if _imported(name, listed)]
+    own = [name for name in calls if name not in called]
+    parts = []
+    if called:
+        parts.append(f"calls {', '.join(called)} from the C library in scalar IEEE form")
+    if own:
+        parts.append(f"computes {', '.join(own)} in its own code, with no library call")
+    return parts
 
 
 def artifact_facts(
@@ -608,15 +629,18 @@ def artifact_facts(
     if contraction_off:
         parts.append("fuses no multiply-add")
     parts.append("enables no unsafe floating-point optimization")
-    if calls:
-        parts.append(f"calls {', '.join(calls)} from the C library in scalar IEEE form")
     extra = list(build_flags or ())
     flags_text = " ".join(build.command[1:] + extra)
-    statement = f"{head} ({build.version}, {flags_text}) " + ", ".join(parts)
+
+    def stated(listed: Sequence[str] | None) -> tuple[str, list[str]]:
+        said = [*parts, *_call_parts(calls, listed)]
+        return f"{head} ({build.version}, {flags_text}) " + ", ".join(said), said
+
+    statement, said = stated(None)
     provenance: dict[str, Any] = {
         "compiler": build.version,
         "command": " ".join(build.command + extra),
-        "parts": parts,
+        "parts": said,
         "symbols": build.symbols,
         "versions": _versions(),
     }
@@ -773,6 +797,8 @@ def artifact_facts(
             unsafe = unsafe_flags_given([*build.command, *extra], contraction_off)
         listed = imports(inspected)
         provenance["imports"] = listed
+        if listed is not None:
+            statement, provenance["parts"] = stated(listed)
         provenance["libm"] = _libm()
     bad = bad_imports(listed or [])
     witnesses: list[str] = []
