@@ -79,11 +79,11 @@ The length of `a` is symbolic here, so `a.dom` already gives a loop. You can als
 
 Loopty traces a scheduled loop by visiting one representative step. Reassigning a Python variable created outside that loop to carry state raises a tracing error. Indexing the state lets Loopty check which steps can run together.
 
-When lowering a single unconditional formula over read-only double-precision inputs, Loopty can store repeated additions, products and divisions in private scalar temporaries. A value used twice becomes one calculation with two consumers. The resulting dependency diagram is a directed acyclic graph (DAG). Each arrow points from a calculation to a later use.
+When lowering a single unconditional formula over read-only double-precision inputs, Loopty can store repeated additions, subtractions, products and divisions in private scalar temporaries. A value used twice becomes one calculation with two consumers. The resulting dependency diagram is a directed acyclic graph (DAG). Each arrow points from a calculation to a later use.
 
 ```text
 x[i] + 1.0  →  v  ─┬→  first factor   ─┐
                    └→  second factor  ─┴→  v * v
 ```
 
-This sharing applies to generated code. Building long expressions in Python can still cost time during tracing. Use a scheduled loop for many repeated steps.
+This sharing applies to generated code. A complex Horner step of degree 12, unrolled in Python names, is 5 KB of C with it and 330 KB without. Building long expressions in Python still costs time during tracing and checking, which doubles with each step of such a chain (about 80 seconds at degree 12). Use a scheduled loop for many repeated steps; if every call has the same count, `Schedule.assume` can make it a number in the code.

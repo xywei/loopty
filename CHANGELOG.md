@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A formula of reals in which a subtraction appears is shared in the generated
+  code like any other: a difference is a product with the integer `-1`, which
+  stopped the search for repeated arithmetic. A complex Horner step unrolled in
+  Python names was written out as a tree that doubled with every step (330 KB
+  of C at degree 12); it is now one scalar per step (5 KB). Trace and check
+  time are unchanged (#558).
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's
