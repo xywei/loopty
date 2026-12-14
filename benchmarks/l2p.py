@@ -234,8 +234,9 @@ def c_toolchain(kernel: Any) -> dict[str, str]:
 
     loopy's C target compiles with its toolchain's flags and then the
     kernel's own build options, which loopty sets on every kernel it lowers
-    (``-fwrapv``, and ``-ffp-contract=off`` for an ``exact`` output); both
-    are recorded, so that two runs are compared at the flags they had.
+    (``-fwrapv -fno-math-errno``, :data:`loopty.lower.C_FLAGS`, and
+    ``-ffp-contract=off`` for an ``exact`` output); both are recorded, so
+    that two runs are compared at the flags they had.
     """
     import loopy as lp
 
@@ -1056,8 +1057,8 @@ def main(argv: list[str] | None = None) -> int:
         if name == "loopy":
             run.add_argument(
                 "--no-wrapv", dest="wrap", action="store_false",
-                help="on C, build with loopy's flags alone, without the -fwrapv "
-                "loopty builds every kernel with",
+                help="on C, build with loopy's flags alone, without the "
+                "-fwrapv -fno-math-errno loopty builds every kernel with",
             )
         if name == "loopty":
             run.add_argument(
