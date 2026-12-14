@@ -144,3 +144,28 @@ The documentation uses the same generator. From a checkout run
 `python -m scripts.walkthroughs` to refresh the data when changing a
 featured program. The site build verifies that the source digest
 matches the published trace.
+
+## Show workers as well as loops
+
+A program can also supply `timelines()` yielding pairs of a title
+and a [protocol](hierarchy.md). The exporter checks progress first.
+The selector then offers one permitted order per protocol. Move the
+slider to see the prerequisites of each event, its reads and writes,
+and the buffers still held after it. A possible order illustrates the
+check. It is not a recording of the device.
+
+```python
+from examples.steps.step_05 import schedules
+
+def timelines():
+    serial, overlap = schedules(2)
+    yield "Wait first", serial
+    yield "Overlap", overlap
+```
+
+An optional `implementation()` returns a dictionary of labels and
+explanations derived from the program. See [Step 02](step-02.md) for
+fragment reuse and [Step 06](step-06.md) for mirror pairs. The HTML
+export of a repository example also includes the table marked with
+`<!-- timing caption -->` in its guide. Timings are historical observations.
+Building a lesson never launches a benchmark.

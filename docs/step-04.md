@@ -101,6 +101,10 @@ CuPy's path could not be captured here. At `K=32` the graph result was
 
 ## Overlap copying and arithmetic
 
+Choose **Execution · Five panels** under **Follow** above. Watch a copy
+hold a scratch slot until its wait. The [staging guide](staging.md)
+shows how to check reuse and estimate how many blocks fit on a GPU.
+
 A **panel** holds eight terms for every dot product in a block. To update
 64 × 64 running sums, load a 64 × 8 rectangle of A and an 8 × 64 rectangle
 of B. All four warps (groups of 32 threads) share these inputs. Each warp
@@ -156,6 +160,7 @@ the results from that file on one Hopper GPU with CuPy 14.2 and CUDA 13.2.
 Each row reports median microseconds over three inputs. Pick the fastest
 library path separately on every input before taking its median.
 
+<!-- timing Hopper · median across three inputs vs fastest library path -->
 | Output side | Terms | Fixed choice | Example | Library | Faster on |
 | ---: | ---: | --- | ---: | ---: | ---: |
 | 1,024 | 32 | `small` | 9.96 | 11.72 | 3 of 3 |

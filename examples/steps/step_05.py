@@ -23,7 +23,7 @@ from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
-from loopty.stdlib.progress import Credits, Rendezvous
+from loopty.stdlib.progress import Credits, Protocol
 from loopty.stdlib.synchronization import delay
 
 
@@ -75,7 +75,7 @@ def exchange(size):
     """Describe the two-row exchange. Event names include the owning rank."""
     if size < 2:
         raise ValueError("use at least two ranks")
-    plan = Rendezvous(ExecutionPlan(()))
+    plan = Protocol(ExecutionPlan(()))
     for r in range(size):
         up, down = (r - 1) % size, (r + 1) % size
         agent = str(r)
@@ -91,7 +91,7 @@ def exchange(size):
         # Our top two rows fill the upper rank's bottom halo, and vice versa.
         # Pairs can refer to later fragments. Check only after joining them.
         pairs = ((f"up{r}", f"south{up}"), (f"down{r}", f"north{down}"))
-        posts = Rendezvous(ExecutionPlan(requests), pairs)
+        posts = Protocol(ExecutionPlan(requests), pairs)
         work = (
             Event(f"wait{r}", agent, completes=tuple(e.name for e in requests)),
             Event(f"inner{r}", agent, reads=(f"local{r}",), writes=(f"mid{r}",)),
@@ -108,7 +108,7 @@ def exchange(size):
                 writes=(f"out{r}",),
             ),
         )
-        plan = plan.then(posts).then(Rendezvous(ExecutionPlan(work)))
+        plan = plan.then(posts).then(Protocol(ExecutionPlan(work)))
     plan.check().require()
     return plan
 
@@ -143,14 +143,17 @@ def schedules(size):
     return serial, overlap
 
 
-def prepare(old, mid, out):
+def local_schedule():
     # 4. Implement the local arithmetic. Schedule holds changes to how
     # a kernel runs. SIMD asks the compiler to process neighboring columns
     # in one machine instruction. Iterations write distinct cells and only
     # read earlier time levels. Loopty checks the requested independence.
     # The host ISA picks the current CPU. Keep separate multiply and add.
-    plan = Schedule(smooth).simd(smooth.j).with_host_isa(contract=False)
-    call = plan.compiled()
+    return Schedule(smooth).simd(smooth.j).with_host_isa(contract=False)
+
+
+def prepare(old, mid, out):
+    call = local_schedule().compiled()
 
     def bind(source, target):
         # prepare checks the shapes and runs once, then keeps the buffers
@@ -336,6 +339,18 @@ def check(rows=5, width=7, *, comm=None, rounds=0, batch=100):
     finally:
         for request in handles:
             request.Free()
+
+
+def walkthrough():
+    plan = local_schedule()
+    for i in (0, 2):
+        yield plan.explain(point={"i": i, "j": 1}, sizes={"h": 4, "w": 3})
+
+
+def timelines():
+    serial, overlap = schedules(2)
+    yield "Wait first", serial
+    yield "Overlap", overlap
 
 
 if __name__ == "__main__":

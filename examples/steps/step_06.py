@@ -164,6 +164,32 @@ def check(nodes, width, timing=False):
             print(name, float(np.median(times)), "us")
 
 
+def walkthrough():
+    for j in (1, 5, 3):
+        yield scheduled().explain(
+            of=rays.out.writes[-1], point={"i": 1, "j": j}, sizes={"n": 4, "r": 7}
+        )
+
+
+def implementation():
+    # The general permutation checker can also derive the mirror pairs.
+    from loopty.stdlib.symmetry import Permutation, permute
+
+    mirror = Permutation(tuple(reversed(range(7))))
+    action = permute(
+        scheduled().realize(rays.out, tree=True),
+        rays.out,
+        reduction=Permutation((3, 2, 1, 0)),
+        columns=mirror,
+        signs={rays.t: -1, rays.offset: -1},
+    )
+    return {
+        "Compute these rays": ", ".join(map(str, action.representatives)),
+        "Reconstruct the others": f"Follow {mirror.cycles()} with sign "
+        f"{action.output_sign:+d}. A one-element cycle stays put.",
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench", type=int)

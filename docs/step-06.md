@@ -41,6 +41,10 @@ updates overwrite the same partial sum.
 
 ## When can we reflect?
 
+Select rays 1 and 5 to compare the mirror positions. Expand the implementation details to see the [permutation cycles](symmetry.md).
+
+<div id="trace"></div>
+
 Negate both `t` and `d`. The position changes sign. The weight stays the
 same. Squaring removes the sign change in `p - d`. Reversing the list of
 midpoints therefore gives the same sum over the reals. In floating point
@@ -123,6 +127,7 @@ and write all outputs. The reflected path pays for the reverse copy.
 Compilation, input snapshots, binding, the initial comparison against
 the full kernel and final scaling are outside the timed interval.
 
+<!-- timing AVX2 · one core, unscaled sums on fixed inputs -->
 | Nodes × rays | NumPy table | C, one ray at a time | Loopty, all rays | Loopty, reflected |
 | --- | ---: | ---: | ---: | ---: |
 | 128 × 4,096 | 6,046.31 | 2,645.69 | 2,657.34 | **1,364.67** |

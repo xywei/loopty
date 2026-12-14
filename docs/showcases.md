@@ -18,9 +18,10 @@ libraries are only needed for the corresponding experiments.
 | [05 · Exchange fewer messages](step-05.md) | Use two boundary rows for two updates | 2.39× vs two MPI exchanges across two machines | A larger grid favors overlapping work with communication |
 | [06 · Integrate reflected rays](step-06.md) | Use a symmetric quadrature rule | 1.94× vs a full C traversal | Requires mirrored midpoints and offsets |
 
-In Steps 02 through 04, use **Back** to undo one change in the diagram.
+In all six steps, use **Back** to undo one change in the diagram.
 Follow a single value from the original formula to its final loop position.
-[Export your own walkthrough](explain.md) or try [register tiles](tiles.md)
+In Steps 01, 04 and 05, choose **Execution** in the selector to follow
+worker actions and the buffers still in use. [Export your own walkthrough](explain.md) or try [register tiles](tiles.md)
 and [vector instructions](host-vectors.md) in a CPU schedule.
 
 ## How to read the numbers

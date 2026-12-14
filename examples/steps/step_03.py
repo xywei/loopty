@@ -138,6 +138,15 @@ def example(shape, options, *, tiny=False):
     )
 
 
+def implementation():
+    tile = packed_product(7, 35, 9, 4, 8, 4, 3)
+    return {
+        "Running sums": f"{tile.rows} rows by {tile.lanes * tile.vectors} columns.",
+        "Packed input": f"{tile.panel_bytes} bytes hold "
+        f"{tile.depth} terms for each column.",
+    }
+
+
 def walkthrough():
     """Follow individual cells in the online diagram or print each report."""
     plan = packed_product(7, 35, 9, 4, 8, 4, 3).schedule

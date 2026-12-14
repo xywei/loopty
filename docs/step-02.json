@@ -1,5 +1,11 @@
 {
-  "sha256": "0ae5660c8fca896fed9c8334391c59272fa8b35671b5c0647ced1374e643fdf9",
+  "timelines": [],
+  "implementation": {
+    "GPU mapping at side 128": "Warp 3 adds terms 48 through 63.",
+    "Operand reuse": "Each left value feeds 2 instructions and each right value feeds 1.",
+    "Output fragment": "16 rows by 16 columns per group of workers."
+  },
+  "sha256": "fc08eeb21782626b7c07a2611a099a251315778c1e581986e3e79314def2e808",
   "traces": [
     {
       "array": "V",

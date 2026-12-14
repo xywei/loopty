@@ -1,5 +1,1128 @@
 {
-  "sha256": "0ac8c5bbab172909b68355381d1bac75977d54cc3bb2f484020f92c3a173f5ac",
+  "timelines": [
+    {
+      "title": "Five panels \u00b7 three",
+      "progress": {
+        "prefix": [
+          "ring/copy/0",
+          "ring/copy/1",
+          "ring/copy/2",
+          "ring/wait/0",
+          "ring/read/0",
+          "ring/copy/3",
+          "ring/wait/1",
+          "ring/read/1",
+          "ring/copy/4",
+          "ring/wait/2",
+          "ring/read/2",
+          "ring/wait/3",
+          "ring/read/3",
+          "ring/wait/4",
+          "ring/read/4"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "ring/copy/0",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[0]"
+            ],
+            "writes": [
+              "ring/scratch[0]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "ring/copy/0",
+              "peer": null,
+              "reads": [
+                "ring/input[0]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/1",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[1]"
+            ],
+            "writes": [
+              "ring/scratch[1]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/copy/0"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/0",
+              "peer": null,
+              "reads": [
+                "ring/input[0]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/2",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[2]"
+            ],
+            "writes": [
+              "ring/scratch[2]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/copy/1"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/0",
+              "peer": null,
+              "reads": [
+                "ring/input[0]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/0",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/0"
+            ]
+          },
+          "needs": [
+            "ring/copy/0",
+            "ring/copy/2"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/0",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[0]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/wait/0"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/3",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[3]"
+            ],
+            "writes": [
+              "ring/scratch[0]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/0",
+            "ring/wait/0"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/1",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/1"
+            ]
+          },
+          "needs": [
+            "ring/copy/1",
+            "ring/copy/3"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/1",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[1]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/0",
+            "ring/wait/1"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/4",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[4]"
+            ],
+            "writes": [
+              "ring/scratch[1]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/1",
+            "ring/wait/1"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/2",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/2"
+            ]
+          },
+          "needs": [
+            "ring/copy/2",
+            "ring/copy/4"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/2",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[2]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/1",
+            "ring/wait/2"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/3",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/3"
+            ]
+          },
+          "needs": [
+            "ring/copy/3",
+            "ring/wait/2"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/3",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[0]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/2",
+            "ring/wait/3"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/4",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/4"
+            ]
+          },
+          "needs": [
+            "ring/copy/4",
+            "ring/wait/3"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "ring/read/4",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[1]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/3",
+            "ring/wait/4"
+          ],
+          "held": []
+        }
+      ]
+    },
+    {
+      "title": "Five panels \u00b7 spare",
+      "progress": {
+        "prefix": [
+          "ring/copy/0",
+          "ring/copy/1",
+          "ring/copy/2",
+          "ring/wait/0",
+          "ring/read/0",
+          "ring/copy/3",
+          "ring/wait/1",
+          "ring/read/1",
+          "ring/copy/4",
+          "ring/wait/2",
+          "ring/read/2",
+          "ring/wait/3",
+          "ring/read/3",
+          "ring/wait/4",
+          "ring/read/4"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "ring/copy/0",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[0]"
+            ],
+            "writes": [
+              "ring/scratch[0]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "ring/copy/0",
+              "peer": null,
+              "reads": [
+                "ring/input[0]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/1",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[1]"
+            ],
+            "writes": [
+              "ring/scratch[1]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/copy/0"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/0",
+              "peer": null,
+              "reads": [
+                "ring/input[0]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/2",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[2]"
+            ],
+            "writes": [
+              "ring/scratch[2]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/copy/1"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/0",
+              "peer": null,
+              "reads": [
+                "ring/input[0]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            },
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/0",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/0"
+            ]
+          },
+          "needs": [
+            "ring/copy/0",
+            "ring/copy/2"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/0",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[0]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/wait/0"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/3",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[3]"
+            ],
+            "writes": [
+              "ring/scratch[3]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/wait/0"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/1",
+              "peer": null,
+              "reads": [
+                "ring/input[1]"
+              ],
+              "writes": [
+                "ring/scratch[1]"
+              ]
+            },
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/1",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/1"
+            ]
+          },
+          "needs": [
+            "ring/copy/1",
+            "ring/copy/3"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/1",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[1]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/0",
+            "ring/wait/1"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/copy/4",
+            "agent": "ring/writer",
+            "reads": [
+              "ring/input[4]"
+            ],
+            "writes": [
+              "ring/scratch[0]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/0",
+            "ring/wait/1"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/2",
+              "peer": null,
+              "reads": [
+                "ring/input[2]"
+              ],
+              "writes": [
+                "ring/scratch[2]"
+              ]
+            },
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[3]"
+              ]
+            },
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/2",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/2"
+            ]
+          },
+          "needs": [
+            "ring/copy/2",
+            "ring/copy/4"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[3]"
+              ]
+            },
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/2",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[2]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/1",
+            "ring/wait/2"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/3",
+              "peer": null,
+              "reads": [
+                "ring/input[3]"
+              ],
+              "writes": [
+                "ring/scratch[3]"
+              ]
+            },
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/3",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/3"
+            ]
+          },
+          "needs": [
+            "ring/copy/3",
+            "ring/wait/2"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/read/3",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[3]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/2",
+            "ring/wait/3"
+          ],
+          "held": [
+            {
+              "issue": "ring/copy/4",
+              "peer": null,
+              "reads": [
+                "ring/input[4]"
+              ],
+              "writes": [
+                "ring/scratch[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "ring/wait/4",
+            "agent": "ring/writer",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "ring/copy/4"
+            ]
+          },
+          "needs": [
+            "ring/copy/4",
+            "ring/wait/3"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "ring/read/4",
+            "agent": "ring/reader",
+            "reads": [
+              "ring/scratch[0]"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "ring/read/3",
+            "ring/wait/4"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {
+    "Scratch allocation": "24576 bytes across 3 slots per block.",
+    "Copy overlap": "Start 2 more copies before reading the first panel."
+  },
+  "sha256": "e3bab679f58d1240f505191c5b2ba46769ee33de74f0e3fa501c3547cf86b6c8",
   "traces": [
     {
       "array": "C",

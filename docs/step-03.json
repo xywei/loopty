@@ -1,5 +1,10 @@
 {
-  "sha256": "68e7d20a120ac0353ff1d4b363ebbbf39738d03fb02179c00174182ff4c76ffe",
+  "timelines": [],
+  "implementation": {
+    "Running sums": "4 rows by 32 columns.",
+    "Packed input": "768 bytes hold 3 terms for each column."
+  },
+  "sha256": "282ad495e094561994b4e233233d80964750514d577efc789b537826fb4e19a7",
   "traces": [
     {
       "array": "C",

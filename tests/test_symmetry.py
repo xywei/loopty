@@ -9,7 +9,7 @@ from examples.steps.step_06 import rays, reference, scheduled
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.stdlib.symmetry import reflect
+from loopty.stdlib.symmetry import Permutation, permute, reflect
 
 
 @kernel
@@ -117,3 +117,94 @@ def test_concrete_guards():
         plan.prepare(x=x, d=d, y=y, rtol=np.inf, atol=0)
     plan.prepare(x=x, d=d, y=y, rtol=1e-12, atol=0)
     np.testing.assert_allclose(y, [0.8, 0.8])
+
+
+@kernel
+def weighted(x: Arr[Fin[n], Real], d: Arr[Fin[r], Real], y: Arr[Fin[r], Real]):
+    for z in y.dom:
+        y[z] = 0.0
+    for i in x.dom:
+        for j in y.dom:
+            y[j] = y[j] + x[i] * d[j]
+
+
+def test_signed_cycles():
+    # Traverse columns 0 -> 3 -> 1 -> 2 -> 0. Column 4 is fixed.
+    columns = Permutation((3, 2, 0, 1, 4))
+    assert columns.cycles() == ((0, 3, 1, 2), (4,))
+    assert columns.then(columns).image == (1, 0, 3, 2, 4)
+    reduction = Permutation((1, 2, 0))
+    plan = permute(
+        Schedule(weighted).realize(weighted.y),
+        weighted.y,
+        reduction=reduction,
+        columns=columns,
+        signs={weighted.d: -1, weighted.x: 1},
+    )
+    assert plan.output_sign == -1
+    assert plan.representatives == (0, 4)
+    d = np.array([3.0, 3.0, -3.0, -3.0, 0.0])
+    y = np.empty_like(d)
+    run = plan.prepare(x=np.full(3, 2.0), d=d, y=y, rtol=0, atol=0)
+    expected = 6 * d
+    np.testing.assert_array_equal(y, expected)
+    d.fill(np.nan)
+    y.fill(np.nan)
+    assert run()["y"] is y
+    np.testing.assert_array_equal(y, expected)
+    y.flags.writeable = False
+    with pytest.raises(ValueError, match="permissions"):
+        run()
+
+
+def test_even_cycles_with_a_nontrivial_reduction_permutation():
+    columns = Permutation((1, 3, 2, 0))
+    reduction = Permutation((2, 3, 0, 1))
+    plan = permute(
+        Schedule(odd).realize(odd.y),
+        odd.y,
+        reduction=columns,
+        columns=reduction,
+        signs={odd.x: 1, odd.d: -1},
+    )
+    assert plan.output_sign == 1
+    x = np.array([2.0, 2.0, 3.0, 2.0])
+    d = np.array([4.0, 6.0, -4.0, -6.0])
+    out = np.full(4, np.nan)
+    plan.prepare(x=x, d=d, y=out, rtol=0, atol=0)
+    np.testing.assert_array_equal(out, x.sum() * d**2)
+    for bad in (
+        dict(x=x + np.arange(4)),
+        dict(d=d + 1),
+        dict(x=x[:2]),
+        dict(y=np.empty(3)),
+    ):
+        with pytest.raises(ValueError, match="permutation|matching"):
+            plan.prepare(**(dict(x=x, d=d, y=out) | bad), rtol=0, atol=0)
+    np.testing.assert_array_equal(out, x.sum() * d**2)
+
+
+def test_invalid_permutation_claims():
+    for bad in [(), (1,), (1, 1), (-1, 0), (False, 1), (0.0, 1)]:
+        with pytest.raises(ValueError, match="permutation"):
+            Permutation(bad)
+    rev = Permutation((1, 0))
+    with pytest.raises(ValueError, match="extent"):
+        rev.then(Permutation((0,)))
+    s = Schedule(weighted).realize(weighted.y)
+    for signs in (
+        {weighted.x: 1},
+        {weighted.x: 1, weighted.y: -1},
+        {weighted.x: 1, weighted.d: 0},
+        {weighted.x: True, weighted.d: -1},
+    ):
+        with pytest.raises(ValueError, match="sign"):
+            permute(s, weighted.y, columns=rev, reduction=rev, signs=signs)
+    with pytest.raises(ValueError, match="mixes"):
+        permute(
+            Schedule(mixed).realize(mixed.y),
+            mixed.y,
+            reduction=rev,
+            columns=rev,
+            signs={mixed.x: -1, mixed.d: 1},
+        )

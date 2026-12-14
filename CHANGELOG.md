@@ -25,6 +25,14 @@ All notable changes to loopty are recorded here. The format follows
   (`merge_is_associative`, `merge_is_commutative`, `merge_with_nothing`,
   `merged_parts`) where lanky has them.
 
+- Split reductions and assign instruction fragments with checked index
+  maps. Model rotating scratch storage and estimate block residency.
+  Steps 02 and 04 now derive parts of their CUDA code from these maps.
+- `Protocol` checks local and paired transfers in one execution plan,
+  shows live buffer borrows and honors queue limits in the TLA+ export.
+  `Rendezvous` is still available. All six walkthroughs are interactive.
+- Prepared host calls skip empty housekeeping passes and retain buffer
+  guards. Signed permutations generalize reflection for finite vector sums.
 - `Schedule.explain` follows a source iteration through schedule edits and
   shows slot reuse for supported serial temporaries. Steps 02–04 include
   interactive traces. Export a standalone HTML lesson with

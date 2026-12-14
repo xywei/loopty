@@ -247,6 +247,23 @@ int main() {
 """
 
 
+def walkthrough():
+    from loopty import Schedule
+
+    for j in (0, 1):
+        yield Schedule(swap).explain(point={"p": 0, "j": j}, sizes={})
+
+
+def timelines():
+    # Keep all four participants so the difference between a barrier
+    # and a single peer dependency is visible in the prerequisites.
+    from loopty.stdlib.progress import Protocol
+
+    group = Group("row", ("a", "b", "c", "d"))
+    for operation in (scratchpad, direct):
+        yield operation.name, Protocol(operation(group))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cuda", action="store_true")

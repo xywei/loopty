@@ -179,3 +179,48 @@ def test_prepared_readonly_input_and_changed_shape():
     y.resize((2, 2))
     with pytest.raises(ValueError, match="prepare again"):
         step()
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Setting the dtype on a NumPy array:DeprecationWarning"
+)
+def test_plain_binding_checks_every_array_before_writing():
+    x, y, z = np.arange(5.0), np.ones(5), np.zeros(5)
+    run = Schedule(axpy).compiled().prepare(x=x, y=y, z=z)
+    z.fill(-1)
+    x.flags.writeable = False
+    with pytest.raises(ValueError, match="prepare again"):
+        run()
+    x.flags.writeable = True
+    # A different type of the same item size keeps the address and shape.
+    y.dtype = np.int64
+    with pytest.raises(ValueError, match="prepare again"):
+        run()
+    y.dtype = np.float64
+    np.testing.assert_array_equal(z, np.full(5, -1))
+    run()
+    np.testing.assert_array_equal(z, 2 * x + y)
+
+
+def test_nonempty_checks_and_heap_run_even_on_bound_path():
+    flag = np.ones(1, dtype=np.int32)
+    heap = np.ones(1)
+
+    def bound():
+        assert heap[0] == flag[0] == 0
+        heap[0] = flag[0] = 1
+
+    run = compiled_module.Prepared(
+        "guarded",
+        None,
+        {"temp": heap},
+        {"bad": flag},
+        {"bad": "checked point failed"},
+        ("temp",),
+        {},
+        (None,) * 4,
+    )
+    run._bound = bound
+    for _ in range(2):
+        with pytest.raises(ValueError, match="checked point failed"):
+            run()
