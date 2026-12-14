@@ -166,3 +166,16 @@ def test_prepared_empty_arrays_fall_back_to_executor():
     step = Schedule(axpy).compiled().prepare(x=x, y=y, z=z)
     assert step._bound is None
     assert step()["z"] is z
+
+
+def test_prepared_readonly_input_and_changed_shape():
+    x, y, z = np.arange(4.0), np.ones(4), np.zeros(4)
+    x.flags.writeable = False
+    step = Schedule(axpy).compiled().prepare(x=x, y=y, z=z)
+    assert step._bound is not None
+    y[:] = 4
+    step()
+    np.testing.assert_array_equal(z, 2 * x + y)
+    y.resize((2, 2))
+    with pytest.raises(ValueError, match="prepare again"):
+        step()
