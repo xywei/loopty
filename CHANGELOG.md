@@ -6,6 +6,13 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Every kernel the C target builds has `-fno-math-errno` beside `-fwrapv`
+  (`loopty.lower.C_FLAGS`): a math call sets no `errno`, so the compiler may
+  make a call whose inputs do not change in a loop once before it, and `sqrt`
+  may be a vector instruction. It changes no value. A quadrature whose nodes
+  are mapped by `sinh` and `cosh` ran 15 times faster in the default build
+  (43 to 2.8 ns per node and target, the same outputs bit for bit); before,
+  only `with_host_isa()` had the flag (#558).
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's

@@ -28,8 +28,9 @@ three can run where their dependencies are:
     the plain loopy kernel on the C target or an OpenCL device; ``--variant
     unrolled`` unrolls the two triangle loops (loopy's ``unr``), which loopy
     does over the triangle's bounding box with a guard. On C it is built
-    with the flags loopty builds its kernels with, ``-fwrapv`` beside loopy's
-    own (loopty's integers wrap round as numpy's do), so that the two are
+    with the flags loopty builds its kernels with, ``-fwrapv`` (loopty's
+    integers wrap round as numpy's do) and ``-fno-math-errno`` beside loopy's
+    own, so that the two are
     compared at the same flags; ``--no-wrapv`` builds it with loopy's alone.
 ``loopty``
     the kernels of ``examples/l2p.py``, written out at the order of the
@@ -499,9 +500,9 @@ def plain_loopy_kernel(
     minus the one with two more ``y``'s), and then, for each target of the
     box, the Taylor sum over the triangle. On a device the boxes are work
     groups, as sumpy's own schedule has them (``itgt_box`` on ``g.0``). On
-    C, ``wrap`` builds it with ``-fwrapv``, as loopty builds every kernel
-    (``loopty.lower.WRAP_FLAG``), which changes the code GCC makes of the
-    subscripts' arithmetic.
+    C, ``wrap`` builds it with ``-fwrapv`` and ``-fno-math-errno``, as loopty
+    builds every kernel (``loopty.lower.C_FLAGS``), which changes the code GCC
+    makes of the subscripts' arithmetic.
     """
     import loopy as lp
 
@@ -619,9 +620,9 @@ def plain_loopy_kernel(
     else:
         knl = lp.register_preamble_generators(knl, [_c_headers])
         if wrap:
-            from loopty.lower import WRAP_FLAG
+            from loopty.lower import C_FLAGS
 
-            knl = lp.set_options(knl, build_options=[WRAP_FLAG])
+            knl = lp.set_options(knl, build_options=[*C_FLAGS])
     return knl
 
 

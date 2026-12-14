@@ -233,8 +233,8 @@ def c_toolchain(kernel: Any = None) -> dict[str, Any]:
     """The compiler and the flags loopty's C target builds with here.
 
     loopy's toolchain flags, then a kernel's own build options when a kernel
-    is given (``-fwrapv`` always, ``-ffp-contract=off`` for an exact
-    output), which is the command a build runs.
+    is given (``-fwrapv -fno-math-errno`` always, ``-ffp-contract=off`` for
+    an exact output), which is the command a build runs.
     """
     toolchain = _toolchain()
     cc = _cc(toolchain)
@@ -323,7 +323,9 @@ def identity(target: str = "c", threads: int = 1) -> dict[str, Any]:
         raise ValueError("a platform is measured on the C target in this pass")
     toolchain = c_toolchain()
     cc = toolchain["cc"].split()
-    flags = [*toolchain["cflags"], "-fwrapv"]
+    from loopty.lower import C_FLAGS
+
+    flags = [*toolchain["cflags"], *C_FLAGS]
     return {
         "target": target,
         "machine": _stdlib_platform.machine(),
@@ -334,7 +336,7 @@ def identity(target: str = "c", threads: int = 1) -> dict[str, Any]:
             "cc": toolchain["cc"],
             "version": toolchain["version"],
             "cflags": toolchain["cflags"],
-            "kernel_flags": ["-fwrapv"],
+            "kernel_flags": list(C_FLAGS),
             "contraction": (
                 "per kernel: off (-ffp-contract=off) where an output is exact, "
                 "the compiler's default otherwise"

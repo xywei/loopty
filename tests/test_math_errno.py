@@ -18,7 +18,6 @@ from loopty.artifact import loaded_build
 from loopty.executor import emit_code
 from loopty.lower import C_FLAGS, MATH_ERRNO_FLAG, WRAP_FLAG
 from loopty.math import cosh, sinh, sqrt
-
 from test_wide_counters import vectorizer_report
 
 pytest.importorskip("loopy")
