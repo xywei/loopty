@@ -39,6 +39,7 @@ import pytest
 
 pytest.importorskip("loopy")
 
+from conftest import close_lean  # noqa: E402
 from loopty import Arr, Fin, Where, kernel, reduce_sum  # noqa: E402
 from loopty.math import exp  # noqa: E402
 
@@ -226,6 +227,27 @@ def test_the_cpu_schedule_is_threads_lanes_and_the_host_isa(attention):
     assert "double" not in code.split("{", 1)[1]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="xywei/loopty#557: lanes over o's columns of two_slots are decided legal, "
+    "and the compiled o is inf; only the compared row refutes it",
+)
+def test_lanes_over_the_output_columns_are_refused_or_keep_the_state_right(attention):
+    """A lane cast on the two-slot state is refused, or the kernel it builds is
+    attention within single precision."""
+    from loopty import IllegalCast
+
+    window = attention.sliding_window
+    try:
+        lanes = attention.two_slots.parallel(window.o.h).simd(window.o.e)
+    except IllegalCast:
+        return
+    data = attention.make_inputs(n=17, seed=5)
+    out = _compiled(lanes, data)
+    worst = np.abs(out - attention.reference(data, "sliding_window")).max()
+    assert worst <= attention.tolerance(data), worst
+
+
 def _opencl() -> None:
     cl = pytest.importorskip("pyopencl")
     try:
@@ -375,8 +397,8 @@ def test_each_derivation_row_is_stated_for_lean(attention):
         assert all(part.mathlib and part.hints.script for part in obligation.parts)
         assert "lean" not in row.provenance, row.provenance
     assert rows[0].rests_on == ()
-    assert rows[1].rests_on == (lanky.known.running_sum_between.fact_id,)
-    assert rows[2].rests_on == (lanky.known.rescaled_running_sum_between.fact_id,)
+    assert rows[1].rests_on[0] == lanky.known.running_sum_between.fact_id
+    assert rows[2].rests_on[0] == lanky.known.rescaled_running_sum_between.fact_id
     # nothing unfolds a recurrence: the fact is applied once per state
     (running,) = rows[1].term.lean_obligation().parts
     assert running.hints.script.count("have k") == 2
@@ -397,6 +419,106 @@ def test_a_row_whose_blocks_isl_bounds_in_pieces_stays_tested_saying_why():
     declined = row.term.lean_obligation().declined
     assert (
         declined == "the sum over t is not over 0 <= t < n as loopty wrote its domain"
+    )
+
+
+def _misread_ties(read):
+    """A reader of isl's text that drops each constraint naming two dimensions."""
+    import re
+
+    def misread(basic):
+        import islpy as isl
+
+        dims = set(basic.get_var_names(isl.dim_type.set))
+        return [
+            text
+            for text in read(basic)
+            if len(dims & set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))) < 2
+        ]
+
+    return misread
+
+
+def test_a_set_isl_built_is_stated_only_as_loopty_reads_it_back(monkeypatch):
+    """loopty states a set isl built from isl's own text, and checks its reading: the
+    text it read, given back to isl, is the same set, or the set is not stated, and
+    the reason names the set."""
+    import islpy as isl
+
+    import loopty.description as description
+
+    triangle = isl.Set("[n] -> { [i, j] : 0 <= i < n and 0 <= j <= i }")
+    assert description.described_by_isl(triangle).dims == ("i", "j")
+    monkeypatch.setattr(
+        description, "_isl_constraints", _misread_ties(description._isl_constraints)
+    )
+    with pytest.raises(description.Unstatable) as caught:
+        description.described_by_isl(triangle)
+    message = str(caught.value)
+    assert message.startswith("loopty reads isl's text of [n] -> { [i, j] : ")
+    assert " as a set isl does not find equal to it: " in message
+
+
+def test_a_row_over_a_set_loopty_misreads_stays_tested_saying_which_set(monkeypatch):
+    """With a misreading of isl's text, the split row is not stated for Lean: it
+    stays tested, and says which set it could not state."""
+    from loopty import Schedule
+
+    import loopty.description as description
+
+    if not _lanky_takes_scripts():
+        pytest.skip("this lanky takes no script on a part; a newer lanky does")
+    monkeypatch.setattr(
+        description, "_isl_constraints", _misread_ties(description._isl_constraints)
+    )
+    schedule = Schedule(causal_softmax).split(causal_softmax.o.j, 4)
+    (row,) = _derivation_rows(schedule)
+    assert row.status.value == "tested"
+    declined = row.term.lean_obligation().declined
+    assert "loopty reads isl's text of " in declined, declined
+    assert " as a set isl does not find equal to it" in declined
+
+
+def test_each_instance_has_one_cell_before_its_rows_first_block(attention):
+    """The running and offset rows name, for each instance of o, the cell before its
+    row's first block: isl decides there is exactly one, in a row of its own, and the
+    rows stated for Lean rest on it."""
+    facts = {fact.id: fact for fact in attention.streamed.facts()}
+    rows = [fact for fact in facts.values() if fact.kind == "derivation"]
+    words = (
+        "every instance of sliding_window.o's statement has exactly one cell before "
+        "its row's first block"
+    )
+    for row in rows[1:]:
+        (needed,) = [
+            facts[i]
+            for i in row.rests_on
+            if i in facts and facts[i].kind == "derivation-decided"
+        ]
+        assert needed.statement.endswith(words), needed.statement
+        assert needed.status.value == "decided"
+        assert needed.decided_by == "isl"
+        assert row.provenance["needs"] == needed.statement
+
+
+def test_a_row_with_two_first_blocks_or_none_is_found_by_isl():
+    """The check behind that row: an instance whose row has two first blocks, or
+    none, is a point of the set it returns."""
+    import islpy as isl
+
+    from loopty.streaming import first_cells_refuting
+
+    instances = isl.Set("[n] -> { [i] : 0 <= i < n }")
+    one = isl.Set("[n] -> { [i, t] : 0 <= i < n and t = 0 }")
+    assert first_cells_refuting(one, instances, "t").is_empty()
+    gap = isl.Set("[n] -> { [i, t] : 0 <= i < n and (t = 0 or t = 2) }")
+    assert not first_cells_refuting(gap, instances, "t").is_empty()
+    short = isl.Set("[n] -> { [i, t] : 0 <= i < n - 1 and t = 0 }")
+    missing = first_cells_refuting(short, instances, "t")
+    assert missing.is_equal(
+        isl.Set("[n] -> { [i] : i = n - 1 and n >= 1 }").align_params(
+            missing.get_space()
+        )
     )
 
 
@@ -421,9 +543,7 @@ def lean(tmp_path_factory: pytest.TempPathFactory):
         _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
     oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
     yield oracle
-    for session in oracle._pool:
-        session.close()
-    oracle.session.close()
+    close_lean(oracle)
 
 
 @pytest.mark.lean
@@ -628,6 +748,14 @@ STORY = [
         "the block before it",
     ),
     (
+        "decided",
+        "isl",
+        "attention.py",
+        "running(sliding_window.o.j.outer, keep=('O', 'l')): every instance of "
+        "sliding_window.o's statement has exactly one cell before its row's first "
+        "block",
+    ),
+    (
         "tested",
         "interpreter",
         "attention.py",
@@ -670,7 +798,7 @@ STORY = [
 
 #: How many rows the ledger has of each status, without Lean: every row
 #: decided or tested, none assumed, nothing cited beside a program.
-COUNTS = {"decided": 88, "tested": 13}
+COUNTS = {"decided": 90, "tested": 13}
 
 
 def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
@@ -691,11 +819,11 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
 
     if hasattr(lanky.known, "running_sum_between"):
         assert statuses == COUNTS, statuses
-        assert "101 facts: 88 decided, 13 tested" in printed
+        assert "103 facts: 90 decided, 13 tested" in printed
     else:
         # a lanky without the facts the rows apply (0.6.0): no row cites them
-        assert statuses == {"decided": 88, "tested": 9}, statuses
-        assert "97 facts: 88 decided, 9 tested" in printed
+        assert statuses == {"decided": 90, "tested": 9}, statuses
+        assert "99 facts: 90 decided, 9 tested" in printed
     # nothing rests on a fact of another file that this ledger does not hold
     assert "UNRESOLVED" not in printed
     assert "online_softmax" not in printed and "window_stream" not in printed

@@ -494,25 +494,7 @@ def described_by_isl(domain: Any) -> Description:
     import islpy as isl
 
     dims = tuple(domain.get_var_names(isl.dim_type.set))
-    pieces: list[list[str]] = []
-    for basic in domain.coalesce().get_basic_sets():
-        text = str(basic)
-        inner = text.split("{", 1)[1].rsplit("}", 1)[0].strip()
-        head, _, body = inner.partition(":")
-        if "exists" in body:
-            raise Unstatable(
-                f"isl states {text} with an existential, which loopty's reader of a "
-                "set does not take"
-            )
-        constraints = [
-            item.strip()
-            for item in head.strip().strip("[]").split(",")
-            if "=" in item
-        ]
-        constraints += [
-            part.strip() for part in re.split(r"\band\b", body) if part.strip()
-        ]
-        pieces.append(constraints)
+    pieces = [_isl_constraints(basic) for basic in domain.coalesce().get_basic_sets()]
     extra: list[str] = []
     for position, name in enumerate(dims):
         at_least = isl.Set(
@@ -534,7 +516,55 @@ def described_by_isl(domain: Any) -> Description:
     for disjunct in disjuncts:
         for text in disjunct.constraints:
             parse(text)
+    read_back = _as_isl(domain, disjuncts)
+    if not read_back.is_equal(domain):
+        raise Unstatable(
+            f"loopty reads isl's text of {domain} as a set isl does not find equal "
+            f"to it: {read_back}"
+        )
     return Description(dims=dims, disjuncts=disjuncts)
+
+
+def _isl_constraints(basic: Any) -> list[str]:
+    """The constraints of one piece of a set, as isl writes them.
+
+    Raises:
+        Unstatable: If isl states the piece with an existential.
+    """
+    text = str(basic)
+    inner = text.split("{", 1)[1].rsplit("}", 1)[0].strip()
+    head, _, body = inner.partition(":")
+    if "exists" in body:
+        raise Unstatable(
+            f"isl states {text} with an existential, which loopty's reader of a "
+            "set does not take"
+        )
+    constraints = [
+        item.strip() for item in head.strip().strip("[]").split(",") if "=" in item
+    ]
+    constraints += [part.strip() for part in re.split(r"\band\b", body) if part.strip()]
+    return constraints
+
+
+def _as_isl(domain: Any, disjuncts: Sequence[Disjunct]) -> Any:
+    """The set ``disjuncts`` say, over ``domain``'s space, as isl reads that text.
+
+    What loopty read off isl's text is given back to isl, so that a reading
+    that dropped or changed a constraint is caught: the description is kept
+    only if isl finds this set equal to the one it described.
+    """
+    import islpy as isl
+
+    params = ", ".join(domain.get_var_names(isl.dim_type.param))
+    dims = ", ".join(domain.get_var_names(isl.dim_type.set))
+    name = domain.get_tuple_name() or ""
+    pieces = [
+        "(" + " and ".join(disjunct.constraints or ("0 = 0",)) + ")"
+        for disjunct in disjuncts
+    ]
+    body = " or ".join(pieces) if pieces else "1 = 0"
+    found = isl.Set(f"[{params}] -> {{ {name}[{dims}] : {body} }}")
+    return found.align_params(domain.get_space())
 
 
 def conjunction(parts: Sequence[Any]) -> Any:

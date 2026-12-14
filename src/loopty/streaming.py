@@ -1008,6 +1008,45 @@ def running_term(
     return after, info, tuple(kept)
 
 
+def first_cells_refuting(first: isl.Set, instances: isl.Set, t: str) -> isl.Set:
+    """The instances with no cell before their row's first block, or more than one.
+
+    ``first`` is the set of cells before a row's first block, over the walk's
+    loops; ``instances`` the instances of the output's statement, over the
+    walk's loops but ``t``. The running and offset rows state each instance
+    for Lean with that cell as a coordinate, so the statement says something
+    of every instance only if the cell exists, and of one cell only if it is
+    one: the set returned is empty exactly when each instance has one.
+    """
+    position = first.find_dim_by_name(isl.dim_type.set, t)
+    others = [name for name in _dims(first) if name != t]
+    later = _fresh(f"{t}_later", set(_dims(first)))
+    walk = _dims(first)
+    one = _over(first, (*walk, later))
+    two = _over(first.set_dim_name(isl.dim_type.set, position, later), (*walk, later))
+    several = _over(_constrained(_meet(one, two), f"{t} < {later}"), others)
+    instances = _over(instances, others)
+    has = _over(first, others)
+    missing = instances.subtract(_meet(has, instances))
+    return missing.union(_meet(several, instances)).coalesce()
+
+
+def output_instances(term: Term, walk: Walk) -> isl.Set:
+    """The instances of the output's statements a walk reads, over its loops but ``t``."""
+    others = [loop for loop in walk.loops if loop != walk.t]
+    found: isl.Set | None = None
+    for identifier in walk.stmts:
+        piece = _over(term.stmt(identifier).domain, others)
+        if found is None:
+            found = piece
+        else:
+            found = found.align_params(piece.get_space()).union(
+                piece.align_params(found.get_space())
+            )
+    assert found is not None
+    return found
+
+
 def _refuse_gaps(
     first: isl.Set,
     walk: Sequence[str],
@@ -1610,6 +1649,9 @@ class Step:
     blocks: Blocks | None = None
     walk: Walk | None = None
     walk_before: Walk | None = None
+    #: The positions in ``decided`` of the rows the step's row stated for Lean
+    #: takes as given: it rests on them in the ledger, and names them.
+    needs: tuple[int, ...] = ()
 
 
 class Derived(Rows):
@@ -1654,6 +1696,15 @@ class Derived(Rows):
         # the library fact the row applies joins the file's ledger as a claim
         # a rewrite cites does (loopty.kernel.cited_claim_facts)
         rests_on = (theorem.fact_id,) if theorem is not None else ()
+        # the rows isl decides that the statement for Lean takes as given
+        needed = [
+            (self.identifier(f"{DECIDED}:{step.kind}:{position}"),
+             step.decided[position][0])
+            for position in step.needs
+        ]
+        rests_on = (*rests_on, *(identifier for identifier, _ in needed))
+        if needed:
+            provenance["needs"] = "; ".join(words for _, words in needed)
         if agreed is False:
             provenance["reason"] = (
                 f"{rewritten.text}: the term after the step does not leave what the "

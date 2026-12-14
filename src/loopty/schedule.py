@@ -3393,6 +3393,22 @@ def _streaming_top(expr: Any) -> list[Any]:
     return _top_reductions(expr)
 
 
+def _one_first_cell(text: str, shown: str, term: Any, walk: Any) -> tuple[str, Any]:
+    """The decided row that each instance has one cell before its row's first block.
+
+    The running and offset rows, stated for Lean, take that cell as a
+    coordinate of each instance; this row is what makes the statement one
+    about every instance (:func:`loopty.streaming.first_cells_refuting`).
+    """
+    from loopty.streaming import first_cells_refuting, output_instances
+
+    return (
+        f"{text}: every instance of {shown}'s statement has exactly one cell before "
+        "its row's first block",
+        first_cells_refuting(walk.first, output_instances(term, walk), walk.t),
+    )
+
+
 def _streaming_shown(expr: Any, spelled: Mapping[str, str]) -> str:
     from loopty.streaming import _shown
 
@@ -9063,7 +9079,9 @@ class Schedule:
                     ),
                     None,
                 ),
+                _one_first_cell(text, shown, after, walk),
             ),
+            needs=(2,),
             kept=kept,
             stmts=tuple(
                 identifier
@@ -9165,7 +9183,11 @@ class Schedule:
             kind="offset",
             words=words,
             reason="lanky.known.rescaled_running_sum_between",
-            decided=((how, None, "structure"),),
+            decided=(
+                (how, None, "structure"),
+                _one_first_cell(text, shown, after, walk2),
+            ),
+            needs=(1,),
             walk=walk2,
             walk_before=walk,
             kept=kept,
