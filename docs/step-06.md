@@ -1,6 +1,6 @@
 # Step 06 · Integrate reflected rays
 
-[All walkthroughs](showcases.md) · [Previous · Exchange fewer messages](step-05.md)
+[All walkthroughs](showcases.md) · [Previous · Exchange fewer messages](step-05.md) · [Next · Smooth readings](step-07.md)
 
 A ray passes at a horizontal distance `d` from the center of a symmetric
 object. A second ray at `-d` sees the same object in reverse. Can we get

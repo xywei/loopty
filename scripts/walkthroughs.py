@@ -11,11 +11,14 @@ import hashlib
 import json
 import re
 from html import escape
+from importlib import import_module
 from pathlib import Path
 
 from lanky.check import import_path
+from scripts.graph_report import graph_report
 
 from loopty.explain import Explanation
+from loopty.stdlib.placement import Placement
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -24,17 +27,24 @@ DOCS = ROOT / "docs"
 def generate(path):
     # Each example returns reports, so the same checked map supplies the
     # displayed coordinates, storage slot and evidence for each edit.
-    program = import_path(str(path.resolve()))
+    # Reuse bundled modules so their @library entries register only once.
+    if path.resolve().parent == ROOT / "examples" / "steps":
+        program = import_module(f"examples.steps.{path.stem}")
+    else:
+        program = import_path(str(path.resolve()))
     reports = list(program.walkthrough())
     if not reports or not all(isinstance(r, Explanation) for r in reports):
         raise ValueError("walkthrough() must yield at least one schedule explanation")
     timelines = []
-    for title, protocol in getattr(program, "timelines", tuple)():
+    for title, item in getattr(program, "timelines", tuple)():
+        protocol = item.protocol if isinstance(item, Placement) else item
         trace = protocol.trace()
         trace.progress.require()
         if not trace.steps or not isinstance(title, str):
             raise ValueError("expected a titled, nonempty execution")
-        timelines.append({"title": title, **trace.to_dict()})
+        timelines.append(
+            {"title": title, "graph": graph_report(item), **trace.to_dict()}
+        )
     implementation = getattr(program, "implementation", dict)()
     if not isinstance(implementation, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in implementation.items()
@@ -85,11 +95,15 @@ def _measurements(path):
 def export(path, output):
     if path.resolve() == output.resolve() or output.suffix != ".html":
         raise ValueError("choose a separate .html destination")
-    data = json.dumps(generate(path)).replace("<", r"\u003c")
+    report = generate(path)
+    data = json.dumps(report).replace("<", r"\u003c")
     name = escape(path.name)
     source = escape(path.read_text())
     style = (DOCS / "trace.css").read_text()
     js = (DOCS / "trace.js").read_text()
+    if report["timelines"]:
+        style += (DOCS / "graphs.css").read_text()
+        js = (DOCS / "graphs.js").read_text() + "\n" + js
     output.write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name} · Loopty</title><style>

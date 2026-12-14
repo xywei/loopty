@@ -160,3 +160,6 @@ so a single tree of progressively slower memories cannot capture all
 legal routes. The current checks cover finite programs with declared
 resources. They do not infer MPI matching from source code or model
 wildcards, failed workers, arbitrary loops or hardware forward progress.
+
+Try [Step 07](step-07.md) to derive transfers from a tiled loop and
+[Step 08](step-08.md) to combine results across workers.

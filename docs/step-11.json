@@ -1,0 +1,166 @@
+{
+  "timelines": [],
+  "implementation": {
+    "One temporary": "All pixels reuse slot [0].",
+    "Reads before reuse": "4 exposures use pixel 1."
+  },
+  "sha256": "50fbb475701eb98246465a19223336d021c4ab2d235b72afd6b9cc4b58e7e439",
+  "traces": [
+    {
+      "array": "T",
+      "statement": "S0_T",
+      "point": {
+        "i": 1
+      },
+      "sizes": {
+        "m": 3,
+        "n": 4
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": null,
+          "tags": {},
+          "evidence": [],
+          "description": "This statement has not been introduced yet."
+        },
+        {
+          "edit": "precompute((camera.image.call(exp, reading=camera.near) + camera.image.call(exp, reading=camera.far)), over=(camera.i,), name='T')",
+          "coordinates": {
+            "T.i": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "This edit introduces the selected statement."
+        },
+        {
+          "edit": "fuse(camera.T.i, camera.i)",
+          "coordinates": {
+            "T.i": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(camera.T, lambda i: 0, memory='private')",
+          "coordinates": {
+            "T.i": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          1
+        ],
+        "slot": [
+          0
+        ],
+        "previous": [
+          0
+        ],
+        "next": [
+          2
+        ],
+        "writer": "T via S0_T(i=1)",
+        "readers": 4,
+        "first_read": "image via S0(i=1, j=0)",
+        "last_read": "image via S0(i=1, j=3)"
+      }
+    },
+    {
+      "array": "image",
+      "statement": "S0",
+      "point": {
+        "i": 1,
+        "j": 2
+      },
+      "sizes": {
+        "m": 3,
+        "n": 4
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "precompute((camera.image.call(exp, reading=camera.near) + camera.image.call(exp, reading=camera.far)), over=(camera.i,), name='T')",
+          "coordinates": {
+            "i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(camera.T.i, camera.i)",
+          "coordinates": {
+            "T.i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(camera.T, lambda i: 0, memory='private')",
+          "coordinates": {
+            "T.i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

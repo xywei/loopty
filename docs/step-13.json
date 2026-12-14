@@ -1,0 +1,511 @@
+{
+  "timelines": [],
+  "implementation": {
+    "First row, peak after each pair or tail": "-3, -1, 0",
+    "Live state": "Two slots each for peak, weighted sum and mass."
+  },
+  "sha256": "a27c51bb0b4d0ff21797ac4dd700cf36bfcc3ad799623b4c2449bc642987f544",
+  "traces": [
+    {
+      "array": "score",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 3
+      },
+      "sizes": {
+        "m": 2,
+        "n": 5
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(average.mean.j, 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "running(average.mean.j.outer, keep=('weighted', 'mass'))",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "offset(average.score, by=running_max, keep='peak')",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(average.score.i, average.mean.i)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(average.score, lambda i, j: j)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.peak, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.weighted, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.mass, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          0,
+          3
+        ],
+        "slot": [
+          3
+        ],
+        "previous": null,
+        "next": [
+          1,
+          3
+        ],
+        "writer": "score via S0(i=0, j=3)",
+        "readers": 3,
+        "first_read": "peak via peak_step(i=0, t=1)",
+        "last_read": "mass via mass_step(i=0, t=1)"
+      }
+    },
+    {
+      "array": "score",
+      "statement": "S0",
+      "point": {
+        "i": 1,
+        "j": 3
+      },
+      "sizes": {
+        "m": 2,
+        "n": 5
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(average.mean.j, 2)",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "running(average.mean.j.outer, keep=('weighted', 'mass'))",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "offset(average.score, by=running_max, keep='peak')",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(average.score.i, average.mean.i)",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(average.score, lambda i, j: j)",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.peak, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.weighted, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.mass, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 1,
+            "j[0]": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          1,
+          3
+        ],
+        "slot": [
+          3
+        ],
+        "previous": [
+          0,
+          3
+        ],
+        "next": null,
+        "writer": "score via S0(i=1, j=3)",
+        "readers": 3,
+        "first_read": "peak via peak_step(i=1, t=1)",
+        "last_read": "mass via mass_step(i=1, t=1)"
+      }
+    },
+    {
+      "array": "score",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 4
+      },
+      "sizes": {
+        "m": 2,
+        "n": 5
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(average.mean.j, 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "running(average.mean.j.outer, keep=('weighted', 'mass'))",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "offset(average.score, by=running_max, keep='peak')",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "fuse(average.score.i, average.mean.i)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Run the two loop bodies under one shared loop."
+        },
+        {
+          "edit": "contract(average.score, lambda i, j: j)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.peak, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.weighted, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "contract(average.mass, lambda i, t: t % 2)",
+          "coordinates": {
+            "i[0]": 0,
+            "j[0]": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        }
+      ],
+      "lifetime": {
+        "cell": [
+          0,
+          4
+        ],
+        "slot": [
+          4
+        ],
+        "previous": null,
+        "next": [
+          1,
+          4
+        ],
+        "writer": "score via S0(i=0, j=4)",
+        "readers": 3,
+        "first_read": "peak via peak_step(i=0, t=2)",
+        "last_read": "mass via mass_step(i=0, t=2)"
+      }
+    }
+  ]
+}

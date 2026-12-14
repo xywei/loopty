@@ -7,9 +7,10 @@ import pytest
 from lanky.check import import_path
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
+STEPS = sorted(p.stem[5:] for p in (DOCS.parent / "examples/steps").glob("step_*.py"))
 
 
-@pytest.mark.parametrize("step", ["01", "02", "03", "04", "05", "06"])
+@pytest.mark.parametrize("step", STEPS)
 def test_showcase_python(step, tmp_path):
     page = (DOCS / f"step-{step}.md").read_text()
     snippets = re.findall(r"^```python\n(.*?)^```$", page, flags=re.M | re.S)
@@ -54,7 +55,7 @@ def test_distributivity_proof():
     subprocess.run(["lean", "--stdin"], input=PROOF, text=True, check=True)
 
 
-@pytest.mark.parametrize("step", ["01", "02", "03", "04", "05", "06"])
+@pytest.mark.parametrize("step", STEPS)
 def test_trace_matches_program(step):
     import json
 
@@ -99,3 +100,19 @@ def test_hierarchy_guide(tmp_path):
     assert len(snippets) == 5
     source.write_text("\n".join(snippets))
     import_path(str(source))
+
+
+def test_walkthrough_catalogue():
+    catalogue = (DOCS / "showcases.md").read_text().split("## Measured")[0]
+    assert (
+        sorted(
+            re.findall(r"\(step-(\d+)\.md\)", catalogue.split("## Choose a task")[1])
+        )
+        == STEPS
+    )
+    for suffix in ["md", "json"]:
+        assert sorted(p.stem[5:] for p in DOCS.glob(f"step-*.{suffix}")) == STEPS
+    for step in STEPS:
+        assert (DOCS / f"step-{step}.md").read_text().count(
+            '<div id="trace"></div>'
+        ) == 1

@@ -2,6 +2,552 @@
   "timelines": [
     {
       "title": "Five panels \u00b7 three",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/ring/copy/0": [
+                "ring/copy/0",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[0]": [
+                "ring/input[0]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[0]": [
+                "ring/scratch[0]",
+                "Variable or resource"
+              ],
+              "step/ring/copy/1": [
+                "ring/copy/1",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[1]": [
+                "ring/input[1]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[1]": [
+                "ring/scratch[1]",
+                "Variable or resource"
+              ],
+              "step/ring/copy/2": [
+                "ring/copy/2",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[2]": [
+                "ring/input[2]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[2]": [
+                "ring/scratch[2]",
+                "Variable or resource"
+              ],
+              "step/ring/wait/0": [
+                "ring/wait/0",
+                "Agent ring/writer \u00b7 completes ring/copy/0"
+              ],
+              "step/ring/read/0": [
+                "ring/read/0",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/3": [
+                "ring/copy/3",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[3]": [
+                "ring/input[3]",
+                "Variable or resource"
+              ],
+              "step/ring/wait/1": [
+                "ring/wait/1",
+                "Agent ring/writer \u00b7 completes ring/copy/1"
+              ],
+              "step/ring/read/1": [
+                "ring/read/1",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/4": [
+                "ring/copy/4",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[4]": [
+                "ring/input[4]",
+                "Variable or resource"
+              ],
+              "step/ring/wait/2": [
+                "ring/wait/2",
+                "Agent ring/writer \u00b7 completes ring/copy/2"
+              ],
+              "step/ring/read/2": [
+                "ring/read/2",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/3": [
+                "ring/wait/3",
+                "Agent ring/writer \u00b7 completes ring/copy/3"
+              ],
+              "step/ring/read/3": [
+                "ring/read/3",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/4": [
+                "ring/wait/4",
+                "Agent ring/writer \u00b7 completes ring/copy/4"
+              ],
+              "step/ring/read/4": [
+                "ring/read/4",
+                "Agent ring/reader"
+              ]
+            },
+            "edges": [
+              [
+                "var/ring/input[0]",
+                "step/ring/copy/0",
+                "read"
+              ],
+              [
+                "step/ring/copy/0",
+                "var/ring/scratch[0]",
+                "write"
+              ],
+              [
+                "var/ring/input[1]",
+                "step/ring/copy/1",
+                "read"
+              ],
+              [
+                "step/ring/copy/1",
+                "var/ring/scratch[1]",
+                "write"
+              ],
+              [
+                "var/ring/input[2]",
+                "step/ring/copy/2",
+                "read"
+              ],
+              [
+                "step/ring/copy/2",
+                "var/ring/scratch[2]",
+                "write"
+              ],
+              [
+                "var/ring/scratch[0]",
+                "step/ring/read/0",
+                "read"
+              ],
+              [
+                "var/ring/input[3]",
+                "step/ring/copy/3",
+                "read"
+              ],
+              [
+                "step/ring/copy/3",
+                "var/ring/scratch[0]",
+                "write"
+              ],
+              [
+                "var/ring/scratch[1]",
+                "step/ring/read/1",
+                "read"
+              ],
+              [
+                "var/ring/input[4]",
+                "step/ring/copy/4",
+                "read"
+              ],
+              [
+                "step/ring/copy/4",
+                "var/ring/scratch[1]",
+                "write"
+              ],
+              [
+                "var/ring/scratch[2]",
+                "step/ring/read/2",
+                "read"
+              ],
+              [
+                "var/ring/scratch[0]",
+                "step/ring/read/3",
+                "read"
+              ],
+              [
+                "var/ring/scratch[1]",
+                "step/ring/read/4",
+                "read"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/ring/copy/0": [
+                "ring/copy/0",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/1": [
+                "ring/copy/1",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/2": [
+                "ring/copy/2",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/0": [
+                "ring/wait/0",
+                "Agent ring/writer \u00b7 completes ring/copy/0"
+              ],
+              "step/ring/read/0": [
+                "ring/read/0",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/3": [
+                "ring/copy/3",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/1": [
+                "ring/wait/1",
+                "Agent ring/writer \u00b7 completes ring/copy/1"
+              ],
+              "step/ring/read/1": [
+                "ring/read/1",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/4": [
+                "ring/copy/4",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/2": [
+                "ring/wait/2",
+                "Agent ring/writer \u00b7 completes ring/copy/2"
+              ],
+              "step/ring/read/2": [
+                "ring/read/2",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/3": [
+                "ring/wait/3",
+                "Agent ring/writer \u00b7 completes ring/copy/3"
+              ],
+              "step/ring/read/3": [
+                "ring/read/3",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/4": [
+                "ring/wait/4",
+                "Agent ring/writer \u00b7 completes ring/copy/4"
+              ],
+              "step/ring/read/4": [
+                "ring/read/4",
+                "Agent ring/reader"
+              ]
+            },
+            "edges": [
+              [
+                "step/ring/copy/0",
+                "step/ring/copy/1",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/1",
+                "step/ring/copy/2",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/2",
+                "step/ring/wait/0",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/0",
+                "step/ring/copy/3",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/3",
+                "step/ring/wait/1",
+                "agent order"
+              ],
+              [
+                "step/ring/read/0",
+                "step/ring/read/1",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/1",
+                "step/ring/copy/4",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/4",
+                "step/ring/wait/2",
+                "agent order"
+              ],
+              [
+                "step/ring/read/1",
+                "step/ring/read/2",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/2",
+                "step/ring/wait/3",
+                "agent order"
+              ],
+              [
+                "step/ring/read/2",
+                "step/ring/read/3",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/3",
+                "step/ring/wait/4",
+                "agent order"
+              ],
+              [
+                "step/ring/read/3",
+                "step/ring/read/4",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/0",
+                "step/ring/read/0",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/read/0",
+                "step/ring/copy/3",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/1",
+                "step/ring/read/1",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/read/1",
+                "step/ring/copy/4",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/2",
+                "step/ring/read/2",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/3",
+                "step/ring/read/3",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/4",
+                "step/ring/read/4",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "ring/copy/0 \u2192 ring/copy/1 \u2192 ring/copy/2 \u2192 ring/wait/0 \u2192 ring/read/0 \u2192 ring/copy/3 \u2192 ring/wait/1 \u2192 ring/read/1 \u2192 ring/copy/4 \u2192 ring/wait/2 \u2192 ring/read/2 \u2192 ring/wait/3 \u2192 ring/read/3 \u2192 ring/wait/4 \u2192 ring/read/4"
+              ],
+              "candidate": [
+                "Candidate",
+                "ring/copy/0 \u2192 ring/copy/1 \u2192 ring/copy/2 \u2192 ring/wait/0 \u2192 ring/read/0 \u2192 ring/copy/3 \u2192 ring/wait/1 \u2192 ring/read/1 \u2192 ring/copy/4 \u2192 ring/wait/2 \u2192 ring/read/2 \u2192 ring/wait/3 \u2192 ring/read/3 \u2192 ring/wait/4 \u2192 ring/read/4"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/ring/copy/0": [
+                "ring/copy/0",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/1": [
+                "ring/copy/1",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/2": [
+                "ring/copy/2",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/0": [
+                "ring/wait/0",
+                "Agent ring/writer \u00b7 completes ring/copy/0"
+              ],
+              "step/ring/read/0": [
+                "ring/read/0",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/3": [
+                "ring/copy/3",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/1": [
+                "ring/wait/1",
+                "Agent ring/writer \u00b7 completes ring/copy/1"
+              ],
+              "step/ring/read/1": [
+                "ring/read/1",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/4": [
+                "ring/copy/4",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/2": [
+                "ring/wait/2",
+                "Agent ring/writer \u00b7 completes ring/copy/2"
+              ],
+              "step/ring/read/2": [
+                "ring/read/2",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/3": [
+                "ring/wait/3",
+                "Agent ring/writer \u00b7 completes ring/copy/3"
+              ],
+              "step/ring/read/3": [
+                "ring/read/3",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/4": [
+                "ring/wait/4",
+                "Agent ring/writer \u00b7 completes ring/copy/4"
+              ],
+              "step/ring/read/4": [
+                "ring/read/4",
+                "Agent ring/reader"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/ring/copy/0",
+                "step/ring/wait/0",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/1",
+                "step/ring/wait/1",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/2",
+                "step/ring/wait/2",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/3",
+                "step/ring/wait/3",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/4",
+                "step/ring/wait/4",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/4",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/4",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/4",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
       "progress": {
         "prefix": [
           "ring/copy/0",
@@ -561,6 +1107,551 @@
     },
     {
       "title": "Five panels \u00b7 spare",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/ring/copy/0": [
+                "ring/copy/0",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[0]": [
+                "ring/input[0]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[0]": [
+                "ring/scratch[0]",
+                "Variable or resource"
+              ],
+              "step/ring/copy/1": [
+                "ring/copy/1",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[1]": [
+                "ring/input[1]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[1]": [
+                "ring/scratch[1]",
+                "Variable or resource"
+              ],
+              "step/ring/copy/2": [
+                "ring/copy/2",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[2]": [
+                "ring/input[2]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[2]": [
+                "ring/scratch[2]",
+                "Variable or resource"
+              ],
+              "step/ring/wait/0": [
+                "ring/wait/0",
+                "Agent ring/writer \u00b7 completes ring/copy/0"
+              ],
+              "step/ring/read/0": [
+                "ring/read/0",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/3": [
+                "ring/copy/3",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[3]": [
+                "ring/input[3]",
+                "Variable or resource"
+              ],
+              "var/ring/scratch[3]": [
+                "ring/scratch[3]",
+                "Variable or resource"
+              ],
+              "step/ring/wait/1": [
+                "ring/wait/1",
+                "Agent ring/writer \u00b7 completes ring/copy/1"
+              ],
+              "step/ring/read/1": [
+                "ring/read/1",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/4": [
+                "ring/copy/4",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "var/ring/input[4]": [
+                "ring/input[4]",
+                "Variable or resource"
+              ],
+              "step/ring/wait/2": [
+                "ring/wait/2",
+                "Agent ring/writer \u00b7 completes ring/copy/2"
+              ],
+              "step/ring/read/2": [
+                "ring/read/2",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/3": [
+                "ring/wait/3",
+                "Agent ring/writer \u00b7 completes ring/copy/3"
+              ],
+              "step/ring/read/3": [
+                "ring/read/3",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/4": [
+                "ring/wait/4",
+                "Agent ring/writer \u00b7 completes ring/copy/4"
+              ],
+              "step/ring/read/4": [
+                "ring/read/4",
+                "Agent ring/reader"
+              ]
+            },
+            "edges": [
+              [
+                "var/ring/input[0]",
+                "step/ring/copy/0",
+                "read"
+              ],
+              [
+                "step/ring/copy/0",
+                "var/ring/scratch[0]",
+                "write"
+              ],
+              [
+                "var/ring/input[1]",
+                "step/ring/copy/1",
+                "read"
+              ],
+              [
+                "step/ring/copy/1",
+                "var/ring/scratch[1]",
+                "write"
+              ],
+              [
+                "var/ring/input[2]",
+                "step/ring/copy/2",
+                "read"
+              ],
+              [
+                "step/ring/copy/2",
+                "var/ring/scratch[2]",
+                "write"
+              ],
+              [
+                "var/ring/scratch[0]",
+                "step/ring/read/0",
+                "read"
+              ],
+              [
+                "var/ring/input[3]",
+                "step/ring/copy/3",
+                "read"
+              ],
+              [
+                "step/ring/copy/3",
+                "var/ring/scratch[3]",
+                "write"
+              ],
+              [
+                "var/ring/scratch[1]",
+                "step/ring/read/1",
+                "read"
+              ],
+              [
+                "var/ring/input[4]",
+                "step/ring/copy/4",
+                "read"
+              ],
+              [
+                "step/ring/copy/4",
+                "var/ring/scratch[0]",
+                "write"
+              ],
+              [
+                "var/ring/scratch[2]",
+                "step/ring/read/2",
+                "read"
+              ],
+              [
+                "var/ring/scratch[3]",
+                "step/ring/read/3",
+                "read"
+              ],
+              [
+                "var/ring/scratch[0]",
+                "step/ring/read/4",
+                "read"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/ring/copy/0": [
+                "ring/copy/0",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/1": [
+                "ring/copy/1",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/2": [
+                "ring/copy/2",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/0": [
+                "ring/wait/0",
+                "Agent ring/writer \u00b7 completes ring/copy/0"
+              ],
+              "step/ring/read/0": [
+                "ring/read/0",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/3": [
+                "ring/copy/3",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/1": [
+                "ring/wait/1",
+                "Agent ring/writer \u00b7 completes ring/copy/1"
+              ],
+              "step/ring/read/1": [
+                "ring/read/1",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/4": [
+                "ring/copy/4",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/2": [
+                "ring/wait/2",
+                "Agent ring/writer \u00b7 completes ring/copy/2"
+              ],
+              "step/ring/read/2": [
+                "ring/read/2",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/3": [
+                "ring/wait/3",
+                "Agent ring/writer \u00b7 completes ring/copy/3"
+              ],
+              "step/ring/read/3": [
+                "ring/read/3",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/4": [
+                "ring/wait/4",
+                "Agent ring/writer \u00b7 completes ring/copy/4"
+              ],
+              "step/ring/read/4": [
+                "ring/read/4",
+                "Agent ring/reader"
+              ]
+            },
+            "edges": [
+              [
+                "step/ring/copy/0",
+                "step/ring/copy/1",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/1",
+                "step/ring/copy/2",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/2",
+                "step/ring/wait/0",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/0",
+                "step/ring/copy/3",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/3",
+                "step/ring/wait/1",
+                "agent order"
+              ],
+              [
+                "step/ring/read/0",
+                "step/ring/read/1",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/1",
+                "step/ring/copy/4",
+                "agent order"
+              ],
+              [
+                "step/ring/copy/4",
+                "step/ring/wait/2",
+                "agent order"
+              ],
+              [
+                "step/ring/read/1",
+                "step/ring/read/2",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/2",
+                "step/ring/wait/3",
+                "agent order"
+              ],
+              [
+                "step/ring/read/2",
+                "step/ring/read/3",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/3",
+                "step/ring/wait/4",
+                "agent order"
+              ],
+              [
+                "step/ring/read/3",
+                "step/ring/read/4",
+                "agent order"
+              ],
+              [
+                "step/ring/wait/0",
+                "step/ring/read/0",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/1",
+                "step/ring/read/1",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/read/0",
+                "step/ring/copy/4",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/2",
+                "step/ring/read/2",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/3",
+                "step/ring/read/3",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ],
+              [
+                "step/ring/wait/4",
+                "step/ring/read/4",
+                "sync (ring/writer, ring/reader) \u00b7 all resources"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "ring/copy/0 \u2192 ring/copy/1 \u2192 ring/copy/2 \u2192 ring/wait/0 \u2192 ring/read/0 \u2192 ring/copy/3 \u2192 ring/wait/1 \u2192 ring/read/1 \u2192 ring/copy/4 \u2192 ring/wait/2 \u2192 ring/read/2 \u2192 ring/wait/3 \u2192 ring/read/3 \u2192 ring/wait/4 \u2192 ring/read/4"
+              ],
+              "candidate": [
+                "Candidate",
+                "ring/copy/0 \u2192 ring/copy/1 \u2192 ring/copy/2 \u2192 ring/wait/0 \u2192 ring/read/0 \u2192 ring/copy/3 \u2192 ring/wait/1 \u2192 ring/read/1 \u2192 ring/copy/4 \u2192 ring/wait/2 \u2192 ring/read/2 \u2192 ring/wait/3 \u2192 ring/read/3 \u2192 ring/wait/4 \u2192 ring/read/4"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/ring/copy/0": [
+                "ring/copy/0",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/1": [
+                "ring/copy/1",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/copy/2": [
+                "ring/copy/2",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/0": [
+                "ring/wait/0",
+                "Agent ring/writer \u00b7 completes ring/copy/0"
+              ],
+              "step/ring/read/0": [
+                "ring/read/0",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/3": [
+                "ring/copy/3",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/1": [
+                "ring/wait/1",
+                "Agent ring/writer \u00b7 completes ring/copy/1"
+              ],
+              "step/ring/read/1": [
+                "ring/read/1",
+                "Agent ring/reader"
+              ],
+              "step/ring/copy/4": [
+                "ring/copy/4",
+                "Agent ring/writer \u00b7 asynchronous issue"
+              ],
+              "step/ring/wait/2": [
+                "ring/wait/2",
+                "Agent ring/writer \u00b7 completes ring/copy/2"
+              ],
+              "step/ring/read/2": [
+                "ring/read/2",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/3": [
+                "ring/wait/3",
+                "Agent ring/writer \u00b7 completes ring/copy/3"
+              ],
+              "step/ring/read/3": [
+                "ring/read/3",
+                "Agent ring/reader"
+              ],
+              "step/ring/wait/4": [
+                "ring/wait/4",
+                "Agent ring/writer \u00b7 completes ring/copy/4"
+              ],
+              "step/ring/read/4": [
+                "ring/read/4",
+                "Agent ring/reader"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/ring/copy/0",
+                "step/ring/wait/0",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/1",
+                "step/ring/wait/1",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/2",
+                "step/ring/wait/2",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/3",
+                "step/ring/wait/3",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/copy/4",
+                "step/ring/wait/4",
+                "borrow ends"
+              ],
+              [
+                "step/ring/copy/4",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/wait/4",
+                "check",
+                "effects"
+              ],
+              [
+                "step/ring/read/4",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
       "progress": {
         "prefix": [
           "ring/copy/0",

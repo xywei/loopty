@@ -1,0 +1,52 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "b32124ac30d213be610a4d5c3a5aeea6800e9533af0cf493a1a2ccb856d0d750",
+  "traces": [
+    {
+      "array": "price",
+      "statement": "S0",
+      "point": {
+        "i": 1,
+        "j": 2
+      },
+      "sizes": {
+        "n": 2,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "rewrite(cost.price, by=factor)",
+          "coordinates": {
+            "i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Change the formula. The coordinates alone cannot prove it."
+        },
+        {
+          "edit": "precompute((cost.price.read(cost.material) + cost.price.read(cost.labor)), over=cost.i, name='rate')",
+          "coordinates": {
+            "i": 1,
+            "j": 2
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

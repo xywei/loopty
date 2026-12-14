@@ -31,14 +31,25 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
-    "Performance walkthroughs": {
-        "showcases": "Compare with libraries",
+    "Worked examples": {
+        "showcases": "Find an example",
+        "step-00": "00 · Turn a table sideways",
         "step-01": "01 · Exchange neighbors",
         "step-02": "02 · Factor a contraction",
         "step-03": "03 · Pack a CPU matrix",
         "step-04": "04 · Fuse GPU outputs",
         "step-05": "05 · Exchange fewer messages",
         "step-06": "06 · Integrate rays",
+        "step-07": "07 · Smooth sensor readings",
+        "step-08": "08 · Decide when to stop",
+        "step-09": "09 · Follow a heat pulse",
+        "step-10": "10 · Propagate a signal",
+        "step-11": "11 · Reuse camera calibration",
+        "step-12": "12 · Decode packets",
+        "step-13": "13 · Average measurements",
+        "step-14": "14 · Price a batch",
+        "step-15": "15 · Calibrate sensors",
+        "step-16": "16 · Record a heat pulse",
     },
     "Explore": {
         "elements": "Elements ↗",
@@ -145,7 +156,7 @@ def render(slug, title):
         code = program(slug).read_text()
         source += (
             '\n\n<details class="listing" id="listing"><summary>'
-            'Read the complete annotated program</summary>\n\n'
+            "Read the complete annotated program</summary>\n\n"
             f"```python\n{code.rstrip()}\n```\n\n</details>\n"
         )
     body = markdown.markdown(
@@ -175,8 +186,8 @@ def render(slug, title):
             '<div class="step-tools">'
             f'<a href="{name}" download>Download {name}</a>'
             '<a href="#listing">Read the full file ↓</a>'
-            f'<span>Run <code>python {name}</code> for the small check.</span>'
-            '</div>'
+            f"<span>Run <code>python {name}</code> for the small check.</span>"
+            "</div>"
         )
         body = body.replace("</h1>", "</h1>" + tools, 1)
     if '<div id="trace"></div>' in body:
@@ -186,6 +197,8 @@ def render(slug, title):
             raise ValueError(f"{slug} changed, run python -m scripts.walkthroughs")
         safe = data.replace("<", r"\u003c")
         body += f'<script id="visits" type="application/json">{safe}</script>'
+        if json.loads(data)["timelines"]:
+            body += '<script src="graphs.js"></script>'
         body += '<script src="trace.js"></script>'
     nav = ""
     for group, pages in GROUPS.items():
@@ -197,7 +210,15 @@ def render(slug, title):
     if slug in embedded:
         data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
-    if slug in ("first", "causality", "graphs", "lab", "coordinates", "progress"):
+    if slug in (
+        "showcases",
+        "first",
+        "causality",
+        "graphs",
+        "lab",
+        "coordinates",
+        "progress",
+    ):
         body += f'<script src="{slug}.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
@@ -212,6 +233,8 @@ def render(slug, title):
         names = escape(" ".join(operations))
         body += f'<script src="inspect.js" data-operations="{names}"></script>'
     style = '<link rel="stylesheet" href="trace.css">' if 'id="visits"' in body else ""
+    if 'src="graphs.js"' in body and slug != "graphs":
+        style += '<link rel="stylesheet" href="graphs.css">'
     if slug in ("causality", "graphs", "lab"):
         style = f'<link rel="stylesheet" href="{slug}.css">'
     return f"""<!doctype html>
@@ -237,6 +260,7 @@ def main():
     for name in (
         "inspect.js",
         "code.js",
+        "showcases.js",
         "first.js",
         "coordinates.js",
         "progress.js",
@@ -261,6 +285,9 @@ def main():
             path = program(Path(page).stem)
             programs[path.name] = path.read_bytes()
             (SITE / path.name).write_bytes(programs[path.name])
+    available = {p.name for p in (ROOT / "examples/steps").glob("step_*.py")}
+    if available != programs.keys():
+        raise ValueError(f"Missing walkthroughs: {available ^ programs.keys()}")
     cards = catalogue()
     for name, page in pages.items():
         for href in re.findall(r'<a [^>]*?href="([^"]+)"', page):
