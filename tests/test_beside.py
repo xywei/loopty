@@ -105,6 +105,21 @@ def test_calls_of_different_sizes_on_one_axis_name_beside():
     assert "beside(" in reason
 
 
+def test_every_call_needs_a_loop_on_each_local_axis():
+    # bump's statement runs in no loop on l.0 while twice's does: loopy runs
+    # every instruction of a kernel on every hardware axis the kernel uses,
+    # so the schedule is unbuildable until bump puts a loop there as well.
+    k = two_calls
+    s = Schedule(k, target="opencl").beside(k.twice.i, k.bump.r)
+    one = s.on_items(k.twice.j)
+    ok, reason = one.buildable
+    assert not ok
+    assert "runs in no loop on" in reason
+    assert "every hardware axis the kernel uses" in reason
+    both = one.on_items(k.bump.c)
+    assert both.buildable[0]
+
+
 def test_new_loops_are_named_by_handles():
     k = two_calls
     s = Schedule(k, target="opencl").beside(k.twice.i, k.bump.r)
