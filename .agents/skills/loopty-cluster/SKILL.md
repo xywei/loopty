@@ -42,3 +42,22 @@ instructions before contacting workers or measuring performance.
 Report measured results separately from estimates. Keep search policy
 in the experiment. Feed promising schedules back to the
 [evolution workflow](../loopty-evolution/SKILL.md).
+
+## Rehearse a paid job on authorized hardware
+
+- Use [Step 43](../../../examples/steps/step_43.py) for explicit device
+  selection. Verify backend, precision, memory and driver on the destination.
+  [Step 44](../../../examples/steps/step_44.py) can split a trailing sum
+  only when the numerical contract allows a change in grouping.
+- Account for [moving existing data](../../../examples/steps/step_42.py)
+  and [competing transfers](../../../examples/steps/step_45.py). Use
+  [whole-run samples](../../../examples/steps/step_46.py) for deadline risk.
+  Keep cold setup and warm execution separate.
+- Normalize independent alternatives with [Step 48](../../../examples/steps/step_48.py).
+  Check shared quota, capacity, validity and budget for simultaneous
+  reservations with [Step 47](../../../examples/steps/step_47.py).
+- Follow [Step 49](../../../examples/steps/step_49.py) to measure a baseline,
+  rewrite, device change and joint candidate. Use comparable dated hourly
+  quotes. Count host costs once. Meter each reservation including idle
+  periods and any billing minimum. Report the cost of exploration separately
+  from replay. Record uncertainty when borrowing another machine’s rate.

@@ -1,0 +1,205 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "d78e0e31ef1ecc510028d3d63a1691c218d735e312c40cbeb431cc89a4b54fe1",
+  "traces": [
+    {
+      "array": "signal",
+      "statement": "S0",
+      "point": {
+        "i": 4,
+        "j": 6
+      },
+      "sizes": {
+        "m": 5,
+        "n": 7
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 4,
+            "j": 6
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(center.i, 3)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 1,
+            "j": 6
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(center.j, 4)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 1,
+            "j.outer": 1,
+            "j.inner": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "signal",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 3
+      },
+      "sizes": {
+        "m": 5,
+        "n": 7
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0,
+            "j": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(center.i, 3)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0,
+            "j": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(center.j, 4)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0,
+            "j.outer": 0,
+            "j.inner": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "signal",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 4
+      },
+      "sizes": {
+        "m": 5,
+        "n": 7
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0,
+            "j": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(center.i, 3)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0,
+            "j": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(center.j, 4)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0,
+            "j.outer": 1,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

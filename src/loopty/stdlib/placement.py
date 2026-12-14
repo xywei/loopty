@@ -21,6 +21,7 @@ from loopty.execution import ExecutionPlan
 from loopty.footprints import _grouped, _points_at
 from loopty.handles import Array, Loop
 from loopty.instructions import Group
+from loopty.stdlib.batches import Batch
 from loopty.stdlib.physical import View
 from loopty.stdlib.progress import Protocol, handoff
 from loopty.stdlib.topology import Topology
@@ -402,3 +403,92 @@ def strips(
             )
         )
     return Strips(schedule, group, tuple(work))
+
+
+@dataclass(frozen=True)
+class RowCopy:
+    """A half-open global interval of unchanged records."""
+
+    source: str
+    destination: str
+    rows: slice
+    nbytes: int
+
+
+@dataclass(frozen=True)
+class Redistribution:
+    copies: tuple[RowCopy, ...]
+    peak_bytes: Mapping[str, int]
+
+    def protocol(self, name: str = "move") -> Protocol:
+        """A direct rendezvous per packet in global row order."""
+        events, matches = [], []
+        for move in self.copies:
+            key = f"{name}/{move.rows.start}-{move.rows.stop}"
+            issue = Event(
+                key,
+                move.source,
+                reads=(key + "/source",),
+                writes=(key + "/destination",),
+                asynchronous=True,
+            )
+            pair = handoff(issue, receiver=move.destination)
+            events.extend(pair.plan.events)
+            matches.extend(pair.matches)
+        result = Protocol(ExecutionPlan(tuple(events)), tuple(matches))
+        result.check().require()
+        return result
+
+
+def redistribute(
+    source: Batch,
+    target: Batch,
+    *,
+    bytes_per_row: int,
+    topology: Topology | None = None,
+    capacities: Mapping[str, int] | None = None,
+) -> Redistribution:
+    """Move only changed owners between two ordered partitions of one array.
+
+    Equal member names denote the same storage owner, even across groups.
+    Keep the original inputs until all arrivals complete. Reuse local rows
+    as views and allocate one new buffer per incoming range. Packing,
+    network buffers and materializing a contiguous target are separate costs.
+    """
+    if source.cuts[-1] != target.cuts[-1]:
+        raise ValueError("both partitions must cover the same row count")
+    if type(bytes_per_row) is not int or bytes_per_row < 1:
+        raise ValueError("expected positive bytes per row")
+
+    old, new = source.active, target.active
+    if topology is not None and not (old.keys() | new.keys()) <= set(
+        topology.group.members
+    ):
+        raise ValueError("owner outside topology")
+    peak = {m: (s.stop - s.start) * bytes_per_row for m, s in old.items()}
+    copies = []
+    # Each interval ends at a cut from one or both partitions. Neither
+    # iterator ever moves backwards or visits individual records.
+    left, right = iter(old.items()), iter(new.items())
+    start = finish_left = finish_right = 0
+    while start < source.cuts[-1]:
+        if start == finish_left:
+            sender, span = next(left)
+            finish_left = span.stop
+        if start == finish_right:
+            receiver, span = next(right)
+            finish_right = span.stop
+        end = min(finish_left, finish_right)
+        if sender != receiver:
+            if topology is not None and (sender, receiver) not in topology.links:
+                raise ValueError(f"missing direct link {sender} -> {receiver}")
+            size = (end - start) * bytes_per_row
+            copies.append(RowCopy(sender, receiver, slice(start, end), size))
+            peak[receiver] = peak.get(receiver, 0) + size
+        start = end
+    if capacities is not None:
+        for member, n in peak.items():
+            limit = capacities.get(member)
+            if type(limit) is not int or limit < n:
+                raise ValueError(f"{member} needs {n} bytes")
+    return Redistribution(tuple(copies), MappingProxyType(peak))

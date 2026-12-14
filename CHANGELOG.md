@@ -18,6 +18,10 @@ All notable changes to loopty are recorded here. The format follows
   and every call checks it. For a complex Horner step of degree 26 this took
   112 ns per point to 57 ns, as fast as C with the degree as a constant
   (docs/recurrences.md).
+- Steps 42–49 cover data placement, device selection, multidimensional
+  partitions with explicit reduction permissions, link contention, timing
+  samples and offline billing. Use `--opencl` with the Step 33 installer
+  for an OpenCL worker. The provider examples run without credentials.
 - Distribute row-wise kernels with `evaluate(..., workers=...)`, keep
   intermediate arrays on a worker, and exchange stencil boundaries with
   `advance`. The typed worker protocol (v2) needs matching installations.

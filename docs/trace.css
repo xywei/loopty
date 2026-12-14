@@ -35,3 +35,9 @@
 #rental strong{display:inline-block;margin-left:.5rem}
 #rental input,#rental meter{width:100%;margin:0;accent-color:#075649}
 #rental output{font-variant-numeric:tabular-nums;font-weight:bold}
+#meter-lab{background:#edf5f1;color:#173631;padding:1rem;border-radius:.6rem;font-variant-numeric:tabular-nums}
+#meter-lab label{display:inline-grid;margin:0 .5rem .5rem 0}
+#meter-lab select{font:inherit;padding:.25rem;color:#173631;background:white;border:1px solid #65988d;border-radius:.25rem}
+#meter-lab output{display:block;font-weight:bold;margin:.7rem 0}
+#meter-lab div{font-size:.92rem}
+#meter-lab span{display:block;height:.5rem;min-width:2px;margin:.2rem 0 .7rem}

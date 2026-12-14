@@ -53,6 +53,14 @@ you can step through. You can start anywhere.
 | [39 · Resume a simulation](step-39.md) | Checkpoint, replay | Recover after a disconnect |
 | [40 · Tune a lab workload](step-40.md) | Agent tuning, placement | Test a prediction on fresh data |
 | [41 · Choose GPUs under a deadline](step-41.md) | Cloud, GPU memory, streaming | Trade time for cost |
+| [42 · Place data](step-42.md) | Data residency, capacity | Move only records that change owners |
+| [43 · Choose a device](step-43.md) | SSH, OpenCL, device discovery | Choose a local or remote accelerator |
+| [44 · Partition a dataset](step-44.md) | Multidimensional tiles, kernel composition, reductions | Combine partial sums |
+| [45 · Share a link](step-45.md) | Contention, overlap, critical path | Order competing transfers |
+| [46 · Estimate deadline risk](step-46.md) | Timing samples, quantiles | Count missed deadlines |
+| [47 · Price a fleet](step-47.md) | Quotas, billing, reservations | Check a whole launch |
+| [48 · Rehearse a rental](step-48.md) | Modal, Vast.ai, dry run | Check a quote and cleanup path |
+| [49 · Meter a real workload](step-49.md) | Agent search, GPU, cost | Reprice measured calls |
 
 For Steps 01 onward use the [development setup](setup.md). Run
 `python step_07.py` for example. The small checks run on a CPU.

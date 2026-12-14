@@ -38,6 +38,10 @@ done
 python examples/steps/step_33.py "${args[@]}"
 ```
 
+For [GPU execution](step-43.md), add `--opencl` to the arguments and
+include `examples/steps/step_43.py`. This installs the Python bindings.
+The worker needs its own OpenCL driver.
+
 When ready to create `~/loopty-worker`, run the first line below.
 The second line repeats just the connection and calculation check.
 
