@@ -5,10 +5,10 @@ Run commands from the checkout root with Loopty installed. Use
 launchers that execute files by path, add the checkout root to `PYTHONPATH`.
 See [the layer guide](../docs/layers.md) for the available modules.
 
-Drivers that time a demo's kernels against the code they are written after,
-and check that the two compute the same thing. They are not tests: their
-numbers describe the machine that ran them, which is why no transcript of one
-is kept in the repository, and CI runs none of them.
+These drivers check the answer before comparing execution times. The
+[performance walkthroughs](../docs/showcases.md) include selected measurements,
+their baselines and the commands to repeat them. CI runs the small walkthrough
+examples without timing them. Performance varies by machine.
 
 ## blas_compare.py
 

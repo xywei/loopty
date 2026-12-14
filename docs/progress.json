@@ -1,0 +1,56 @@
+{
+  "early": {
+    "ranks": [
+      [
+        "send0",
+        "sent0",
+        "receive0",
+        "received0"
+      ],
+      [
+        "send1",
+        "sent1",
+        "receive1",
+        "received1"
+      ]
+    ],
+    "prefix": [
+      "send0",
+      "send1"
+    ],
+    "cycle": [
+      "sent0",
+      "receive0",
+      "sent1",
+      "receive1",
+      "sent0"
+    ]
+  },
+  "fixed": {
+    "ranks": [
+      [
+        "send0",
+        "receive0",
+        "sent0",
+        "received0"
+      ],
+      [
+        "send1",
+        "receive1",
+        "sent1",
+        "received1"
+      ]
+    ],
+    "prefix": [
+      "send0",
+      "send1",
+      "receive0",
+      "receive1",
+      "sent0",
+      "sent1",
+      "received0",
+      "received1"
+    ],
+    "cycle": []
+  }
+}

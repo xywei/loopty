@@ -4,6 +4,8 @@
 
 **Pythonic HPC**
 
+[Performance walkthroughs](https://xywei.github.io/loopty/showcases.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
+
 Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
 
 Run a kernel on NumPy or compile it with Loopy for C or OpenCL. If a transformation would make a read run before its write, the diagnostic identifies the two iterations involved.
