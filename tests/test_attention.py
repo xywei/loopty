@@ -348,6 +348,153 @@ def test_a_kernel_with_no_sink_starts_from_its_first_block(attention, target):
 # }}}
 
 
+# {{{ decode: one query row per head, its keys in blocks of 64, walked in order
+
+
+@kernel
+def decode(
+    q: Arr[Fin[GROUP * nkv], Fin[d], np.float32],  # noqa: F821
+    k: Arr[Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+    v: Arr[Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+    sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
+    scale: np.float32,
+    s: Scratch[Fin[GROUP * nkv], Fin[n], np.float32],  # noqa: F821
+    o: Arr[Fin[GROUP * nkv], Fin[d], np.float32],  # noqa: F821
+):
+    """One new query row per head against every cached key: a decode step."""
+    for h, j in s.dom:
+        s[h, j] = scale * reduce_sum(q[h, e] * k[h // GROUP, j, e] for e in q.dom[h])
+    for h, e in o.dom:
+        o[h, e] = reduce_sum(exp(s[h, j]) * v[h // GROUP, j, e] for j in s.dom[h]) / (
+            exp(sink[h]) + reduce_sum(exp(s[h, j]) for j in s.dom[h])
+        )
+
+
+#: Keys per block of the decode walk.
+BLOCK = 64
+
+
+def _decode_in_blocks():
+    from loopty import Schedule, running_max
+
+    return (
+        Schedule(decode, target="c")
+        .split(decode.o.j, BLOCK)
+        .running(decode.o.j.outer, keep=("O", "l"))
+        .offset(decode.s, by=running_max, keep="m")
+    )
+
+
+def _decode_inputs(n=1000, nkv=1, d=8, seed=0, sinks=True, scores=None):
+    """A query row per head, n cached keys and values; ``scores(j)`` sets every
+    head's score of key j (queries of ones), or the keys are drawn."""
+    rng = np.random.default_rng(seed)
+    nh = GROUP * nkv
+    q = rng.normal(size=(nh, d))
+    k = rng.normal(size=(nkv, n, d))
+    scale = 1 / np.sqrt(d)
+    if scores is not None:
+        q[...] = 1
+        k[...] = (scores(np.arange(n, dtype=np.float64)) / (scale * d))[None, :, None]
+    sink = rng.normal(size=nh) if sinks else np.full(nh, -np.inf)
+    return {
+        "q": Arr.from_numpy(q.astype(np.float32)),
+        "k": Arr.from_numpy(k.astype(np.float32)),
+        "v": Arr.from_numpy(rng.normal(size=(nkv, n, d)).astype(np.float32)),
+        "sink": Arr.from_numpy(sink.astype(np.float32)),
+        "scale": np.float32(scale),
+        "o": Arr.zeros((nh, d), np.float32),
+    }
+
+
+def _decode_reference(data) -> np.ndarray:
+    q, k, v = (np.asarray(data[name].numpy(), dtype=np.float64) for name in "qkv")
+    sink = np.asarray(data["sink"].numpy(), dtype=np.float64)
+    k, v = np.repeat(k, GROUP, axis=0), np.repeat(v, GROUP, axis=0)
+    scores = float(data["scale"]) * np.einsum("he,hje->hj", q, k)
+    top = np.maximum(scores.max(axis=-1), sink)
+    weights = np.exp(scores - top[:, None])
+    total = np.exp(sink - top) + weights.sum(axis=-1)
+    return np.einsum("hj,hje->he", weights, v) / total[:, None]
+
+
+def _decode_tolerance(data) -> float:
+    q, k, v = (np.asarray(data[name].numpy(), dtype=np.float64) for name in "qkv")
+    n, d = k.shape[1], q.shape[1]
+    largest = (
+        float(data["scale"])
+        * np.einsum("he,hje->hj", np.abs(q), np.repeat(np.abs(k), GROUP, axis=0)).max()
+    )
+    return 2 * (2 * (d + 1) * largest + 2 * n + 8) * U * np.abs(v).max()
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+@pytest.mark.parametrize("sinks", [True, False], ids=["sinks", "no-sinks"])
+def test_decode_in_blocks_of_64_matches_the_dense_reference(target, sinks):
+    """A thousand keys in blocks of 64, the last block 40, walked in order by one
+    running state kept at the running maximum. Partial states kept apart and
+    merged by a tree (split-K proper) are not derived here: that step is not
+    written yet."""
+    schedule = _decode_in_blocks()
+    assert [step.split("(")[0] for step in schedule.history] == [
+        "split",
+        "running",
+        "offset",
+    ]
+    data = _decode_inputs(sinks=sinks)
+    out = _compiled(_on(target, schedule), data)
+    worst = np.abs(out - _decode_reference(data)).max()
+    assert worst <= _decode_tolerance(data), worst
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_decode_with_a_late_maximum_in_the_last_block_matches_the_dense_reference(
+    target,
+):
+    n = 1000
+    data = _decode_inputs(n=n, scores=lambda j: 40.0 * j / n)
+    out = _compiled(_on(target, _decode_in_blocks()), data)
+    worst = np.abs(out - _decode_reference(data)).max()
+    assert worst <= _decode_tolerance(data), worst
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+def test_decode_with_every_score_negative_and_no_sink_matches_the_dense_reference(
+    target,
+):
+    """Every score below -200 and no sink: a maximum started at 0 would leave l
+    at 0."""
+    n = 1000
+    data = _decode_inputs(n=n, sinks=False, scores=lambda j: -300.0 + 50.0 * j / n)
+    out = _compiled(_on(target, _decode_in_blocks()), data)
+    assert np.isfinite(out).all()
+    worst = np.abs(out - _decode_reference(data)).max()
+    assert worst <= _decode_tolerance(data), worst
+
+
+def test_the_merge_of_two_partial_states_is_a_library_fact():
+    """The merge of two partial states, with its laws, as lanky states it: usable
+    on its own, with no search provider. No step of loopty cites it yet; the
+    decode tests above walk one running state in order."""
+    import lanky.known
+
+    if not hasattr(lanky.known, "merged_state"):
+        pytest.skip("this lanky has no merged_state; a newer lanky does")
+    for name in (
+        "merged_state",
+        "merge_is_associative",
+        "merge_is_commutative",
+        "merge_with_nothing",
+        "merged_parts",
+    ):
+        fact = getattr(lanky.known, name)
+        assert fact.fact_id.startswith(f"claim:lanky.known.{name}@")
+        assert fact.report(n=40, seed=2).ok, name
+
+
+# }}}
+
+
 # {{{ the derivation's rows, stated for Lean
 
 

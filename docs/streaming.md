@@ -178,3 +178,26 @@ unchanged.
 
 The weights `exp(s - m)` are still computed once for `l` and once per output
 column for `O`.
+
+## Decode, and the merge of partial states
+
+A decode step is one query row per head against a long key axis. The same
+three steps derive its walk, with the keys in blocks of `BLOCK`:
+
+```python
+Schedule(decode).split(decode.o.j, BLOCK).running(decode.o.j.outer, keep=("O", "l"))
+                .offset(decode.s, by=running_max, keep="m")
+```
+
+That is FlashAttention's walk: one running state per row, kept at the running
+maximum, the blocks added in order. Split-K proper keeps a partial state per
+part of the keys and merges the parts, by a tree or on threads; the step that
+does so is not written yet.
+
+The merge it would rest on is a library fact of lanky's, usable on its own:
+`lanky.known.merged_state` (rescale each partial state by
+`exp(its peak - the merged peak)` and add; a part's keys past `n` are not
+there, so a part may end in a masked tail), with `merge_is_associative`,
+`merge_is_commutative` and `merge_with_nothing` (a state of no keys is any
+peak with mass and numerator 0), and `merged_parts` over any number of parts,
+each proved with Mathlib. No row of loopty cites them yet.
