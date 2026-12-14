@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- A formula of reals in which a subtraction appears is shared in the generated
+  code like any other: a difference is a product with the integer `-1`, which
+  stopped the search for repeated arithmetic. A complex Horner step unrolled in
+  Python names was written out as a tree that doubled with every step (330 KB
+  of C at degree 12); it is now one scalar per step (5 KB). Trace and check
+  time are unchanged (#558).
 - Documentation: a short loop whose count is a size runs faster when the
   schedule fixes it with `assume(k.m == 3)`. The count is then a number in the
   generated code, which the compiler can unroll and vectorize across the batch,
