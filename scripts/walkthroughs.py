@@ -51,6 +51,7 @@ def generate(path):
     ):
         raise ValueError("expected a mapping of labels to descriptions")
     return {
+        **({"scenarios": program.scenarios()} if hasattr(program, "scenarios") else {}),
         "timelines": json.loads(json.dumps(timelines)),
         "implementation": implementation,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),

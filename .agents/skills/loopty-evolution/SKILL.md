@@ -213,3 +213,5 @@ permutation see examples/distributed/order.pl and propose.py.
    Add docs/step-NN.md, register the slug in scripts/build_docs.py and
    link the result from docs/showcases.md. The site builder publishes
    the file and highlights its contents automatically.
+
+For heterogeneous placement, see [Plan a workload](../loopty-cluster/SKILL.md).

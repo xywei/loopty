@@ -1,6 +1,6 @@
 # Step 32 · Optimize a camera response
 
-[All walkthroughs](showcases.md) · [Previous · Sum opposing forces](step-31.md)
+[All walkthroughs](showcases.md) · [Previous · Sum opposing forces](step-31.md) · [Next · Prepare a worker](step-33.md)
 
 A camera sends 32,768 pixel counts to a desktop. A second computer can
 help correct them. Should it get half the picture? What if an agent finds

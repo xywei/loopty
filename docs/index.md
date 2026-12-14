@@ -6,7 +6,7 @@ Write numerical kernels in typed Python. Compose schedules, explore implementati
 
 <div class="paths routes"><div><b>Learn parallel computing</b><p>Start with a table of six numbers. No installation needed.</p><a href="first.md">Move six numbers →</a><a href="causality.md">Coordinate two workers →</a><a href="lab.md">Experiment with memory and rounding →</a></div><div><b>Develop GPU kernels</b><p>Go directly to launch geometry, data placement and synchronization.</p><a href="gpu.md">CUDA and OpenCL mapping →</a><a href="coming-from.md">From Loopy or Triton →</a><a href="symbolic-groups.md">Check cross-group aliasing →</a></div></div>
 
-[Run an image filter](step-17.md), [try different network speeds](step-22.md), [connect an SSH worker](step-25.md) or [replay an agent’s schedule](step-24.md).
+[Run an image filter](step-17.md), [try different network speeds](step-22.md), [distribute a kernel](step-35.md), [compare GPU rental scenarios](step-41.md) or [replay an agent’s schedule](step-24.md).
 
 [Find a worked example by task or tool](showcases.md), [follow data from a device to another worker](hierarchy.md), or [step through an MPI deadlock](progress.md).
 

@@ -31,3 +31,7 @@
 #fleet progress{flex:1;min-width:4rem;accent-color:var(--green)}
 #fleet span{width:12rem}
 #fleet>output{display:block;border-top:1px solid var(--rule);padding-top:.6rem;margin-top:.6rem}
+#rental{display:grid;gap:.7rem;padding:1.1rem;border-radius:.6rem;color:#173631;background:#edf5f1;border:1px solid #abc9c1}
+#rental strong{display:inline-block;margin-left:.5rem}
+#rental input,#rental meter{width:100%;margin:0;accent-color:#075649}
+#rental output{font-variant-numeric:tabular-nums;font-weight:bold}
