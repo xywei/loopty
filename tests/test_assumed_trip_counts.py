@@ -2,11 +2,12 @@
 
 With a count the compiler cannot see, a short inner loop is compiled as it is
 written, one batch element at a time. With the count a number in the code, the
-compiler may unroll it and compute several batch elements together, which on
-a Horner step of degree 26 over 4,096 points made the kernel twice as fast
-(four times with the host's instruction set) and as fast as C written with
-the degree as a constant. The schedule says so with ``assume``, which is
-checked at every call.
+compiler may unroll it completely and compute several batch elements together,
+which on a Horner step of degree 26 over 4,096 points made the kernel twice as
+fast (about three and a half times with the host's instruction set), as fast
+as C written with the degree as a constant. How much a kernel gains depends on
+its loop. The schedule says so with ``assume``, which is checked at every
+call.
 """
 
 from __future__ import annotations
