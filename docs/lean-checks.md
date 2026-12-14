@@ -374,8 +374,9 @@ Each part is a declaration Lean elaborates, a few milliseconds to a second.
 The parts of a fact are checked at once (`LANKY_LEAN_JOBS`, up to four
 sessions), within the fact's budget (`LANKY_LEAN_BUDGET`), and a part that
 runs out of time leaves the fact `decided`, saying so. Every answer of Lean's
-is kept, by the hash of the Lean version and the declaration
-(`LANKY_LEAN_PROOF_CACHE`, `off` for none), so a file checked again reads them
+is kept, by the hash of the Lean version and the declaration with its theorem's
+name taken out (`LANKY_LEAN_PROOF_CACHE`, `off` for none), so two parts that
+state the same thing are asked once and a file checked again reads them
 back: the stencil's ledger takes 2.5 s the first time on the machine the
 coverage report ran on, and 1.3 s the next, against 0.6 s without Lean; the
 slowest example, `travel.py`, 8.5 s, 4.4 s and 2.1 s.
@@ -387,8 +388,12 @@ one, so a warm check costs what a check without Lean does. `LANKY_LEAN_DISABLE=1
 before.
 
 The REPL keeps every command it is sent until it stops, so a session starts
-it again once it has grown by `LANKY_LEAN_SESSION_MEMORY` MiB (1024 by
-default). A cast is stated with one variable per loop that its steps keep or
+it again once it has grown by `LANKY_LEAN_SESSION_MEMORY` MiB (512 by
+default). The checks of one process share their sessions, at most
+`LANKY_LEAN_JOBS` core Lean REPLs and `LANKY_LEAN_MATHLIB_JOBS` (two by
+default) Mathlib ones, and each test module closes its oracle, so the
+Lean-marked tests with Mathlib run with four jobs in 8 GB of memory:
+`LANKY_LEAN_MATHLIB=~/mathlib LANKY_LEAN_JOBS=4 python -m pytest -m lean`. A cast is stated with one variable per loop that its steps keep or
 permute, not a copy per step, so such steps add no variables to Lean's goal
 (a split or a tile still adds the loops it makes), and two rows whose steps
 move nothing a class compares print the same parts, which the proof cache
