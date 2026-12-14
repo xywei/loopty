@@ -10,6 +10,7 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.math import asinh, exp, expm1, hypot, log1p, sqrt
 from loopty.artifact import (
     artifact_facts,
     bad_imports,
@@ -55,6 +56,41 @@ def axpy_approx(
     """A multiply and an add the kernel lets the compiler fuse."""
     for i in y.dom:
         y[i] = a[i] * b[i] + c[i]
+
+
+@kernel
+def lengths(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+    r: Arr[Fin[n], Real],  # noqa: F821
+):
+    """A square root, an exponential and a length of two coordinates."""
+    for i in r.dom:
+        r[i] = sqrt(x[i] * x[i] + 1.0) + exp(y[i]) + hypot(x[i], y[i])
+
+
+@kernel
+def small(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    r: Arr[Fin[n], Real],  # noqa: F821
+):
+    """The functions accurate near zero, and the inverse hyperbolic sine."""
+    for i in r.dom:
+        r[i] = asinh(x[i]) + log1p(x[i]) + expm1(x[i])
+
+
+def lengths_inputs(n: int = 256) -> dict:
+    rng = np.random.default_rng(0)
+    return {
+        "x": Arr.from_numpy(rng.standard_normal(n)),
+        "y": Arr.from_numpy(rng.standard_normal(n)),
+        "r": Arr.zeros(n),
+    }
+
+
+def small_inputs(n: int = 256) -> dict:
+    rng = np.random.default_rng(0)
+    return {"x": Arr.from_numpy(rng.random(n) - 0.5), "r": Arr.zeros(n)}
 
 
 def matvec_inputs(n: int = 64, m: int = 64) -> dict:
@@ -269,6 +305,44 @@ def test_the_dump_scan_alone_refutes_a_build_with_clean_flags(
         "fuses",
     ], witnesses
     assert "99" in witnesses[0] and "98" in witnesses[1]
+
+
+def _named(parts: list[str], head: str, tail: str) -> set[str]:
+    """The functions one part of the statement names, between ``head`` and ``tail``."""
+    for part in parts:
+        if part.startswith(head) and tail in part:
+            return set(part[len(head) : part.index(tail)].split(", "))
+    return set()
+
+
+def test_a_function_computed_in_the_kernel_is_not_said_to_be_called(
+    compiler: str,
+) -> None:
+    fact, _assumption = artifact_facts(Schedule(lengths), lengths_inputs())
+    assert fact.status is Status.DECIDED, fact.provenance
+    imported = {name.split("@", 1)[0] for name in fact.provenance["imports"]}
+    parts = fact.provenance["parts"]
+    called = _named(parts, "calls ", " from the C library")
+    own = _named(parts, "computes ", " in its own code")
+    # Every C build has -fno-math-errno, so a square root is the processor's
+    # instruction, correctly rounded as the library's is, and no import.
+    assert "sqrt" not in imported, imported
+    assert called == {"exp", "hypot"} & imported, (called, imported)
+    assert own == {"exp", "hypot", "sqrt"} - imported, (own, imported)
+    assert "sqrt" in own
+    assert all(part in fact.statement for part in parts)
+
+
+def test_every_function_of_the_c_library_a_kernel_calls_is_named(
+    compiler: str,
+) -> None:
+    fact, _assumption = artifact_facts(Schedule(small), small_inputs())
+    assert fact.status is Status.DECIDED, fact.provenance
+    parts = fact.provenance["parts"]
+    named = _named(parts, "calls ", " from the C library") | _named(
+        parts, "computes ", " in its own code"
+    )
+    assert named == {"asinh", "expm1", "log1p"}, parts
 
 
 def test_a_rebuild_that_does_not_match_declines(compiler: str, monkeypatch) -> None:
