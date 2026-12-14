@@ -6,6 +6,32 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- The rows of `split`, `running` and `offset` are stated for Lean: for every
+  instance of the output after the step, what it stores equals what it stored
+  before, with the program's own store equations as hypotheses and one
+  library fact applied per state (`running_sum_between`,
+  `rescaled_running_sum_between`, and Mathlib's
+  `Finset.sum_fiberwise_of_maps_to` for `split`), by a script the step writes.
+  With Lean and Mathlib, the three derivation rows of `examples/attention.py`
+  read `proved`; the library facts the rows apply join the file's ledger.
+  The sets a step builds are stated in isl's own text
+  (`loopty.description.described_by_isl`); a set isl states with an
+  existential leaves its row tested and says which set. What loopty reads off
+  isl's text is given back to isl, and a reading isl does not find equal to
+  the set leaves the row tested, naming the set. The running and offset rows
+  take each instance's cell before its row's first block as a coordinate; a
+  row isl decides, that every instance of the output's statement has exactly
+  one such cell, is what they rest on and name. With a lanky that takes no
+  script on a part the rows stay tested and say so.
+- A statement a step made is named in a message by where it runs, `(attention.py:194,
+  the cell before the row's first block)` (`Stmt.role`), not by an id no line
+  has; an array a step keeps prints by the name the file gives the schedule,
+  `contract(streamed.m, ...)`, not the kernel's `sliding_window.m`.
+- Tests for online softmax's hard cases against the dense float64 reference,
+  on C (and OpenCL where a device is present): a late maximum, all-negative
+  scores with no sink, partial first and last blocks, and the start from the
+  first block with no sink term.
+
 - Compose schedule functions with `loopty.stdlib.transforms.compose` and
   apply named `variants` lazily. The [element guide](docs/elements.html)
   includes runnable examples and checks for related operations.

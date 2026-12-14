@@ -44,8 +44,10 @@ window's partial first block and a row's partial last block are just the
 domain. A loop handle, `split(f.j, B)`, still splits a loop. A sum named
 through its array is split in the math, and later steps work on that term.
 
-- Over the reals each `j` is in one block (lanky's `fiber_exchange`). The row
-  is tested on drawn inputs of the terms before and after the step.
+- Over the reals each `j` is in one block (lanky's `fiber_exchange`, Mathlib's
+  `Finset.sum_fiberwise_of_maps_to`). The row is proved by Lean with Mathlib,
+  and tested on drawn inputs of the terms before and after the step without
+  it.
 - isl decides that every block has a key.
 - In floats the block sums are added in another order. An output compared
   `exact` is refused, and the refusal says why. `running` refuses one too.
@@ -73,8 +75,10 @@ arrays, `streamed.O`, which `contract` takes.
   have a gap is refused with isl's witness: two first blocks in one row.
 - A row with no block stores what is added beside its sums, a sum over
   nothing being 0, in a statement of its own.
-- Over the reals the last cell holds the start plus every block (lanky's
-  `running_sum`, proved once with Mathlib). The row is tested on drawn inputs.
+- Over the reals the last cell holds the start plus every block, from the
+  row's first block to its last (lanky's `running_sum_between`, proved once
+  with Mathlib). The row is proved by Lean with Mathlib, and tested on drawn
+  inputs without it.
 - isl decides the states' in-bounds and distinct-writes facts.
 
 `running(f.o.j, keep=...)` keeps the sums over the keys themselves running,
@@ -102,26 +106,50 @@ becomes `m + log(l)`.
 
 - Over the reals this holds for every offset, since a running sum rescaled at
   each step by any `r[t]` with `r[t] * w[t] == w[t + 1]` is the running sum
-  times its last scale (lanky's `rescaled_running_sum`, proved once with
-  Mathlib). The scale cancels in a ratio and comes out of a log
+  times its last scale (lanky's `rescaled_running_sum_between`, proved once
+  with Mathlib). The scale cancels in a ratio and comes out of a log
   (`log_of_a_product`). So the running maximum needs no reason of its own.
   It is a schedule's choice, and only the float range depends on it: every
-  weight of a block is then at most one. The row is tested on drawn inputs.
+  weight of a block is then at most one. The row of an output read as a ratio
+  is proved by Lean with Mathlib; the row of one read through a log is tested
+  on drawn inputs.
 - The ratio or the log is read off the term the step left.
 - Refused, each with the reason: a block that reads `s` outside one
   exponential; an output that reads the states otherwise than as a ratio or
   through a log; `offset` before `running`.
 
-## What stays tested, and why
+## What is proved, what stays tested, and why
 
-Each step's equality is a row tested on drawn inputs of the terms before and
-after the step, and names the library fact it is an instance of. The library
-facts themselves are proved by Lean with Mathlib in lanky. The step's instance
-of the fact, at the kernel's statements, is not stated for Lean yet. isl
-decides the index conditions: blocks with a key, consecutive blocks, the
-states' bounds and distinct writes, and the no-clobber of a contraction. The
-compiled schedule is compared with the native kernel, which is tested by
-nature.
+Each step's equality is a claim Lean is asked, one part per piece of the
+output's statement: for every instance of it (and, after `running`, its row's
+first block), what it stores after the step equals what it stored before, over
+the reals. The hypotheses are the program's own store equations, each
+statement's `all(A[cell] == what it stores for its loops if where it runs)`,
+and the library fact the row applies, restated as Lean proved it. The step
+writes the part's script: the fact applied once per state, its premises the
+store equations at the row, and the blocks' conditions matched by `omega`.
+Nothing unfolds a recurrence. The sets a step builds are isl's, so the parts
+state them in isl's own text; whatever the row needs of them (that a key lands
+in a listed block, that a row's blocks run from its first to its last), Lean
+shows again from that text, so a wrong set leaves the row unproved and never
+proves it wrongly. On `examples/attention.py`, with Lean and Mathlib, the three
+rows read `proved`; without Lean they are tested on drawn inputs.
+
+What stays tested, and why:
+
+- the compiled schedule against the native kernel, and the traced term against
+  the body: compiled floats and Python are tested by nature;
+- a row whose sets isl states with an existential, or bounds only in pieces
+  (every fifth key in blocks of four: the last block with a key depends on the
+  remainder of the size), which a sum's range is not read from; the row says
+  which set or sum;
+- the row of an output read through a log (a log-sum-exp), and the row of a
+  statement with a row that has no block, which are not stated for Lean yet;
+- with a lanky that takes no script on a part (0.6.0), every row, which says
+  so.
+
+isl decides the index conditions: blocks with a key, consecutive blocks, the
+states' bounds and distinct writes, and the no-clobber of a contraction.
 
 The scores are still stored in full: `s` is an argument of the kernel. The
 weights `exp(s - m)` are computed once for `l` and once per output column for

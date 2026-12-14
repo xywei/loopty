@@ -37,7 +37,10 @@ out of every exponential, which puts the rescale into the running sums. Each
 step carries its own reason (a sum regrouped by blocks, a running sum, a
 running sum kept at any scale, which cancels in the ratio), and isl decides
 where it applies (the blocks of a row are one after another, no block is
-empty).
+empty). With Lean and Mathlib each step's row is proved for this kernel from
+one library fact and the program's own store equations, so nothing unfolds
+the loop; without Lean it is tested on drawn inputs. The library facts'
+Python readings are tested, so in effect the rows count as tested.
 The running maximum needs no reason of its own: any offset gives the same
 numbers over the reals, so which one is a schedule's choice.
 ``streamed.listing()`` prints the loop the steps derived, and ``python

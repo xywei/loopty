@@ -32,14 +32,24 @@ def proof_gate(
         # A claim a rewrite into= a program only cites is not one the row rests
         # on: nothing checks the program against it, so it is not support.
         known_ids = {fact.id for fact in facts}
-        for change in getattr(schedule, "rewrites", ()):
-            identities = [step.identity for step in change.steps]
-            for identity in identities:
-                claim = identity.theorem
-                if claim.fact_id not in known_ids:
-                    reading = claim.faithful_fact()
-                    facts.extend((reading, establish(claim.fact(reading))))
-                    known_ids.add(claim.fact_id)
+        claims = [
+            step.identity.theorem
+            for change in getattr(schedule, "rewrites", ())
+            for step in change.steps
+        ]
+        # and the library fact a derivation step's row applies (loopty.streaming)
+        from loopty.streaming import cited_fact
+
+        for rows in getattr(schedule, "__dict__", {}).get("_rewrites", ()):
+            step = getattr(rows, "step", None)
+            found = cited_fact(step.kind) if step is not None else None
+            if found is not None:
+                claims.append(found)
+        for claim in claims:
+            if claim.fact_id not in known_ids:
+                reading = claim.faithful_fact()
+                facts.extend((reading, establish(claim.fact(reading))))
+                known_ids.add(claim.fact_id)
         if minimum != "tested":
             facts = [
                 establish(f) if f.kind == "rewrite" and f.status is Status.TESTED else f

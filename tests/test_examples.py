@@ -1350,7 +1350,7 @@ def test_the_hexahedra_demo_derives_the_passes_from_the_dense_kernel() -> None:
         "Schedule(weak_grad, target='c').rewrite(weak_grad.grad, "
         "by=sum_factorization, keep=('r_pass', 's_pass'))"
         ".fuse(weak_grad.r_pass.c, weak_grad.s_pass.c)"
-        ".contract(weak_grad.r_pass, lambda x, d, e, c, b, i: (b, i))"
+        ".contract(factored.r_pass, lambda x, d, e, c, b, i: (b, i))"
     )
 
 

@@ -1169,14 +1169,27 @@ class Kept(Call):
     (:meth:`loopty.schedule.Schedule.rewrite`).
     """
 
-    def __init__(self, index: _Index, labels: tuple[str, ...], name: str) -> None:
+    def __init__(
+        self, index: _Index, labels: tuple[str, ...], name: str, shown: str = ""
+    ) -> None:
         super().__init__(index, labels)
         self._name = name
+        self._shown = shown
 
     @property
     def name(self) -> str:
         """The term's array this is."""
         return self._name
+
+    def __repr__(self) -> str:
+        """``streamed.m``: by the name the file gives the schedule that keeps it.
+
+        The kernel's name would read as an array of the kernel's, which this
+        is not; with no name for the schedule, the array's own.
+        """
+        if self._shown:
+            return f"{self._shown}.{self._name}"
+        return super().__repr__()
 
 
 #: What a call's short form yields to: its own attributes.

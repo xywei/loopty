@@ -355,6 +355,10 @@ class Named:
         if stmt_id in self.inlined_at:
             return f"{stmt.where}, {self.inlined_at[stmt_id]}"
         if len(self.places.get((stmt.text, stmt.where), ())) > 1:
+            role = getattr(stmt, "role", "")
+            if role:
+                # a step's statements share the line the step was taken at
+                return f"{stmt.where}, {role}"
             return f"{stmt.where}, {self.called(stmt_id)}"
         return stmt.where
 
