@@ -106,7 +106,10 @@ def test_walkthrough_catalogue():
     catalogue = (DOCS / "showcases.md").read_text().split("## Measured")[0]
     assert (
         sorted(
-            re.findall(r"\(step-(\d+)\.md\)", catalogue.split("## Choose a task")[1])
+            re.findall(
+                r"\(step-(\d+)\.md\)",
+                catalogue.split("## Choose a task")[1].split("\n## ")[0],
+            )
         )
         == STEPS
     )

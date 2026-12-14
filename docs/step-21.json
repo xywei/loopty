@@ -1,0 +1,456 @@
+{
+  "timelines": [
+    {
+      "title": "Two partial sums",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/sums/publish/warp0": [
+                "sums/publish/warp0",
+                "Agent warp0"
+              ],
+              "var/sums/warp0": [
+                "sums/warp0",
+                "Variable or resource"
+              ],
+              "step/sums/publish/warp1": [
+                "sums/publish/warp1",
+                "Agent warp1"
+              ],
+              "var/sums/warp1": [
+                "sums/warp1",
+                "Variable or resource"
+              ],
+              "step/sums/use/warp0": [
+                "sums/use/warp0",
+                "Agent warp0"
+              ],
+              "step/sums/use/warp1": [
+                "sums/use/warp1",
+                "Agent warp1"
+              ]
+            },
+            "edges": [
+              [
+                "step/sums/publish/warp0",
+                "var/sums/warp0",
+                "write"
+              ],
+              [
+                "step/sums/publish/warp1",
+                "var/sums/warp1",
+                "write"
+              ],
+              [
+                "var/sums/warp0",
+                "step/sums/use/warp0",
+                "read"
+              ],
+              [
+                "var/sums/warp1",
+                "step/sums/use/warp0",
+                "read"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/sums/publish/warp0": [
+                "sums/publish/warp0",
+                "Agent warp0"
+              ],
+              "step/sums/publish/warp1": [
+                "sums/publish/warp1",
+                "Agent warp1"
+              ],
+              "step/sums/use/warp0": [
+                "sums/use/warp0",
+                "Agent warp0"
+              ],
+              "step/sums/use/warp1": [
+                "sums/use/warp1",
+                "Agent warp1"
+              ]
+            },
+            "edges": [
+              [
+                "step/sums/publish/warp0",
+                "step/sums/use/warp0",
+                "agent order"
+              ],
+              [
+                "step/sums/publish/warp1",
+                "step/sums/use/warp1",
+                "agent order"
+              ],
+              [
+                "step/sums/publish/warp0",
+                "step/sums/use/warp0",
+                "sync (warp0, warp1) \u00b7 sums/warp0, sums/warp1"
+              ],
+              [
+                "step/sums/publish/warp0",
+                "step/sums/use/warp1",
+                "sync (warp0, warp1) \u00b7 sums/warp0, sums/warp1"
+              ],
+              [
+                "step/sums/publish/warp1",
+                "step/sums/use/warp0",
+                "sync (warp0, warp1) \u00b7 sums/warp0, sums/warp1"
+              ],
+              [
+                "step/sums/publish/warp1",
+                "step/sums/use/warp1",
+                "sync (warp0, warp1) \u00b7 sums/warp0, sums/warp1"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "sums/publish/warp0 \u2192 sums/publish/warp1 \u2192 sums/use/warp0 \u2192 sums/use/warp1"
+              ],
+              "candidate": [
+                "Candidate",
+                "sums/publish/warp0 \u2192 sums/publish/warp1 \u2192 sums/use/warp0 \u2192 sums/use/warp1"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/sums/publish/warp0": [
+                "sums/publish/warp0",
+                "Agent warp0"
+              ],
+              "step/sums/publish/warp1": [
+                "sums/publish/warp1",
+                "Agent warp1"
+              ],
+              "step/sums/use/warp0": [
+                "sums/use/warp0",
+                "Agent warp0"
+              ],
+              "step/sums/use/warp1": [
+                "sums/use/warp1",
+                "Agent warp1"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/sums/publish/warp0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/sums/publish/warp1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/sums/use/warp0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/sums/use/warp1",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "sums/publish/warp0",
+          "sums/publish/warp1",
+          "sums/use/warp0",
+          "sums/use/warp1"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "sums/publish/warp0",
+            "agent": "warp0",
+            "reads": [],
+            "writes": [
+              "sums/warp0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "sums/publish/warp1",
+            "agent": "warp1",
+            "reads": [],
+            "writes": [
+              "sums/warp1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "sums/use/warp0",
+            "agent": "warp0",
+            "reads": [
+              "sums/warp0",
+              "sums/warp1"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "sums/publish/warp0",
+            "sums/publish/warp1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "sums/use/warp1",
+            "agent": "warp1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "sums/publish/warp0",
+            "sums/publish/warp1"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {},
+  "sha256": "261f3ee0b2299f361c73cc95317c6ef36cb0bc4972669dcc4618cd5214ea37c0",
+  "traces": [
+    {
+      "array": "matches",
+      "statement": "S0",
+      "point": {
+        "i": 1,
+        "j": 4
+      },
+      "sizes": {
+        "n": 16
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "tile(score.i, score.j, 8, 8)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 1,
+            "j.inner": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "realize(score.matches, tree=True)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 1,
+            "j.inner": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "exactness",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "matches",
+      "statement": "S0",
+      "point": {
+        "i": 1,
+        "j": 5
+      },
+      "sizes": {
+        "n": 16
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 5
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "tile(score.i, score.j, 8, 8)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 1,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "realize(score.matches, tree=True)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 1,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "exactness",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "matches",
+      "statement": "S0",
+      "point": {
+        "i": 9,
+        "j": 13
+      },
+      "sizes": {
+        "n": 16
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 9,
+            "j": 13
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "tile(score.i, score.j, 8, 8)",
+          "coordinates": {
+            "i.outer": 1,
+            "j.outer": 1,
+            "i.inner": 1,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "realize(score.matches, tree=True)",
+          "coordinates": {
+            "i.outer": 1,
+            "j.outer": 1,
+            "i.inner": 1,
+            "j.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "exactness",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}
