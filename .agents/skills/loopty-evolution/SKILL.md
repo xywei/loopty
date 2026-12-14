@@ -103,6 +103,16 @@ first call, steady-state samples, dtype, error, toolchain and launch mode.
 Keep measured hardware results separate from modeled costs. If a different
 candidate wins on the fresh seeds it is a hypothesis for the next round.
 
+## Replay one named recipe
+
+See [Step 24](../../../examples/steps/step_24.py) for a standalone driver.
+Use `loopty.stdlib.transforms.record(name, schedule)` for each candidate.
+Replay with `replay(base, trusted_recipes, saved)` and inspect any drift
+in the schedule, fact summaries or emitted source. Keep the mapping of
+allowed Python callables in the local driver. Recheck on independent inputs.
+For a small numerical sample use [Step 23](../../../examples/steps/step_23.py)
+to check every edit against one fixed reference and application tolerance.
+
 ## Save and replay a research record
 
 Keep one [record](scripts/research_record.py) per bounded batch, including

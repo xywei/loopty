@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import CancelledError, Future
+from contextlib import suppress
 from dataclasses import dataclass
 from itertools import chain
 
@@ -59,8 +62,7 @@ class Rotation:
         Each copy reads one immutable input panel and fills a disjoint slot.
         The read event covers all workers' uses of the slot, synchronously.
         """
-        if type(count) is not int or count < 0:
-            raise ValueError("expected a nonnegative integer count")
+        ticks = self._ticks(count)
         if not isinstance(name, str) or not name.strip():
             raise ValueError("supply a nonempty name")
         if source is None:
@@ -83,11 +85,6 @@ class Rotation:
         # and a different reader so local order alone cannot imply a handoff.
         writer, reader = team = (f"{name}/writer", f"{name}/reader")
         events, edges = [], []
-        # Skip empty warmup ticks for inputs shorter than the wait depth.
-        ticks = chain(
-            range(min(count, self.wait_depth)),
-            range(self.wait_depth, count + self.wait_depth),
-        )
         for tick in ticks:
             if tick < count:
                 events.append(
@@ -126,3 +123,49 @@ class Rotation:
                     )
                 )
         return ExecutionPlan(events, edges)
+
+    def _ticks(self, count: int):
+        # Skip empty warmup ticks for inputs shorter than the wait depth.
+        if type(count) is not int or count < 0:
+            raise ValueError("expected a nonnegative integer count")
+        return chain(
+            range(min(count, self.wait_depth)),
+            range(self.wait_depth, count + self.wait_depth),
+        )
+
+    def run(
+        self,
+        count: int,
+        *,
+        issue: Callable[[int, int], Future],
+        consume: Callable[[int, int], None],
+    ) -> None:
+        """Execute the same rotation with asynchronous copies on the host.
+
+        issue(panel, slot) starts filling the slot and returns a Future
+        that finishes when the data is visible. If issue raises, it must
+        leave no untracked work. consume(panel, slot) reads synchronously.
+        The caller owns disjoint buffers and any executor. Return only
+        after all accepted requests terminate, including on failure.
+
+        Unlike plan(), this streams arbitrarily many panels in O(stages)
+        space. Host program order also protects reads with spare slots.
+        """
+        pending = {}
+        try:
+            for tick in self._ticks(count):
+                if tick < count:
+                    request = issue(tick, tick % self.slots)
+                    if not isinstance(request, Future):
+                        raise TypeError("issue must return a concurrent.futures.Future")
+                    pending[tick] = request
+                if tick >= self.wait_depth:
+                    panel = tick - self.wait_depth
+                    pending[panel].result()
+                    del pending[panel]
+                    consume(panel, self.read_slot(tick))
+        finally:
+            # Preserve the original error while draining other copies.
+            for request in pending.values():
+                with suppress(CancelledError):
+                    request.exception()

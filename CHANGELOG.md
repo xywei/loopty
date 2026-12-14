@@ -15,6 +15,14 @@ All notable changes to loopty are recorded here. The format follows
 - Add standalone Steps 00 and 07–16 with a searchable task index. Generate
   the warp schedules in Step 02 and allow Real and Nat scratch arrays.
 
+- Infer and allocate a single dense output with `loopty.stdlib.execution.evaluate`.
+  Describe symbolic strips, cost independent batches over asymmetric links
+  and run them on different workers. See Steps 17, 18 and 22.
+- Check scratch bank mappings, run rotating buffers and generate warp
+  contractions. Steps 19–21 include host checks and optional device paths.
+- Check an error budget after each edit and replay named recipes against
+  recorded evidence and generated code in Steps 23–24.
+
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's

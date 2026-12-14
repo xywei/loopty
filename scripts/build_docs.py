@@ -50,6 +50,14 @@ GROUPS = {
         "step-14": "14 · Price a batch",
         "step-15": "15 · Calibrate sensors",
         "step-16": "16 · Record a heat pulse",
+        "step-17": "17 · Find image edges",
+        "step-18": "18 · Divide a satellite image",
+        "step-19": "19 · Transpose a detector tile",
+        "step-20": "20 · Stream image strips",
+        "step-21": "21 · Match signal templates",
+        "step-22": "22 · Simulate light absorption",
+        "step-23": "23 · Measure a thin pipe wall",
+        "step-24": "24 · Replay a filter schedule",
     },
     "Explore": {
         "elements": "Elements ↗",
@@ -212,6 +220,7 @@ def render(slug, title):
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
     if slug in (
         "showcases",
+        "step-22",
         "first",
         "causality",
         "graphs",
@@ -261,6 +270,7 @@ def main():
         "inspect.js",
         "code.js",
         "showcases.js",
+        "step-22.js",
         "first.js",
         "coordinates.js",
         "progress.js",

@@ -1,0 +1,199 @@
+{
+  "timelines": [],
+  "implementation": {
+    "Pitch 32": "Peak demand of 16 words per bank in a read transaction.",
+    "Pitch 33": "Peak demand of 1 words per bank in a read transaction."
+  },
+  "sha256": "1f3f55101f407137aefe46e8b10ac6f6e79e7ecf852e9722f4037ec33d1ea339",
+  "traces": [
+    {
+      "array": "out",
+      "statement": "exchange.S0",
+      "point": {
+        "y": 1
+      },
+      "sizes": {},
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "exchange.y": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ]
+          ],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "contract(transpose.buf, lambda index: index + (index // 32)*1, memory='local')",
+          "coordinates": {
+            "exchange.y": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "on_items(transpose.stage.x, transpose.exchange.y)",
+          "coordinates": {
+            "exchange.y": 1
+          },
+          "tags": {
+            "exchange.y": "l.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "local-barriers",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "exchange.S0",
+      "point": {
+        "y": 32
+      },
+      "sizes": {},
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "exchange.y": 32
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ]
+          ],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "contract(transpose.buf, lambda index: index + (index // 32)*1, memory='local')",
+          "coordinates": {
+            "exchange.y": 32
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "on_items(transpose.stage.x, transpose.exchange.y)",
+          "coordinates": {
+            "exchange.y": 32
+          },
+          "tags": {
+            "exchange.y": "l.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "local-barriers",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "exchange.S0",
+      "point": {
+        "y": 1023
+      },
+      "sizes": {},
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "exchange.y": 1023
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ]
+          ],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "contract(transpose.buf, lambda index: index + (index // 32)*1, memory='local')",
+          "coordinates": {
+            "exchange.y": 1023
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "no-clobber",
+              "decided"
+            ]
+          ],
+          "description": "Reuse storage once all readers have finished."
+        },
+        {
+          "edit": "on_items(transpose.stage.x, transpose.exchange.y)",
+          "coordinates": {
+            "exchange.y": 1023
+          },
+          "tags": {
+            "exchange.y": "l.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "local-barriers",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

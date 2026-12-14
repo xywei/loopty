@@ -196,3 +196,47 @@ def _parameters(binding, start):
         else:
             raise ValueError(unknown)
     return ", ".join(types), ", ".join(args)
+
+
+def evaluate(computation, /, **inputs) -> np.ndarray:
+    """Run a kernel or C schedule with one fresh dense, write-only output.
+
+    Supply the inputs by name. The output shape follows from the inputs.
+    Cells skipped by a guard stay zero. For a different initial state,
+    updates, multiple outputs or repeated calls, use schedule.compiled().
+    """
+    from lanky.terms import evaluate as extent
+    from lanky.terms import free_variables
+
+    from loopty.contract import resolve_sizes
+    from loopty.term import ArrType
+
+    s = computation if isinstance(computation, Schedule) else Schedule(computation)
+    if s.target != "c":
+        raise ValueError("evaluate needs a C schedule")
+    effects = call_event("evaluate", "host", s)
+    if len(effects.writes) != 1 or effects.writes[0] in effects.reads:
+        raise ValueError("evaluate needs one write-only output, use compiled()")
+    (output,) = effects.writes
+    types = dict(s.term.params)
+    expected = types.keys() - {output}
+    if inputs.keys() != expected:
+        raise TypeError(
+            f"expected inputs {sorted(expected)}, {output} is allocated automatically"
+        )
+    typ = types[output]
+    if not isinstance(typ, ArrType) or typ.domain is not None or any(typ.ragged):
+        raise ValueError(f"{output} needs an explicit layout, use compiled()")
+    sizes = resolve_sizes(types, inputs)
+    shape = []
+    for axis in typ.axes:
+        if free_variables(axis) - sizes.keys():
+            raise ValueError(f"cannot infer the shape of {output}, use compiled()")
+        n = extent(axis, sizes)
+        if not isinstance(n, int | np.integer) or n < 0:
+            raise ValueError(f"invalid extent {n} for {output}")
+        shape.append(int(n))
+    call = s.compiled()
+    result = np.zeros(shape, dtype=call.dtypes[output])
+    call(**inputs, **{output: result})
+    return result
