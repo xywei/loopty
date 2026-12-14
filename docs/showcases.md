@@ -27,6 +27,7 @@ you can step through. You can start anywhere.
 | [13 · Average measurements](step-13.md) | Streaming reduction, numerical stability | Weights too small to represent |
 | [14 · Price a batch](step-14.md) | E-graph search, `@claim`, rewrite, proof gate | A counterexample to a shortcut |
 | [15 · Calibrate sensors](step-15.md) | NumPy tracing, Pytato, C intrinsics, FMA | Check two implementations |
+| [16 · Record a heat pulse](step-16.md) | Wavefront, skew, tile, `@layout` | A rejected schedule and its repair |
 
 For Steps 01 onward use the [development setup](setup.md). Run
 `python step_07.py` for example. The small checks run on a CPU.

@@ -1,6 +1,6 @@
 # Step 15 · Calibrate sensor readings
 
-[All walkthroughs](showcases.md) · [Previous · Price breakdown](step-14.md)
+[All walkthroughs](showcases.md) · [Previous · Price breakdown](step-14.md) · [Next · Record a heat pulse](step-16.md)
 
 Three sensors report integer counts. Each sensor has its own gain and
 offset for turning a count into volts. Can we check two implementations

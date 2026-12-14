@@ -49,6 +49,7 @@ GROUPS = {
         "step-13": "13 · Average measurements",
         "step-14": "14 · Price a batch",
         "step-15": "15 · Calibrate sensors",
+        "step-16": "16 · Record a heat pulse",
     },
     "Explore": {
         "elements": "Elements ↗",

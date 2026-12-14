@@ -12,7 +12,7 @@ All notable changes to loopty are recorded here. The format follows
 - Add checked reduction and broadcast plans in `loopty.stdlib.collectives`,
   native sequences of prepared host calls in `loopty.stdlib.execution`
   and CUDA warp reduction lowering in `loopty.stdlib.warp`.
-- Add standalone Steps 00 and 07–15 with a searchable task index. Generate
+- Add standalone Steps 00 and 07–16 with a searchable task index. Generate
   the warp schedules in Step 02 and allow Real and Nat scratch arrays.
 
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a

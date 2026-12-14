@@ -88,7 +88,8 @@ def run(*, compiled=False):
             [0.0, 1.0, 0.0, 0.0],
         ]
     )
-    offsets = np.empty(len(COUNT) + 1, dtype=np.int64)
+    # Nat is checked on entry, even for slots the scan will overwrite.
+    offsets = np.zeros(len(COUNT) + 1, dtype=np.int64)
     scan(count=Arr.from_numpy(COUNT), offsets=Arr.from_numpy(offsets))
     np.testing.assert_array_equal(offsets[1:], np.cumsum(COUNT))
     print("Offsets", offsets)
