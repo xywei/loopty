@@ -75,6 +75,14 @@ GROUPS = {
         "step-39": "39 · Resume a simulation",
         "step-40": "40 · Tune a lab workload",
         "step-41": "41 · Choose GPUs under a deadline",
+        "step-42": "42 · Place data",
+        "step-43": "43 · Choose a device",
+        "step-44": "44 · Partition a dataset",
+        "step-45": "45 · Share a link",
+        "step-46": "46 · Estimate deadline risk",
+        "step-47": "47 · Price a fleet",
+        "step-48": "48 · Rehearse a rental",
+        "step-49": "49 · Meter a real workload",
     },
     "Explore": {
         "elements": "Elements ↗",
@@ -231,14 +239,21 @@ def render(slug, title):
         for key, label in pages.items():
             current = ' aria-current="page"' if key == slug else ""
             nav += f'<a href="{key}.html"{current}>{label}</a>'
-    embedded = {"causality": "cases", "graphs": "graph-data", "progress": "protocol"}
+    embedded = {
+        "causality": "cases",
+        "graphs": "graph-data",
+        "progress": "protocol",
+        "step-49": "meter",
+    }
     if slug in embedded:
-        data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
+        source = "meter" if slug == "step-49" else slug
+        data = (DOCS / f"{source}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
     if slug in (
         "showcases",
         "step-22",
         "step-41",
+        "step-49",
         "first",
         "causality",
         "graphs",
@@ -290,6 +305,7 @@ def main():
         "showcases.js",
         "step-22.js",
         "step-41.js",
+        "step-49.js",
         "first.js",
         "coordinates.js",
         "progress.js",

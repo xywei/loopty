@@ -66,13 +66,14 @@ def check(worker):
 # 2. Send only explicit scripts, two portable project wheels and the
 # pinned third-party requirements. Local compilers and native libraries
 # belong to the destination machine.
-def bundle(root, scripts):
+def bundle(root, scripts, *, opencl=False):
     files = {p.name: p.read_bytes() for p in scripts}
     files["requirements.txt"] = subprocess.check_output(
         [
             "uv",
             "export",
             "--frozen",
+            *(["--extra", "opencl"] if opencl else []),
             "--no-dev",
             "--no-emit-project",
             "--no-emit-package",
@@ -143,7 +144,7 @@ except BaseException:
 """
 
 
-def prepare(worker, root, extra, apply=False):
+def prepare(worker, root, extra, apply=False, *, opencl=False):
     from loopty.stdlib.workers import ssh
 
     if worker.host is None:
@@ -155,6 +156,8 @@ def prepare(worker, root, extra, apply=False):
         if path.suffix != ".py" or not path.is_file():
             raise ValueError("expected Python scripts")
     print("Destination", worker.host, worker.directory)
+    if opencl:
+        print("Including OpenCL dependencies")
     print("Projects", root, root.parent / "lanky")
     print("Python 3.13, dependencies from uv.lock, scripts:")
     for p in scripts:
@@ -163,7 +166,7 @@ def prepare(worker, root, extra, apply=False):
         command = shlex.join(["python3", "-c", INSTALL, worker.directory])
         subprocess.run(
             [*ssh(worker.host), command],
-            input=bundle(root, scripts),
+            input=bundle(root, scripts, opencl=opencl),
             check=True,
             timeout=600,
         )
@@ -173,6 +176,9 @@ def prepare(worker, root, extra, apply=False):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--host")
+    cli.add_argument(
+        "--opencl", action="store_true", help="include locked OpenCL dependencies"
+    )
     cli.add_argument("--directory", default="loopty-worker")
     cli.add_argument("--root", type=Path, default=Path.cwd())
     cli.add_argument("--include", type=Path, action="append", default=[])
@@ -190,4 +196,10 @@ if __name__ == "__main__":
         if args.check or not args.host:
             check(destination)
         else:
-            prepare(destination, args.root.resolve(), args.include, args.apply)
+            prepare(
+                destination,
+                args.root.resolve(),
+                args.include,
+                args.apply,
+                opencl=args.opencl,
+            )

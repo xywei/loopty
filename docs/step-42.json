@@ -1,0 +1,427 @@
+{
+  "timelines": [
+    {
+      "title": "Send only changed rows",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/move/4-6": [
+                "move/4-6",
+                "Agent west \u00b7 asynchronous issue"
+              ],
+              "var/move/4-6/source": [
+                "move/4-6/source",
+                "Variable or resource"
+              ],
+              "step/move/4-6.receive": [
+                "move/4-6.receive",
+                "Agent east \u00b7 asynchronous issue"
+              ],
+              "var/move/4-6/destination": [
+                "move/4-6/destination",
+                "Variable or resource"
+              ],
+              "step/move/4-6.done": [
+                "move/4-6.done",
+                "Agent west \u00b7 completes move/4-6"
+              ],
+              "step/move/4-6.ready": [
+                "move/4-6.ready",
+                "Agent east \u00b7 completes move/4-6.receive"
+              ]
+            },
+            "edges": [
+              [
+                "var/move/4-6/source",
+                "step/move/4-6",
+                "read"
+              ],
+              [
+                "step/move/4-6.receive",
+                "var/move/4-6/destination",
+                "write"
+              ],
+              [
+                "step/move/4-6",
+                "step/move/4-6.receive",
+                "payload"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/move/4-6": [
+                "move/4-6",
+                "Agent west \u00b7 asynchronous issue"
+              ],
+              "step/move/4-6.receive": [
+                "move/4-6.receive",
+                "Agent east \u00b7 asynchronous issue"
+              ],
+              "step/move/4-6.done": [
+                "move/4-6.done",
+                "Agent west \u00b7 completes move/4-6"
+              ],
+              "step/move/4-6.ready": [
+                "move/4-6.ready",
+                "Agent east \u00b7 completes move/4-6.receive"
+              ]
+            },
+            "edges": [
+              [
+                "step/move/4-6",
+                "step/move/4-6.done",
+                "agent order"
+              ],
+              [
+                "step/move/4-6.receive",
+                "step/move/4-6.ready",
+                "agent order"
+              ],
+              [
+                "step/move/4-6",
+                "step/move/4-6.ready",
+                "peer must post"
+              ],
+              [
+                "step/move/4-6.receive",
+                "step/move/4-6.done",
+                "peer must post"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "move/4-6 \u2192 move/4-6.receive \u2192 move/4-6.done \u2192 move/4-6.ready"
+              ],
+              "candidate": [
+                "Candidate",
+                "move/4-6 \u2192 move/4-6.receive \u2192 move/4-6.done \u2192 move/4-6.ready"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/move/4-6": [
+                "move/4-6",
+                "Agent west \u00b7 asynchronous issue"
+              ],
+              "step/move/4-6.receive": [
+                "move/4-6.receive",
+                "Agent east \u00b7 asynchronous issue"
+              ],
+              "step/move/4-6.done": [
+                "move/4-6.done",
+                "Agent west \u00b7 completes move/4-6"
+              ],
+              "step/move/4-6.ready": [
+                "move/4-6.ready",
+                "Agent east \u00b7 completes move/4-6.receive"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/move/4-6",
+                "step/move/4-6.done",
+                "borrow ends"
+              ],
+              [
+                "step/move/4-6",
+                "check",
+                "effects"
+              ],
+              [
+                "step/move/4-6.receive",
+                "step/move/4-6.ready",
+                "borrow ends"
+              ],
+              [
+                "step/move/4-6.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/move/4-6.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/move/4-6.ready",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "move/4-6",
+          "move/4-6.receive",
+          "move/4-6.done",
+          "move/4-6.ready"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "move/4-6",
+            "agent": "west",
+            "reads": [
+              "move/4-6/source"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "move/4-6",
+              "peer": "move/4-6.receive",
+              "reads": [
+                "move/4-6/source"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "move/4-6.receive",
+            "agent": "east",
+            "reads": [],
+            "writes": [
+              "move/4-6/destination"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "move/4-6",
+              "peer": "move/4-6.receive",
+              "reads": [
+                "move/4-6/source"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "move/4-6.receive",
+              "peer": "move/4-6",
+              "reads": [],
+              "writes": [
+                "move/4-6/destination"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "move/4-6.done",
+            "agent": "west",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "move/4-6"
+            ]
+          },
+          "needs": [
+            "move/4-6",
+            "move/4-6.receive"
+          ],
+          "held": [
+            {
+              "issue": "move/4-6.receive",
+              "peer": "move/4-6",
+              "reads": [],
+              "writes": [
+                "move/4-6/destination"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "move/4-6.ready",
+            "agent": "east",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "move/4-6.receive"
+            ]
+          },
+          "needs": [
+            "move/4-6",
+            "move/4-6.receive"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {},
+  "sha256": "87c58d7b73fa5708dab88dbf4582cb9b09947e7012956c4cac039851525244b5",
+  "traces": [
+    {
+      "array": "signal",
+      "statement": "S0",
+      "point": {
+        "i": 4
+      },
+      "sizes": {
+        "n": 10
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 4
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(average.i)",
+          "coordinates": {
+            "i": 4
+          },
+          "tags": {
+            "i": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "signal",
+      "statement": "S0",
+      "point": {
+        "i": 5
+      },
+      "sizes": {
+        "n": 10
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 5
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(average.i)",
+          "coordinates": {
+            "i": 5
+          },
+          "tags": {
+            "i": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "signal",
+      "statement": "S0",
+      "point": {
+        "i": 6
+      },
+      "sizes": {
+        "n": 10
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 6
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(average.i)",
+          "coordinates": {
+            "i": 6
+          },
+          "tags": {
+            "i": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

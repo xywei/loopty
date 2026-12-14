@@ -29,7 +29,7 @@ from loopty.stdlib.workers import serve
 from loopty.term import ArrType, Reduction
 
 
-def _formula(expr, axes, names):
+def _formula(expr, axes, names, *, offsets=True):
     """Accept translated subscripts, never the index or global size as data."""
     if isinstance(expr, p.Subscript):
         if (
@@ -43,7 +43,7 @@ def _formula(expr, axes, names):
         row = indices[0]
         if structurally_equal(row, axes[0]):
             return
-        if isinstance(row, p.Sum) and len(row.children) == 2:
+        if offsets and isinstance(row, p.Sum) and len(row.children) == 2:
             a, b = row.children
             if structurally_equal(a, axes[0]) and type(b) is int:
                 return
@@ -51,10 +51,10 @@ def _formula(expr, axes, names):
     if isinstance(expr, p.Variable | Reduction | p.Call):
         raise ValueError("cannot translate index or extent values, calls or reductions")
     for child in _children(expr):
-        _formula(child, axes, names)
+        _formula(child, axes, names, offsets=offsets)
 
 
-def _describe(kernel):
+def _assignment(kernel):
     if not isinstance(kernel, Kernel):
         raise ValueError("pass a bare @kernel for automatic distribution")
     s = Schedule(kernel)
@@ -75,6 +75,14 @@ def _describe(kernel):
         )
     ):
         raise ValueError("write the output in loop index order")
+    return s, names, output
+
+
+def _describe(kernel):
+    s, names, output = _assignment(kernel)
+    t = s.term
+    stmt = t.stmts[0]
+    axes = stmt.assignee.indices
     typ = dict(t.params)[output]
     if not isinstance(typ, ArrType) or not isinstance(typ.axes[0], p.Variable):
         raise ValueError("the row count must be a symbolic extent")
@@ -113,12 +121,15 @@ def _update(run, local, where, *halo):
     return run(np.concatenate(rows))[start : start + len(local)].copy()
 
 
-def _native(schedule, names, output):
+def _native(schedule, names, output, *, reduce_last=False):
     call = schedule.compiled()
     lock = Lock()
 
     def run(*arrays):
-        result = np.zeros(arrays[0].shape, dtype=call.dtypes[output])
+        shape = arrays[0].shape
+        result = np.zeros(
+            shape[:-1] if reduce_last else shape, dtype=call.dtypes[output]
+        )
         with lock:
             call(**dict(zip(names, arrays, strict=True)), **{output: result})
         return result

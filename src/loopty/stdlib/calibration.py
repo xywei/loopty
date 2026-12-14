@@ -100,3 +100,43 @@ def fit(
     return Profile(
         1 / seconds, limit, fixed, link("upload", sent), link("download", received)
     )
+
+
+@dataclass(frozen=True)
+class Timings:
+    """Complete elapsed times for one fixed plan, one value per trial.
+
+    Preserve within-trial correlation by recording each whole run or
+    modeling its full critical path before summarizing across trials.
+    These descriptive statistics are not probabilistic guarantees.
+    """
+
+    plan: str
+    seconds: tuple[float, ...]
+
+    def __post_init__(self):
+        values = tuple(self.seconds)
+        if not isinstance(self.plan, str) or not self.plan.strip():
+            raise ValueError("supply a plan identifier")
+        if not values or any(
+            type(t) not in (int, float) or not isfinite(t) or t < 0 for t in values
+        ):
+            raise ValueError("expected nonnegative finite elapsed times")
+        object.__setattr__(self, "seconds", values)
+
+    def quantile(self, probability: float) -> float:
+        """Nearest rank. Half of four observations selects the second."""
+        from fractions import Fraction
+        from math import ceil
+
+        if type(probability) not in (int, float) or not 0 < probability <= 1:
+            raise ValueError("expected a probability in (0, 1]")
+        return sorted(self.seconds)[
+            ceil(Fraction(str(probability)) * len(self.seconds)) - 1
+        ]
+
+    def miss_rate(self, deadline: float) -> float:
+        """Fraction strictly later than the supplied deadline in seconds."""
+        if type(deadline) not in (int, float) or not isfinite(deadline) or deadline < 0:
+            raise ValueError("expected a nonnegative finite deadline")
+        return sum(t > deadline for t in self.seconds) / len(self.seconds)

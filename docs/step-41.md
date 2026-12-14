@@ -1,6 +1,6 @@
 # Step 41 · Choose GPUs under a deadline
 
-[All walkthroughs](showcases.md) · [Previous · Tune a lab workload](step-40.md)
+[All walkthroughs](showcases.md) · [Previous · Tune a lab workload](step-40.md) · [Next · Place data](step-42.md)
 
 You have 96 independent images. An eight-GPU machine can finish in
 290 seconds in this example. If you have ten minutes, can you pay less?
