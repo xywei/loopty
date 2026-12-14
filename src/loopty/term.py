@@ -880,6 +880,9 @@ class Term:
     post: Expression | None
     reflected: tuple[tuple[str, Expression], ...] = ()
     temporaries: tuple[tuple[str, ArrType], ...] = ()
+    #: The temporaries a kernel declares ``Scratch[...]``: its own arrays, which
+    #: no caller passes and which it reads only where it wrote them.
+    scratch: tuple[str, ...] = ()
     offsets: tuple[tuple[str, str | None], ...] = ()
     where: str = ""
     temporaries_like: tuple[tuple[str, str], ...] = ()

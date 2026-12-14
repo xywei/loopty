@@ -2851,9 +2851,19 @@ def kernel_definedness_facts(
     cannot list (an index that is not affine, the length of a ragged row)
     leaves the array without one too. A program's arrays are its
     :func:`definedness_facts`'.
+
+    A kernel's scratch (``Scratch[...]``, :attr:`loopty.term.Term.scratch`)
+    holds nothing when it is called, so its fact is owed: a read that no
+    earlier write precedes is refuted, with the read.
     """
-    if term.scopes or term.temporaries:
+    if term.scopes or set(dict(term.temporaries)) - set(term.scratch):
         return []
+    if term.temporaries:
+        import dataclasses
+
+        term = dataclasses.replace(
+            term, params=(*term.params, *term.temporaries), temporaries=()
+        )
     from loopty.obligations import defined_obligation, stated_writers, written_before
 
     facts: list[Fact] = []
@@ -2877,7 +2887,9 @@ def kernel_definedness_facts(
         if not places:
             continue
         try:
-            found = written_before(term, array, writers, places)
+            found = written_before(
+                term, array, writers, places, owed=array in term.scratch
+            )
         except Exception:  # noqa: BLE001 - a question isl cannot be asked owes nothing
             found = None
         if found is None:
@@ -4462,6 +4474,16 @@ def facts_for(
     """
     owner = owner or term.name
     key = {"module": module, "line": line}
+    if term.scratch and not term.scopes and not (
+        set(dict(term.temporaries)) - set(term.scratch)
+    ):
+        # a kernel's scratch owes what an array of its own owes: its accesses
+        # in bounds, its writes distinct, and every read written before
+        import dataclasses
+
+        term = dataclasses.replace(
+            term, params=(*term.params, *term.temporaries), temporaries=()
+        )
     declared = dict.fromkeys(
         typ.layout
         for _, typ in (*term.params, *term.temporaries)

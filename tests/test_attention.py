@@ -39,7 +39,7 @@ import pytest
 
 pytest.importorskip("loopy")
 
-from loopty import Arr, Fin, Where, kernel, reduce_sum  # noqa: E402
+from loopty import Arr, Fin, Scratch, Where, kernel, reduce_sum  # noqa: E402
 from loopty.math import exp  # noqa: E402
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -54,7 +54,7 @@ def causal_softmax(
     k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Arr[
+    s: Scratch[
         Where[
             b : Fin[nb],  # noqa: F821
             h : Fin[GROUP * nkv],  # noqa: F821
@@ -217,8 +217,9 @@ def test_the_cpu_schedule_is_threads_lanes_and_the_host_isa(attention):
     from loopty.executor import emit_code
 
     code = emit_code(attention.cpu)
-    assert code.count("#pragma omp parallel for") == 2
-    assert "#pragma omp simd" in code
+    # the heads on threads: each row's scores and its walk are one loop nest,
+    # the scores kept one row per head
+    assert code.count("#pragma omp parallel for") == 1
     flags = attention.cpu.kernel.default_entrypoint.options.build_options
     assert "-march=native" in flags and "-fopenmp" in flags
     # single precision throughout: the exponential and the maximum are float's
@@ -446,6 +447,86 @@ def test_the_derivation_rows_are_proved_with_mathlib(attention, lean):
 # }}}
 
 
+# {{{ FlashAttention's memory: the scores the kernel's own, one row at a time
+
+
+@kernel
+def stale(
+    x: Arr[Fin[n], np.float32],  # noqa: F821
+    t: Scratch[Fin[n], np.float32],  # noqa: F821
+    y: Arr[Fin[n], np.float32],  # noqa: F821
+):
+    """t read before it is written: a scratch holds nothing when the kernel starts."""
+    for i in y.dom:
+        y[i] = t[i] + x[i]
+    for i in t.dom:
+        t[i] = x[i]
+
+
+def test_a_kernels_scratch_is_no_argument(attention):
+    """The scores are the kernel's own: no caller passes them, the term keeps them
+    with the arrays the kernel makes, and the run compares the output alone."""
+    term = attention.sliding_window.term
+    assert "s" not in dict(term.params) and "s" in dict(term.temporaries)
+    assert term.scratch == ("s",)
+    data = attention.make_inputs(n=13, seed=3)
+    assert "s" not in data
+    attention.sliding_window(**data)
+    worst = np.abs(
+        data["o"].numpy() - attention.reference(data, "sliding_window")
+    ).max()
+    assert worst <= attention.tolerance(data)
+    from loopty.executor import LoopyExecutor, differences
+
+    fact = LoopyExecutor().differential(
+        attention.sliding_window,
+        attention.streamed,
+        attention.make_inputs(n=13, seed=3),
+    )
+    assert [line.split(":")[0] for line in differences(fact)] == ["o"]
+
+
+def test_a_scratch_read_before_it_is_written_is_refuted_naming_the_read():
+    from loopty.oracle import IslOracle
+
+    (fact,) = [fact for fact in stale.facts() if fact.kind == "definedness"]
+    assert "every cell of t that y[i] = t[i] + x[i]" in " ".join(fact.statement.split())
+    settled = IslOracle().establish(fact)
+    assert settled.status.value == "refuted", settled.provenance
+    assert settled.provenance["reason"] == (
+        "(0) is one of the reads of t that no earlier write of it precedes at [n=1]"
+    )
+
+
+def test_the_scores_are_kept_one_row_per_head(attention):
+    """FlashAttention never holds the score matrix: each row's scores are computed
+    beside its walk and kept in WINDOW cells per head, not nb * nh * n * n."""
+    from loopty.executor import emit_code
+
+    code = emit_code(attention.two_slots)
+    assert f"float s_window[2 * nkv * {attention.WINDOW}];" in code
+    assert "s[" not in code.replace("s_window[", "")
+    data = attention.make_inputs(n=17, seed=5)
+    out = _compiled(attention.two_slots, data)
+    worst = np.abs(out - attention.reference(data, "sliding_window")).max()
+    assert worst <= attention.tolerance(data)
+
+
+def test_the_first_blocks_maximum_is_computed_once(attention):
+    """With no sink term m starts at the largest score of the row's first block, and
+    that block's step copies it rather than taking the maximum again."""
+    listing = attention.streaming(causal_softmax).listing()
+    assert "    m[b, h, i, t + 1] = m[b, h, i, t]\n" in listing
+    assert "the row's first block, whose largest is m's start; offset" in listing
+    assert listing.count("reduce_max(") == 2
+    assert (
+        "# if e = 0 and t > 0: each block of the row, after the one before" in listing
+    )
+
+
+# }}}
+
+
 # {{{ the derived loop, printed
 
 
@@ -513,8 +594,9 @@ def test_one_slot_is_refused_with_the_read_that_sees_it_overwritten(attention):
 
 def test_two_slots_keep_every_read(attention):
     facts = [fact for fact in attention.two_slots.facts() if fact.kind == "no-clobber"]
-    assert [fact.status.value for fact in facts] == ["decided"] * 3
+    assert [fact.status.value for fact in facts] == ["decided"] * 4
     assert {fact.statement.split(" sees")[0] for fact in facts} == {
+        "no read of sliding_window.s",
         "no read of streamed.m",
         "no read of streamed.l",
         "no read of streamed.O",
@@ -657,13 +739,6 @@ STORY = [
         "isl",
         "attention.py",
         "the order after parallel(sliding_window.o.h) runs every dependence of "
-        "sliding_window forward",
-    ),
-    (
-        "decided",
-        "isl",
-        "attention.py",
-        "the order after simd(sliding_window.s.j) runs every dependence of "
         "sliding_window forward",
     ),
 ]

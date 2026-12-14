@@ -111,12 +111,32 @@ class ArrSpec:
     axes: tuple[Any, ...]
     dtype: Any
     layout: Layout | None = None
+    #: Written ``Scratch[...]``: the kernel's own array, which no caller passes.
+    scratch: bool = False
 
     def __repr__(self) -> str:
         inner = ", ".join(repr(a) for a in (*self.axes, self.dtype))
         if self.layout is not None:
             inner += f", {self.layout.name}"
-        return f"Arr[{inner}]"
+        return f"{'Scratch' if self.scratch else 'Arr'}[{inner}]"
+
+
+class Scratch:
+    """``s: Scratch[Where[...], Real]``: an array the kernel writes and reads, its own.
+
+    Read: "s is the kernel's scratch". It is written as an array parameter is,
+    and the body stores and reads it as any array; no caller passes it. A
+    native call makes it, over its declared domain, and the term keeps it
+    among the arrays the kernel makes (:attr:`loopty.term.Term.temporaries`),
+    so a compiled schedule declares it, ``contract`` may keep it in the
+    cells live at once, and the run compares the kernel's outputs only.
+    """
+
+    def __class_getitem__(cls, item: Any) -> ArrSpec:
+        """``Scratch[Fin[n], ..., Real]``, as ``Arr[...]`` is written."""
+        from dataclasses import replace
+
+        return replace(Arr[item], scratch=True)
 
 
 class Dom:

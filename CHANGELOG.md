@@ -6,6 +6,21 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- `Scratch[...]`: an array parameter the kernel writes and reads as its own,
+  which no caller passes. A native call makes it; the term keeps it among the
+  arrays the kernel makes, so a compiled schedule declares it, `contract` may
+  keep it in the cells live at once, and the run compares the outputs alone.
+  The kernel owes that every cell of it read was written before, and a read
+  no earlier write precedes is refuted with the read. In
+  `examples/attention.py` the scores are scratch, and `two_slots` computes
+  each row's scores beside its walk (`fuse(s.i, o.i)`) and keeps one row per
+  head (`contract(s, lambda b, h, i, j: (h, j % WINDOW))`): the score matrix
+  is never held. A statement's sum held in a private temporary now moves
+  with its statement under a fusion, which such a schedule needs.
+- With no start, `offset`'s running maximum starts at the largest exponent of
+  the row's first block, and that block's step copies it rather than taking
+  the maximum again.
+
 - The rows of `split`, `running` and `offset` are stated for Lean: for every
   instance of the output after the step, what it stores equals what it stored
   before, with the program's own store equations as hypotheses and one

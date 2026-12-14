@@ -151,6 +151,30 @@ What stays tested, and why:
 isl decides the index conditions: blocks with a key, consecutive blocks, the
 states' bounds and distinct writes, and the no-clobber of a contraction.
 
-The scores are still stored in full: `s` is an argument of the kernel. The
-weights `exp(s - m)` are computed once for `l` and once per output column for
-`O`.
+## The scores, the kernel's own
+
+`s: Scratch[...]` declares the scores the kernel's scratch: the body writes
+and reads them, and no caller passes them. A native call makes the array; the
+term keeps it with the arrays the kernel makes, so a compiled schedule
+declares it and the run compares the output alone; and the kernel owes that
+every cell it reads was written before (a read of a scratch that no earlier
+write precedes is refuted, with the read). With the scores the kernel's own,
+two existing casts keep them one row at a time:
+
+```python
+schedule.fuse(f.s.i, f.o.i)                          # each row's scores, then its walk
+        .contract(f.s, lambda b, h, i, j: (h, j % W))  # one row of scores per head
+```
+
+isl decides both, as for any fusion and contraction. Fusing the scores' block
+loop with the walk's (`split(f.s.j, B)`, `fuse(f.s.j.outer, f.o.j.outer)`),
+which would keep one block, is refused by the fusion's dependence check for
+now, so a row is kept.
+
+With no start, `m` starts at the largest exponent of the row's first block,
+and that block's step copies it, `m[t + 1] = m[t]`, instead of taking the
+maximum again. Over the reals any offset is exact, so the row's reason is
+unchanged.
+
+The weights `exp(s - m)` are still computed once for `l` and once per output
+column for `O`.

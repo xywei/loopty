@@ -444,6 +444,7 @@ def _shown(expr: Any, spelled: Mapping[str, str]) -> str:
 BEFORE_FIRST = "the cell before the row's first block"
 EACH_BLOCK = "each block of the row, after the one before"
 AFTER_LAST = "after the row's last block"
+FIRST_BLOCK = "the row's first block, whose largest is m's start"
 
 
 @dataclass(frozen=True)
@@ -464,6 +465,9 @@ class State:
     start_value: Any
     body: Any
     pinned: tuple[str, ...] = ()
+    #: The ids of the statements that copy the start at the row's first block,
+    #: where the start is that block's own maximum (:func:`offset_term`).
+    copies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1337,10 +1341,43 @@ def offset_term(
     else:
         largest = exponent
     step_id = _fresh(f"{keep}_step", taken)
+    copies: list[Stmt] = []
+    step_domain = at_blocks
+    if not own_start and block_domain is not None:
+        # m starts at the largest exponent of the row's first block, so that
+        # block's step only copies it: the maximum is not computed twice. Over
+        # the reals any offset is exact, so the row's reason is unchanged.
+        for piece in _pieces(_meet(at_first, at_blocks)):
+            identifier = _fresh(f"{keep}_first", taken)
+            copies.append(
+                Stmt(
+                    id=identifier,
+                    inames=walk.loops,
+                    domain=piece,
+                    assignee=Access(keep, tuple(after_cell)),
+                    expr=m_old,
+                    kind="assign",
+                    guard=None,
+                    where=where,
+                    text=f"{keep}[{shown_after}] = {keep}[{shown_index}]",
+                    spelled=first_any.spelled,
+                    role=FIRST_BLOCK,
+                )
+            )
+            made.append((identifier, made_by))
+        step_domain = _meet(at_blocks, _shifted(at_blocks, t, 1))
+        largest = dataclasses.replace(
+            largest,
+            domain=_meet(
+                _over(largest.domain, _dims(largest.domain)),
+                _over(step_domain, _dims(largest.domain)),
+            ),
+            outer=step_domain,
+        )
     m_step = Stmt(
         id=step_id,
         inames=walk.loops,
-        domain=at_blocks,
+        domain=step_domain,
         assignee=Access(keep, tuple(after_cell)),
         expr=prim.Call(Var("fmax"), (m_old, largest)),
         kind="assign",
@@ -1388,7 +1425,7 @@ def offset_term(
         else stmts[identifier]
         for identifier in walk.stmts
     ]
-    new = [*new_starts, *starts_now, m_step, *steps_now, *outputs]
+    new = [*new_starts, *starts_now, *copies, m_step, *steps_now, *outputs]
     block = old[0].order[0] if old and old[0].order else 0
     placed = [
         dataclasses.replace(stmt, order=(block, *([0] * len(walk.loops)), position))
@@ -1419,12 +1456,20 @@ def offset_term(
             (keep, ArrType(axes=shape, dtype=element, ragged=(False,) * len(shape))),
         ),
     )
+    copy_ids = tuple(copy.id for copy in copies)
     kept = tuple(
         Kept(keep, identifier, index, tuple(spelled.get(n, n) for n in index), shape)
-        for identifier in (*m_start_ids, step_id)
+        for identifier in (*m_start_ids, *copy_ids, step_id)
     )
     state = State(
-        keep, index, tuple(m_start_ids), step_id, start_exponent, exponent, pins
+        keep,
+        index,
+        tuple(m_start_ids),
+        step_id,
+        start_exponent,
+        exponent,
+        pins,
+        copies=copy_ids,
     )
     info = dataclasses.replace(walk, offset=state, made=tuple(made), read_as=read_as)
     return after, info, kept

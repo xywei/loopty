@@ -427,8 +427,50 @@ class Kernel(_Decorated):
             self._returns = returned_sort(self.annotations.get("return"))
         return self._returns
 
+    @property
+    def scratch(self) -> tuple[str, ...]:
+        """The parameters written ``Scratch[...]``: the kernel's own arrays."""
+        return tuple(
+            name
+            for name, annotation in self.annotations.items()
+            if isinstance(annotation, ArrSpec) and annotation.scratch
+        )
+
+    def _with_scratch(self, args: tuple, kwargs: dict) -> dict:
+        """``kwargs`` with an array made for each scratch parameter not given.
+
+        Over its declared domain, at the sizes the other arguments give, and
+        zero, as ``Arr.zeros`` makes it: the body stores each cell before it
+        reads it, which the kernel's definedness fact says.
+        """
+        scratch = self.scratch
+        if not scratch:
+            return kwargs
+        bound = self._bound(args, kwargs)
+        missing = [name for name in scratch if name not in bound]
+        if not missing:
+            return kwargs
+        from loopty.contract import resolve_sizes
+
+        sizes = resolve_sizes(
+            {k: v for k, v in self.arg_types.items() if k not in missing}, bound
+        )
+        out = dict(kwargs)
+        for name in missing:
+            typ = self.arg_types[name]
+            if typ.domain is not None:
+                needed = {size: sizes[size] for size in typ.domain.size_names()}
+                out[name] = Arr.zeros(typ.domain, typ.dtype, **needed)
+            else:
+                from lanky.terms import evaluate
+
+                shape = tuple(int(evaluate(term, sizes)) for term in typ.shape_terms)
+                out[name] = Arr.zeros(shape, typ.dtype)
+        return out
+
     def _native(self, args: tuple, kwargs: dict) -> Any:
         """The native run of the body: the contract, the copies, the call."""
+        kwargs = self._with_scratch(args, kwargs)
         bound = self._bound(args, kwargs)
         layout = declared_layout(tuple(self.arg_types.items()))
         check_arguments(
