@@ -28,6 +28,14 @@ you can step through. You can start anywhere.
 | [14 · Price a batch](step-14.md) | E-graph search, `@claim`, rewrite, proof gate | A counterexample to a shortcut |
 | [15 · Calibrate sensors](step-15.md) | NumPy tracing, Pytato, C intrinsics, FMA | Check two implementations |
 | [16 · Record a heat pulse](step-16.md) | Wavefront, skew, tile, `@layout` | A rejected schedule and its repair |
+| [17 · Find image edges](step-17.md) | Automatic output allocation, evaluate | One function call before scheduling |
+| [18 · Divide a satellite image](step-18.md) | Symbolic footprints, distributed strips, halos | A trillion pixels without allocating them |
+| [19 · Transpose a detector tile](step-19.md) | OpenCL, scratch layout, bank conflicts | The effect of a padded row |
+| [20 · Stream image strips](step-20.md) | Asynchronous copies, double buffering, rotation | Wait before recycling a slot |
+| [21 · Match signal templates](step-21.md) | CUDA tensor cores, warp fragments | Divide a contraction among warps |
+| [22 · Simulate light absorption](step-22.md) | Heterogeneous cluster, SSH, OpenCL, latency, bandwidth | When to skip a fast worker |
+| [23 · Measure a thin pipe wall](step-23.md) | Numerical contracts, error budget | Cancellation in a thin wall |
+| [24 · Replay a filter schedule](step-24.md) | Agent search, recipe replay, evidence | Detect a changed implementation |
 
 For Steps 01 onward use the [development setup](setup.md). Run
 `python step_07.py` for example. The small checks run on a CPU.
@@ -41,6 +49,7 @@ memory and the required accuracy. An agent can try tile widths within
 that budget. Ask it to show the moved samples, test a short final tile
 and compare the result with the serial loop before timing. In Step 14
 the input range itself decides whether a rewrite is acceptable.
+[Step 24](step-24.md) saves an agent’s choice and rechecks it on new data.
 
 Use **Back** to undo a change in a diagram. For steps with an execution
 timeline, pick an event to inspect its inputs, ordering and evidence.

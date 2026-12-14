@@ -157,8 +157,9 @@ tree, one set of coefficients and one device:
   computes the target's scaled offsets `x` and `y` inside the sum, at every
   term, as loopty's code of the example did before it computed them once per
   target (#270). On the C target it is built with the flags loopty builds its kernels with,
-  `-fwrapv` beside loopy's own, which changes the code GCC makes; `--no-wrapv`
-  builds it with loopy's flags alone;
+  `-fwrapv -fno-math-errno` (`loopty.lower.C_FLAGS`) beside loopy's own, which
+  changes the code GCC makes; `--no-wrapv` builds it with loopy's flags alone,
+  without either;
 - loopty's schedules of the example, written out at the order asked for,
   lowered by loopty and called as the loopy kernel they are: `fused`, which
   keeps every box's triangle in the array the program makes, and

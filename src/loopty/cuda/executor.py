@@ -24,6 +24,15 @@ The kernel's integer arguments, the sizes, are read off the arrays where an
 array's shape names one (an extent ``n`` or ``128 * n``) and may be passed
 by name. The grid and the block are loopy's, at those sizes.
 
+loopy writes the device function with the arguments its body reads, in the
+order the kernel declares them, and leaves out the others (a size that only
+names another array's extent, an array the body never touches). A launch
+passes exactly the parameters of that generated function, in its order
+(:attr:`CudaKernel.signature`): every declared argument is still checked,
+and an argument the function does not take is not passed. A parameter of
+the generated function that no argument fills (a temporary in global memory,
+which loopy's caller would allocate) is refused when the kernel is built.
+
 A call returns once the kernel is queued on the stream: ``stream`` is any
 object with ``__cuda_stream__`` (a CuPy or ``cuda.core`` stream), and the
 legacy default stream when not given, the one CuPy and PyTorch use unless
@@ -167,6 +176,46 @@ def _arguments(kernel: Any) -> tuple[_Argument, ...]:
     return tuple(out)
 
 
+def _signature(t_unit: Any, name: str,
+               arguments: tuple[_Argument, ...]) -> tuple[str, ...]:
+    """The parameters of the device function loopy writes for ``name``, in order.
+
+    Read from the declaration in loopy's generated device program, not from
+    the kernel's argument list: loopy leaves out an argument the body does
+    not read. A parameter that is not one of ``arguments`` is refused, with
+    the generated declaration.
+    """
+    import loopy as lp
+    from cgen import Collection, FunctionBody, FunctionDeclaration
+
+    programs = [p for p in lp.generate_code_v2(t_unit).device_programs
+                if p.name == name]
+    if len(programs) != 1:
+        raise ValueError(
+            f"loopy writes {len(programs)} device functions named {name}; a "
+            "CUDA call launches one"
+        )
+    node = programs[0].ast
+    if isinstance(node, Collection):
+        node = next(part for part in node.contents if isinstance(part, FunctionBody))
+    node = node.fdecl
+    while not isinstance(node, FunctionDeclaration):
+        node = node.subdecl
+    params = tuple(str(decl.name) for decl in node.arg_decls)
+    declared = {a.name for a in arguments}
+    extra = [p for p in params if p not in declared]
+    if extra:
+        line = " ".join(" ".join(node.generate()).split())
+        raise ValueError(
+            f"the device function loopy writes for {name} takes "
+            f"{', '.join(extra)}, which is not an argument of the kernel, so a "
+            f"call has nothing to pass there: {line}. A temporary in global "
+            "memory is one such parameter; declare it an argument, or keep it "
+            "in private or local memory"
+        )
+    return params
+
+
 def _evaluate(expr: Any, sizes: Mapping[str, int]) -> int:
     from pymbolic import evaluate
 
@@ -209,6 +258,11 @@ class CudaKernel:
         kernel = t_unit.default_entrypoint
         self.name: str = kernel.name
         self.arguments = _arguments(kernel)
+        #: The parameters of the generated device function, in its order:
+        #: what a launch passes (loopy leaves out an argument the body does
+        #: not read).
+        self.signature: tuple[str, ...] = _signature(t_unit, self.name,
+                                                     self.arguments)
         self.device = device
         gsize, lsize = kernel.get_grid_size_upper_bounds_as_exprs(
             t_unit.callables_table)
@@ -269,8 +323,9 @@ class CudaKernel:
              device: int | None) -> _Packed:
         """Check each array against its argument and lay out the launch's values.
 
-        Every refusal names the argument and says what differs. Separate from
-        the launch, so that the checks are tested without a device.
+        Every refusal names the argument and says what differs. The values are
+        those of :attr:`signature`, in its order. Separate from the launch, so
+        that the checks are tested without a device.
         """
         missing = [a.name for a in self.arguments if a.array and a.name not in views]
         if missing:
@@ -282,15 +337,16 @@ class CudaKernel:
             view = views[argument.name]
             read[argument.name] = self._as_read(argument, view, device)
         sizes = self._sizes(read, given)
-        values = []
+        value_of = {}
         for argument in self.arguments:
             if argument.array:
                 view = read[argument.name]
                 self._check_layout(argument, view, sizes)
-                values.append(np.uint64(view.pointer))
+                value_of[argument.name] = np.uint64(view.pointer)
             else:
-                values.append(argument.dtype.type(sizes[argument.name]))
-        return _Packed(tuple(values), sizes)
+                value_of[argument.name] = argument.dtype.type(sizes[argument.name])
+        # Every argument is checked; only the generated function's are passed.
+        return _Packed(tuple(value_of[name] for name in self.signature), sizes)
 
     def _as_read(self, argument: _Argument, view: ArrayView,
                  device: int | None) -> ArrayView:
@@ -401,7 +457,7 @@ class CudaKernel:
 
 @dataclass(frozen=True)
 class _Packed:
-    """A launch's values, in the kernel's order, and the sizes it was made at."""
+    """A launch's values, in the generated function's order, and its sizes."""
 
     values: tuple[Any, ...]
     sizes: dict[str, int]

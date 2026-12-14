@@ -163,3 +163,7 @@ wildcards, failed workers, arbitrary loops or hardware forward progress.
 
 Try [Step 07](step-07.md) to derive transfers from a tiled loop and
 [Step 08](step-08.md) to combine results across workers.
+
+To plan larger workloads, [Step 18](step-18.md) computes boundary sets
+symbolically. [Step 22](step-22.md) assigns unequal batches to computers
+with different throughput, memory limits and communication costs.

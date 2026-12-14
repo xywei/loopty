@@ -24,3 +24,10 @@
 #trace #portable button{margin:.2rem;overflow-wrap:anywhere}
 #trace #portable button[aria-pressed=true]{color:white;background:#075649}
 #trace #portable pre{color:#183b35;overflow-wrap:anywhere}
+#fleet{margin:1rem 0;padding:1.1rem;background:white;border:1px solid var(--rule);border-radius:.6rem;font-variant-numeric:tabular-nums}
+#fleet label{display:block;font-weight:600}
+#fleet input{display:block;width:100%;margin:.5rem 0 1rem;accent-color:var(--green)}
+#fleet div{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+#fleet progress{flex:1;min-width:4rem;accent-color:var(--green)}
+#fleet span{width:12rem}
+#fleet>output{display:block;border-top:1px solid var(--rule);padding-top:.6rem;margin-top:.6rem}

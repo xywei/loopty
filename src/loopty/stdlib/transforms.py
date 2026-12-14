@@ -174,3 +174,66 @@ def compare_transforms(
     if forward.result is not None and reverse.result is not None:
         report = compare(forward.result, reverse.result, **checks)
     return Interaction(forward, reverse, report)
+
+
+def record(name: str, schedule: Schedule) -> dict:
+    """Describe one named recipe's result as JSON-compatible observations.
+
+    Include schedule fact summaries and a fingerprint of generated source.
+    These are observations for detecting drift, not a proof, an executable
+    recipe or a fingerprint of the compiled binary. Preserve the original
+    driver, its inputs, environment and any measurements alongside the record.
+    """
+    from hashlib import sha256
+
+    from loopty.executor import emit_code
+
+    if type(name) is not str or not name:
+        raise ValueError("choose a nonempty recipe name")
+    facts = [
+        {
+            "id": f.id,
+            "kind": f.kind,
+            "statement": f.statement,
+            "status": f.status.value,
+            "decided_by": f.decided_by,
+            "rests_on": list(f.rests_on),
+        }
+        for f in schedule.facts()
+    ]
+    return {
+        "format": "loopty.recipe.v1",
+        "recipe": name,
+        "schedule": schedule.key,
+        "history": list(schedule.history),
+        "sizes": schedule.sizes,
+        "facts": facts,
+        "source_sha256": sha256(emit_code(schedule).encode()).hexdigest(),
+    }
+
+
+def replay(base: Schedule, recipes: Mapping[str, Transform], saved: dict) -> Schedule:
+    """Reapply one trusted local recipe and compare the new observations.
+
+    Pass a finite mapping of pure recipes you permit. No recorded source,
+    fact, option or step is executed. The name selects a local callable.
+    Recheck correctness and performance on your data after replay.
+    """
+    import json
+
+    if type(saved) is not dict or saved.get("format") != "loopty.recipe.v1":
+        raise ValueError("unknown recipe record format")
+    name = saved.get("recipe")
+    allowed = dict(recipes)
+    if type(name) is not str or name not in allowed:
+        raise ValueError("unknown recipe name")
+    result = _apply(allowed[name], base)
+    actual = record(name, result)
+    if saved.keys() != actual.keys():
+        raise ValueError("recipe record has missing or unexpected fields")
+    for key in actual:
+        if json.dumps(saved[key], sort_keys=True) != json.dumps(
+            actual[key], sort_keys=True
+        ):
+            raise ValueError(f"recipe replay differs in {key}")
+    return result

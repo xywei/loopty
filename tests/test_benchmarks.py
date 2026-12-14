@@ -157,14 +157,16 @@ def test_the_c_mode_times_the_three_programs_with_one_set_of_flags(
             "loopty on C, fused and contracted",
         ]
         assert all(float(row["agree"]) <= driver["AGREEMENT"] for row in rows)
-        assert {row["flags"] for row in rows} == {f"-std=c99 -O3 -fPIC -fwrapv {flags}"}
+        assert {row["flags"] for row in rows} == {
+            f"-std=c99 -O3 -fPIC -fwrapv -fno-math-errno {flags}"
+        }
         assert {row["platform"] for row in rows} == {"C target, one thread"}
     capsys.readouterr()
     # two sets of flags are two measurements, each in a table of its own
     driver["main"](["report", *paths])
     out = capsys.readouterr().out
     assert out.count("weak_grad: GDOFs/s") == 2
-    assert "built with -std=c99 -O3 -fPIC -fwrapv -O1" in out
+    assert "built with -std=c99 -O3 -fPIC -fwrapv -fno-math-errno -O1" in out
     assert out.count("| loopty on C, fused and contracted | ") == 2
 
 
