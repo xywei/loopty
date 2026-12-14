@@ -33,6 +33,10 @@ All notable changes to loopty are recorded here. The format follows
 - Add standalone Steps 00 and 07–16 with a searchable task index. Generate
   the warp schedules in Step 02 and allow Real and Nat scratch arrays.
 
+- Add persistent numeric workers over SSH and local pipes, stage timing,
+  resident handles, transfer overlap, nested device batches, opt-in
+  reassignment of lost independent work and ordered collective gathering.
+  Steps 25–32 show setup and a joint recipe and placement search.
 - Infer and allocate a single dense output with `loopty.stdlib.execution.evaluate`.
   Describe symbolic strips, cost independent batches over asymmetric links
   and run them on different workers. See Steps 17, 18 and 22.

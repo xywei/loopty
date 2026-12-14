@@ -14,17 +14,11 @@ besides the Python environment. Use --rows to change the number of samples.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import math
-import re
-import struct
-import subprocess
-import sys
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
+from functools import partial
 from itertools import accumulate
-from pathlib import Path
 from statistics import median
-from threading import Timer
 from time import perf_counter
 
 import numpy as np
@@ -34,6 +28,7 @@ from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.instructions import Group
 from loopty.math import exp
 from loopty.stdlib.batches import Batch, Link, Profile
+from loopty.stdlib.workers import Worker, serve
 
 BANDS = 64
 LIMIT = 1_000_000
@@ -193,96 +188,8 @@ def timelines():
 # 4. A trusted worker reads bounded frames of little-endian binary64.
 # No Python objects or executable code are received. Check the exact
 # script digest before the first request. Compile locally on each CPU.
-def version():
-    return hashlib.sha256(Path(__file__).read_bytes()).digest()
-
-
-def read(stream, size):
-    value = stream.read(size)
-    if len(value) != size:
-        raise EOFError("incomplete worker response")
-    return value
-
-
-def send(stream, array):
-    stream.write(struct.pack("<I", len(array)))
-    stream.write(array.astype("<f8", copy=False).tobytes())
-    stream.flush()
-
-
-def receive(stream, expected=None):
-    header = stream.read(4)
-    if not header and expected is None:
-        return None
-    if len(header) != 4:
-        raise EOFError("missing batch length")
-    (n,) = struct.unpack("<I", header)
-    if not 1 <= n <= LIMIT or expected is not None and n != expected:
-        raise ValueError("unexpected batch length")
-    return np.frombuffer(read(stream, 8 * n), dtype="<f8").astype(np.float64)
-
-
-def serve():
-    run = cpu()
-    out = sys.stdout.buffer
-    out.write(version())
-    out.flush()
-    while (x := receive(sys.stdin.buffer)) is not None:
-        send(out, run(x))
-
-
-@contextmanager
-def session(command, timeout=120):
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
-
-        @contextmanager
-        def deadline():
-            # SSH keepalives detect a broken link. A live link can still
-            # have a stalled application, so bound each exchange too.
-            timer = Timer(timeout, p.kill)
-            timer.start()
-            try:
-                yield
-            finally:
-                timer.cancel()
-                timer.join()
-
-        try:
-            with deadline():
-                digest = read(p.stdout, 32)
-            if digest != version():
-                raise ValueError("worker script differs")
-
-            def call(data):
-                with deadline():
-                    send(p.stdin, data)
-                    return receive(p.stdout, len(data))
-
-            yield call
-        finally:
-            p.stdin.close()
-            try:
-                p.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                p.kill()
-
-
 def remote(alias):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", alias):
-        raise ValueError("use a configured SSH host alias")
-    return session(
-        [
-            "ssh",
-            "-T",
-            "-oBatchMode=yes",
-            "-oStrictHostKeyChecking=yes",
-            "-oConnectTimeout=10",
-            "-oServerAliveInterval=15",
-            "-oServerAliveCountMax=2",
-            alias,
-            "cd loopty-worker && exec .venv/bin/python step_22.py --worker",
-        ]
-    )
+    return Worker(__file__, host=alias).connect()
 
 
 # 5. Fit a warm end-to-end profile. This includes transfers, so adding
@@ -340,7 +247,7 @@ if __name__ == "__main__":
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        serve()
+        serve(__file__, {"run": cpu()})
     elif args.ssh or args.opencl:
         with ExitStack() as stack:
             functions = {"cpu": cpu()}
@@ -349,7 +256,8 @@ if __name__ == "__main__":
             for alias in args.ssh:
                 if alias in functions:
                     parser.error("use distinct worker names")
-                functions[alias] = stack.enter_context(remote(alias))
+                worker = stack.enter_context(remote(alias))
+                functions[alias] = partial(worker.call, "run")
             check(args.rows, functions)
     else:
         check(args.rows)

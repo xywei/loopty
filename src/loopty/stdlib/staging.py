@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import CancelledError, Future
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import chain
@@ -169,3 +169,29 @@ class Rotation:
             for request in pending.values():
                 with suppress(CancelledError):
                     request.exception()
+
+    def prefetch[T](
+        self,
+        count: int,
+        *,
+        fetch: Callable[[int], T],
+        consume: Callable[[int, T], None],
+    ) -> None:
+        """Overlap ordered calls to one blocking link with local consumption.
+
+        At most stages transfers can be queued, running or awaiting consumption.
+        One background thread owns fetch, so a single synchronous connection is
+        enough. Give each panel its own storage and finish all uses in consume.
+        A failed operation drains accepted transfers before returning control.
+        """
+        pending = {}
+        with ThreadPoolExecutor(max_workers=1) as link:
+
+            def issue(i, slot):
+                pending[slot] = link.submit(fetch, i)
+                return pending[slot]
+
+            def read(i, slot):
+                consume(i, pending.pop(slot).result())
+
+            self.run(count, issue=issue, consume=read)

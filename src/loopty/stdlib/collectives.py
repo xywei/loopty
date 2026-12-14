@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
 from loopty.effects import Event, _name
 from loopty.execution import ExecutionPlan
 from loopty.instructions import Group
+from loopty.stdlib.observations import ErrorBudget
 from loopty.stdlib.progress import Protocol, handoff
 
 __all__ = ["broadcast", "reduce"]
@@ -117,6 +118,37 @@ class _Collective:
                 value = self.combine(slots[receiver], value)
             slots[receiver] = value
         return {m: slots[m] for m in self.outputs}
+
+    def gather(
+        self,
+        arrivals: Iterable[tuple[str, Any]],
+        *,
+        reference: Any,
+        budget: ErrorBudget,
+    ) -> Any:
+        """Check a finite numerical reduction at the coordinator.
+
+        Tag each contribution with a logical group member. These names
+        and their order stay fixed even if the workers or arrival order
+        change. Reject missing or duplicate contributions. Return the root
+        value only after checking it against the caller's reference.
+
+        The reduction protocol describes logical operations. No worker
+        connections are required here. Identical operands and deterministic
+        combine are prerequisites for identical bits across runs.
+        """
+        if self.combine is None:
+            raise ValueError("gather requires a reduction")
+        values = {}
+        for member, value in arrivals:
+            if member in values:
+                raise ValueError(f"duplicate contribution from {member}")
+            values[member] = value
+        total = self.evaluate(values)[self.root]
+        check = budget(total, reference)
+        if not check.equal:
+            raise ValueError(f"reduction exceeds error budget: {check.witness}")
+        return total
 
 
 def reduce(

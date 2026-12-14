@@ -113,6 +113,26 @@ allowed Python callables in the local driver. Recheck on independent inputs.
 For a small numerical sample use [Step 23](../../../examples/steps/step_23.py)
 to check every edit against one fixed reference and application tolerance.
 
+## Search local recipes and placement together
+
+Use [Step 32](../../../examples/steps/step_32.py) as a bounded example.
+Run `python examples/steps/step_32.py --try lanes --save first.json`,
+then compare with `--try factor lanes both --save combined.json`.
+The default prices are illustrative. Inspect `choices` for shifts in the
+best partition and `checks` for the weakest rewrite evidence. Compare
+against placement alone by running `--try plain`. Record the input
+domain that makes each rewrite safe and retain the unmodified local
+kernel. Keep the search policy in the driver.
+
+With an approved worker, use `--ssh ALIAS` for real measurements.
+Count all active worker, recipe and size combinations against the budget.
+Step 32's full menu uses 32 combinations with four calls each, then
+eight paired rounds for the frozen winner and direct local baseline.
+Compare `held_out` in seconds, including remote transfer and assembly.
+Keep SSH aliases and addresses out of shared evidence. Replay with
+`--replay combined.json` to check the recorded choice locally. Repeating
+a measured search requires a fresh run on the intended hardware.
+
 ## Save and replay a research record
 
 Keep one [record](scripts/research_record.py) per bounded batch, including

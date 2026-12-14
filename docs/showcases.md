@@ -36,6 +36,14 @@ you can step through. You can start anywhere.
 | [22 · Simulate light absorption](step-22.md) | Heterogeneous cluster, SSH, OpenCL, latency, bandwidth | When to skip a fast worker |
 | [23 · Measure a thin pipe wall](step-23.md) | Numerical contracts, error budget | Cancellation in a thin wall |
 | [24 · Replay a filter schedule](step-24.md) | Agent search, recipe replay, evidence | Detect a changed implementation |
+| [25 · Run on another machine](step-25.md) | SSH, Arm and x86, native compilation | One coordinator, no peer logins |
+| [26 · Estimate when to offload](step-26.md) | Calibration, upload and download bandwidth | The break-even batch size |
+| [27 · Keep data on workers](step-27.md) | Persistent worker storage, handles | 100 updates with one upload |
+| [28 · Stream satellite strips](step-28.md) | Pipelining, bounded prefetch | Transfer and compute concurrently |
+| [29 · Place work on devices](step-29.md) | Nested placement, CPU and OpenCL | Slice a batch across two levels |
+| [30 · Recover a lost batch](step-30.md) | Failure recovery, rescheduling | Only repeat missing work |
+| [31 · Sum opposing forces](step-31.md) | Distributed reduction, exact arithmetic | Handle cancellation and arrival order |
+| [32 · Optimize a camera response](step-32.md) | Agent optimization, rewrite, vectorization, placement | Compare 56 combinations |
 
 For Steps 01 onward use the [development setup](setup.md). Run
 `python step_07.py` for example. The small checks run on a CPU.

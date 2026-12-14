@@ -1,0 +1,2569 @@
+{
+  "timelines": [
+    {
+      "title": "Original",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/batch/0-16384/send": [
+                "batch/0-16384/send",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "var/batch/0-16384/input": [
+                "batch/0-16384/input",
+                "Variable or resource"
+              ],
+              "step/batch/0-16384/send.receive": [
+                "batch/0-16384/send.receive",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "var/batch/0-16384/local": [
+                "batch/0-16384/local",
+                "Variable or resource"
+              ],
+              "step/batch/0-16384/send.done": [
+                "batch/0-16384/send.done",
+                "Agent batch/client/0 \u00b7 completes batch/0-16384/send"
+              ],
+              "step/batch/0-16384/send.ready": [
+                "batch/0-16384/send.ready",
+                "Agent desk \u00b7 completes batch/0-16384/send.receive"
+              ],
+              "step/batch/0-16384/run": [
+                "batch/0-16384/run",
+                "Agent desk"
+              ],
+              "var/batch/0-16384/result": [
+                "batch/0-16384/result",
+                "Variable or resource"
+              ],
+              "step/batch/0-16384/return": [
+                "batch/0-16384/return",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/return.receive": [
+                "batch/0-16384/return.receive",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "var/batch/0-16384/output": [
+                "batch/0-16384/output",
+                "Variable or resource"
+              ],
+              "step/batch/0-16384/return.done": [
+                "batch/0-16384/return.done",
+                "Agent desk \u00b7 completes batch/0-16384/return"
+              ],
+              "step/batch/0-16384/return.ready": [
+                "batch/0-16384/return.ready",
+                "Agent batch/client/0 \u00b7 completes batch/0-16384/return.receive"
+              ],
+              "step/batch/16384-32768/send": [
+                "batch/16384-32768/send",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "var/batch/16384-32768/input": [
+                "batch/16384-32768/input",
+                "Variable or resource"
+              ],
+              "step/batch/16384-32768/send.receive": [
+                "batch/16384-32768/send.receive",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "var/batch/16384-32768/local": [
+                "batch/16384-32768/local",
+                "Variable or resource"
+              ],
+              "step/batch/16384-32768/send.done": [
+                "batch/16384-32768/send.done",
+                "Agent batch/client/1 \u00b7 completes batch/16384-32768/send"
+              ],
+              "step/batch/16384-32768/send.ready": [
+                "batch/16384-32768/send.ready",
+                "Agent helper \u00b7 completes batch/16384-32768/send.receive"
+              ],
+              "step/batch/16384-32768/run": [
+                "batch/16384-32768/run",
+                "Agent helper"
+              ],
+              "var/batch/16384-32768/result": [
+                "batch/16384-32768/result",
+                "Variable or resource"
+              ],
+              "step/batch/16384-32768/return": [
+                "batch/16384-32768/return",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/return.receive": [
+                "batch/16384-32768/return.receive",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "var/batch/16384-32768/output": [
+                "batch/16384-32768/output",
+                "Variable or resource"
+              ],
+              "step/batch/16384-32768/return.done": [
+                "batch/16384-32768/return.done",
+                "Agent helper \u00b7 completes batch/16384-32768/return"
+              ],
+              "step/batch/16384-32768/return.ready": [
+                "batch/16384-32768/return.ready",
+                "Agent batch/client/1 \u00b7 completes batch/16384-32768/return.receive"
+              ]
+            },
+            "edges": [
+              [
+                "var/batch/0-16384/input",
+                "step/batch/0-16384/send",
+                "read"
+              ],
+              [
+                "step/batch/0-16384/send.receive",
+                "var/batch/0-16384/local",
+                "write"
+              ],
+              [
+                "var/batch/0-16384/local",
+                "step/batch/0-16384/run",
+                "read"
+              ],
+              [
+                "step/batch/0-16384/run",
+                "var/batch/0-16384/result",
+                "write"
+              ],
+              [
+                "var/batch/0-16384/result",
+                "step/batch/0-16384/return",
+                "read"
+              ],
+              [
+                "step/batch/0-16384/return.receive",
+                "var/batch/0-16384/output",
+                "write"
+              ],
+              [
+                "var/batch/16384-32768/input",
+                "step/batch/16384-32768/send",
+                "read"
+              ],
+              [
+                "step/batch/16384-32768/send.receive",
+                "var/batch/16384-32768/local",
+                "write"
+              ],
+              [
+                "var/batch/16384-32768/local",
+                "step/batch/16384-32768/run",
+                "read"
+              ],
+              [
+                "step/batch/16384-32768/run",
+                "var/batch/16384-32768/result",
+                "write"
+              ],
+              [
+                "var/batch/16384-32768/result",
+                "step/batch/16384-32768/return",
+                "read"
+              ],
+              [
+                "step/batch/16384-32768/return.receive",
+                "var/batch/16384-32768/output",
+                "write"
+              ],
+              [
+                "step/batch/0-16384/send",
+                "step/batch/0-16384/send.receive",
+                "payload"
+              ],
+              [
+                "step/batch/0-16384/return",
+                "step/batch/0-16384/return.receive",
+                "payload"
+              ],
+              [
+                "step/batch/16384-32768/send",
+                "step/batch/16384-32768/send.receive",
+                "payload"
+              ],
+              [
+                "step/batch/16384-32768/return",
+                "step/batch/16384-32768/return.receive",
+                "payload"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/batch/0-16384/send": [
+                "batch/0-16384/send",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/send.receive": [
+                "batch/0-16384/send.receive",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/send.done": [
+                "batch/0-16384/send.done",
+                "Agent batch/client/0 \u00b7 completes batch/0-16384/send"
+              ],
+              "step/batch/0-16384/send.ready": [
+                "batch/0-16384/send.ready",
+                "Agent desk \u00b7 completes batch/0-16384/send.receive"
+              ],
+              "step/batch/0-16384/run": [
+                "batch/0-16384/run",
+                "Agent desk"
+              ],
+              "step/batch/0-16384/return": [
+                "batch/0-16384/return",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/return.receive": [
+                "batch/0-16384/return.receive",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/return.done": [
+                "batch/0-16384/return.done",
+                "Agent desk \u00b7 completes batch/0-16384/return"
+              ],
+              "step/batch/0-16384/return.ready": [
+                "batch/0-16384/return.ready",
+                "Agent batch/client/0 \u00b7 completes batch/0-16384/return.receive"
+              ],
+              "step/batch/16384-32768/send": [
+                "batch/16384-32768/send",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/send.receive": [
+                "batch/16384-32768/send.receive",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/send.done": [
+                "batch/16384-32768/send.done",
+                "Agent batch/client/1 \u00b7 completes batch/16384-32768/send"
+              ],
+              "step/batch/16384-32768/send.ready": [
+                "batch/16384-32768/send.ready",
+                "Agent helper \u00b7 completes batch/16384-32768/send.receive"
+              ],
+              "step/batch/16384-32768/run": [
+                "batch/16384-32768/run",
+                "Agent helper"
+              ],
+              "step/batch/16384-32768/return": [
+                "batch/16384-32768/return",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/return.receive": [
+                "batch/16384-32768/return.receive",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/return.done": [
+                "batch/16384-32768/return.done",
+                "Agent helper \u00b7 completes batch/16384-32768/return"
+              ],
+              "step/batch/16384-32768/return.ready": [
+                "batch/16384-32768/return.ready",
+                "Agent batch/client/1 \u00b7 completes batch/16384-32768/return.receive"
+              ]
+            },
+            "edges": [
+              [
+                "step/batch/0-16384/send",
+                "step/batch/0-16384/send.done",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/send.receive",
+                "step/batch/0-16384/send.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/send.ready",
+                "step/batch/0-16384/run",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/run",
+                "step/batch/0-16384/return",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/send.done",
+                "step/batch/0-16384/return.receive",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/return",
+                "step/batch/0-16384/return.done",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/return.receive",
+                "step/batch/0-16384/return.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/send",
+                "step/batch/16384-32768/send.done",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/send.receive",
+                "step/batch/16384-32768/send.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/send.ready",
+                "step/batch/16384-32768/run",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/run",
+                "step/batch/16384-32768/return",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/send.done",
+                "step/batch/16384-32768/return.receive",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/return",
+                "step/batch/16384-32768/return.done",
+                "agent order"
+              ],
+              [
+                "step/batch/16384-32768/return.receive",
+                "step/batch/16384-32768/return.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/0-16384/send",
+                "step/batch/0-16384/send.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/0-16384/send.receive",
+                "step/batch/0-16384/send.done",
+                "peer must post"
+              ],
+              [
+                "step/batch/0-16384/return",
+                "step/batch/0-16384/return.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/0-16384/return.receive",
+                "step/batch/0-16384/return.done",
+                "peer must post"
+              ],
+              [
+                "step/batch/16384-32768/send",
+                "step/batch/16384-32768/send.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/16384-32768/send.receive",
+                "step/batch/16384-32768/send.done",
+                "peer must post"
+              ],
+              [
+                "step/batch/16384-32768/return",
+                "step/batch/16384-32768/return.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/16384-32768/return.receive",
+                "step/batch/16384-32768/return.done",
+                "peer must post"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "batch/0-16384/send \u2192 batch/0-16384/send.receive \u2192 batch/0-16384/send.done \u2192 batch/0-16384/send.ready \u2192 batch/0-16384/run \u2192 batch/0-16384/return \u2192 batch/0-16384/return.receive \u2192 batch/0-16384/return.done \u2192 batch/0-16384/return.ready \u2192 batch/16384-32768/send \u2192 batch/16384-32768/send.receive \u2192 batch/16384-32768/send.done \u2192 batch/16384-32768/send.ready \u2192 batch/16384-32768/run \u2192 batch/16384-32768/return \u2192 batch/16384-32768/return.receive \u2192 batch/16384-32768/return.done \u2192 batch/16384-32768/return.ready"
+              ],
+              "candidate": [
+                "Candidate",
+                "batch/0-16384/send \u2192 batch/0-16384/send.receive \u2192 batch/0-16384/send.done \u2192 batch/0-16384/send.ready \u2192 batch/0-16384/run \u2192 batch/0-16384/return \u2192 batch/0-16384/return.receive \u2192 batch/0-16384/return.done \u2192 batch/0-16384/return.ready \u2192 batch/16384-32768/send \u2192 batch/16384-32768/send.receive \u2192 batch/16384-32768/send.done \u2192 batch/16384-32768/send.ready \u2192 batch/16384-32768/run \u2192 batch/16384-32768/return \u2192 batch/16384-32768/return.receive \u2192 batch/16384-32768/return.done \u2192 batch/16384-32768/return.ready"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/batch/0-16384/send": [
+                "batch/0-16384/send",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/send.receive": [
+                "batch/0-16384/send.receive",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/send.done": [
+                "batch/0-16384/send.done",
+                "Agent batch/client/0 \u00b7 completes batch/0-16384/send"
+              ],
+              "step/batch/0-16384/send.ready": [
+                "batch/0-16384/send.ready",
+                "Agent desk \u00b7 completes batch/0-16384/send.receive"
+              ],
+              "step/batch/0-16384/run": [
+                "batch/0-16384/run",
+                "Agent desk"
+              ],
+              "step/batch/0-16384/return": [
+                "batch/0-16384/return",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/return.receive": [
+                "batch/0-16384/return.receive",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-16384/return.done": [
+                "batch/0-16384/return.done",
+                "Agent desk \u00b7 completes batch/0-16384/return"
+              ],
+              "step/batch/0-16384/return.ready": [
+                "batch/0-16384/return.ready",
+                "Agent batch/client/0 \u00b7 completes batch/0-16384/return.receive"
+              ],
+              "step/batch/16384-32768/send": [
+                "batch/16384-32768/send",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/send.receive": [
+                "batch/16384-32768/send.receive",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/send.done": [
+                "batch/16384-32768/send.done",
+                "Agent batch/client/1 \u00b7 completes batch/16384-32768/send"
+              ],
+              "step/batch/16384-32768/send.ready": [
+                "batch/16384-32768/send.ready",
+                "Agent helper \u00b7 completes batch/16384-32768/send.receive"
+              ],
+              "step/batch/16384-32768/run": [
+                "batch/16384-32768/run",
+                "Agent helper"
+              ],
+              "step/batch/16384-32768/return": [
+                "batch/16384-32768/return",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/return.receive": [
+                "batch/16384-32768/return.receive",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/16384-32768/return.done": [
+                "batch/16384-32768/return.done",
+                "Agent helper \u00b7 completes batch/16384-32768/return"
+              ],
+              "step/batch/16384-32768/return.ready": [
+                "batch/16384-32768/return.ready",
+                "Agent batch/client/1 \u00b7 completes batch/16384-32768/return.receive"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/batch/0-16384/send",
+                "step/batch/0-16384/send.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-16384/send",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/send.receive",
+                "step/batch/0-16384/send.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-16384/send.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/send.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/send.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/run",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/return",
+                "step/batch/0-16384/return.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-16384/return",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/return.receive",
+                "step/batch/0-16384/return.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-16384/return.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/return.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-16384/return.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/send",
+                "step/batch/16384-32768/send.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/16384-32768/send",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/send.receive",
+                "step/batch/16384-32768/send.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/16384-32768/send.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/send.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/send.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/run",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/return",
+                "step/batch/16384-32768/return.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/16384-32768/return",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/return.receive",
+                "step/batch/16384-32768/return.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/16384-32768/return.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/return.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/16384-32768/return.ready",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "batch/0-16384/send",
+          "batch/0-16384/send.receive",
+          "batch/16384-32768/send",
+          "batch/16384-32768/send.receive",
+          "batch/0-16384/send.done",
+          "batch/0-16384/send.ready",
+          "batch/16384-32768/send.done",
+          "batch/16384-32768/send.ready",
+          "batch/0-16384/return.receive",
+          "batch/0-16384/run",
+          "batch/16384-32768/return.receive",
+          "batch/16384-32768/run",
+          "batch/0-16384/return",
+          "batch/16384-32768/return",
+          "batch/0-16384/return.done",
+          "batch/0-16384/return.ready",
+          "batch/16384-32768/return.done",
+          "batch/16384-32768/return.ready"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "batch/0-16384/send",
+            "agent": "batch/client/0",
+            "reads": [
+              "batch/0-16384/input"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-16384/send",
+              "peer": "batch/0-16384/send.receive",
+              "reads": [
+                "batch/0-16384/input"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/send.receive",
+            "agent": "desk",
+            "reads": [],
+            "writes": [
+              "batch/0-16384/local"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-16384/send",
+              "peer": "batch/0-16384/send.receive",
+              "reads": [
+                "batch/0-16384/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/0-16384/send.receive",
+              "peer": "batch/0-16384/send",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/send",
+            "agent": "batch/client/1",
+            "reads": [
+              "batch/16384-32768/input"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-16384/send",
+              "peer": "batch/0-16384/send.receive",
+              "reads": [
+                "batch/0-16384/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/0-16384/send.receive",
+              "peer": "batch/0-16384/send",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/local"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/send",
+              "peer": "batch/16384-32768/send.receive",
+              "reads": [
+                "batch/16384-32768/input"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/send.receive",
+            "agent": "helper",
+            "reads": [],
+            "writes": [
+              "batch/16384-32768/local"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-16384/send",
+              "peer": "batch/0-16384/send.receive",
+              "reads": [
+                "batch/0-16384/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/0-16384/send.receive",
+              "peer": "batch/0-16384/send",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/local"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/send",
+              "peer": "batch/16384-32768/send.receive",
+              "reads": [
+                "batch/16384-32768/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/16384-32768/send.receive",
+              "peer": "batch/16384-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/send.done",
+            "agent": "batch/client/0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-16384/send"
+            ]
+          },
+          "needs": [
+            "batch/0-16384/send",
+            "batch/0-16384/send.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/send.receive",
+              "peer": "batch/0-16384/send",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/local"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/send",
+              "peer": "batch/16384-32768/send.receive",
+              "reads": [
+                "batch/16384-32768/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/16384-32768/send.receive",
+              "peer": "batch/16384-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/send.ready",
+            "agent": "desk",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-16384/send.receive"
+            ]
+          },
+          "needs": [
+            "batch/0-16384/send",
+            "batch/0-16384/send.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/16384-32768/send",
+              "peer": "batch/16384-32768/send.receive",
+              "reads": [
+                "batch/16384-32768/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/16384-32768/send.receive",
+              "peer": "batch/16384-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/send.done",
+            "agent": "batch/client/1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/16384-32768/send"
+            ]
+          },
+          "needs": [
+            "batch/16384-32768/send",
+            "batch/16384-32768/send.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/16384-32768/send.receive",
+              "peer": "batch/16384-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/send.ready",
+            "agent": "helper",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/16384-32768/send.receive"
+            ]
+          },
+          "needs": [
+            "batch/16384-32768/send",
+            "batch/16384-32768/send.receive"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/return.receive",
+            "agent": "batch/client/0",
+            "reads": [],
+            "writes": [
+              "batch/0-16384/output"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/0-16384/send.done"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/run",
+            "agent": "desk",
+            "reads": [
+              "batch/0-16384/local"
+            ],
+            "writes": [
+              "batch/0-16384/result"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "batch/0-16384/send.ready"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/return.receive",
+            "agent": "batch/client/1",
+            "reads": [],
+            "writes": [
+              "batch/16384-32768/output"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/16384-32768/send.done"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/run",
+            "agent": "helper",
+            "reads": [
+              "batch/16384-32768/local"
+            ],
+            "writes": [
+              "batch/16384-32768/result"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "batch/16384-32768/send.ready"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/return",
+            "agent": "desk",
+            "reads": [
+              "batch/0-16384/result"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/0-16384/run"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/0-16384/return",
+              "peer": "batch/0-16384/return.receive",
+              "reads": [
+                "batch/0-16384/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/return",
+            "agent": "helper",
+            "reads": [
+              "batch/16384-32768/result"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/16384-32768/run"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/0-16384/return",
+              "peer": "batch/0-16384/return.receive",
+              "reads": [
+                "batch/0-16384/result"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/16384-32768/return",
+              "peer": "batch/16384-32768/return.receive",
+              "reads": [
+                "batch/16384-32768/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/return.done",
+            "agent": "desk",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-16384/return"
+            ]
+          },
+          "needs": [
+            "batch/0-16384/return",
+            "batch/0-16384/return.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-16384/return.receive",
+              "peer": "batch/0-16384/return",
+              "reads": [],
+              "writes": [
+                "batch/0-16384/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return",
+              "peer": "batch/16384-32768/return.receive",
+              "reads": [
+                "batch/16384-32768/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-16384/return.ready",
+            "agent": "batch/client/0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-16384/return.receive"
+            ]
+          },
+          "needs": [
+            "batch/0-16384/return",
+            "batch/0-16384/return.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/16384-32768/return",
+              "peer": "batch/16384-32768/return.receive",
+              "reads": [
+                "batch/16384-32768/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/return.done",
+            "agent": "helper",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/16384-32768/return"
+            ]
+          },
+          "needs": [
+            "batch/16384-32768/return",
+            "batch/16384-32768/return.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/16384-32768/return.receive",
+              "peer": "batch/16384-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/16384-32768/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/16384-32768/return.ready",
+            "agent": "batch/client/1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/16384-32768/return.receive"
+            ]
+          },
+          "needs": [
+            "batch/16384-32768/return",
+            "batch/16384-32768/return.receive"
+          ],
+          "held": []
+        }
+      ]
+    },
+    {
+      "title": "All proposals",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/batch/0-24576/send": [
+                "batch/0-24576/send",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "var/batch/0-24576/input": [
+                "batch/0-24576/input",
+                "Variable or resource"
+              ],
+              "step/batch/0-24576/send.receive": [
+                "batch/0-24576/send.receive",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "var/batch/0-24576/local": [
+                "batch/0-24576/local",
+                "Variable or resource"
+              ],
+              "step/batch/0-24576/send.done": [
+                "batch/0-24576/send.done",
+                "Agent batch/client/0 \u00b7 completes batch/0-24576/send"
+              ],
+              "step/batch/0-24576/send.ready": [
+                "batch/0-24576/send.ready",
+                "Agent desk \u00b7 completes batch/0-24576/send.receive"
+              ],
+              "step/batch/0-24576/run": [
+                "batch/0-24576/run",
+                "Agent desk"
+              ],
+              "var/batch/0-24576/result": [
+                "batch/0-24576/result",
+                "Variable or resource"
+              ],
+              "step/batch/0-24576/return": [
+                "batch/0-24576/return",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/return.receive": [
+                "batch/0-24576/return.receive",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "var/batch/0-24576/output": [
+                "batch/0-24576/output",
+                "Variable or resource"
+              ],
+              "step/batch/0-24576/return.done": [
+                "batch/0-24576/return.done",
+                "Agent desk \u00b7 completes batch/0-24576/return"
+              ],
+              "step/batch/0-24576/return.ready": [
+                "batch/0-24576/return.ready",
+                "Agent batch/client/0 \u00b7 completes batch/0-24576/return.receive"
+              ],
+              "step/batch/24576-32768/send": [
+                "batch/24576-32768/send",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "var/batch/24576-32768/input": [
+                "batch/24576-32768/input",
+                "Variable or resource"
+              ],
+              "step/batch/24576-32768/send.receive": [
+                "batch/24576-32768/send.receive",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "var/batch/24576-32768/local": [
+                "batch/24576-32768/local",
+                "Variable or resource"
+              ],
+              "step/batch/24576-32768/send.done": [
+                "batch/24576-32768/send.done",
+                "Agent batch/client/1 \u00b7 completes batch/24576-32768/send"
+              ],
+              "step/batch/24576-32768/send.ready": [
+                "batch/24576-32768/send.ready",
+                "Agent helper \u00b7 completes batch/24576-32768/send.receive"
+              ],
+              "step/batch/24576-32768/run": [
+                "batch/24576-32768/run",
+                "Agent helper"
+              ],
+              "var/batch/24576-32768/result": [
+                "batch/24576-32768/result",
+                "Variable or resource"
+              ],
+              "step/batch/24576-32768/return": [
+                "batch/24576-32768/return",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/return.receive": [
+                "batch/24576-32768/return.receive",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "var/batch/24576-32768/output": [
+                "batch/24576-32768/output",
+                "Variable or resource"
+              ],
+              "step/batch/24576-32768/return.done": [
+                "batch/24576-32768/return.done",
+                "Agent helper \u00b7 completes batch/24576-32768/return"
+              ],
+              "step/batch/24576-32768/return.ready": [
+                "batch/24576-32768/return.ready",
+                "Agent batch/client/1 \u00b7 completes batch/24576-32768/return.receive"
+              ]
+            },
+            "edges": [
+              [
+                "var/batch/0-24576/input",
+                "step/batch/0-24576/send",
+                "read"
+              ],
+              [
+                "step/batch/0-24576/send.receive",
+                "var/batch/0-24576/local",
+                "write"
+              ],
+              [
+                "var/batch/0-24576/local",
+                "step/batch/0-24576/run",
+                "read"
+              ],
+              [
+                "step/batch/0-24576/run",
+                "var/batch/0-24576/result",
+                "write"
+              ],
+              [
+                "var/batch/0-24576/result",
+                "step/batch/0-24576/return",
+                "read"
+              ],
+              [
+                "step/batch/0-24576/return.receive",
+                "var/batch/0-24576/output",
+                "write"
+              ],
+              [
+                "var/batch/24576-32768/input",
+                "step/batch/24576-32768/send",
+                "read"
+              ],
+              [
+                "step/batch/24576-32768/send.receive",
+                "var/batch/24576-32768/local",
+                "write"
+              ],
+              [
+                "var/batch/24576-32768/local",
+                "step/batch/24576-32768/run",
+                "read"
+              ],
+              [
+                "step/batch/24576-32768/run",
+                "var/batch/24576-32768/result",
+                "write"
+              ],
+              [
+                "var/batch/24576-32768/result",
+                "step/batch/24576-32768/return",
+                "read"
+              ],
+              [
+                "step/batch/24576-32768/return.receive",
+                "var/batch/24576-32768/output",
+                "write"
+              ],
+              [
+                "step/batch/0-24576/send",
+                "step/batch/0-24576/send.receive",
+                "payload"
+              ],
+              [
+                "step/batch/0-24576/return",
+                "step/batch/0-24576/return.receive",
+                "payload"
+              ],
+              [
+                "step/batch/24576-32768/send",
+                "step/batch/24576-32768/send.receive",
+                "payload"
+              ],
+              [
+                "step/batch/24576-32768/return",
+                "step/batch/24576-32768/return.receive",
+                "payload"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/batch/0-24576/send": [
+                "batch/0-24576/send",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/send.receive": [
+                "batch/0-24576/send.receive",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/send.done": [
+                "batch/0-24576/send.done",
+                "Agent batch/client/0 \u00b7 completes batch/0-24576/send"
+              ],
+              "step/batch/0-24576/send.ready": [
+                "batch/0-24576/send.ready",
+                "Agent desk \u00b7 completes batch/0-24576/send.receive"
+              ],
+              "step/batch/0-24576/run": [
+                "batch/0-24576/run",
+                "Agent desk"
+              ],
+              "step/batch/0-24576/return": [
+                "batch/0-24576/return",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/return.receive": [
+                "batch/0-24576/return.receive",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/return.done": [
+                "batch/0-24576/return.done",
+                "Agent desk \u00b7 completes batch/0-24576/return"
+              ],
+              "step/batch/0-24576/return.ready": [
+                "batch/0-24576/return.ready",
+                "Agent batch/client/0 \u00b7 completes batch/0-24576/return.receive"
+              ],
+              "step/batch/24576-32768/send": [
+                "batch/24576-32768/send",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/send.receive": [
+                "batch/24576-32768/send.receive",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/send.done": [
+                "batch/24576-32768/send.done",
+                "Agent batch/client/1 \u00b7 completes batch/24576-32768/send"
+              ],
+              "step/batch/24576-32768/send.ready": [
+                "batch/24576-32768/send.ready",
+                "Agent helper \u00b7 completes batch/24576-32768/send.receive"
+              ],
+              "step/batch/24576-32768/run": [
+                "batch/24576-32768/run",
+                "Agent helper"
+              ],
+              "step/batch/24576-32768/return": [
+                "batch/24576-32768/return",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/return.receive": [
+                "batch/24576-32768/return.receive",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/return.done": [
+                "batch/24576-32768/return.done",
+                "Agent helper \u00b7 completes batch/24576-32768/return"
+              ],
+              "step/batch/24576-32768/return.ready": [
+                "batch/24576-32768/return.ready",
+                "Agent batch/client/1 \u00b7 completes batch/24576-32768/return.receive"
+              ]
+            },
+            "edges": [
+              [
+                "step/batch/0-24576/send",
+                "step/batch/0-24576/send.done",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/send.receive",
+                "step/batch/0-24576/send.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/send.ready",
+                "step/batch/0-24576/run",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/run",
+                "step/batch/0-24576/return",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/send.done",
+                "step/batch/0-24576/return.receive",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/return",
+                "step/batch/0-24576/return.done",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/return.receive",
+                "step/batch/0-24576/return.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/send",
+                "step/batch/24576-32768/send.done",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/send.receive",
+                "step/batch/24576-32768/send.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/send.ready",
+                "step/batch/24576-32768/run",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/run",
+                "step/batch/24576-32768/return",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/send.done",
+                "step/batch/24576-32768/return.receive",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/return",
+                "step/batch/24576-32768/return.done",
+                "agent order"
+              ],
+              [
+                "step/batch/24576-32768/return.receive",
+                "step/batch/24576-32768/return.ready",
+                "agent order"
+              ],
+              [
+                "step/batch/0-24576/send",
+                "step/batch/0-24576/send.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/0-24576/send.receive",
+                "step/batch/0-24576/send.done",
+                "peer must post"
+              ],
+              [
+                "step/batch/0-24576/return",
+                "step/batch/0-24576/return.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/0-24576/return.receive",
+                "step/batch/0-24576/return.done",
+                "peer must post"
+              ],
+              [
+                "step/batch/24576-32768/send",
+                "step/batch/24576-32768/send.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/24576-32768/send.receive",
+                "step/batch/24576-32768/send.done",
+                "peer must post"
+              ],
+              [
+                "step/batch/24576-32768/return",
+                "step/batch/24576-32768/return.ready",
+                "peer must post"
+              ],
+              [
+                "step/batch/24576-32768/return.receive",
+                "step/batch/24576-32768/return.done",
+                "peer must post"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "batch/0-24576/send \u2192 batch/0-24576/send.receive \u2192 batch/0-24576/send.done \u2192 batch/0-24576/send.ready \u2192 batch/0-24576/run \u2192 batch/0-24576/return \u2192 batch/0-24576/return.receive \u2192 batch/0-24576/return.done \u2192 batch/0-24576/return.ready \u2192 batch/24576-32768/send \u2192 batch/24576-32768/send.receive \u2192 batch/24576-32768/send.done \u2192 batch/24576-32768/send.ready \u2192 batch/24576-32768/run \u2192 batch/24576-32768/return \u2192 batch/24576-32768/return.receive \u2192 batch/24576-32768/return.done \u2192 batch/24576-32768/return.ready"
+              ],
+              "candidate": [
+                "Candidate",
+                "batch/0-24576/send \u2192 batch/0-24576/send.receive \u2192 batch/0-24576/send.done \u2192 batch/0-24576/send.ready \u2192 batch/0-24576/run \u2192 batch/0-24576/return \u2192 batch/0-24576/return.receive \u2192 batch/0-24576/return.done \u2192 batch/0-24576/return.ready \u2192 batch/24576-32768/send \u2192 batch/24576-32768/send.receive \u2192 batch/24576-32768/send.done \u2192 batch/24576-32768/send.ready \u2192 batch/24576-32768/run \u2192 batch/24576-32768/return \u2192 batch/24576-32768/return.receive \u2192 batch/24576-32768/return.done \u2192 batch/24576-32768/return.ready"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/batch/0-24576/send": [
+                "batch/0-24576/send",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/send.receive": [
+                "batch/0-24576/send.receive",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/send.done": [
+                "batch/0-24576/send.done",
+                "Agent batch/client/0 \u00b7 completes batch/0-24576/send"
+              ],
+              "step/batch/0-24576/send.ready": [
+                "batch/0-24576/send.ready",
+                "Agent desk \u00b7 completes batch/0-24576/send.receive"
+              ],
+              "step/batch/0-24576/run": [
+                "batch/0-24576/run",
+                "Agent desk"
+              ],
+              "step/batch/0-24576/return": [
+                "batch/0-24576/return",
+                "Agent desk \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/return.receive": [
+                "batch/0-24576/return.receive",
+                "Agent batch/client/0 \u00b7 asynchronous issue"
+              ],
+              "step/batch/0-24576/return.done": [
+                "batch/0-24576/return.done",
+                "Agent desk \u00b7 completes batch/0-24576/return"
+              ],
+              "step/batch/0-24576/return.ready": [
+                "batch/0-24576/return.ready",
+                "Agent batch/client/0 \u00b7 completes batch/0-24576/return.receive"
+              ],
+              "step/batch/24576-32768/send": [
+                "batch/24576-32768/send",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/send.receive": [
+                "batch/24576-32768/send.receive",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/send.done": [
+                "batch/24576-32768/send.done",
+                "Agent batch/client/1 \u00b7 completes batch/24576-32768/send"
+              ],
+              "step/batch/24576-32768/send.ready": [
+                "batch/24576-32768/send.ready",
+                "Agent helper \u00b7 completes batch/24576-32768/send.receive"
+              ],
+              "step/batch/24576-32768/run": [
+                "batch/24576-32768/run",
+                "Agent helper"
+              ],
+              "step/batch/24576-32768/return": [
+                "batch/24576-32768/return",
+                "Agent helper \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/return.receive": [
+                "batch/24576-32768/return.receive",
+                "Agent batch/client/1 \u00b7 asynchronous issue"
+              ],
+              "step/batch/24576-32768/return.done": [
+                "batch/24576-32768/return.done",
+                "Agent helper \u00b7 completes batch/24576-32768/return"
+              ],
+              "step/batch/24576-32768/return.ready": [
+                "batch/24576-32768/return.ready",
+                "Agent batch/client/1 \u00b7 completes batch/24576-32768/return.receive"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/batch/0-24576/send",
+                "step/batch/0-24576/send.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-24576/send",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/send.receive",
+                "step/batch/0-24576/send.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-24576/send.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/send.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/send.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/run",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/return",
+                "step/batch/0-24576/return.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-24576/return",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/return.receive",
+                "step/batch/0-24576/return.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/0-24576/return.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/return.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/0-24576/return.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/send",
+                "step/batch/24576-32768/send.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/24576-32768/send",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/send.receive",
+                "step/batch/24576-32768/send.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/24576-32768/send.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/send.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/send.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/run",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/return",
+                "step/batch/24576-32768/return.done",
+                "borrow ends"
+              ],
+              [
+                "step/batch/24576-32768/return",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/return.receive",
+                "step/batch/24576-32768/return.ready",
+                "borrow ends"
+              ],
+              [
+                "step/batch/24576-32768/return.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/return.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/batch/24576-32768/return.ready",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "batch/0-24576/send",
+          "batch/0-24576/send.receive",
+          "batch/24576-32768/send",
+          "batch/24576-32768/send.receive",
+          "batch/0-24576/send.done",
+          "batch/0-24576/send.ready",
+          "batch/24576-32768/send.done",
+          "batch/24576-32768/send.ready",
+          "batch/0-24576/return.receive",
+          "batch/0-24576/run",
+          "batch/24576-32768/return.receive",
+          "batch/24576-32768/run",
+          "batch/0-24576/return",
+          "batch/24576-32768/return",
+          "batch/0-24576/return.done",
+          "batch/0-24576/return.ready",
+          "batch/24576-32768/return.done",
+          "batch/24576-32768/return.ready"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "batch/0-24576/send",
+            "agent": "batch/client/0",
+            "reads": [
+              "batch/0-24576/input"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-24576/send",
+              "peer": "batch/0-24576/send.receive",
+              "reads": [
+                "batch/0-24576/input"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/send.receive",
+            "agent": "desk",
+            "reads": [],
+            "writes": [
+              "batch/0-24576/local"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-24576/send",
+              "peer": "batch/0-24576/send.receive",
+              "reads": [
+                "batch/0-24576/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/0-24576/send.receive",
+              "peer": "batch/0-24576/send",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/send",
+            "agent": "batch/client/1",
+            "reads": [
+              "batch/24576-32768/input"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-24576/send",
+              "peer": "batch/0-24576/send.receive",
+              "reads": [
+                "batch/0-24576/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/0-24576/send.receive",
+              "peer": "batch/0-24576/send",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/local"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/send",
+              "peer": "batch/24576-32768/send.receive",
+              "reads": [
+                "batch/24576-32768/input"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/send.receive",
+            "agent": "helper",
+            "reads": [],
+            "writes": [
+              "batch/24576-32768/local"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "batch/0-24576/send",
+              "peer": "batch/0-24576/send.receive",
+              "reads": [
+                "batch/0-24576/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/0-24576/send.receive",
+              "peer": "batch/0-24576/send",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/local"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/send",
+              "peer": "batch/24576-32768/send.receive",
+              "reads": [
+                "batch/24576-32768/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/24576-32768/send.receive",
+              "peer": "batch/24576-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/send.done",
+            "agent": "batch/client/0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-24576/send"
+            ]
+          },
+          "needs": [
+            "batch/0-24576/send",
+            "batch/0-24576/send.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/send.receive",
+              "peer": "batch/0-24576/send",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/local"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/send",
+              "peer": "batch/24576-32768/send.receive",
+              "reads": [
+                "batch/24576-32768/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/24576-32768/send.receive",
+              "peer": "batch/24576-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/send.ready",
+            "agent": "desk",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-24576/send.receive"
+            ]
+          },
+          "needs": [
+            "batch/0-24576/send",
+            "batch/0-24576/send.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/24576-32768/send",
+              "peer": "batch/24576-32768/send.receive",
+              "reads": [
+                "batch/24576-32768/input"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/24576-32768/send.receive",
+              "peer": "batch/24576-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/send.done",
+            "agent": "batch/client/1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/24576-32768/send"
+            ]
+          },
+          "needs": [
+            "batch/24576-32768/send",
+            "batch/24576-32768/send.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/24576-32768/send.receive",
+              "peer": "batch/24576-32768/send",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/local"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/send.ready",
+            "agent": "helper",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/24576-32768/send.receive"
+            ]
+          },
+          "needs": [
+            "batch/24576-32768/send",
+            "batch/24576-32768/send.receive"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/return.receive",
+            "agent": "batch/client/0",
+            "reads": [],
+            "writes": [
+              "batch/0-24576/output"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/0-24576/send.done"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/run",
+            "agent": "desk",
+            "reads": [
+              "batch/0-24576/local"
+            ],
+            "writes": [
+              "batch/0-24576/result"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "batch/0-24576/send.ready"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/return.receive",
+            "agent": "batch/client/1",
+            "reads": [],
+            "writes": [
+              "batch/24576-32768/output"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/24576-32768/send.done"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/run",
+            "agent": "helper",
+            "reads": [
+              "batch/24576-32768/local"
+            ],
+            "writes": [
+              "batch/24576-32768/result"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "batch/24576-32768/send.ready"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/return",
+            "agent": "desk",
+            "reads": [
+              "batch/0-24576/result"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/0-24576/run"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/0-24576/return",
+              "peer": "batch/0-24576/return.receive",
+              "reads": [
+                "batch/0-24576/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/return",
+            "agent": "helper",
+            "reads": [
+              "batch/24576-32768/result"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "batch/24576-32768/run"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/0-24576/return",
+              "peer": "batch/0-24576/return.receive",
+              "reads": [
+                "batch/0-24576/result"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "batch/24576-32768/return",
+              "peer": "batch/24576-32768/return.receive",
+              "reads": [
+                "batch/24576-32768/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/return.done",
+            "agent": "desk",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-24576/return"
+            ]
+          },
+          "needs": [
+            "batch/0-24576/return",
+            "batch/0-24576/return.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/0-24576/return.receive",
+              "peer": "batch/0-24576/return",
+              "reads": [],
+              "writes": [
+                "batch/0-24576/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return",
+              "peer": "batch/24576-32768/return.receive",
+              "reads": [
+                "batch/24576-32768/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/0-24576/return.ready",
+            "agent": "batch/client/0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/0-24576/return.receive"
+            ]
+          },
+          "needs": [
+            "batch/0-24576/return",
+            "batch/0-24576/return.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            },
+            {
+              "issue": "batch/24576-32768/return",
+              "peer": "batch/24576-32768/return.receive",
+              "reads": [
+                "batch/24576-32768/result"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/return.done",
+            "agent": "helper",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/24576-32768/return"
+            ]
+          },
+          "needs": [
+            "batch/24576-32768/return",
+            "batch/24576-32768/return.receive"
+          ],
+          "held": [
+            {
+              "issue": "batch/24576-32768/return.receive",
+              "peer": "batch/24576-32768/return",
+              "reads": [],
+              "writes": [
+                "batch/24576-32768/output"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "batch/24576-32768/return.ready",
+            "agent": "batch/client/1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "batch/24576-32768/return.receive"
+            ]
+          },
+          "needs": [
+            "batch/24576-32768/return",
+            "batch/24576-32768/return.receive"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {},
+  "sha256": "544ad8bc15c09b9ff796858713187574cbbfc779d20e9e4a1a4c9ec99565c1df",
+  "traces": [
+    {
+      "array": "result",
+      "statement": "S0",
+      "point": {
+        "i": 16
+      },
+      "sizes": {
+        "n": 17
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 16
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "rewrite(camera.result, by=common)",
+          "coordinates": {
+            "i": 16
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Change the formula. The coordinates alone cannot prove it."
+        },
+        {
+          "edit": "split(camera.i, 8)",
+          "coordinates": {
+            "i.outer": 2,
+            "i.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "simd(camera.i.inner)",
+          "coordinates": {
+            "i.outer": 2,
+            "i.inner": 0
+          },
+          "tags": {
+            "i.inner": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

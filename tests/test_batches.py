@@ -1,8 +1,5 @@
 """Check both local callbacks and the actual process boundary without SSH."""
 
-import io
-import struct
-import sys
 from itertools import product
 
 import numpy as np
@@ -72,36 +69,6 @@ def test_isolation_and_assembly():
     for cuts in ((1, 2, 3, 5), (0, 2, 1, 3), (0, 2, 5), (0, 2, False, 4)):
         with pytest.raises(ValueError):
             Batch(group, cuts)
-
-
-def test_repeated_worker_requests():
-    with rays.session([sys.executable, rays.__file__, "--worker"]) as call:
-        for n in [3, 17]:
-            data = np.linspace(0, 3, n)
-            np.testing.assert_allclose(call(data), rays.reference(data), atol=1e-13)
-
-
-def test_wire():
-    pipe = io.BytesIO()
-    rays.send(pipe, np.array([1.25], dtype=">f8"))
-    assert pipe.getvalue() == struct.pack("<Id", 1, 1.25)
-    with pytest.raises(ValueError):
-        rays.receive(io.BytesIO(struct.pack("<I", rays.LIMIT + 1)))
-    with pytest.raises(EOFError):
-        rays.receive(io.BytesIO(pipe.getvalue()[:-1]))
-    with pytest.raises(ValueError):
-        rays.remote("-oProxyCommand")
-
-
-def test_worker_timeout_and_version():
-    with pytest.raises(EOFError):
-        with rays.session(
-            [sys.executable, "-c", "import time; time.sleep(10)"], timeout=0.2
-        ):
-            pytest.fail("accepted a stalled worker")
-    with pytest.raises(ValueError, match="differs"):
-        with rays.session([sys.executable, "-c", "print('x'*32)"]):
-            pytest.fail("accepted a different worker script")
 
 
 def test_rates_span_many_orders_of_magnitude():
