@@ -1,0 +1,128 @@
+# Streaming, derived
+
+A kernel states a sum as the math writes it. A long sum is still one sum:
+attention's normalizer is
+
+```python
+exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i])
+```
+
+FlashAttention walks the keys a block at a time and keeps a small state per
+row. Three steps of a schedule derive that walk from the sum. None of them is
+about attention:
+
+```python
+streamed = (
+    Schedule(sliding_window)
+    .split(sliding_window.o.j, 4)                        # the sums, a block at a time
+    .running(sliding_window.o.j.outer, keep=("O", "l"))  # each sum over the blocks, running
+    .offset(sliding_window.s, by=running_max, keep="m")  # the scores less their running max
+)
+print(streamed.listing())                                # the loop the steps derived
+```
+
+`examples/attention.py` derives the loop for the dense, causal and sliding-window
+masks with these three lines and prints it. Nothing in the file writes `m`,
+`l` or `O`.
+
+## Handles: a statement's loops and sums, through its array
+
+`f.o.j` names the sums over `j` in what `o` stores, and `f.o.h` the loop `h`
+of the statement that stores `o`. Two nests that reuse loop names, as most
+kernels do, then need no `f.j[1]`. A loop reached this way is the same loop as
+its plain handle and is printed the way it was written, `parallel(f.s.h)`.
+Where one name is a loop of one of `o`'s statements and a sum of another, the
+short form is refused and names the long forms, `f.o.loops.j` and
+`f.o.sums.j`.
+
+## `split(f.o.j, B)`: the sum, a block at a time
+
+Read: "split o's sums over j into blocks of B". Each sum over `j` in `o`'s
+statement becomes a sum over its blocks `t` of a sum over the `j` of block
+`t`, `j // B == t`. The blocks are isl's image of the sum's domain, so a
+window's partial first block and a row's partial last block are just the
+domain. A loop handle, `split(f.j, B)`, still splits a loop. A sum named
+through its array is split in the math, and later steps work on that term.
+
+- Over the reals each `j` is in one block (lanky's `fiber_exchange`). The row
+  is tested on drawn inputs of the terms before and after the step.
+- isl decides that every block has a key.
+- In floats the block sums are added in another order. An output compared
+  `exact` is refused, and the refusal says why. `running` refuses one too.
+- Like every math step, it comes before the casts. A split after a cast is
+  refused, naming where to put it.
+
+## `running(f.o.j.outer, keep=("O", "l"))`: a sum over blocks, kept as it runs
+
+Read: "keep o's sums over the blocks running, in O and l". Each sum becomes a
+state, one cell per block:
+
+- What the statement adds beside the sum is the start, stored in the cell
+  before a row's first block. With `exp(sink[h]) + reduce_sum(...)` the start
+  of `l` is `exp(sink[h])`. A sink is just the start of its state.
+- Each block's cell is the cell before it plus the block.
+- The statement reads the cell after the row's last block.
+
+All the states of a statement share one walk over the blocks, inside the loops
+every state reads. A state that does not vary along a loop inside the walk is
+stored once, at that loop's first value. The states are the schedule's own
+arrays, `streamed.O`, which `contract` takes.
+
+- isl decides that the blocks of every row come one after another, so each
+  cell but the first is stored by the block before it. A sum whose blocks
+  have a gap is refused with isl's witness: two first blocks in one row.
+- A row with no block stores what is added beside its sums, a sum over
+  nothing being 0, in a statement of its own.
+- Over the reals the last cell holds the start plus every block (lanky's
+  `running_sum`, proved once with Mathlib). The row is tested on drawn inputs.
+- isl decides the states' in-bounds and distinct-writes facts.
+
+`running(f.o.j, keep=...)` keeps the sums over the keys themselves running,
+one cell per key: a scan.
+
+## `offset(f.s, by=running_max, keep="m")`: the running maximum, out of the exponentials
+
+Read: "offset the scores s by their running max, kept in m". Each running
+state's block must add `exp(x) * f`, with `x` reading `s` and `f` not. The
+step keeps the running maximum `m` of `x`:
+
+- `m` starts at the exponent of the states' start (`sink[h]`). A softmax with
+  no start, `reduce_sum(exp(s) * v) / reduce_sum(exp(s))`, needs no change to
+  its math: `m` then starts at the largest `x` of the row's first block.
+  Starts that differ start `m` at the larger.
+- After each block, `m` moves to the largest `x` in it, `fmax(m, reduce_max(...))`.
+- Each state is kept scaled by `exp(-m)`. Its start becomes the factor beside
+  the exponential (`1` for `l`, `0` for `O`), or `exp(x0 - m)` times it when
+  `m` starts elsewhere, and each block rescales what came before by
+  `exp(m_old - m_new)`.
+
+The output must read the states as a ratio, where the common factor cancels,
+or through their log: a log-sum-exp, `log(exp(z) + reduce_sum(exp(s)))`,
+becomes `m + log(l)`.
+
+- Over the reals this holds for every offset, since a running sum rescaled at
+  each step by any `r[t]` with `r[t] * w[t] == w[t + 1]` is the running sum
+  times its last scale (lanky's `rescaled_running_sum`, proved once with
+  Mathlib). The scale cancels in a ratio and comes out of a log
+  (`log_of_a_product`). So the running maximum needs no reason of its own.
+  It is a schedule's choice, and only the float range depends on it: every
+  weight of a block is then at most one. The row is tested on drawn inputs.
+- The ratio or the log is read off the term the step left.
+- Refused, each with the reason: a block that reads `s` outside one
+  exponential; an output that reads the states otherwise than as a ratio or
+  through a log; `offset` before `running`.
+
+## What stays tested, and why
+
+Each step's equality is a row tested on drawn inputs of the terms before and
+after the step, and names the library fact it is an instance of. The library
+facts themselves are proved by Lean with Mathlib in lanky. The step's instance
+of the fact, at the kernel's statements, is not stated for Lean yet. isl
+decides the index conditions: blocks with a key, consecutive blocks, the
+states' bounds and distinct writes, and the no-clobber of a contraction. The
+compiled schedule is compared with the native kernel, which is tested by
+nature.
+
+The scores are still stored in full: `s` is an argument of the kernel. The
+weights `exp(s - m)` are computed once for `l` and once per output column for
+`O`.

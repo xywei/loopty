@@ -10,12 +10,17 @@ and adds its own keys. This module says what that leaves: ``online_loop`` is
 the loop, over blocks of any width starting at any key, and ``online_softmax``
 is its result, that ``O / l`` is attention with the sink over every key the
 blocks held, at any offsets, so the running maximum, a stale one and a fixed
-shift are all exact over the reals. A schedule cites it when it streams a
-kernel into a program::
+shift are all exact over the reals. A schedule can cite it when it streams a
+kernel into a program written by hand::
 
     from loopty.stdlib.attention import online_softmax
 
-    streamed = Schedule(window).rewrite(window.o, by=online_softmax, into=window_stream)
+    streamed = Schedule(window).rewrite(window.o, by=online_softmax, into=stream)
+
+and the row then says the claim is not checked against the program. A schedule
+that derives the loop instead, ``split``, ``running`` and ``offset`` of
+:mod:`loopty.streaming`, writes no program and needs no claim about one: each
+of its steps is an instance of a general library fact.
 
 The claims are lanky's ``examples/online_softmax.py`` (its sink part), stated
 again here so that a kernel's file can cite them by name. Lean proves them

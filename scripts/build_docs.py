@@ -20,8 +20,10 @@ REPO = "https://github.com/xywei/loopty"
 GROUPS = {
     "Start": {
         "index": "Pythonic HPC",
+        "gpu": "CUDA & OpenCL reference",
         "first": "Your first computation",
         "causality": "Try parallel execution",
+        "lab": "Memory & arithmetic lab",
         "glossary": "Illustrated glossary",
         "quickstart": "Quickstart",
         "setup": "Installation",
@@ -29,6 +31,9 @@ GROUPS = {
     },
     "Explore": {
         "elements": "Elements ↗",
+        "graphs": "Three graph views",
+        "contracts": "Transform contracts",
+        "symbolic-groups": "Symbolic group checks",
         "inspect": "Schedule inspector",
         "layers": "Design",
         "compilation": "Compilation and launches",
@@ -49,6 +54,7 @@ GROUPS = {
         "cooperative": "Cooperative loads",
         "storage-plans": "Storage plans",
         "implementation": "Target implementations",
+        "streaming": "Streaming, derived",
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",
@@ -103,10 +109,11 @@ def render(slug, title):
         for key, label in pages.items():
             current = ' aria-current="page"' if key == slug else ""
             nav += f'<a href="{key}.html"{current}>{label}</a>'
-    if slug == "causality":
-        data = (DOCS / "causality.json").read_text().replace("<", r"\u003c")
-        body += f'<script type="application/json" id="cases">{data}</script>'
-    if slug in ("first", "causality"):
+    embedded = {"causality": "cases", "graphs": "graph-data"}
+    if slug in embedded:
+        data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
+        body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
+    if slug in ("first", "causality", "graphs", "lab"):
         body += f'<script src="{slug}.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
@@ -123,9 +130,9 @@ def render(slug, title):
         ]
         names = escape(" ".join(operations))
         body += f'<script src="inspect.js" data-operations="{names}"></script>'
-    style = (
-        '<link rel="stylesheet" href="causality.css">' if slug == "causality" else ""
-    )
+    style = ""
+    if slug in ("causality", "graphs", "lab"):
+        style = f'<link rel="stylesheet" href="{slug}.css">'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -145,7 +152,16 @@ def main():
     SITE.mkdir(exist_ok=True)
     css = HtmlFormatter(style="friendly").get_style_defs(".codehilite")
     (SITE / "site.css").write_text(css + "\n" + (DOCS / "site.css").read_text())
-    for name in ("inspect.js", "first.js", "causality.js", "causality.css"):
+    for name in (
+        "inspect.js",
+        "first.js",
+        "causality.js",
+        "causality.css",
+        "graphs.js",
+        "graphs.css",
+        "lab.js",
+        "lab.css",
+    ):
         (SITE / name).write_bytes((DOCS / name).read_bytes())
     pages = {
         f"{slug}.html": render(slug, label)

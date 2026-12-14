@@ -2792,7 +2792,8 @@ def _schedule_name(rows: Rows, kernel: Any) -> str | None:
             not name.startswith("_")
             and steps
             and steps[-1] is rows
-            and getattr(value, "_steps", ((None,),))[-1][0] == "rewrite"
+            and getattr(value, "_steps", ((None,),))[-1][0]
+            in ("rewrite", "split", "running", "offset")
         ):
             return name
     return None

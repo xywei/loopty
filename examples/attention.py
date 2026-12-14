@@ -17,28 +17,38 @@ multiplied by zero, it is not there. Grouped-query attention is ``h // GROUP``:
 -inf`` a row has no sink.
 
 FlashAttention never holds a row's weights at once. It walks the keys a block
-of ``BLOCK`` at a time and keeps three numbers per row and output column, the
-offset ``m`` (the largest score seen), the sum ``l`` of the weights
-``exp(s - m)``, and the weighted sum ``O``; each block moves the offset and
-rescales what came before by ``exp(m_old - m_new)``. It starts from the sink,
-``(m, l, O) = (sink, 1, 0)``. ``window_stream`` is that loop, as a program of
-two kernels, and the schedule says why it computes the same numbers::
+of ``BLOCK`` at a time and keeps, per row, the largest score seen ``m``, the
+sum ``l`` of the weights ``exp(s - m)`` and the weighted sum ``O``, and
+rescales both by ``exp(m_old - m_new)`` when ``m`` moves. Nothing in this file
+writes that loop. Three steps of a schedule derive it from the math::
 
-    streamed = Schedule(sliding_window).rewrite(
-        sliding_window.o, by=online_softmax, into=window_stream
-    )
+    Schedule(sliding_window)
+    .split(sliding_window.o.j, BLOCK)
+    .running(sliding_window.o.j.outer, keep=("O", "l"))
+    .offset(sliding_window.s, by=running_max, keep="m")
 
-``online_softmax`` (from :mod:`loopty.stdlib.attention`) says that after the blocks
-``O / l`` is attention with the sink over every key the blocks held, at any
-offsets, so the running maximum is exact over the reals. A block may hold any
-number of keys, so the window's partial first block and a row's partial last
-block are in it; Lean proves it with Mathlib, ``lanky check
-src/loopty/stdlib/attention.py``. The row of the rewrite says that
-``window_stream`` leaves in ``o`` what ``sliding_window`` says, tested on
-drawn inputs, and cites the claim; it says plainly that the claim is not
-checked against ``window_stream``, so the row is worth the runs and not the
-claim. What would tie the claim's loop to the program's loop, row by row, is
-not proved yet.
+``split`` splits o's sums over the keys into sums over blocks of sums within a
+block; the blocks are the ones with a key in the row's mask, so the window's
+partial first block and a row's partial last block are just the domain.
+``running`` keeps each sum over the blocks as a running sum, one cell per
+block, starting from what is added to it: the sink's ``exp(sink[h])`` for
+``l``, nothing for ``O``. ``offset`` takes the running maximum of the scores
+out of every exponential, which puts the rescale into the running sums. Each
+step carries its own reason (a sum regrouped by blocks, a running sum, a
+running sum kept at any scale, which cancels in the ratio), and isl decides
+where it applies (the blocks of a row are one after another, no block is
+empty).
+The running maximum needs no reason of its own: any offset gives the same
+numbers over the reals, so which one is a schedule's choice.
+``streamed.listing()`` prints the loop the steps derived, and ``python
+examples/attention.py`` prints it.
+
+The same three steps derive ``dense`` and ``causal``; only the blocks a row
+visits differ. A kernel with no sink term at all derives by them too: the
+running maximum then starts at the largest score of the row's first block.
+The scores are still stored in full here, since ``s`` is an argument of the
+kernel, and the weights ``exp(s - m)`` are computed once for ``l`` and once
+per output column for ``O``.
 
 The kernels compute in single precision, ``Number = np.float32``, and are
 compared with attention computed in float64 by numpy (``reference``), within
@@ -46,7 +56,7 @@ compared with attention computed in float64 by numpy (``reference``), within
 
 Run this file three ways::
 
-    python examples/attention.py       # float32 against float64, then on C
+    python examples/attention.py       # float32 against float64, the loop, then C
     lanky check examples/attention.py  # the ledger
     loopty run examples/attention.py   # every schedule compiled and compared
 
@@ -56,14 +66,10 @@ What is worth reading here
 *The state in two slots.* The state before block ``t`` is read only by
 block ``t``, and by the row's output after its last block, so ``contract``
 keeps ``m``, ``l`` and ``O`` in two slots per head, ``(h, t % 2)``, the rows
-of a head one after another. One slot is refused: the new offset ``m[t]``
-would overwrite the old one before the block's rescale ``exp(m[t - 1] -
-m[t])`` reads it, and the refusal names that read and the store that
+of a head one after another. One slot is refused: the new offset ``m[t + 1]``
+would overwrite the old one before the block's rescale ``exp(m[t] - m[t +
+1])`` reads it, and the refusal names that read and the store that
 overwrote its slot.
-
-*No block is empty.* The loop visits only the blocks with a key in the
-window. The maximum of a block over its keys in the window has a term at
-every instance; isl decides it, for every size.
 
 *A CPU schedule, and a search.* ``cpu`` runs the heads on the host's threads
 and a row's scores in its vector lanes, built for the host's own
@@ -85,12 +91,10 @@ from loopty import (
     Schedule,
     Where,
     kernel,
-    program,
-    reduce_max,
     reduce_sum,
+    running_max,
 )
-from loopty.math import exp, fmax
-from loopty.stdlib.attention import online_softmax
+from loopty.math import exp
 
 #: What the kernels compute in: single precision, as attention runs in practice.
 #: Write ``Real`` here for double precision.
@@ -178,125 +182,29 @@ def sliding_window(
 # }}}
 
 
-# {{{ the streaming loop: the keys a block at a time
+# {{{ FlashAttention's loop, derived
 
 
-@kernel
-def window_scores(
-    q: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
-    k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
-    scale: Number,
-    s: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
-                 i - WINDOW < j, j <= i], Number],
-):
-    """The scores, as the window's statement computes them."""
-    for b, h, i, j in s.dom:
-        s[b, h, i, j] = scale * reduce_sum(
-            q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
-        )
+def streaming(attention) -> Schedule:
+    """The keys a block at a time, from the sink: FlashAttention's loop, derived."""
+    return (
+        Schedule(attention, target="c")
+        .split(attention.o.j, BLOCK)
+        .running(attention.o.j.outer, keep=("O", "l"))
+        .offset(attention.s, by=running_max, keep="m")
+    )
 
 
-@kernel
-def window_blocks(
-    v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
-    s: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
-                 i - WINDOW < j, j <= i], Number],
-    sink: Arr[Fin[GROUP * nkv], Number],
-    m: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], t: Fin[n + 1],
-                 i - WINDOW + 1 < BLOCK * t + BLOCK,
-                 BLOCK * t <= i + BLOCK], Number],
-    l: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], t: Fin[n + 1],
-                 i - WINDOW + 1 < BLOCK * t + BLOCK,
-                 BLOCK * t <= i + BLOCK], Number],
-    O: Arr[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], t: Fin[n + 1], e: Fin[d],
-                 i - WINDOW + 1 < BLOCK * t + BLOCK,
-                 BLOCK * t <= i + BLOCK], Number],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
-):
-    """The state (m, l, O) of row i before block t, for the blocks with a key in
-    its window.
-
-    Block t holds the keys j with j // BLOCK == t. A row starts from the sink
-    before its first block, and after block i // BLOCK, the one that holds its
-    own key, O / l is its output. The offset m and the sum l are a row's, kept
-    at its first output column, e == 0.
-    """
-    for b, h, i, t, e in O.dom:
-        # the offset m and the sum l are a row's, so they are computed once, at
-        # its first output column
-        if e == 0:
-            # the row's first block starts it from the sink
-            if t == 0 or BLOCK * t <= i - WINDOW + 1:
-                m[b, h, i, t] = sink[h]
-                l[b, h, i, t] = 1.0
-            else:
-                m[b, h, i, t] = fmax(
-                    m[b, h, i, t - 1],
-                    reduce_max(
-                        s[b, h, i, j] for j in s.dom[b, h, i] if j // BLOCK == t - 1
-                    ),
-                )
-                l[b, h, i, t] = (
-                    exp(m[b, h, i, t - 1] - m[b, h, i, t]) * l[b, h, i, t - 1]
-                    + reduce_sum(
-                        exp(s[b, h, i, j] - m[b, h, i, t])
-                        for j in s.dom[b, h, i]
-                        if j // BLOCK == t - 1
-                    )
-                )
-        if t == 0 or BLOCK * t <= i - WINDOW + 1:
-            O[b, h, i, t, e] = 0.0
-        else:
-            O[b, h, i, t, e] = (
-                exp(m[b, h, i, t - 1] - m[b, h, i, t]) * O[b, h, i, t - 1, e]
-                + reduce_sum(
-                    exp(s[b, h, i, j] - m[b, h, i, t]) * v[b, h // GROUP, j, e]
-                    for j in s.dom[b, h, i]
-                    if j // BLOCK == t - 1
-                )
-            )
-        if t == i // BLOCK + 1:
-            o[b, h, i, e] = O[b, h, i, t, e] / l[b, h, i, t]
-
-
-#: Where a row's state lives: one cell per block it visits, and one before them.
-STATES = window_blocks.arg_types["m"].domain
-COLUMN_STATES = window_blocks.arg_types["O"].domain
-
-
-def sizes(x):
-    """The lengths of the four axes of x, as a program reads them."""
-    return x.dom.size, x.dom[0].size, x.dom[0][0].size, x.dom[0][0][0].size
-
-
-@program
-def window_stream(q, k, v, sink, scale, s, o):
-    """The sliding window, the keys a block at a time, from the sink."""
-    batch, kv_heads, n, d = sizes(k)
-    m = Arr.zeros(STATES, Number, nb=batch, nkv=kv_heads, n=n)
-    l = Arr.zeros(STATES, Number, nb=batch, nkv=kv_heads, n=n)
-    O = Arr.zeros(COLUMN_STATES, Number, nb=batch, nkv=kv_heads, n=n, d=d)
-    window_scores(q, k, scale, s)
-    window_blocks(v, s, sink, m, l, O, o)
-
-
-# }}}
-
-
-# {{{ the schedules
-
-#: The window, computed by the streaming loop.
-streamed = Schedule(sliding_window, target="c").rewrite(
-    sliding_window.o, by=online_softmax, into=window_stream
-)
+#: The sliding window, computed by the streaming loop.
+streamed = streaming(sliding_window)
 
 
 def in_two_slots(schedule: Schedule) -> Schedule:
     """Each head's state in two slots: the block before, and the block being added."""
     return (
-        schedule.contract(window_stream.m, lambda b, h, i, t: (h, t % 2))
-        .contract(window_stream.l, lambda b, h, i, t: (h, t % 2))
-        .contract(window_stream.O, lambda b, h, i, t, e: (h, t % 2, e))
+        schedule.contract(streamed.m, lambda b, h, i, t: (h, t % 2))
+        .contract(streamed.l, lambda b, h, i, t: (h, t % 2))
+        .contract(streamed.O, lambda b, h, i, t, e: (h, t % 2, e))
     )
 
 
@@ -306,14 +214,14 @@ two_slots = in_two_slots(streamed)
 def one_slot() -> Schedule:
     """Each head's offset in one slot: refused, with the read that sees it
     overwritten."""
-    return streamed.contract(window_stream.m, lambda b, h, i, t: h)
+    return streamed.contract(streamed.m, lambda b, h, i, t: h)
 
 
 #: The heads on the host's threads, built for the host's instruction set.
 cpu = (
-    two_slots.parallel(window_stream.window_scores.h)
-    .simd(window_stream.window_scores.j)
-    .parallel(window_stream.window_blocks.h)
+    two_slots.parallel(sliding_window.s.h)
+    .simd(sliding_window.s.j)
+    .parallel(sliding_window.o.h)
     .with_host_isa()
 )
 
@@ -331,13 +239,11 @@ def tiles_of(rows: int):
 
     def recipe(schedule: Schedule) -> Schedule:
         return (
-            schedule.split(window_stream.window_blocks.i, rows)
-            .interchange(
-                window_stream.window_blocks.t, window_stream.window_blocks.i.inner
-            )
-            .contract(window_stream.m, lambda b, h, i, t: (h, i % rows, t % 2))
-            .contract(window_stream.l, lambda b, h, i, t: (h, i % rows, t % 2))
-            .contract(window_stream.O, lambda b, h, i, t, e: (h, i % rows, t % 2, e))
+            schedule.split(sliding_window.o.i, rows)
+            .interchange(sliding_window.o.j.outer, sliding_window.o.i.inner)
+            .contract(streamed.m, lambda b, h, i, t: (h, i % rows, t % 2))
+            .contract(streamed.l, lambda b, h, i, t: (h, i % rows, t % 2))
+            .contract(streamed.O, lambda b, h, i, t, e: (h, i % rows, t % 2, e))
         )
 
     return recipe
@@ -353,7 +259,7 @@ def search_tiles(inputs=None, **options):
         inputs=inputs,
         accuracy_inputs=make_inputs(),
         precompute=False,
-        # a candidate whose streaming is tested on less than the drawn runs is dropped
+        # a candidate whose derivation is tested on less than the drawn runs is dropped
         minimum_rewrite="tested",
         schedules={
             "two slots": in_two_slots,
@@ -398,13 +304,8 @@ def make_inputs(
 
 
 def example_inputs() -> dict:
-    """The inputs ``loopty run`` gives each kernel and program of the file."""
-    return {
-        "dense": make_inputs("dense"),
-        "causal": make_inputs("causal"),
-        "sliding_window": make_inputs("sliding_window"),
-        "window_stream": make_inputs("sliding_window"),
-    }
+    """The inputs ``loopty run`` gives each kernel of the file."""
+    return {mask: make_inputs(mask) for mask in ("dense", "causal", "sliding_window")}
 
 
 def reference(data: dict, mask: str) -> np.ndarray:
@@ -452,8 +353,8 @@ def tolerance(data: dict) -> float:
 
 
 def main() -> int:
-    """Native single precision against the float64 reference, the refusal of
-    one slot, then C."""
+    """Native single precision against the float64 reference, the derived loop,
+    the refusal of one slot, then C for every mask."""
     from loopty.executor import LoopyExecutor, differences
 
     ok = True
@@ -466,11 +367,8 @@ def main() -> int:
             which = "with" if sinks else "no"
             print(f"{mask:14} {which:4} sinks: off the reference by {worst:.1e}")
             ok = ok and worst <= tolerance(data)
-    data = make_inputs()
-    window_stream(**data)
-    worst = np.abs(data["o"].numpy() - reference(data, "sliding_window")).max()
-    print(f"window_stream {'':10}: off the reference by {worst:.1e}")
-    ok = ok and worst <= tolerance(data)
+    print()
+    print(streamed.listing())
     print()
     try:
         one_slot()
@@ -479,6 +377,14 @@ def main() -> int:
     else:
         ok = False
     print()
+    for mask in ("dense", "causal"):
+        schedule = streaming(globals()[mask])
+        print(f"schedule: {schedule!r}")
+        data = make_inputs(mask)
+        fact = LoopyExecutor().differential(globals()[mask], schedule, data)
+        for line in differences(fact):
+            print(f"  {line}")
+        ok = ok and fact.status.value == "tested"
     for schedule in (streamed, two_slots, cpu):
         print(f"schedule: {schedule!r}")
         fact = LoopyExecutor().differential(sliding_window, schedule, make_inputs())

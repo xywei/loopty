@@ -1,74 +1,139 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Loopty · Elements of computation</title>
+<title>Elements of computation · Loopty</title>
 <style>
 *{box-sizing:border-box}
-:root{font:16px/1.5 system-ui,sans-serif;color:#1c302f;background:#fafaf6;--line:#d5dcd6;--ink:#183734}
-body{margin:0 auto;padding:26px 4% 45px;max-width:1640px}
-header,.row,nav,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
-header{border-bottom:1px solid var(--line);padding-bottom:17px;justify-content:space-between}
-header b{font:bold 22px monospace;letter-spacing:-1px}
-footer{padding-top:12px}
-a{color:#09665d;text-underline-offset:4px}
-header a,button,input,select{font:500 14px system-ui}
-button,select,input{color:inherit;background:white;border:1px solid var(--line);border-radius:6px;padding:9px 13px}
+:root{--ink:#152e2a;--muted:#506560;--rule:#d4dcd6;--paper:#f7f8f4;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace;font:15px/1.52 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+body{margin:auto;max-width:1680px;padding:0 clamp(14px,4vw,70px) 60px}
+button,select,input{background:white;color:inherit;font:inherit;font-size:.9rem;padding:9px 12px;border:1px solid #bdcbc4;border-radius:7px;min-height:40px}
 button,select{cursor:pointer}
-button:hover,select:hover{border-color:#16665e}
-:focus-visible{outline:3px solid #138476;outline-offset:3px}
-h1{font:500 clamp(30px,4vw,56px)/1.15 Georgia,serif;letter-spacing:-.035em;margin:25px 0 8px}
-p{margin:0 0 12px}
-.tools{margin:20px 0 15px}
-input{width:min(380px,100%);flex-grow:1}
-#count{font:13px monospace;color:#536967}
-#grid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px}
-.group{display:flex;flex-direction:column;gap:6px}
-.group h2,.eyebrow{font:600 11px/1.4 system-ui;letter-spacing:.12em;text-transform:uppercase;margin:0 0 5px;color:#49605c}
-.group h2{border-top:3px solid var(--tone);padding-top:8px;color:var(--tone)}
-.cell{background:var(--tint);color:var(--tone);border:1px solid transparent;min-height:59px;padding:6px 9px;display:flex;flex-direction:column;justify-content:space-between;text-align:left;font:600 clamp(11px,1vw,15px)/1.25 monospace;overflow-wrap:anywhere}
-.cell small{display:flex;justify-content:space-between;width:100%;font:11px monospace;opacity:.8}
-.cell:hover{border-color:currentColor}
+button:hover,select:hover{border-color:var(--ink)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #208476;outline-offset:3px}
+a{color:#085e53;text-underline-offset:4px}
+header,nav,.row,.tools,.intro,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.intro,.actions{justify-content:space-between}
+header{padding:17px 0;border-bottom:1px solid var(--rule)}
+header b{font:bold 23px var(--mono);letter-spacing:-1px;display:flex;align-items:center;gap:10px}
+header a{text-decoration:none;font-size:.93rem}
+nav{gap:22px}
+h1{font:normal clamp(34px,4vw,58px)/1.07 Georgia,serif;letter-spacing:-.045em;margin:0}
+.intro{margin:30px 0 22px}
+.intro p{color:var(--muted);margin:8px 0 0}
+.tools{position:sticky;top:0;background:var(--paper);z-index:2;padding:12px 0;border-bottom:1px solid var(--rule)}
+.search{flex:1 1 200px;position:relative}
+.search svg{position:absolute;left:13px;top:12px}
+input{width:100%;padding-left:38px;font-size:16px}
+kbd{position:absolute;right:14px;top:10px;color:#567069;font:14px var(--mono);border:1px solid var(--rule);border-radius:4px;padding:0 5px}
+input:not(:placeholder-shown)+kbd{display:none}
+select{max-width:100%}
+.switch{display:flex;gap:3px}
+.switch button[aria-pressed=true],#steps [aria-pressed=true],#pin[aria-pressed=true]{background:var(--ink);color:white}
+#count,.eyebrow,.category small,.cell small,.codehead{font:600 .75rem/1.4 var(--mono);letter-spacing:.065em;text-transform:uppercase;color:var(--muted)}
+#count{display:block;margin:18px 0 2px}
+main{display:grid;grid-template-columns:minmax(0,1.95fr) minmax(335px,1fr);gap:clamp(18px,2.5vw,44px);align-items:start}
+#grid,.group,#focus{min-width:0}
+.category{display:flex;gap:10px;align-items:center;margin:22px 0 9px}
+.category h2{font-size:1rem;font-weight:650;margin:0}
+.category::before{content:"";width:10px;height:10px;background:var(--tone);border-radius:3px}
+.category::after{content:"";background:var(--rule);height:1px;flex:1}
+.category small{font-weight:400;letter-spacing:0;text-transform:none}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(118px,100%),1fr));gap:6px}
+.cell{display:flex;flex-direction:column;gap:9px;align-items:start;justify-content:space-between;min-width:0;min-height:70px;background:var(--tint);border:1px solid transparent;color:var(--tone);text-align:left;font:600 .91rem/1.26 var(--mono);padding:9px 7px;overflow-wrap:anywhere;transition:box-shadow .15s}
+.cell small{display:flex;justify-content:space-between;color:inherit;font-size:.69rem;font-weight:500;width:100%;opacity:.85}
+.cell strong{font-weight:600;letter-spacing:-.035em}
+.cell:hover{box-shadow:inset 0 0 0 1px var(--tone)}
 .cell[aria-pressed=true]{background:var(--tone);color:white}
-.cell[hidden],.group[hidden]{display:none}
-#grid.filtered{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}
-section{border-top:1px solid var(--line);margin-top:22px;padding:20px 0}
-#focus{border-radius:10px;border:1px solid var(--line);background:white;padding:22px;display:grid;grid-template-columns:1fr 1fr;gap:22px}
-#focus h2{font:600 28px monospace;margin:4px 0 10px;overflow-wrap:anywhere}
-#focus button{padding:5px 9px;font:13px monospace}
-pre,code{font:14px/1.6 ui-monospace,monospace}
-pre{background:#173532;color:#ecfff5;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;margin:8px 0 14px;border-radius:6px}
-h2{font:normal 28px Georgia,serif;margin:0 0 10px}
-#focus>div{min-width:0}
-#related{gap:6px}
-#steps button[aria-pressed=true]{background:#1c403c;color:white}
-footer{font-size:13px;color:#47625e}
-@media(max-width:1120px){#grid{grid-template-columns:repeat(5,minmax(0,1fr));row-gap:16px}.cell{font-size:13px}}
-@media(max-width:740px){#grid{grid-template-columns:repeat(3,minmax(0,1fr))}#focus{grid-template-columns:1fr;gap:8px;padding:14px}.cell{min-height:53px;font-size:12px}body{padding:16px 3%}.tools{gap:7px}nav{gap:8px}.group h2{font-size:10px}}
-@media(max-width:400px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cell.pinned{box-shadow:inset 0 0 0 2px var(--tone)}
+.cell span{display:none}
+.list .tiles{display:flex;flex-direction:column;gap:2px}
+.list .cell{min-height:44px;display:grid;grid-template-columns:62px 25% 1fr;align-items:center;font-size:.9rem}
+.list .cell span{display:block;font:normal .88rem/1.4 system-ui}
+#focus{position:sticky;top:82px;margin:18px 0 0;background:white;border:1px solid #cbd7d0;border-radius:14px;box-shadow:0 8px 30px #1f382c08;max-height:calc(100dvh - 102px);overflow:auto}
+.actions{padding:10px 16px;border-bottom:1px solid var(--rule)}
+.actions button,.codehead button,#related button{min-height:30px;font-size:.82rem;padding:5px 9px}
+.panel{padding:clamp(15px,1.5vw,25px)}
+.panel h2{font:600 clamp(22px,2.2vw,34px)/1.15 var(--mono);letter-spacing:-.045em;overflow-wrap:anywhere;margin:12px 0}
+.panel p{margin:6px 0 17px}
+.panel .eyebrow{color:var(--tone)}
+.panel .eyebrow:first-child{display:inline-block;padding:5px 9px;border-radius:4px;background:var(--tint)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font: .86rem/1.65 var(--mono);background:#142e2c;color:#e7fff4;padding:15px;border-radius:8px;margin:5px 0 18px}
+.codehead{display:flex;justify-content:space-between;align-items:center}
+#related{gap:5px;margin:10px 0 16px}
+#related button{font-family:var(--mono)}
+#source,.guidelink{font-size:.89rem}
+#pinned{background:#f3f5ef;border-bottom:1px solid var(--rule)}
+#pinned h2{font-size:1.25rem}
+#pinned p{font-size:.9rem;margin:6px 0}
+#pinned pre{margin-bottom:0}
+#close{display:none}
+[hidden]{display:none!important}
+#walk{border-top:1px solid var(--rule);margin:40px 0 0;padding:25px 0;scroll-margin-top:70px}
+#walk h2{font:normal 2.3rem Georgia,serif;letter-spacing:-.03em;margin:0}
+#walk pre{padding:22px;margin-top:15px}
+#walk p,#empty,footer{color:var(--muted)}
+footer{border-top:1px solid var(--rule);padding:18px 0;font-size:.87rem}
+@media(max-width:1050px){.tools{position:static}#focus{top:12px;max-height:calc(100dvh - 24px)}.tiles{grid-template-columns:repeat(auto-fit,minmax(min(103px,100%),1fr))}}
+@media(max-width:810px){
+ main{display:block}#focus{display:none}#focus.open{display:block;position:fixed;inset:auto 0 0;margin:0;z-index:5;max-height:83dvh;border-radius:18px 18px 0 0;box-shadow:0 0 0 100vmax #10272475;padding-bottom:env(safe-area-inset-bottom)}
+ body:has(#focus.open){overflow:hidden}
+ #close{display:block}.actions{position:sticky;top:0;background:white;z-index:1}
+ .search{flex-basis:100%}.tools{gap:6px}select{flex:1;min-width:0}
+ .tiles{grid-template-columns:repeat(auto-fit,minmax(min(98px,100%),1fr))}
+ .intro{margin:20px 0 4px}nav{gap:12px}.list .cell{grid-template-columns:70px 1fr}.list .cell span{grid-column:1/-1}
+ .category small{font-size:.7rem}.cell{font-size:.84rem}.cell small{font-size:.64rem}
+}
+@media(max-width:480px){.tools select{flex-basis:45%}.switch{flex:auto}.switch button{flex:1}.actions{gap:5px;padding:9px}.category small{max-width:56%}}
+.cell strong{font:600 .92rem/1.25 var(--mono);letter-spacing:-.018em;max-width:100%}
+.list .cell strong{font-family:var(--mono)}
+.tiles{grid-template-columns:repeat(auto-fill,minmax(min(108px,100%),1fr))}
+#grid{container-type:inline-size}
+@container (min-width:740px){.tiles{grid-template-columns:repeat(7,minmax(0,1fr))}}
+@container (min-width:450px) and (max-width:739px){.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@container (max-width:306px){.group .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container (max-width:449px){.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.cell{padding:8px 6px}.cell strong{font-size:.83rem}}
+dialog{color:inherit;width:min(850px,95vw);border:0;border-radius:14px;padding:20px;max-height:90dvh}
+dialog::backdrop{background:#10272488}
+#pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#pair .panel{background:var(--tint);min-width:0;border-radius:9px}
+#pair .panel h2{font-size:1.55rem}
+@media(max-width:600px){#pair{grid-template-columns:1fr}dialog{padding:10px}}
+@media(max-width:400px){.cell small{font-size:.57rem}.actions button{font-size:.75rem;padding:5px}}
 </style>
-<header><b>loopty / elements</b><nav><a href="#walk">Worked examples</a><a href="https://github.com/xywei/loopty/blob/main/docs/layers.md">Design guide ↗</a></nav></header>
-<h1>Elements of computation</h1>
-<p>Choose an operation to see how it fits into a computation, what it checks and what can follow.</p>
+</head>
+<body>
+<header><b><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path fill="#206458" d="M0 0h12v12H0zM0 14h12v12H0zM14 14h12v12H14z"/><path fill="#c37133" d="M15 0h11v11H15z"/></svg>loopty</b><nav><a href="#walk">Recipes ↓</a><a href="https://github.com/xywei/loopty">GitHub ↗</a></nav></header>
+<div class="intro"><div><h1>Elements of computation</h1><p>Browse by task, inspect an operation or pin one to compare its requirements.</p></div></div>
 <div class="tools">
-<input id="query" type="search" placeholder="Find a name or intent, e.g. reuse, reorder, warp" aria-label="Filter elements">
+<label class="search"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5"/></svg><input id="query" type="search" placeholder="Search operations, tasks or code" aria-label="Filter elements"><kbd>/</kbd></label>
+<select id="category" aria-label="Family"><option value="">All families</option></select>
 <select id="scope" aria-label="Layer"><option value="">All layers</option><option>Core</option><option>Standard library</option><option>CUDA</option></select>
-<button id="clear">Reset</button><span id="count" role="status"></span></div>
-<div id="grid"></div>
-<section id="focus" aria-live="polite">
-<div><div class="eyebrow" id="family"></div><h2 id="name"></h2><p id="purpose"></p>
-<div class="eyebrow">Check or limit</div><p id="check"></p><a id="source" target="_blank" rel="noopener">View Python source ↗</a></div>
-<div><div class="eyebrow">Usage fragment</div><pre id="usage"></pre>
-<div class="eyebrow">Explore alongside</div><div class="row" id="related"></div></div>
-</section>
-<footer>Numbers locate entries in this guide. C = core · S = standard library · G = CUDA. Fragments use local names such as s for a schedule and k for a kernel. Related operations are suggestions. Legality depends on the actual program.</footer>
+<div class="switch" role="group" aria-label="Catalog view"><button id="cards" aria-pressed="true">▦ Tiles</button><button id="list" aria-pressed="false">☰ List</button></div>
+<button id="clear">Reset</button>
+</div>
+<main>
+<div><span id="count" role="status"></span><div id="grid"></div><p id="empty" hidden>Try a shorter search or reset the filters.</p></div>
+<aside id="focus" aria-label="Operation details" tabindex="-1">
+<div class="actions"><button id="close">← Back</button><button id="pin" aria-pressed="false">Pin to compare</button><button id="compare" hidden>Compare</button><div><button id="prev" aria-label="Previous operation">←</button> <button id="next" aria-label="Next operation">→</button></div></div>
+<div id="pinned" class="panel" hidden></div>
+<div id="detail" class="panel" aria-live="polite">
+<div class="eyebrow" id="family"></div><h2 id="name"></h2><p id="purpose"></p>
+<div class="codehead">Python <button id="fragment">Copy</button></div><pre id="usage"></pre>
+<div class="eyebrow">Requirements &amp; limits</div><p id="check"></p>
+<div class="eyebrow">Related operations</div><div class="row" id="related"></div>
+<div class="row"><a id="source" target="_blank" rel="noopener">Python source ↗</a><a id="guide" class="guidelink">Guide ↗</a></div>
+</div></aside></main>
+<dialog id="side" aria-labelledby="comparison"><div class="actions"><b id="comparison">Compare operations</b><button id="dismiss">Close</button></div><div id="pair"></div></dialog>
 <section id="walk">
-<h2>How one step changes the next</h2>
-<p>Pick a recipe. These are examples checked by the repository tests. Copy the Python into a Loopty checkout to inspect the result.</p>
+<h2>Worked recipes</h2>
+<p>These examples run in a Loopty checkout. Select a recipe to see the complete Python.</p>
 <div class="row"><div id="steps" class="row"></div><button id="copy">Copy Python</button></div>
-<pre id="snippet"></pre>
-<p id="outcome"></p>
+<p id="outcome"></p><pre id="snippet"></pre>
 </section>
+<footer>Numbers locate entries in this catalog. Usage fragments assume local names such as s for a schedule and k for a kernel. Related operations are suggestions. Each change must satisfy its own checks.</footer>
 <script id="data" type="application/json">
 [
 ["Domains","#175d67","#e0f1f1",[
@@ -151,6 +216,10 @@ footer{font-size:13px;color:#47625e}
 ["slots.compare_slots","compare_slots(a, b, array=p.f)","Compare slot coordinates at each active access.","The same slot index can have different physical addresses.","contract compare_order law"],
 ["order.compare_order","compare_order(left, right).witness","Compare two recipes on the same serial domain.","Equal statement order alone says nothing about reduction terms or numerical agreement.","compose interchange facts"],
 ["launches.launch_plan","launch_plan(s, after=p.flux)","Inspect the generated launch sequence or separate two phases.","Explicit boundaries require complete loops on the original OpenCL schedule.","program fuse scheduled_facts"],
+["stdlib.symbolic_groups.check_repeated","check_repeated(group, plan, instances, bindings=views)","Check cross-group overlap over symbolic sizes.","Supply complete physical footprints for independent groups.","Group View transfer_event"],
+["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
+]],
+["Communication","#145d52","#dcefe9",[
 ["effects.Event","Event('copy', 'io', writes=('tile',))","Describe one operation on a serial agent.","Name overlapping resources consistently.","Sync ExecutionPlan"],
 ["effects.Sync","Sync('copy', 'read', participants=('io', 'worker'))","Declare an ordering guarantee between agents.","The adapter must realize visibility for the declared resources.","Event barrier ExecutionPlan"],
 ["effects.barrier","barrier(before, after, participants=group)","Order arrivals before departures.","Every participant must arrive and depart once.","Sync Event"],
@@ -161,8 +230,13 @@ footer{font-size:13px;color:#47625e}
 ["stdlib.physical.transfer_event","transfer_event('load', 'lane', move, bindings=views)","Derive effects from concrete transfer offsets.","Bind both spaces to the actual physical allocations.","View Event"],
 ["stdlib.synchronization.narrow","p.transform(narrow(edge, resources=('tile',)))","Restrict visibility or participation.","All required handoffs must remain ordered.","coalesce sync.substitute Sync"],
 ["stdlib.synchronization.coalesce","p.transform(coalesce(first, second))","Combine guarantees between the same events.","The participants and endpoint assignments must agree.","narrow sync.substitute Sync"],
-["stdlib.synchronization.substitute","p.transform(substitute((edge,)))","Remove or replace handoffs together.","Recheck all required paths after the edit.","narrow coalesce Sync","sync.substitute"],
-["pipeline.check","check(protocol)","Check a transfer protocol and inspect witnesses.","A valid protocol still needs an implementation with the same ordering.","acquire copy release"]
+["stdlib.synchronization.substitute","p.transform(substitute((edge,)))","Remove or replace handoffs together.","Recheck all required paths after the edit.","narrow coalesce Sync","sync.substitute"]
+]],
+["Contracts","#39499a","#e8ebfa",[
+["stdlib.contracts.Condition","Condition('ordered', observe, accepts)","Specify the exact inputs to a local predicate.","The predicate must depend only on the immutable observation.","Evidence Contract"],
+["stdlib.contracts.Evidence","fact.refresh(plan)","Reuse a successful check on unchanged inputs or run it again.","The same condition and all its observed inputs must agree.","Condition Contract facts"],
+["stdlib.contracts.Contract","Contract('edit', step, requires=(ready,))","Declare conditions before and after an edit.","The full plan must still pass the ordering check.","Condition compare_orders ExecutionPlan"],
+["stdlib.contracts.compare_orders","compare_orders(plan, f, g)","Test two edits in each order, keeping any refusal.","Specify an observation to compare something other than exact plans.","Contract compare_order"]
 ]]
 ]
 </script>
@@ -252,119 +326,216 @@ footer{font-size:13px;color:#47625e}
 ]
 </script>
 <script>
-const byId = id => document.getElementById(id);
-const groups = JSON.parse(byId('data').textContent);
-const entries = new Map();
-const query = byId('query'), scope = byId('scope');
-function button(label, target, action) {
-  const b = document.createElement('button');
-  b.textContent = label;
-  target.append(b);
-  b.onclick = action;
-  return b;
-}
-function select(name, reveal = false) {
-  const e = entries.get(name);
-  for (const x of entries.values()) x.b.setAttribute('aria-pressed', x === e);
-  byId('family').textContent = e.family + '  /  ' + e.layer;
-  byId('name').textContent = name;
-  byId('name').style.color = e.tone;
-  byId('purpose').textContent = e.purpose;
-  byId('check').textContent = e.check;
-
-  const parts = e.path.split('.');
-  const end = ['cuda','stdlib'].includes(parts[0]) ? 2 : 1;
-  const owner = parts[end];
-  const module = ['idx','arr','domain','layout','kernel','reduction','schedule'].includes(parts[0]) ?
-    'loopty' : 'loopty.' + parts.slice(0,end).join('.');
-  const path = owner === name ? '' : '\n# ' + parts.slice(end).join('.');
-  byId('usage').textContent = 'from ' + module + ' import ' + owner + path + '\n\n' + e.use;
-  byId('source').href = 'https://github.com/xywei/loopty/blob/main/src/loopty/' +
-    parts.slice(0,end).join('/') + '.py';
-  byId('related').replaceChildren();
-  for (const link of e.links.split(' ')) {
-    button(link, byId('related'), () => {
-      reset();
-      select(link, true);
-      entries.get(link).b.focus({preventScroll:true});
-    });
-  }
-  if (reveal) byId('focus').scrollIntoView({block:'nearest'});
-}
-for (const [family,tone,tint,rows] of groups) {
-  const col = document.createElement('div');
-  col.className = 'group';
-  col.style.setProperty('--tone', tone);
-  col.style.setProperty('--tint', tint);
-  const title = document.createElement('h2');
-  title.textContent = family;
-  col.append(title);
-  byId('grid').append(col);
-  for (const [path,use,purpose,check,links,label] of rows) {
-    const name = label || path.split('.').at(-1);
-    const layer = path.startsWith('stdlib.') ? 'Standard library' :
-                  path.startsWith('cuda.') ? 'CUDA' : 'Core';
-    const b = button(name,col,() => select(name,true));
-    b.className = 'cell';
-    b.title = purpose;
-    b.setAttribute('aria-label',name + ' · ' + layer);
-    const small = document.createElement('small');
-    small.append(String(entries.size + 1).padStart(2,'0'));
-    const mark = document.createElement('span');
-    mark.textContent = {Core:'C',CUDA:'G','Standard library':'S'}[layer];
-    small.append(mark);
-    b.prepend(small);
-    entries.set(name,{path,b,layer,family,tone,use,purpose,check,links});
-  }
-}
-function filter() {
-  const words = query.value.toLowerCase().trim().split(/\s+/);
-  const visible = [];
-  for (const [name,e] of entries) {
-    const haystack = [e.family,e.path,e.purpose,e.check,e.use].join(' ').toLowerCase();
-    e.b.hidden = (scope.value && scope.value !== e.layer) || !words.every(w => haystack.includes(w));
-    if (!e.b.hidden) visible.push(name);
-  }
-  for (const g of byId('grid').children) g.hidden = !g.querySelector('.cell:not([hidden])');
-  byId('grid').classList.toggle('filtered',visible.length !== entries.size);
-  byId('count').textContent = visible.length ? visible.length + ' / ' + entries.size + ' operations' : 'No matches. Try a shorter query.';
-  byId('focus').style.display = visible.length ? '' : 'none';
-  if (visible.length && !visible.includes(byId('name').textContent)) select(visible[0]);
-}
-function reset(){query.value = scope.value = ''; filter();}
-query.oninput = scope.onchange = filter;
-byId('clear').onclick = () => { reset(); select('compose'); query.focus(); };
-document.addEventListener('keydown',e => {
-  if (e.key === '/' && document.activeElement !== query) {e.preventDefault();query.focus();}
-  if (e.key === 'Escape') reset();
-});
-for (const [label,note,lines] of JSON.parse(byId('recipes').textContent)) {
-  const b = button(label,byId('steps'),() => {
-    for (const tab of byId('steps').children) tab.setAttribute('aria-pressed', tab === b);
-    byId('copy').textContent = 'Copy Python';
-    byId('snippet').textContent = lines.join('\n');
-    byId('outcome').textContent = note;
-  });
-}
-byId('copy').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(byId('snippet').textContent);
-    byId('copy').textContent = 'Copied';
-  } catch {
-    const range = document.createRange();
-    range.selectNodeContents(byId('snippet'));
-    window.getSelection().removeAllRanges();
-    window.getSelection().addRange(range);
-    byId('copy').textContent = 'Selected · press Ctrl/Cmd+C';
-  }
+const $ = id => document.getElementById(id);
+const groups = JSON.parse($('data').textContent);
+const entries = new Map(), query = $('query'), scope = $('scope'), category = $('category');
+const mobile = matchMedia('(max-width:810px)');
+const tasks = {
+  Domains:['Define shapes & indices','glossary'],
+  Expressions:['Write a computation','first'],
+  Algebra:['Change the calculation','selection'],
+  Iteration:['Reshape loop order','laws'],
+  Storage:['Choose where values live','storage-plans'],
+  Execution:['Map work to hardware','gpu'],
+  Movement:['Stage data & manage reuse','adapter'],
+  Recipes:['Compose transformations','composing'],
+  Evidence:['Inspect correctness','inspect'],
+  Communication:['Order events & handoffs','effects'],
+  Contracts:['Check plan edits','contracts']
 };
-byId('steps').firstChild.click();
-function fromHash() {
-  const name = location.hash.slice(1);
-  reset();
-  select(entries.has(name) ? name : 'compose', entries.has(name));
+let visible=[], active, pinned;
+function node(tag,parent,text) {
+  const el = document.createElement(tag);
+  if(text) el.textContent=text;
+  parent.append(el);
+  return el;
 }
-window.addEventListener('hashchange', fromHash);
+function button(label, parent, fn) {
+  const b=node('button',parent,label); b.onclick=fn; return b;
+}
+function tone(el,e) {
+  el.style.setProperty('--tone',e.tone);
+  el.style.setProperty('--tint',e.tint);
+}
+function showPin() {
+  $('pin').textContent = pinned ? 'Unpin '+pinned : 'Pin to compare';
+  $('pin').setAttribute('aria-pressed', Boolean(pinned));
+  const el=$('pinned');
+  el.hidden=!pinned || pinned===active;
+  $('compare').hidden=el.hidden;
+  if (el.hidden) return;
+  const e=entries.get(pinned);
+  el.replaceChildren();
+  tone(el,e);
+  node('div',el,'Pinned · '+e.layer).className='eyebrow';
+  node('h2',el,pinned);
+  node('p',el,e.purpose);
+  node('pre',el,e.use);
+  node('p',el,e.check);
+}
+function closeSheet(){
+  $('focus').classList.remove('open');
+  entries.get(active)?.b.focus({preventScroll:true});
+}
+function select(name, reveal=false, link=false) {
+  const e=entries.get(name);
+  if(!e) return;
+  active=name;
+  for(const [k,x] of entries){
+    x.b.setAttribute('aria-pressed', k===name);
+    x.b.classList.toggle('pinned',k===pinned);
+  }
+  const idx=visible.indexOf(name);
+  $('prev').disabled=idx<=0;
+  $('next').disabled=idx>=visible.length-1;
+  tone($('detail'),e);
+  $('family').textContent=e.number+' · '+e.family+' / '+e.layer;
+  $('name').textContent=name;
+  $('purpose').textContent=e.purpose;
+  $('check').textContent=e.check;
+  $('fragment').textContent='Copy';
+  const parts=e.path.split('.');
+  const end=['cuda','stdlib'].includes(parts[0]) ? 2 : 1;
+  const owner=parts[end];
+  const module=['idx','arr','domain','layout','kernel','reduction','schedule'].includes(parts[0]) ?
+     'loopty':'loopty.'+parts.slice(0,end).join('.');
+  const path=owner===name ? '' : '\n# '+parts.slice(end).join('.');
+  $('usage').textContent='from '+module+' import '+owner+path+'\n\n'+e.use;
+  $('source').href='https://github.com/xywei/loopty/blob/main/src/loopty/'+parts.slice(0,end).join('/')+'.py';
+  const guide={check_repeated:'symbolic-groups',View:'physical-effects',transfer_event:'physical-effects',Group:'instructions',Instruction:'instructions',collective:'cuda',launch_plan:'compilation',ExecutionPlan:'execution',compare_order:'laws',footprint:'footprints',layout:'hardware',kernel:'first',check:'adapter'}[name] || e.guide;
+  $('guide').href='https://xywei.github.io/loopty/'+guide+'.html';
+  $('related').replaceChildren();
+  for(const other of e.links.split(' ')) button(other,$('related'),()=>{
+    if(!visible.includes(other)) reset();
+    select(other,true,true);
+    if(!mobile.matches) entries.get(other).b.scrollIntoView({block:'nearest'});
+  });
+  showPin();
+  $('focus').scrollTop=0;
+  if(reveal && mobile.matches){
+    $('focus').classList.add('open');
+    $('focus').focus({preventScroll:true});
+  }
+  if(link && location.hash!=='#'+name) history.pushState(null,'','#'+name);
+}
+for(const [family,color,tint,rows] of groups){
+  const col=node('section',$('grid'));
+  col.className='group';
+  const [task,guide]=tasks[family];
+  const title=node('div',col);
+  title.className='category';
+  title.style.setProperty('--tone',color);
+  node('h2',title,family);
+  node('small',title,task);
+  const tiles=node('div',col);
+  tiles.className='tiles';
+  category.add(new Option(family,family));
+  for(const [path,use,purpose,check,links,label] of rows){
+    const name=label || path.split('.').at(-1);
+    const layer=path.startsWith('stdlib.')?'Standard library':path.startsWith('cuda.')?'CUDA':'Core';
+    const number=String(entries.size+1).padStart(2,'0');
+    const b=button('',tiles,()=>select(name,true,true));
+    const entry={path,use,purpose,check,links,layer,number,family,tone:color,tint,b,guide};
+    entries.set(name,entry);
+    b.className='cell';tone(b,entry);
+    b.title=purpose;
+    b.setAttribute('aria-label',name+' · '+layer);
+    const small=node('small',b,number);
+    node('i',small,layer==='Standard library'?'Stdlib':layer).style.fontStyle='normal';
+    const text=node('strong',b);
+    for(const segment of name.split(/(?<=[_.])/)){
+      if(text.childNodes.length)text.append(document.createElement('wbr'));
+      text.append(segment);
+    }
+    node('span',b,purpose);
+    const aliases={on_groups:'blockIdx grid get_group_id CUDA OpenCL',on_items:'threadIdx get_local_id CUDA OpenCL',collective:'warp shuffle shfl',simd:'vectorize avx',barrier:'syncthreads syncwarp synchronization fence',contract:'buffer reuse ring',Space:'shared memory SRAM scratchpad',check_repeated:'alias race',tile:'blocking cache locality'};
+    entry.search=[name,layer,family,task,path,purpose,check,use,aliases[name]].join(' ').toLowerCase();
+  }
+}
+function filter(prefer){
+  const words=query.value.toLowerCase().trim().split(/\s+/);
+  visible=[];
+  for(const [name,e] of entries){
+    e.b.hidden=Boolean((category.value && category.value!==e.family) || (scope.value && scope.value!==e.layer) || !words.every(w=>e.search.includes(w)));
+    if(!e.b.hidden) visible.push(name);
+  }
+  for(const g of $('grid').children) g.hidden=!g.querySelector('.cell:not([hidden])');
+  $('count').textContent=visible.length+' / '+entries.size+' operations';
+  $('focus').hidden=!visible.length;
+  if(!visible.length)$('focus').classList.remove('open');
+  $('empty').hidden=Boolean(visible.length);
+  if(visible.length) select(visible.includes(prefer)?prefer:visible.includes(active)?active:visible[0]);
+}
+function reset(prefer){query.value=scope.value=category.value='';filter(prefer);}
+query.oninput=scope.onchange=category.onchange=()=>filter(query.value.trim());
+$('clear').onclick=()=>{pinned=null;reset('Fin');query.focus();history.replaceState(null,'',location.pathname+location.search);};
+$('pin').onclick=()=>{pinned=pinned?null:active;select(active);};
+$('close').onclick=closeSheet;
+$('dismiss').onclick=()=>$('side').close();
+$('compare').onclick=()=>{
+  $('pair').replaceChildren();
+  for(const name of [pinned,active]){
+    const e=entries.get(name), panel=node('section',$('pair'));
+    panel.className='panel';tone(panel,e);
+    node('div',panel,e.family+' / '+e.layer).className='eyebrow';
+    node('h2',panel,name);
+    node('p',panel,e.purpose);
+    node('pre',panel,e.use);
+    node('b',panel,'Requirements & limits');
+    node('p',panel,e.check);
+  }
+  $('side').showModal();
+};
+function step(delta){
+  const next=visible[visible.indexOf(active)+delta];if(!next)return;
+  select(next,true,true);
+  if(!mobile.matches) entries.get(next).b.scrollIntoView({block:'nearest'});
+}
+$('prev').onclick=()=>step(-1);
+$('next').onclick=()=>step(1);
+for(const id of ['list','cards']) $(id).onclick=()=>{
+  $('grid').classList.toggle('list',id==='list');
+  for(const v of ['list','cards']) $(v).setAttribute('aria-pressed',id===v);
+};
+document.addEventListener('keydown',e=>{
+ if($('side').open)return;
+ if(e.key==='Escape'){
+   if($('focus').classList.contains('open')) closeSheet();
+   else reset();
+ }
+ if(e.metaKey||e.altKey||e.ctrlKey||['INPUT','SELECT'].includes(e.target.tagName))return;
+ if(e.key==='/'){e.preventDefault();query.focus();}
+ if(e.target.classList.contains('cell')&&['ArrowRight','ArrowLeft'].includes(e.key)){
+    e.preventDefault();active=e.target.querySelector('strong').textContent;
+    step(e.key==='ArrowRight'?1:-1);
+    if(!mobile.matches)entries.get(active).b.focus();
+ }
+});
+for(const [label,note,lines] of JSON.parse($('recipes').textContent)){
+ const b=button(label,$('steps'),()=>{
+    for(const tab of $('steps').children)tab.setAttribute('aria-pressed',tab===b);
+    $('copy').textContent='Copy Python';
+    $('snippet').textContent=lines.join('\n');
+    $('outcome').textContent=note;
+ });
+}
+for(const [target,source] of [['copy','snippet'],['fragment','usage']]) $(target).onclick=async()=>{
+ try{await navigator.clipboard.writeText($(source).textContent);$(target).textContent='Copied';}
+ catch{const r=document.createRange();r.selectNodeContents($(source));const s=getSelection();s.removeAllRanges();s.addRange(r);$(target).textContent='Selected';}
+};
+$('steps').firstChild.click();
+function fromHash(){
+ const name=location.hash.slice(1);
+ $('focus').classList.remove('open');
+ if(name==='walk'){if(!active)reset('Fin');return;}
+ reset(entries.has(name)?name:'Fin');
+ if(entries.has(name)){
+   select(name,true);
+   if(!mobile.matches)entries.get(name).b.scrollIntoView({block:'center'});
+ }
+}
+window.addEventListener('hashchange',fromHash);
 fromHash();
 </script>
+</body>
 </html>

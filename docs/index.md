@@ -4,11 +4,19 @@
 
 Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
 
-HPC means high-performance computing. Imagine copying a table of numbers. You can work across each row, down each column, or finish a small rectangle at a time. The result can be identical even when the time it takes varies. Loopty lets you write the calculation once and try those choices separately.
+<div class="paths routes"><div><b>Learn parallel computing</b><p>Start with a table of six numbers. No installation needed.</p><a href="first.md">Move six numbers →</a><a href="causality.md">Coordinate two workers →</a><a href="lab.md">Experiment with memory and rounding →</a></div><div><b>Develop GPU kernels</b><p>Go directly to launch geometry, data placement and synchronization.</p><a href="gpu.md">CUDA and OpenCL mapping →</a><a href="coming-from.md">From Loopy or Triton →</a><a href="symbolic-groups.md">Check cross-group aliasing →</a></div></div>
 
-<div class="paths"><a href="first.md"><b>1 · Move six numbers</b>Try three ways to copy a table. No installation needed.</a><a href="causality.md"><b>2 · Add a second worker</b>Decide who goes first. See when a missing signal changes the answer.</a></div>
+Use the [illustrated glossary](glossary.md) for terminology or browse the [Elements of computation](elements.html) by task, operation or API layer.
 
-Already writing kernels? Run one with NumPy, or use Loopy to translate it to C or OpenCL. The [illustrated glossary](glossary.md) explains the terminology used throughout these guides.
+## Three views of a computation
+
+The [interactive graph explorer](graphs.md) follows one exchange between four workers. Switch views to see why a change is valid and which alternatives fail.
+
+| Question | View | Inspect |
+| --- | --- | --- |
+| Which inputs contribute to an output? | Values | [Expressions and uses](selection.md) |
+| Which workers have to wait? | Execution | [Events and visibility](effects.md) |
+| How did the implementation change? | Derivations | [Compare transform orders](contracts.md) |
 
 <div class="paths"><a href="elements.html"><b>Browse operations ↗</b>Find an operation by what you want to do.</a><a href="inspect.md"><b>Inspect a schedule ↗</b>Trace a failed tiling to a pair of iterations.</a></div>
 

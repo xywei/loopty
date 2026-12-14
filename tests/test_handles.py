@@ -200,7 +200,9 @@ def test_a_name_after_a_loop_or_an_array_says_what_it_has() -> None:
         AttributeError, match="no step names them: a schedule runs without them"
     ):
         burgers.f.zeros  # noqa: B018
-    with pytest.raises(AttributeError, match="burgers.f is an array, which has no j"):
+    with pytest.raises(
+        AttributeError, match="burgers.f is an array, which has no loop or sum named j"
+    ):
         burgers.f.j  # noqa: B018
 
 
