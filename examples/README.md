@@ -4151,10 +4151,10 @@ tested   interpreter    attention.py:197  sliding_window                offset(s
                                                                           over the reals, sliding_window.o after the last block is unchanged when O
                                                                           and l are kept scaled by exp(-m[t]),
                                                                           whatever m holds (rescaled_running_sum_between, exp_of_a_sum, distribute)
-decided  structure      attention.py:197  sliding_window                offset(sliding_window.s, by=running_max, keep='m'): sliding_window.o reads O
-                                                                          and l as a ratio, so the factor exp(-m) cancels
 decided  isl            attention.py:197  sliding_window                offset(sliding_window.s, by=running_max, keep='m'):
                                                                           every instance of sliding_window.o's statement has exactly one cell before its row's first block
+decided  structure      attention.py:197  sliding_window                offset(sliding_window.s, by=running_max, keep='m'): sliding_window.o reads O
+                                                                          and l as a ratio, so the factor exp(-m) cancels
 decided  isl            attention.py:197  sliding_window                m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
                                                                           (attention.py:197, the cell before the row's first block)
 decided  isl            attention.py:197  sliding_window                m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
