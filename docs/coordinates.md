@@ -51,7 +51,41 @@ The last block has only one row. Asking about position 1 returns an empty tuple 
 
 Use two schedules derived from the same source term with the same original domain. For several statements, pass a writer such as `of=k.b` or one of its writes, `of=k.b.writes[0]`. The same query works for [affine coordinate maps](invariants.md) and includes parallel loop coordinates.
 
-## What if one point becomes two?
+## Follow a temporary into its readers
+
+The [fusion example](../examples/fusion.py)
+computes a value `f[j]` for each cell. A second loop at cell `i` uses
+`f[i - 1]` and `f[i + 1]`. Fusion runs that second loop one step later,
+at `j = i + 1`, so both neighbours are ready.
+
+Substitution replaces the two reads with the arithmetic that produced
+their values. Where did the calculation for `f[2]` go?
+
+| Original value | Reader index `i` | Fused step `j` |
+| --- | --- | --- |
+| `f[2]` as the right neighbour | 1 | 2 |
+| `f[2]` as the left neighbour | 3 | 4 |
+
+```python
+from examples.fusion import burgers_rhs as k, fused
+from loopty.stdlib.coordinates import correspondence
+
+inline = fused.substitute(k.f)
+uses = correspondence(fused, inline, of=k.flux, at=k.divergence)
+assert uses.image(2, n=6) == ((2,), (4,))
+assert uses.inverse().image(4, n=6) == ((2,), (4,))
+assert uses.image(1, n=3) == ()
+```
+
+Use `of=` for the original writer and `at=` for the surviving reader.
+With three cells the only reader uses cells 0 and 2, so cell 1 has no
+partner. The query joins writes to reads of the same logical cell. It
+counts distinct reader iterations, even if one iteration reads the cell
+twice. This requires exact affine accesses and a unique producer. For a
+chain of substitutions, Loopty expands supported pointwise intermediates
+before matching the reads.
+
+## Describe a candidate by hand
 
 Imagine computing a temporary twice at index 0, keeping one copy at index 1 and omitting index 2. You can describe this candidate directly with integer sets. Declare both full sets so a missing point stays visible.
 
@@ -75,4 +109,4 @@ assert not copies.bijective
 
 ## What does this establish?
 
-The schedule query matches points through original statement identity in Loopty’s represented domain. A data-dependent guard can still skip a point at runtime. A one-to-one correspondence can also change execution order. Check [serial order](laws.md), [numerical results](observations.md) and [physical storage](physical-effects.md) separately. A hand-written correspondence alone gives no evidence that recomputation is safe.
+The schedule query matches points through original statement identity or uses of a substituted value in Loopty’s represented domain. A data-dependent guard can still skip a point at runtime. A one-to-one correspondence can also change execution order. Check [serial order](laws.md), [numerical results](observations.md) and [physical storage](physical-effects.md) separately. A hand-written correspondence alone gives no evidence that recomputation is safe.

@@ -43,15 +43,23 @@ def _before(plan: Schedule) -> isl.Map:
     return earlier(stamps, plan._origin)
 
 
-def _common_domain(left: Schedule, right: Schedule) -> None:
+def _common_domain(
+    left: Schedule, right: Schedule, *, allow_removed: bool = False
+) -> None:
     a, b = left._origin_layout, right._origin_layout
     if (
         left.source is not right.source
         or left.term is not right.term
         or a.stmt_ids != b.stmt_ids
         or a.coords != b.coords
-        or not left._origin.is_equal(right._origin)
+        or (allow_removed and not left._gone <= right._gone)
     ):
+        raise ValueError("apply both recipes to the same source term and domain")
+    domain = left._origin
+    if allow_removed:
+        for sid in right._gone - left._gone:
+            domain = domain.subtract(domain.fix_val(isl.dim_type.set, 0, a.index(sid)))
+    if not domain.is_equal(right._origin):
         raise ValueError("apply both recipes to the same source term and domain")
 
 

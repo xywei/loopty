@@ -1891,3 +1891,23 @@ def test_a_narrowing_in_a_subscript_is_kept() -> None:
 
 
 # }}}
+
+
+@pytest.mark.parametrize("producer_first", [False, True])
+def test_follow_substitution_through_an_intermediate(producer_first):
+    from loopty.stdlib.coordinates import correspondence
+
+    k = chained
+    base = Schedule(k)
+    first, second = (k.f, k.g) if producer_first else (k.g, k.f)
+    middle = base.substitute(first)
+    final = middle.substitute(second)
+    direct = correspondence(base, final, of=k.f, at=k.divergence)
+    assert direct.image(2, n=6) == ((1,), (3,))
+    if producer_first:
+        one = correspondence(base, middle, of=k.f, at=k.g)
+        two = correspondence(middle, final, of=k.g, at=k.divergence)
+        assert one.then(two).relation.is_equal(direct.relation)
+    else:
+        with pytest.raises(ValueError, match="reader"):
+            correspondence(base, middle, of=k.g, at=k.f)

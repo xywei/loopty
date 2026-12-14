@@ -11,7 +11,7 @@ import pymbolic.primitives as prim
 from loopty import flow, oracle, window
 from loopty.handles import Array, Loop
 from loopty.layout import Layout
-from loopty.schedule import Schedule
+from loopty.schedule import Schedule, _Layout
 from loopty.term import ArrType, Reduction
 from loopty.trace import _nodes
 
@@ -122,6 +122,30 @@ class TileFootprint:
         return TileLayout(mapping.intersect_domain(cells.project_out_all_params()))
 
 
+def _exact_access(access: window.Access, origin: _Layout, name: str) -> isl.Map:
+    """Original statement instances to cells, rejecting widened approximations."""
+    stmt = access.stmt
+    if (
+        stmt.unnarrowed
+        or access.part == "row"
+        or not window.affine_indices(access.indices)
+        or any(
+            isinstance(node, prim.If)
+            or (isinstance(node, Reduction) and node.unnarrowed)
+            for node in _nodes(stmt.expr)
+        )
+    ):
+        raise ValueError(f"{name} needs exact affine reads and guards")
+    return window.uniform_access(
+        stmt,
+        origin.index(stmt.id),
+        origin.width,
+        access.inames,
+        access.domain,
+        access.indices,
+    )
+
+
 def footprint(
     schedule: Schedule, array: Array, *, at: tuple[Loop, ...]
 ) -> TileFootprint:
@@ -149,28 +173,10 @@ def footprint(
     result = None
     for access in window.accesses(term, name, term.stmts):
         stmt = access.stmt
-        if (
-            stmt.unnarrowed
-            or access.part == "row"
-            or not window.affine_indices(access.indices)
-            or any(
-                isinstance(node, prim.If)
-                or (isinstance(node, Reduction) and node.unnarrowed)
-                for node in _nodes(stmt.expr)
-            )
-        ):
-            raise ValueError(f"{name} needs exact affine reads and guards")
+        reads = _exact_access(access, origin, name)
         coords = current.coords[stmt.id]
         if not set(axes) <= set(coords):
             raise ValueError(f"every reader of {name} must run on all tile axes")
-        reads = window.uniform_access(
-            stmt,
-            origin.index(stmt.id),
-            origin.width,
-            access.inames,
-            access.domain,
-            access.indices,
-        )
         target = ", ".join(f"x{coords.index(axis)}" for axis in axes)
         tile = isl.Map(f"{{ [{current.dims('x')}] -> [{target}] }}")
         here = schedule._reindex.apply_range(tile).intersect_domain(schedule._origin)

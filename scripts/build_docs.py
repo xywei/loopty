@@ -30,6 +30,13 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
+    "Performance walkthroughs": {
+        "showcases": "Compare with libraries",
+        "step-01": "01 · Exchange neighbors",
+        "step-02": "02 · Factor a contraction",
+        "step-03": "03 · Pack a CPU matrix",
+        "step-04": "04 · Fuse GPU outputs",
+    },
     "Explore": {
         "elements": "Elements ↗",
         "graphs": "Three graph views",
@@ -37,6 +44,8 @@ GROUPS = {
         "mesh": "Program a mesh",
         "elements-guide": "How elements fit",
         "locals": "Local values & arrays",
+        "recurrences": "Loops and recurrences",
+        "rays": "Batch a quadrature rule",
         "coordinates": "Follow a point",
         "host": "CPU builds & SIMD",
         "studies": "Optimization studies",
@@ -49,6 +58,7 @@ GROUPS = {
         "compilation": "Compilation and launches",
         "execution": "Execution plans",
         "effects": "Synchronization",
+        "progress": "Can both workers finish?",
         "composing": "Composition",
         "invariants": "What can change?",
         "laws": "Order laws",
@@ -68,6 +78,7 @@ GROUPS = {
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",
+        "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",
         "precompute-search": "Precompute or recompute",
     },
@@ -141,11 +152,11 @@ def render(slug, title):
         for key, label in pages.items():
             current = ' aria-current="page"' if key == slug else ""
             nav += f'<a href="{key}.html"{current}>{label}</a>'
-    embedded = {"causality": "cases", "graphs": "graph-data"}
+    embedded = {"causality": "cases", "graphs": "graph-data", "progress": "protocol"}
     if slug in embedded:
         data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
-    if slug in ("first", "causality", "graphs", "lab", "coordinates"):
+    if slug in ("first", "causality", "graphs", "lab", "coordinates", "progress"):
         body += f'<script src="{slug}.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
@@ -187,6 +198,7 @@ def main():
         "code.js",
         "first.js",
         "coordinates.js",
+        "progress.js",
         "causality.js",
         "causality.css",
         "graphs.js",

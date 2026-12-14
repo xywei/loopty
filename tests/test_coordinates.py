@@ -53,3 +53,31 @@ def test_reject_incompatible_links():
     infinite = Correspondence(points, isl.Set("{[x]}"), bad.reverse())
     with pytest.raises(ValueError, match="unbounded"):
         infinite.image(0)
+
+
+def test_substitution_composes_with_shifted_fusion():
+    k = burgers_rhs
+    original = Schedule(k)
+    after = fused.substitute(k.f)
+    uses = correspondence(fused, after, of=k.flux, at=k.divergence)
+    route = correspondence(original, fused, of=k.f).then(uses)
+    direct = correspondence(original, after, of=k.f, at=k.rhs)
+    assert route.relation.is_equal(direct.relation)
+    assert route.image(2, n=6) == ((2,), (4,))
+    assert route.inverse().image(4, n=6) == ((2,), (4,))
+    assert route.image(1, n=6) == ((3,),)
+    assert route.image(1, n=3) == ()
+    assert not route.bijective
+    assert route.branching.is_equal(isl.Set("[n] -> {[j]: 2<=j<=n-3}"))
+    assert correspondence(fused, after, of=k.divergence).bijective
+
+
+def test_substitution_needs_an_explicit_reader():
+    k = burgers_rhs
+    after = fused.substitute(k.f)
+    with pytest.raises(ValueError, match="at="):
+        correspondence(fused, after, of=k.f)
+    with pytest.raises(ValueError, match="removed by substitution"):
+        correspondence(fused, fused, of=k.f, at=k.divergence)
+    with pytest.raises(ValueError, match="same source term and domain"):
+        correspondence(after, fused, of=k.divergence)
