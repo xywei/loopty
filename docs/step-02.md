@@ -156,6 +156,11 @@ These partitions cover every term once. Changing the order of addition
 can change floating-point rounding. The algebraic proof above covers the
 factorization. Numerical tests check the hand-written GPU implementations.
 
+The downloadable program now generates the split and fragment indices
+from [checked maps](fragments.md). The table below records the
+[hand-indexed version](https://github.com/xywei/loopty/blob/4329849/examples/steps/step_02.py)
+before that change. Recheck timings when changing generated code.
+
 ## Did it beat cuBLAS?
 
 On one Hopper GPU the chosen schedule beat both cuBLAS orders on each
@@ -164,6 +169,7 @@ For each input take the faster library order, then take the median across
 inputs for each column. [All methods, timings and errors](device-runs/step02-gpu.csv)
 include the alternatives we left out of the selection.
 
+<!-- timing Hopper · hand-indexed implementation at 4329849 vs faster cuBLAS order -->
 | Side | Fixed choice | Example | cuBLAS | Speedup |
 | ---: | --- | ---: | ---: | ---: |
 | 8 | `fused` | 1.123 | 4.051 | 3.61× |

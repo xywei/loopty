@@ -100,6 +100,7 @@ Compare the two methods within each row of the same experiment.
 
 ### AVX-512, 4 × 32 tile
 
+<!-- timing AVX-512 · one core, earlier checked binding at 4329849 -->
 | Side | Loopty | NumPy | NumPy / Loopty |
 | ---: | ---: | ---: | ---: |
 | 32 | 2.67 | 1.59 | 0.60× |
@@ -131,6 +132,10 @@ gave 1.31× at side 128 and 1.26× at 1,024.
 Only side 96 had a consistent small edge across both input seeds.
 At 128 the lead changed hands. For the complete data, including
 setup and the second seed, see [the measurements](device-runs/step03-tiles.csv).
+
+The [prepared call comparison](preparation.md) isolates a later change
+to buffer checking on the same machine kernel. The tables here describe
+the earlier path.
 
 ## Would it pay off for one call?
 

@@ -1,0 +1,380 @@
+{
+  "timelines": [
+    {
+      "title": "scratchpad",
+      "progress": {
+        "prefix": [
+          "send/a",
+          "send/b",
+          "send/c",
+          "send/d",
+          "receive/a",
+          "receive/b",
+          "receive/c",
+          "receive/d"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "send/a",
+            "agent": "a",
+            "reads": [
+              "x/a"
+            ],
+            "writes": [
+              "slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "send/b",
+            "agent": "b",
+            "reads": [
+              "x/b"
+            ],
+            "writes": [
+              "slot/b"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "send/c",
+            "agent": "c",
+            "reads": [
+              "x/c"
+            ],
+            "writes": [
+              "slot/c"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "send/d",
+            "agent": "d",
+            "reads": [
+              "x/d"
+            ],
+            "writes": [
+              "slot/d"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/a",
+            "agent": "a",
+            "reads": [
+              "slot/b"
+            ],
+            "writes": [
+              "y/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/a",
+            "send/b",
+            "send/c",
+            "send/d"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/b",
+            "agent": "b",
+            "reads": [
+              "slot/a"
+            ],
+            "writes": [
+              "y/b"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/a",
+            "send/b",
+            "send/c",
+            "send/d"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/c",
+            "agent": "c",
+            "reads": [
+              "slot/d"
+            ],
+            "writes": [
+              "y/c"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/a",
+            "send/b",
+            "send/c",
+            "send/d"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/d",
+            "agent": "d",
+            "reads": [
+              "slot/c"
+            ],
+            "writes": [
+              "y/d"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/a",
+            "send/b",
+            "send/c",
+            "send/d"
+          ],
+          "held": []
+        }
+      ]
+    },
+    {
+      "title": "direct",
+      "progress": {
+        "prefix": [
+          "send/a",
+          "send/b",
+          "send/c",
+          "send/d",
+          "receive/a",
+          "receive/b",
+          "receive/c",
+          "receive/d"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "send/a",
+            "agent": "a",
+            "reads": [
+              "x/a"
+            ],
+            "writes": [
+              "slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "send/b",
+            "agent": "b",
+            "reads": [
+              "x/b"
+            ],
+            "writes": [
+              "slot/b"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "send/c",
+            "agent": "c",
+            "reads": [
+              "x/c"
+            ],
+            "writes": [
+              "slot/c"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "send/d",
+            "agent": "d",
+            "reads": [
+              "x/d"
+            ],
+            "writes": [
+              "slot/d"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/a",
+            "agent": "a",
+            "reads": [
+              "slot/b"
+            ],
+            "writes": [
+              "y/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/a",
+            "send/b"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/b",
+            "agent": "b",
+            "reads": [
+              "slot/a"
+            ],
+            "writes": [
+              "y/b"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/a",
+            "send/b"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/c",
+            "agent": "c",
+            "reads": [
+              "slot/d"
+            ],
+            "writes": [
+              "y/c"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/c",
+            "send/d"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "receive/d",
+            "agent": "d",
+            "reads": [
+              "slot/c"
+            ],
+            "writes": [
+              "y/d"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "send/c",
+            "send/d"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {},
+  "sha256": "3bf3f796183aa6d1abf26c2764da43be66db62f383deb7deceddfe8fed376ff9",
+  "traces": [
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "p": 0,
+        "j": 0
+      },
+      "sizes": {},
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "p": 0,
+            "j": 0
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "p": 0,
+        "j": 1
+      },
+      "sizes": {},
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "p": 0,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

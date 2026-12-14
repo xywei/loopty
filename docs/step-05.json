@@ -1,0 +1,1651 @@
+{
+  "timelines": [
+    {
+      "title": "Wait first",
+      "progress": {
+        "prefix": [
+          "north0",
+          "south0",
+          "up0",
+          "down0",
+          "north1",
+          "south1",
+          "up1",
+          "down1",
+          "wait0",
+          "inner0",
+          "edges0",
+          "finish0",
+          "wait1",
+          "inner1",
+          "edges1",
+          "finish1"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": 49
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "north0",
+            "agent": "0",
+            "reads": [],
+            "writes": [
+              "top0"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "south0",
+            "agent": "0",
+            "reads": [],
+            "writes": [
+              "bottom0"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "north0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "up0",
+            "agent": "0",
+            "reads": [
+              "local0"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "south0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "down0",
+            "agent": "0",
+            "reads": [
+              "local0"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "up0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "north1",
+            "agent": "1",
+            "reads": [],
+            "writes": [
+              "top1"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "south1",
+            "agent": "1",
+            "reads": [],
+            "writes": [
+              "bottom1"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "north1"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "up1",
+            "agent": "1",
+            "reads": [
+              "local1"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "south1"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "down1",
+            "agent": "1",
+            "reads": [
+              "local1"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "up1"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "wait0",
+            "agent": "0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "north0",
+              "south0",
+              "up0",
+              "down0"
+            ]
+          },
+          "needs": [
+            "down0",
+            "down1",
+            "north0",
+            "north1",
+            "south0",
+            "south1",
+            "up0",
+            "up1"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "inner0",
+            "agent": "0",
+            "reads": [
+              "local0"
+            ],
+            "writes": [
+              "mid0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "wait0"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "edges0",
+            "agent": "0",
+            "reads": [
+              "local0",
+              "top0",
+              "bottom0"
+            ],
+            "writes": [
+              "rim0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "inner0"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "finish0",
+            "agent": "0",
+            "reads": [
+              "mid0",
+              "rim0"
+            ],
+            "writes": [
+              "out0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "edges0"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "wait1",
+            "agent": "1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "north1",
+              "south1",
+              "up1",
+              "down1"
+            ]
+          },
+          "needs": [
+            "down0",
+            "down1",
+            "north0",
+            "north1",
+            "south0",
+            "south1",
+            "up0",
+            "up1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "inner1",
+            "agent": "1",
+            "reads": [
+              "local1"
+            ],
+            "writes": [
+              "mid1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "wait1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "edges1",
+            "agent": "1",
+            "reads": [
+              "local1",
+              "top1",
+              "bottom1"
+            ],
+            "writes": [
+              "rim1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "inner1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "finish1",
+            "agent": "1",
+            "reads": [
+              "mid1",
+              "rim1"
+            ],
+            "writes": [
+              "out1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "edges1"
+          ],
+          "held": []
+        }
+      ]
+    },
+    {
+      "title": "Overlap",
+      "progress": {
+        "prefix": [
+          "north0",
+          "south0",
+          "up0",
+          "down0",
+          "inner0",
+          "north1",
+          "south1",
+          "up1",
+          "down1",
+          "wait0",
+          "edges0",
+          "finish0",
+          "inner1",
+          "wait1",
+          "edges1",
+          "finish1"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": 57
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "north0",
+            "agent": "0",
+            "reads": [],
+            "writes": [
+              "top0"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "south0",
+            "agent": "0",
+            "reads": [],
+            "writes": [
+              "bottom0"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "north0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "up0",
+            "agent": "0",
+            "reads": [
+              "local0"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "south0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "down0",
+            "agent": "0",
+            "reads": [
+              "local0"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "up0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "inner0",
+            "agent": "0",
+            "reads": [
+              "local0"
+            ],
+            "writes": [
+              "mid0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "down0"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "north1",
+            "agent": "1",
+            "reads": [],
+            "writes": [
+              "top1"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "south1",
+            "agent": "1",
+            "reads": [],
+            "writes": [
+              "bottom1"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "north1"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "up1",
+            "agent": "1",
+            "reads": [
+              "local1"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "south1"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "down1",
+            "agent": "1",
+            "reads": [
+              "local1"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "up1"
+          ],
+          "held": [
+            {
+              "issue": "north0",
+              "peer": "down1",
+              "reads": [],
+              "writes": [
+                "top0"
+              ]
+            },
+            {
+              "issue": "south0",
+              "peer": "up1",
+              "reads": [],
+              "writes": [
+                "bottom0"
+              ]
+            },
+            {
+              "issue": "up0",
+              "peer": "south1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down0",
+              "peer": "north1",
+              "reads": [
+                "local0"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "wait0",
+            "agent": "0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "north0",
+              "south0",
+              "up0",
+              "down0"
+            ]
+          },
+          "needs": [
+            "down0",
+            "down1",
+            "inner0",
+            "north0",
+            "north1",
+            "south0",
+            "south1",
+            "up0",
+            "up1"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "edges0",
+            "agent": "0",
+            "reads": [
+              "local0",
+              "top0",
+              "bottom0"
+            ],
+            "writes": [
+              "rim0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "wait0"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "finish0",
+            "agent": "0",
+            "reads": [
+              "mid0",
+              "rim0"
+            ],
+            "writes": [
+              "out0"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "edges0"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "inner1",
+            "agent": "1",
+            "reads": [
+              "local1"
+            ],
+            "writes": [
+              "mid1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "down1"
+          ],
+          "held": [
+            {
+              "issue": "north1",
+              "peer": "down0",
+              "reads": [],
+              "writes": [
+                "top1"
+              ]
+            },
+            {
+              "issue": "south1",
+              "peer": "up0",
+              "reads": [],
+              "writes": [
+                "bottom1"
+              ]
+            },
+            {
+              "issue": "up1",
+              "peer": "south0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "down1",
+              "peer": "north0",
+              "reads": [
+                "local1"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "wait1",
+            "agent": "1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "north1",
+              "south1",
+              "up1",
+              "down1"
+            ]
+          },
+          "needs": [
+            "down0",
+            "down1",
+            "inner1",
+            "north0",
+            "north1",
+            "south0",
+            "south1",
+            "up0",
+            "up1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "edges1",
+            "agent": "1",
+            "reads": [
+              "local1",
+              "top1",
+              "bottom1"
+            ],
+            "writes": [
+              "rim1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "wait1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "finish1",
+            "agent": "1",
+            "reads": [
+              "mid1",
+              "rim1"
+            ],
+            "writes": [
+              "out1"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "edges1"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {},
+  "sha256": "26eb4a766c44bc416409786cc513ee5bf789c252a8d30043d9818e37731498f5",
+  "traces": [
+    {
+      "array": "out",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 1
+      },
+      "sizes": {
+        "h": 4,
+        "w": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(smooth.j)",
+          "coordinates": {
+            "i": 0,
+            "j": 1
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        },
+        {
+          "edit": "with_host_isa(contract=False)",
+          "coordinates": {
+            "i": 0,
+            "j": 1
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "S0",
+      "point": {
+        "i": 2,
+        "j": 1
+      },
+      "sizes": {
+        "h": 4,
+        "w": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 2,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(smooth.j)",
+          "coordinates": {
+            "i": 2,
+            "j": 1
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        },
+        {
+          "edit": "with_host_isa(contract=False)",
+          "coordinates": {
+            "i": 2,
+            "j": 1
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

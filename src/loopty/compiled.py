@@ -580,12 +580,13 @@ class Compiled:
         return tuple(parts)
 
     def prepare(self, **arguments: Any) -> Prepared:
-        """This call on these arrays, checked once now, to run again with no checks.
+        """Check this call once and reuse it on the same host arrays.
 
         ``step = call.prepare(x=x, y=y)`` makes every check a call makes (the
         argument contract, the sizes, the layout), runs the kernel once, and
         returns a :class:`Prepared` call: calling it, ``step()``, runs the
-        kernel again on the same arrays and does nothing else. For a kernel
+        kernel again on the same arrays. A direct binding still guards buffer
+        layout and permissions on every invocation. For a kernel
         applied many times to arrays refilled in place, where the checks of an
         ordinary call cost more than the kernel. The caller promises what
         :meth:`checking_once` assumes, for every argument: the values of the
@@ -1231,8 +1232,10 @@ def _bind_host(executor, call):
                 if id(arg) not in original or not arg.size:
                     return None
                 pointers.append(arg.ctypes.data_as(kind))
-                buffers.append((arg, arg.ctypes.data, arg.shape, arg.strides,
-                                arg.dtype, arg.flags.writeable))
+                buffers.append((
+                    arg, arg.ctypes.data, arg.shape, arg.strides, arg.dtype,
+                    arg.flags.writeable, arg.flags.writeable and arg.flags.c_contiguous,
+                ))
             elif type(arg) in (int, float, bool):
                 pointers.append(kind(arg))
             else:
@@ -1246,14 +1249,17 @@ def _bind_host(executor, call):
     borrow = c_char.from_buffer
 
     def run():
-        for a, address, shape, strides, dtype, writable in buffers:
-            if (a.shape != shape or a.strides != strides or a.dtype != dtype
-                    or a.flags.writeable != writable):
+        for a, address, shape, strides, dtype, writable, direct in buffers:
+            # Matching strides, shape and dtype imply unchanged contiguity.
+            # Cache the address query choice, never the result of that query.
+            if (
+                a.shape != shape
+                or a.strides != strides
+                or a.dtype != dtype
+                or a.flags.writeable != writable
+            ):
                 raise ValueError("prepared buffer changed layout, prepare again")
-            if writable and a.flags.c_contiguous:
-                current = addressof(borrow(a))
-            else:
-                current = a.ctypes.data
+            current = addressof(borrow(a)) if direct else a.ctypes.data
             if current != address:
                 raise ValueError("prepared buffer changed layout, prepare again")
         fn(*pointers)
@@ -1290,12 +1296,18 @@ class Prepared:
         self.results = results
         self._context = context
         self._bound = None
+        self._plain = not (heap or flags or checks)
 
     def __repr__(self) -> str:
         return f"<prepared {self._name} on the host>"
 
     def __call__(self) -> dict[str, Any]:
         """Run the kernel again on the prepared arrays; return the outputs."""
+        # Plain direct kernels have neither heap to clear nor live program
+        # checks. Keep the same buffer guards, skipping only empty passes.
+        if self._plain and self._bound is not None:
+            self._bound()
+            return self.results
         declining, naming_the_fix, lowering, quiet = self._context
         for array in self._heap:
             array.fill(0)
