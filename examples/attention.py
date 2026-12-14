@@ -232,8 +232,8 @@ def one_slot() -> Schedule:
 
 
 #: The heads on the host's threads, built for the host's instruction set.
-#: (A row's scores are kept one row per head, so their loop no longer takes
-#: vector lanes: the lanes would share the row's cells.)
+#: (No vector lanes on the score loop: loopy refuses simd(sliding_window.s.j),
+#: since the row of scores it would copy per lane is read after the loop.)
 cpu = two_slots.parallel(sliding_window.o.h).with_host_isa()
 
 #: Query rows per tile, the sizes the search tries.

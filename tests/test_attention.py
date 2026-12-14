@@ -28,6 +28,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -214,13 +215,16 @@ def test_attention_without_a_sink_derives_by_the_same_three_steps(attention):
         assert worst <= attention.tolerance(data), (n, worst)
 
 
-def test_the_cpu_schedule_is_threads_lanes_and_the_host_isa(attention):
+def test_the_cpu_schedule_is_threads_and_the_host_isa(attention):
+    """The heads on threads, built for the host; the score loop takes no lanes, since
+    loopy will not privatize the row of scores the walk reads after it."""
     from loopty.executor import emit_code
 
     code = emit_code(attention.cpu)
     # the heads on threads: each row's scores and its walk are one loop nest,
     # the scores kept one row per head
     assert code.count("#pragma omp parallel for") == 1
+    assert "#pragma omp simd" not in code
     flags = attention.cpu.kernel.default_entrypoint.options.build_options
     assert "-march=native" in flags and "-fopenmp" in flags
     # single precision throughout: the exponential and the maximum are float's
@@ -613,9 +617,11 @@ def test_a_scratch_read_before_it_is_written_is_refuted_naming_the_read():
     assert "every cell of t that y[i] = t[i] + x[i]" in " ".join(fact.statement.split())
     settled = IslOracle().establish(fact)
     assert settled.status.value == "refuted", settled.provenance
-    assert settled.provenance["reason"] == (
-        "(0) is one of the reads of t that no earlier write of it precedes at [n=1]"
-    )
+    assert re.fullmatch(
+        r"t\[0\] is read by y\[i\] = t\[i\] \+ x\[i\] \(test_attention\.py:\d+\) "
+        r"at i=0 before any statement writes it \(at n=1\)",
+        settled.provenance["reason"],
+    ), settled.provenance["reason"]
 
 
 def test_the_scores_are_kept_one_row_per_head(attention):
@@ -630,6 +636,23 @@ def test_the_scores_are_kept_one_row_per_head(attention):
     out = _compiled(attention.two_slots, data)
     worst = np.abs(out - attention.reference(data, "sliding_window")).max()
     assert worst <= attention.tolerance(data)
+
+
+def test_the_first_block_names_the_maximum_by_the_name_offset_keeps(attention):
+    """offset(..., keep="peak") keeps the running maximum as peak: the listing says
+    the first block's largest is peak's start, and names no m."""
+    from loopty import Schedule, running_max
+
+    schedule = (
+        Schedule(causal_softmax, target="c")
+        .split(causal_softmax.o.j, 4)
+        .running(causal_softmax.o.j.outer, keep=("O", "l"))
+        .offset(causal_softmax.s, by=running_max, keep="peak")
+    )
+    listing = schedule.listing()
+    assert "    peak[b, h, i, t + 1] = peak[b, h, i, t]\n" in listing
+    assert "the row's first block, whose largest is peak's start; offset" in listing
+    assert "m's start" not in listing
 
 
 def test_the_first_blocks_maximum_is_computed_once(attention):

@@ -9218,7 +9218,7 @@ class Schedule:
         derived, each statement with the step that made it, so a reader sees
         the state FlashAttention keeps without writing it.
         """
-        from loopty.streaming import listing
+        from loopty.streaming import FIRST_BLOCK, listing
 
         roles: dict[str, str] = {}
         walk = self.__dict__.get("_walk")
@@ -9228,9 +9228,7 @@ class Schedule:
                 for identifier in state.start:
                     roles[identifier] = "the cell before the row's first block"
                 for identifier in state.copies:
-                    roles[identifier] = (
-                        "the row's first block, whose largest is m's start"
-                    )
+                    roles[identifier] = FIRST_BLOCK.format(keep=state.name)
                 roles[state.step] = "each block of the row, after the one before"
             for identifier in walk.stmts:
                 roles[identifier] = "after the row's last block"

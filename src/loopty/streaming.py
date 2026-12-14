@@ -444,7 +444,8 @@ def _shown(expr: Any, spelled: Mapping[str, str]) -> str:
 BEFORE_FIRST = "the cell before the row's first block"
 EACH_BLOCK = "each block of the row, after the one before"
 AFTER_LAST = "after the row's last block"
-FIRST_BLOCK = "the row's first block, whose largest is m's start"
+#: The first block's copy of the running maximum, by the name offset keeps it under.
+FIRST_BLOCK = "the row's first block, whose largest is {keep}'s start"
 
 
 @dataclass(frozen=True)
@@ -1400,7 +1401,7 @@ def offset_term(
                     where=where,
                     text=f"{keep}[{shown_after}] = {keep}[{shown_index}]",
                     spelled=first_any.spelled,
-                    role=FIRST_BLOCK,
+                    role=FIRST_BLOCK.format(keep=keep),
                 )
             )
             made.append((identifier, made_by))
