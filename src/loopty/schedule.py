@@ -2890,6 +2890,56 @@ def _axis_reason(draft: _Draft) -> str | None:
                 "from 0 up, with none left out. Use "
                 f"{letter}.{axis} first"
             )
+    shared: dict[Any, list[str]] = {}
+    for name in sorted(tags, key=nest_order):
+        for tag in tags[name]:
+            if isinstance(tag, grid_tags):
+                shared.setdefault(tag.key, []).append(name)
+    for key, names in shared.items():
+        if len(names) < 2:
+            continue
+        # loopy's own grid size (``get_grid_sizes_for_insn_ids_as_dicts``): the
+        # largest of the loops' extents, made static where the assumptions give
+        # one expression of the sizes; a piecewise one is refused in codegen.
+        from loopy.diagnostic import StaticValueFindingError
+        from loopy.isl_helpers import static_max_of_pw_aff
+
+        tag = next(
+            t for t in tags[names[0]] if isinstance(t, grid_tags) and t.key == key
+        )
+        largest = None
+        try:
+            for name in names:
+                size = entry.get_iname_bounds(name).size
+                if largest is not None:
+                    largest, size = isl.align_two(largest, size)
+                    size = largest.max(size)
+                try:
+                    size = isl.PwAff.from_aff(
+                        static_max_of_pw_aff(
+                            size,
+                            constants_only=isinstance(tag, LocalInameTag),
+                            context=entry.assumptions,
+                        )
+                    )
+                except StaticValueFindingError:
+                    pass
+                largest = size
+            pieces = largest.coalesce().n_piece()
+        except Exception:  # noqa: BLE001 - a bound loopy cannot say is its own refusal
+            continue
+        if pieces <= 1:
+            continue
+        shown = _shown_tag(draft, names[0], tag)
+        listed = _joined(draft.show(name) for name in names)
+        return (
+            f"the loops {listed} are {'both' if len(names) == 2 else 'all'} on "
+            f"{shown}, and the launch would run as "
+            "many as the longest of them, which is a different loop for different "
+            "sizes: loopy generates a hardware axis only from one expression of "
+            "the sizes. Run independent calls on separate groups of one launch "
+            "with beside(...), or give the loops one extent"
+        )
     return None
 
 
@@ -5149,21 +5199,19 @@ class Schedule:
         draft.kernel = _transformed(draft.kernel, built)
         return self._commit(draft, text, recipe, cast=False)
 
-    def on_groups(self, loop: Any, axis: int = 0) -> Schedule:
+    def on_groups(self, *loops: Any, axis: int = 0) -> Schedule:
         """Run each value of a loop in a work group of its own: ``tag(loop, "g.0")``.
 
         The same step as :meth:`tag` with ``"g.<axis>"``, in words: the loop
         is the launch grid's axis ``axis`` across work groups, which nothing
         orders, so a dependence between two of its values is refused. Its
         facts and :attr:`history` say it as it is written,
-        ``on_groups(l2p.unpack.box)``.
+        ``on_groups(l2p.unpack.box)``. Several loops, one of each call, go on
+        the axis in one step, ``on_groups(p.first.i, p.second.j)``.
         """
-        number = _axis(axis, "on_groups", loop)
-        kwargs = {"axis": number} if number else {}
-        recipe = ("on_groups", (loop,), kwargs)
-        return self._tag(loop, f"g.{number}", _call_text(recipe), recipe)
+        return self._on_axis("on_groups", "g", loops, axis)
 
-    def on_items(self, loop: Any, axis: int = 0) -> Schedule:
+    def on_items(self, *loops: Any, axis: int = 0) -> Schedule:
         """Run each value of a loop on a work item of its own: ``tag(loop, "l.0")``.
 
         The same step as :meth:`tag` with ``"l.<axis>"``: the loop is the
@@ -5171,11 +5219,32 @@ class Schedule:
         only through local memory, so a dependence between two of its values
         through global memory is refused. Its facts and :attr:`history` say it
         as it is written, ``on_items(spmv.j.inner)``.
+
+        Several loops go on the axis in one step, one of each call, as the
+        calls :meth:`beside` places need: ``on_items(p.first.j, p.second.c)``.
+        One at a time, the first step would leave the other call's statements
+        on every work item of the axis, and their dependences between work
+        items would refuse it.
         """
-        number = _axis(axis, "on_items", loop)
+        return self._on_axis("on_items", "l", loops, axis)
+
+    def _on_axis(
+        self, method: str, letter: str, loops: Sequence[Any], axis: int
+    ) -> Schedule:
+        """:meth:`on_groups` and :meth:`on_items`, with one loop or several."""
+        if not loops:
+            raise TypeError(f"{method}() names a loop to put on the axis")
+        number = _axis(axis, method, loops[0])
         kwargs = {"axis": number} if number else {}
-        recipe = ("on_items", (loop,), kwargs)
-        return self._tag(loop, f"l.{number}", _call_text(recipe), recipe)
+        recipe = (method, tuple(loops), kwargs)
+        if len(loops) == 1:
+            return self._tag(loops[0], f"{letter}.{number}", _call_text(recipe), recipe)
+        return self._tag(
+            {loop: f"{letter}.{number}" for loop in loops},
+            None,
+            _call_text(recipe),
+            recipe,
+        )
 
     def split(self, loop: Any, factor: int, **names: Any) -> Schedule:
         """Split a loop by ``factor`` into two: ``loop.outer`` and ``loop.inner``.
@@ -6627,6 +6696,260 @@ class Schedule:
             raise ValueError(f"{name} is no loop of the source of {self!r}")
         binder, made, part = best[1]
         return Loop(self._handles, binder, part, made)
+
+    def beside(self, *loops: Any, share: Sequence[int] | None = None) -> Schedule:
+        """Run independent calls at once, on separate work groups of one launch.
+
+        Each handle names the outermost loop of one call (or of one loop nest
+        of a kernel): the loop over its pieces of work. The step runs every
+        piece of every call in one launch, and each work group runs pieces of
+        one call only::
+
+            s.beside(k.quadrature_rows.r, k.identity_rows.r.outer, share=(5, 3))
+
+        reads "run the quadrature rows beside the identity rows in one launch,
+        five groups of quadrature rows for every three groups of identity
+        rows". ``share`` gives each call's number of groups in every round of
+        ``sum(share)`` consecutive groups; one each when it is left out. The
+        groups of one round are next to each other in the launch, so the calls'
+        groups are mixed through the whole launch and run on the device side
+        by side: one call can fill what the other leaves idle. Two calls each
+        put on a group axis of their own, or launched one after the other, do
+        not mix this way.
+
+        The step is a map per statement, checked as :meth:`affine` checks
+        one, onto two new loops that it puts on the launch grid: ``slot`` on
+        group axis 0, the group's place in its round, and ``block`` on group
+        axis 1, the round. The ``k``-th call's piece ``i`` runs in round
+        ``i // share[k]`` at slot ``offset + i % share[k]``, where ``offset``
+        is the sum of the shares before it. The steps after it name the two
+        loops ``s.loops.block`` and ``s.loops.slot``, and the inner loops of
+        each call as before (put them on work items with :meth:`on_items`).
+
+        Three facts are recorded, besides the cast's:
+
+        * ``independent``: no cell one of the calls writes is read or written
+          by another, decided by isl over the dependences of the program.
+          Then every interleaving of their pieces computes what the program
+          computes. A dependence between two of them refuses the step with
+          the pair of instances and the cell, as a cast is refused.
+        * ``placement``: every group runs pieces of exactly one call, chosen
+          by its group index alone: the calls' slots are disjoint ranges of
+          one round. So every barrier inside a call is reached by its whole
+          group, and a call's pieces never share a group with another's.
+        * the cast's ``bijective`` fact: each call's pieces go to their
+          slots one for one.
+
+        A loop that is not the outermost of its call's statements, a loop of
+        a sum, a loop that carries a tag already (``beside`` puts the loops
+        on the groups itself), two loops that run in one loop already, a
+        share that is not a positive integer per loop, and a target that
+        has no work groups (C) are each refused with a ``ValueError``.
+        The calls' work items are not changed: the launch's group is as
+        large as the larger call's along each local axis, and the smaller
+        call's statements run on the work items their own loops cover.
+        """
+        given = tuple(share) if share is not None else (1,) * len(loops)
+        options = [f"share={given!r}"] if share is not None else []
+        text = f"beside({', '.join([*(repr(h) for h in loops), *options])})"
+        recipe = ("beside", tuple(loops), {"share": given} if share is not None else {})
+        if len(loops) < 2:
+            raise ValueError(
+                f"{text}: beside places the loops of two calls or more, the "
+                "outermost loop of each"
+            )
+        if len(given) != len(loops):
+            raise ValueError(
+                f"{text}: share gives one number per loop, {len(loops)} here, "
+                f"not {len(given)}"
+            )
+        for number in given:
+            if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+                raise ValueError(
+                    f"{text}: a share is a positive number of groups, not {number!r}"
+                )
+        if self._target in _C_TARGETS:
+            raise ValueError(
+                f"{text}: the C target runs no work groups; write the schedule for "
+                "a device target, Schedule(..., target='opencl')"
+            )
+        named = [self._loop(handle, text) for handle in loops]
+        for handle, name in zip(loops, named, strict=True):
+            if name not in self._order:
+                raise ValueError(
+                    f"{text}: {handle!r} is a loop of a sum, which runs inside one "
+                    "instance of its statement; beside places loops of statements"
+                )
+        if len(set(named)) < len(named):
+            raise ValueError(f"{text}: a loop is named twice")
+        tagged = [handle for handle, name in zip(loops, named, strict=True)
+                  if name in self._tags]
+        if tagged:
+            raise ValueError(
+                f"{text}: {tagged[0]!r} carries a tag already; beside puts the "
+                "loops on the work groups itself, so place the loops beside each "
+                "other before tagging them"
+            )
+        sides = [self._fused_side(name) for name in named]
+        for side, name, handle in zip(sides, named, loops, strict=True):
+            nest = self._fused_nest(side, name, handle, text)
+            if len(nest) != 1:
+                raise ValueError(
+                    f"{text}: {handle!r} runs inside {self._shown(nest[0])}; beside "
+                    "places the outermost loop of each call, its loop over pieces "
+                    "of work"
+                )
+        for k in range(1, len(sides)):
+            for j in range(k):
+                if set(sides[j]) & set(sides[k]):
+                    raise ValueError(
+                        f"{text}: {loops[j]!r} and {loops[k]!r} run in one loop "
+                        "already"
+                    )
+        independent = self._beside_independent(sides, loops, text, recipe)
+
+        draft = self._draft()
+        taken = (
+            set(draft.order)
+            | set(draft.reductions)
+            | set(self._params)
+            | set(self._term.sizes)
+            | {name for name, _ in self._term.params}
+        )
+        entry = self._lowering.kernel.default_entrypoint
+        taken |= set(entry.all_variable_names())
+
+        def fresh(base: str) -> str:
+            name = base
+            while name in taken:
+                name += "_"
+            taken.add(name)
+            return name
+
+        block, slot = fresh("block"), fresh("slot")
+        rounds = sum(given)
+        maps = []
+        offset = 0
+        for name, number in zip(named, given, strict=True):
+            maps.append(
+                _reindexing(
+                    (name,),
+                    (block, slot),
+                    [
+                        f"a0 = {number} * b0 + b1 - {offset}",
+                        f"{offset} <= b1 < {offset + number}",
+                    ],
+                )
+            )
+            offset += number
+        pieces: dict[str, isl.Map] = {}
+        for side, piece in zip(sides, maps, strict=True):
+            for stmt_id in side:
+                pieces[stmt_id] = piece
+        slots = []
+        offset = 0
+        for handle, number in zip(loops, given, strict=True):
+            slots.append(f"{handle!r} at slots {offset} to {offset + number - 1}")
+            offset += number
+        placement = self._fact(
+            "placement",
+            f"each work group after {text} runs pieces of one call only, chosen "
+            "by its group index: in every round of "
+            f"{rounds} consecutive groups, " + _joined(slots, "and"),
+            status="decided",
+            witness=None,
+            detail="the calls' slots are disjoint ranges of a round by "
+            "construction, and each call's map onto its slots is one for one "
+            "(the bijective fact of this step)",
+            step=recipe,
+        )
+
+        mapping = maps[0]
+        self._reindex_into(draft, mapping, text, pieces)
+        inputs = _taken_loops(pieces.values(), draft.order)
+        draft.made.extend([block, slot])
+        positions = sorted(draft.order.index(name) for name in inputs)
+        kept = [name for name in draft.order if name not in inputs]
+        first = positions[0]
+        draft.order = [*kept[:first], block, slot, *kept[first:]]
+        self._affine_into(draft, mapping, pieces)
+        draft.kernel = self._ordered_by_dependences(draft)
+        placed = {slot: "g.0", block: "g.1"}
+        draft.tags.update(placed)
+        zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
+        draft.tags.update(zeros)
+        draft.kernel = _transformed(draft.kernel, lp.tag_inames, {**placed, **zeros})
+        draft.kernel = _transformed(
+            draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
+        )
+        return self._commit(draft, text, recipe, leading=(independent, placement))
+
+    def _beside_independent(
+        self,
+        sides: Sequence[Sequence[str]],
+        loops: Sequence[Any],
+        text: str,
+        recipe: tuple[str, tuple, dict],
+    ) -> Any:
+        """The ``independent`` fact of :meth:`beside`, or its refusal.
+
+        ``sides`` are the statements of each call. Every dependence of the
+        program (a read after a write, a write after a read or a write, and a
+        pair of updates of one cell) that joins statements of two different
+        calls refuses the step, with a pair of instances isl gives and the
+        cell they share; none, and the calls touch no cell another writes.
+        """
+        part = {stmt_id: k for k, side in enumerate(sides) for stmt_id in side}
+        checked = 0
+        for dep in (*self._deps, *self._updates):
+            first, second = part.get(dep.source), part.get(dep.sink)
+            if first is None or second is None:
+                continue
+            checked += 1
+            if first == second:
+                continue
+            witness = self._pair_in(dep.relation)
+            source_verb, sink_verb = dep.verbs()
+            cell = self._shown_array(dep.array)
+            if witness:
+                (_source, source_coords), _sink, params = witness
+                cell, _at, _note = self._cell_and_sizes(
+                    dep, source_coords, params, None
+                )
+            message = (
+                f"{text} illegal: {loops[first]!r} {source_verb} "
+                f"{cell}, which {loops[second]!r} "
+                f"{'reads' if sink_verb == 'read' else 'writes'}; calls placed "
+                "beside each other run in no order, so they may not touch a cell "
+                "another of them writes"
+            )
+            if witness:
+                (s_id, s_at), (t_id, t_at), _params = witness
+                message += f" (for example {s_id} at {s_at} and {t_id} at {t_at})"
+            fact = self._fact(
+                "independent",
+                f"the calls placed by {text} touch no cell another of them writes",
+                status="refuted",
+                witness=witness,
+                detail=f"a {dep.kind} dependence on {dep.array} joins two of them",
+                step=recipe,
+                reason=message,
+            )
+            raise IllegalCast(
+                message,
+                witness=witness,
+                fact=fact,
+                instances=self._witnessed(witness),
+            )
+        return self._fact(
+            "independent",
+            f"the calls placed by {text} touch no cell another of them writes",
+            status="decided",
+            witness=None,
+            detail=f"no dependence of the program joins two of them ({checked} "
+            "dependences of theirs checked)",
+            step=recipe,
+        )
 
     def _fused_side(self, name: str) -> list[str]:
         """The statements that run in a loop, in term order, which :meth:`fuse` moves.

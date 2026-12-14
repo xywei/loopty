@@ -34,7 +34,7 @@ for plan in (one, two):
 
 Both versions use one Loopy translation unit and one host entry point. To execute the second version on a PyOpenCL command queue, call `run = two.compiled(queue)`, then `run(u=u, rhs=rhs)` with matching device arrays. The generated host code allocates the temporary and passes the first event as a prerequisite of the second launch. `run.last_event` tracks completion. Separate launches incur dispatch and intermediate storage costs.
 
-One launch can still have several loops. [Fusion](../examples/fusion.py) aligns iterations of different loops. [Storage contraction](storage-plans.md) reuses temporary slots. A [work-group barrier](cooperative.md) orders local memory accesses inside a launch. A launch boundary orders complete phases across groups.
+One launch can still have several loops, and independent calls can run [side by side](beside.md) on separate work groups of one launch. [Fusion](../examples/fusion.py) aligns iterations of different loops. [Storage contraction](storage-plans.md) reuses temporary slots. A [work-group barrier](cooperative.md) orders local memory accesses inside a launch. A launch boundary orders complete phases across groups.
 
 ## Split a single kernel
 

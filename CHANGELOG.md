@@ -6,6 +6,15 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
+  program at the same time, on separate, interleaved work groups of one launch.
+  The step records `independent` (decided with isl over the program's
+  dependences) and `placement` facts, and refuses a dependence between the
+  calls with the cell and a pair of instances. `on_groups` and `on_items` take
+  several loops in one step. A schedule that puts loops of different extents on
+  one hardware axis, which loopy cannot generate, is now reported unbuildable
+  with that reason instead of failing inside code generation. See
+  [side by side](docs/beside.md).
 - Compose schedule functions with `loopty.stdlib.transforms.compose` and
   apply named `variants` lazily. The [element guide](docs/elements.html)
   includes runnable examples and checks for related operations.
