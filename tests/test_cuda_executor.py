@@ -159,12 +159,12 @@ def test_the_launch_values_follow_the_generated_signature(
     # (x, n, y). A launch lays out exactly those, in that order.
     _fake_build(monkeypatch)
     kernel = CudaKernel(_kernel_with_an_unread_argument())
-    assert kernel.signature == ("x", "n", "y")
     arrays = {"x": _array((256,), 8, "f", pointer=1 << 20),
               "unused": _array((8,), 8, "f", pointer=2 << 20),
               "y": _array((256,), 8, "f", pointer=3 << 20)}
     packed = kernel.pack(arrays, {}, device=0)
     assert packed.values == (np.uint64(1 << 20), np.int32(256), np.uint64(3 << 20))
+    assert kernel.signature == ("x", "n", "y")
     assert [type(v) for v in packed.values] == [np.uint64, np.int32, np.uint64]
     assert packed.sizes == {"n": 256, "nout": 8}
     # An argument the body does not read is still checked as declared.
