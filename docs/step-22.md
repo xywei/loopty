@@ -105,6 +105,17 @@ loopty-worker/
     .venv/bin/python
 ```
 
+For example, from the root of a trusted Loopty checkout on each remote
+machine, with the matching Lanky checkout in `../lanky` and uv installed,
+create a new worker directory once.
+
+```sh
+mkdir "$HOME/loopty-worker" &&
+uv venv --python 3.13 "$HOME/loopty-worker/.venv" &&
+uv pip install --python "$HOME/loopty-worker/.venv/bin/python" ../lanky . &&
+cp examples/steps/step_22.py "$HOME/loopty-worker/"
+```
+
 From the coordinator, using your configured aliases, run for example
 
 ```sh

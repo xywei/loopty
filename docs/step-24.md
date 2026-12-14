@@ -89,3 +89,18 @@ Preparation, allocation and reference checks are outside the timing.
 The driver chooses the lowest median. A new machine needs a new run.
 This is a tuning result on one workload. The independent replay tests
 correctness only.
+
+## What if the simplest version wins?
+
+<!-- timing Image filter · 256 by 1,025 output pixels on one AVX2 core -->
+| Candidate | Median µs |
+| --- | ---: |
+| Plain | 192.917 |
+| Vector | 193.473 |
+| Blocks | 261.133 |
+
+The driver saved `plain` as the fastest in this run. A separate process
+replayed it and checked the new image. The first two medians differ by
+less than one percent, too little to infer a reliable lead here. The
+blocked version took about 35% longer than plain. Keep the original
+schedule among the candidates so the agent can choose it.
