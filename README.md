@@ -108,6 +108,7 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 | --- | --- |
 | Run a typed kernel with automatic output allocation | [Image edges](https://xywei.github.io/loopty/step-17.html) |
 | Divide work across unequal computers | [Interactive network model](https://xywei.github.io/loopty/step-22.html) |
+| Use spare hardware over SSH | [Hardware is expensive. Use what you have.](https://xywei.github.io/loopty/step-25.html) |
 | Repeat an agent’s optimization and inspect its evidence | [Recipe replay](https://xywei.github.io/loopty/step-24.html) |
 | See a loop interchange refused and inspect the conflicting iterations | [Stencil walkthrough](https://github.com/xywei/loopty/blob/main/docs/quickstart.md#the-stencil-and-a-transformation-that-is-refused) |
 | Follow a Taylor reconstruction from its mathematical claim to its compiled schedule | [Laplace local-to-particle example](https://github.com/xywei/loopty/blob/main/examples/l2p.py) |

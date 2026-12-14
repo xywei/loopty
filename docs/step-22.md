@@ -122,7 +122,7 @@ From the coordinator, using your configured aliases, run for example
 python step_22.py --ssh office --ssh home --rows 50000
 ```
 
-Only use workers you trust with the data. Each starts a persistent
+See [Step 25](step-25.md) for the shared worker adapter. Only use workers you trust with the data. Each starts a persistent
 process for this invocation, checks the script version by digest and
 compiles locally. An Arm worker and an x86 worker can use different
 machine instructions. The wire format is a count followed by little-endian
