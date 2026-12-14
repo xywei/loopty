@@ -687,10 +687,17 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
     for row in STORY:
         assert row in rows, row
     statuses = Counter(fact["status"] for fact in facts)
-    assert statuses == COUNTS, statuses
+    import lanky.known
+
+    if hasattr(lanky.known, "running_sum_between"):
+        assert statuses == COUNTS, statuses
+        assert "101 facts: 88 decided, 13 tested" in printed
+    else:
+        # a lanky without the facts the rows apply (0.6.0): no row cites them
+        assert statuses == {"decided": 88, "tested": 9}, statuses
+        assert "97 facts: 88 decided, 9 tested" in printed
     # nothing rests on a fact of another file that this ledger does not hold
     assert "UNRESOLVED" not in printed
-    assert "101 facts: 88 decided, 13 tested" in printed
     assert "online_softmax" not in printed and "window_stream" not in printed
 
 
