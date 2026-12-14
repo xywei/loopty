@@ -60,7 +60,7 @@ main{display:grid;grid-template-columns:minmax(0,1.95fr) minmax(335px,1fr);gap:c
 .panel p{margin:6px 0 17px}
 .panel .eyebrow{color:var(--tone)}
 .panel .eyebrow:first-child{display:inline-block;padding:5px 9px;border-radius:4px;background:var(--tint)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font: .86rem/1.65 var(--mono);background:#142e2c;color:#e7fff4;padding:15px;border-radius:8px;margin:5px 0 18px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font: .86rem/1.65 var(--mono);background:#282a36;color:#f8f8f2;padding:15px;border-radius:8px;margin:5px 0 18px}
 .codehead{display:flex;justify-content:space-between;align-items:center}
 #related{gap:5px;margin:10px 0 16px}
 #related button{font-family:var(--mono)}
@@ -124,11 +124,18 @@ dialog::backdrop{background:#10272488}
 #pair .panel h2{font-size:1.55rem}
 @media(max-width:600px){#pair{grid-template-columns:1fr}dialog{padding:10px}}
 @media(max-width:400px){.cell small{font-size:.57rem}.actions button{font-size:.75rem;padding:5px}}
+pre .kw{color:#ff79c6}pre .str{color:#f1fa8c}pre .num{color:#bd93f9}
+pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
+#components{margin-bottom:14px;font-size:.9rem}
+#components a{margin-right:.6em;font: .92rem var(--mono)}
+#role{max-width:155px}
+@media(max-width:1160px){.tools{position:static}#focus{top:10px;max-height:calc(100dvh - 20px)}}
+@media(max-width:810px){#focus.open{top:auto;max-height:83dvh}#role{max-width:100%}}
 </style>
 </head>
 <body>
 <header><b><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path fill="#206458" d="M0 0h12v12H0zM0 14h12v12H0zM14 14h12v12H14z"/><path fill="#c37133" d="M15 0h11v11H15z"/></svg>loopty</b><nav><a href="#walk">Recipes ↓</a><a href="https://github.com/xywei/loopty">GitHub ↗</a></nav></header>
-<div class="intro"><div><h1>Elements of computation</h1><p>Choose a question or search for an API. Each entry includes a working example and a check to make.</p></div></div>
+<div class="intro"><div><h1>Elements of computation</h1><p>Choose a question or search for an API. <a href="https://xywei.github.io/loopty/elements-guide.html">How the elements fit together →</a></p></div></div>
 <div id="lenses" role="group" aria-label="View of computation">
 <button aria-pressed="true" data-lens="">All elements</button>
 <button data-lens="Values">Values <span>What do I compute?</span></button>
@@ -138,6 +145,7 @@ dialog::backdrop{background:#10272488}
 <div class="tools">
 <label class="search"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5"/></svg><input id="query" type="search" placeholder="Search by task, API or hardware" aria-label="Filter elements"><kbd>/</kbd></label>
 <select id="category" aria-label="Family"><option value="">All tasks</option></select>
+<select id="role" aria-label="Role"><option value="">All roles</option></select>
 <select id="scope" aria-label="Layer"><option value="">All layers</option><option>Core</option><option>Standard library</option><option>CUDA</option></select>
 <div class="switch" role="group" aria-label="Catalog view"><button id="cards" aria-pressed="true">▦ Tiles</button><button id="list" aria-pressed="false">☰ List</button></div>
 <button id="clear">Reset</button>
@@ -154,6 +162,7 @@ dialog::backdrop{background:#10272488}
 <p id="example"></p>
 <div id="limit"><b>What to check</b><p id="check"></p></div>
 <div class="codehead">Python · Loopty checkout <button id="fragment">Copy</button></div><pre id="usage"></pre>
+<div id="components"></div>
 <div class="eyebrow">Related operations</div><div class="row" id="related"></div>
 <div class="row"><a id="source" target="_blank" rel="noopener">Python source ↗</a><a id="guide" class="guidelink">Guide ↗</a></div>
 </div></aside></main>
@@ -180,7 +189,8 @@ dialog::backdrop{background:#10272488}
         "guide": "glossary",
         "path": "idx.Fin",
         "use": "from loopty import Fin\nprint(list(Fin[4]))",
-        "links": "Arr Sigma Where"
+        "links": "Arr Sigma Where",
+        "role": "Space"
       },
       {
         "name": "Arr",
@@ -190,7 +200,8 @@ dialog::backdrop{background:#10272488}
         "guide": "glossary",
         "path": "arr.Arr",
         "use": "from lanky.prelude import Real\nfrom loopty import Arr, Fin\nmatrix = Arr[Fin[2], Fin[3], Real]\ndata = Arr.zeros((2, 3))\nprint(matrix, data.numpy())",
-        "links": "kernel layout Fin"
+        "links": "kernel layout Fin",
+        "role": "Value"
       },
       {
         "name": "Where",
@@ -200,7 +211,8 @@ dialog::backdrop{background:#10272488}
         "guide": "glossary",
         "path": "domain.Where",
         "use": "from lanky.terms import Var\nfrom loopty import Fin, Where\ni, j = Var(\"i\"), Var(\"j\")\nupper = Where[i: Fin[3], j: Fin[3], i <= j]\nprint(upper.isl_set().count_val())",
-        "links": "Sigma pack layout"
+        "links": "Sigma pack layout",
+        "role": "Space"
       },
       {
         "name": "Sigma",
@@ -210,7 +222,8 @@ dialog::backdrop{background:#10272488}
         "guide": "glossary",
         "path": "domain.Sigma",
         "use": "from lanky.terms import Var\nfrom loopty import Fin, Sigma\ni = Var(\"i\")\nrows = Sigma[i: Fin[3], Fin[i + 1]]\nprint(rows.isl_set())",
-        "links": "Where pack Arr"
+        "links": "Where pack Arr",
+        "role": "Space"
       },
       {
         "name": "Distinct",
@@ -220,7 +233,8 @@ dialog::backdrop{background:#10272488}
         "guide": "glossary",
         "path": "idx.Distinct",
         "use": "from loopty import Arr, Distinct, Fin\nindices = Arr[Fin[3], Distinct[Fin[3]]]\ndestinations = [2, 0, 1]\nassert sorted(destinations) == list(Fin[3])\nprint(indices)",
-        "links": "Fin Arr atomic"
+        "links": "Fin Arr atomic",
+        "role": "Relation"
       },
       {
         "name": "layout",
@@ -230,7 +244,8 @@ dialog::backdrop{background:#10272488}
         "guide": "hardware",
         "path": "layout.layout",
         "use": "from loopty import Fin, layout\n@layout\ndef address(i: Fin[3], j: Fin[4]) -> Fin[12]:\n    return 4 * i + j\nprint(address(2, 1))",
-        "links": "pack Arr facts"
+        "links": "pack Arr facts",
+        "role": "Relation"
       },
       {
         "name": "Rows",
@@ -240,7 +255,8 @@ dialog::backdrop{background:#10272488}
         "guide": "device-runs",
         "path": "compiled.Rows",
         "use": "import numpy as np\nfrom loopty import Rows\n\nrows = Rows(np.array([2., 3., 5.]), offsets=np.array([0, 2, 3]))\nfor i in range(rows.nrows):\n    print(rows.values[rows.offsets[i]:rows.offsets[i+1]])",
-        "links": "layout Distinct"
+        "links": "layout Distinct",
+        "role": "Value"
       }
     ]
   },
@@ -257,7 +273,8 @@ dialog::backdrop{background:#10272488}
         "guide": "first",
         "path": "kernel.kernel",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nimport numpy as np\n@kernel\ndef increment(x: Arr[Fin[n], Real]):\n    for i in x.dom:\n        x[i] = x[i] + 1\nx = np.array([2.0, 3.0])\nincrement(x)\nprint(x)",
-        "links": "program Schedule reduce_sum"
+        "links": "program Schedule reduce_sum",
+        "role": "Computation"
       },
       {
         "name": "program",
@@ -267,7 +284,8 @@ dialog::backdrop{background:#10272488}
         "guide": "compilation",
         "path": "kernel.program",
         "use": "from examples.fusion import burgers_rhs\nfrom loopty import Schedule\nprint(Schedule(burgers_rhs).nest)",
-        "links": "kernel fuse substitute"
+        "links": "kernel fuse substitute",
+        "role": "Computation"
       },
       {
         "name": "where",
@@ -277,7 +295,8 @@ dialog::backdrop{background:#10272488}
         "guide": "array-expressions",
         "path": "math.where",
         "use": "from loopty.math import where\nprint([where(x < 0, 0, x) for x in (-3, 4)])",
-        "links": "relu kernel Where"
+        "links": "relu kernel Where",
+        "role": "Computation"
       },
       {
         "name": "relu",
@@ -287,7 +306,11 @@ dialog::backdrop{background:#10272488}
         "guide": "array-expressions",
         "path": "stdlib.activations.relu",
         "use": "from loopty.stdlib.activations import relu\n\nprint([relu(x) for x in (-3.0, -0.0, 2.0)])",
-        "links": "where kernel reduce_max"
+        "links": "where kernel reduce_max",
+        "role": "Computation",
+        "parts": [
+          "where"
+        ]
       },
       {
         "name": "library",
@@ -297,7 +320,8 @@ dialog::backdrop{background:#10272488}
         "guide": "implementation",
         "path": "library.library",
         "use": "from lanky.prelude import Real\nfrom loopty import library\n@library(c=\"fma\", within=1e-14)\ndef example_fma(x: Real, y: Real, z: Real) -> Real:\n    return x * y + z\nprint(example_fma(2.0, 3.0, 4.0))",
-        "links": "trace relu scope"
+        "links": "trace relu scope",
+        "role": "Implementation"
       },
       {
         "name": "trace",
@@ -307,7 +331,8 @@ dialog::backdrop{background:#10272488}
         "guide": "layers",
         "path": "trace.trace",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\n@kernel\ndef twice(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n    for i in x.dom:\n        y[i] = 2 * x[i]\nprint(twice.trace().stmts[0].expr)",
-        "links": "scope library relu"
+        "links": "scope library relu",
+        "role": "Observation"
       },
       {
         "name": "scope",
@@ -317,7 +342,8 @@ dialog::backdrop{background:#10272488}
         "guide": "selection",
         "path": "handles.scope",
         "use": "from examples.reshape_layouts import transpose\nfrom loopty import scope\nk = scope(transpose.trace())\nprint(k.i, k.j)",
-        "links": "trace library"
+        "links": "trace library",
+        "role": "Observation"
       }
     ]
   },
@@ -334,7 +360,8 @@ dialog::backdrop{background:#10272488}
         "guide": "lab",
         "path": "reduction.reduce_sum",
         "use": "from loopty import reduce_sum\nprint(reduce_sum(x for x in (2, 7, 4)))",
-        "links": "reduce_max realize atomic"
+        "links": "reduce_max realize atomic",
+        "role": "Computation"
       },
       {
         "name": "reduce_max",
@@ -344,7 +371,8 @@ dialog::backdrop{background:#10272488}
         "guide": "lab",
         "path": "reduction.reduce_max",
         "use": "from loopty import reduce_max\nprint(reduce_max(x for x in (2, 7, 4)))",
-        "links": "reduce_min reduce_sum where"
+        "links": "reduce_min reduce_sum where",
+        "role": "Computation"
       },
       {
         "name": "reduce_min",
@@ -354,7 +382,8 @@ dialog::backdrop{background:#10272488}
         "guide": "lab",
         "path": "reduction.reduce_min",
         "use": "from loopty import reduce_min\nprint(reduce_min(x for x in (2, 7, 4)))",
-        "links": "reduce_max reduce_sum where"
+        "links": "reduce_max reduce_sum where",
+        "role": "Computation"
       },
       {
         "name": "realize",
@@ -364,7 +393,8 @@ dialog::backdrop{background:#10272488}
         "guide": "lab",
         "path": "schedule.Schedule.realize",
         "use": "from examples.typed_gemm import matmul as k\nfrom loopty import Schedule\n\ntree = Schedule(k).split(k.t, 2).realize(k.C, tree=True)\nprint(tree.history)",
-        "links": "reduce_sum atomic facts"
+        "links": "reduce_sum atomic facts",
+        "role": "Transformation"
       },
       {
         "name": "atomic",
@@ -374,7 +404,8 @@ dialog::backdrop{background:#10272488}
         "guide": "gpu",
         "path": "schedule.Schedule.atomic",
         "use": "from examples.assembly import mass_action as k\nfrom loopty import Schedule\n\nsafe = Schedule(k, target=\"opencl\").assume(k.nc >= 1).atomic(k.y)\nprint(safe.history)",
-        "links": "realize parallel reduce_sum"
+        "links": "realize parallel reduce_sum",
+        "role": "Transformation"
       },
       {
         "name": "running",
@@ -384,7 +415,8 @@ dialog::backdrop{background:#10272488}
         "guide": "streaming",
         "path": "schedule.Schedule.running",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel, reduce_sum\n@kernel\ndef sums(x: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):\n    for i in y.dom:\n        y[i] = reduce_sum(x[i, j] for j in x.dom[i])\ns = Schedule(sums).split(sums.y.j, 2).running(sums.y.j.outer, keep=\"acc\")\nprint(s.history)",
-        "links": "offset atomic listing"
+        "links": "offset atomic listing",
+        "role": "Transformation"
       },
       {
         "name": "offset",
@@ -394,7 +426,8 @@ dialog::backdrop{background:#10272488}
         "guide": "streaming",
         "path": "schedule.Schedule.offset",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel, reduce_sum, running_max\nfrom loopty.math import exp, log\n@kernel\ndef lse(s: Arr[Fin[n], Fin[k], Real], y: Arr[Fin[n], Real]):\n    for i in y.dom:\n        y[i] = log(reduce_sum(exp(s[i, j]) for j in s.dom[i]))\np = Schedule(lse).split(lse.y.j, 2).running(lse.y.j.outer, keep=\"total\")\nprint(p.offset(lse.s, by=running_max, keep=\"peak\").history)",
-        "links": "listing running atomic"
+        "links": "listing running atomic",
+        "role": "Transformation"
       },
       {
         "name": "listing",
@@ -404,7 +437,8 @@ dialog::backdrop{background:#10272488}
         "guide": "streaming",
         "path": "schedule.Schedule.listing",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel, reduce_sum\n@kernel\ndef sums(x: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):\n    for i in y.dom:\n        y[i] = reduce_sum(x[i, j] for j in x.dom[i])\ns = Schedule(sums).split(sums.y.j, 2).running(sums.y.j.outer, keep=\"acc\")\nprint(s.listing())",
-        "links": "offset running"
+        "links": "offset running",
+        "role": "Observation"
       }
     ]
   },
@@ -421,7 +455,8 @@ dialog::backdrop{background:#10272488}
         "guide": "selection",
         "path": "handles.Array.call",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) + exp(z[i])\nprint(blend.y.call(exp, reading=blend.x))",
-        "links": "Array.read part precompute"
+        "links": "Array.read part precompute",
+        "role": "Observation"
       },
       {
         "name": "Array.read",
@@ -431,7 +466,8 @@ dialog::backdrop{background:#10272488}
         "guide": "selection",
         "path": "handles.Array.read",
         "use": "from examples.execution.mixed import square, schedule\n\nload = square.y.read(square.x)\npart = schedule.part(load, over=square.i)\nprint(schedule.storage(part).inspect()[\"value\"])",
-        "links": "call part stage"
+        "links": "call part stage",
+        "role": "Observation"
       },
       {
         "name": "part",
@@ -441,7 +477,8 @@ dialog::backdrop{background:#10272488}
         "guide": "selection",
         "path": "schedule.Schedule.part",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) + exp(z[i])\nleft = blend.y.call(exp, reading=blend.x)\nprint(Schedule(blend).part(left, over=blend.i))",
-        "links": "storage precompute stage"
+        "links": "storage precompute stage",
+        "role": "Value"
       },
       {
         "name": "rewrite",
@@ -451,7 +488,8 @@ dialog::backdrop{background:#10272488}
         "guide": "egraphs",
         "path": "schedule.Schedule.rewrite",
         "use": "from benchmarks.egraph_search import outer, collect\nfrom loopty import Schedule\ns = Schedule(outer).rewrite(outer.y, by=collect)\nprint(s.history)",
-        "links": "proof_gate facts substitute"
+        "links": "proof_gate facts substitute",
+        "role": "Transformation"
       },
       {
         "name": "precompute",
@@ -461,7 +499,8 @@ dialog::backdrop{background:#10272488}
         "guide": "selection",
         "path": "schedule.Schedule.precompute",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) + exp(z[i])\nleft = blend.y.call(exp, reading=blend.x)\nprint(Schedule(blend).precompute(left, over=blend.i, name=\"T\").history)",
-        "links": "part substitute fuse"
+        "links": "part substitute fuse",
+        "role": "Transformation"
       },
       {
         "name": "substitute",
@@ -471,7 +510,8 @@ dialog::backdrop{background:#10272488}
         "guide": "selection",
         "path": "schedule.Schedule.substitute",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) + exp(z[i])\nleft = blend.y.call(exp, reading=blend.x)\np = Schedule(blend).precompute(left, over=blend.i, name=\"T\")\nprint(p.substitute(p.T).history)",
-        "links": "precompute rewrite facts"
+        "links": "precompute rewrite facts",
+        "role": "Transformation"
       },
       {
         "name": "implement",
@@ -481,7 +521,8 @@ dialog::backdrop{background:#10272488}
         "guide": "implementation",
         "path": "schedule.Schedule.implement",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty import library\n@library(c=\"fma\", within=1e-14)\ndef card_fma(x: Real, y: Real, z: Real) -> Real:\n    return x * y + z\n@kernel\ndef combine(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], z: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):\n    for i in x.dom:\n        out[i] = x[i] * y[i] + z[i]\nk = combine\nprint(Schedule(k).implement(k.out, using=card_fma, inputs=(k.x, k.y, k.z)).history)",
-        "links": "rewrite facts proof_gate"
+        "links": "rewrite facts proof_gate",
+        "role": "Transformation"
       },
       {
         "name": "tabulate",
@@ -491,7 +532,8 @@ dialog::backdrop{background:#10272488}
         "guide": "implementation",
         "path": "schedule.Schedule.tabulate",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) * z[i]\nprint(Schedule(blend).tabulate(blend.y, exp, domain=(-2.0, 0.0), degree=6, panels=16).history)",
-        "links": "precompute proof_gate facts"
+        "links": "precompute proof_gate facts",
+        "role": "Transformation"
       }
     ]
   },
@@ -508,7 +550,8 @@ dialog::backdrop{background:#10272488}
         "guide": "first",
         "path": "schedule.Schedule",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.nest)",
-        "links": "rewrite tile facts"
+        "links": "rewrite tile facts",
+        "role": "Transformation"
       },
       {
         "name": "split",
@@ -518,7 +561,8 @@ dialog::backdrop{background:#10272488}
         "guide": "first",
         "path": "schedule.Schedule.split",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.split(k.i, 4).nest)",
-        "links": "tile tag on_items"
+        "links": "tile tag on_items",
+        "role": "Transformation"
       },
       {
         "name": "interchange",
@@ -528,7 +572,11 @@ dialog::backdrop{background:#10272488}
         "guide": "laws",
         "path": "schedule.Schedule.interchange",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.interchange(k.j, k.i).nest)",
-        "links": "skew tile facts"
+        "links": "skew tile facts",
+        "aliases": [
+          "prioritize"
+        ],
+        "role": "Transformation"
       },
       {
         "name": "tile",
@@ -538,7 +586,12 @@ dialog::backdrop{background:#10272488}
         "guide": "lab",
         "path": "schedule.Schedule.tile",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.tile(k.i, k.j, 2, 4).nest)",
-        "links": "skew tag register_tile"
+        "links": "skew tag register_tile",
+        "role": "Transformation",
+        "parts": [
+          "split",
+          "interchange"
+        ]
       },
       {
         "name": "skew",
@@ -548,7 +601,8 @@ dialog::backdrop{background:#10272488}
         "guide": "inspect",
         "path": "schedule.Schedule.skew",
         "use": "from examples.stencil_skew import jacobi as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.skew(k.i, by=k.t).history)",
-        "links": "affine tile interchange"
+        "links": "affine tile interchange",
+        "role": "Transformation"
       },
       {
         "name": "affine",
@@ -558,7 +612,19 @@ dialog::backdrop{background:#10272488}
         "guide": "laws",
         "path": "schedule.Schedule.affine",
         "use": "from examples.stencil_skew import jacobi as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.affine({k.loops.a: k.t + k.i, k.loops.b: k.t - k.i}).history)",
-        "links": "skew tile facts"
+        "links": "skew tile facts",
+        "role": "Transformation"
+      },
+      {
+        "name": "correspondence",
+        "purpose": "Find the same work after a change",
+        "example": "Split rows into blocks of four. Row 4, column 2 becomes block 1, position 0, column 2.",
+        "check": "Ask about one statement at a time. Matching points can run in a different order.",
+        "guide": "coordinates",
+        "path": "stdlib.coordinates.correspondence",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.coordinates import correspondence\ns = Schedule(k)\nlinks = correspondence(s, s.split(k.i, 4))\nprint(links.image(4, 2, n=5, m=3))",
+        "links": "split affine compare_order",
+        "role": "Relation"
       },
       {
         "name": "tile_image",
@@ -568,7 +634,8 @@ dialog::backdrop{background:#10272488}
         "guide": "laws",
         "path": "schedule.Schedule.tile_image",
         "use": "from examples.stencil_skew import jacobi as k\nfrom loopty import Schedule\ns = Schedule(k)\na, b = k.loops.a, k.loops.b\ntiles = s.tile_image({a: k.t+k.i, b: k.t-k.i}, {a: 4, b: 4}, within=(k.t, k.i))\nprint(tiles.history)",
-        "links": "fuse affine skew"
+        "links": "fuse affine skew",
+        "role": "Transformation"
       },
       {
         "name": "fuse",
@@ -578,7 +645,8 @@ dialog::backdrop{background:#10272488}
         "guide": "compilation",
         "path": "schedule.Schedule.fuse",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\nprint(Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1).nest)",
-        "links": "precompute contract storage"
+        "links": "precompute contract storage",
+        "role": "Transformation"
       }
     ]
   },
@@ -595,7 +663,11 @@ dialog::backdrop{background:#10272488}
         "guide": "gpu",
         "path": "schedule.Schedule.parallel",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.parallel(k.i).history)",
-        "links": "simd tag atomic"
+        "links": "simd tag atomic",
+        "role": "Transformation",
+        "parts": [
+          "tag"
+        ]
       },
       {
         "name": "simd",
@@ -605,17 +677,33 @@ dialog::backdrop{background:#10272488}
         "guide": "gpu",
         "path": "schedule.Schedule.simd",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.simd(k.j).history)",
-        "links": "parallel tag artifact_facts"
+        "links": "parallel tag artifact_facts",
+        "role": "Transformation",
+        "parts": [
+          "tag"
+        ]
       },
       {
         "name": "with_host_isa",
         "purpose": "Compile for the current CPU",
         "example": "Allow the compiler to use features of the machine doing the build, such as wider vector instructions.",
-        "check": "The resulting binary may not run on an older CPU. Inspect compiler flags and arithmetic permissions.",
-        "guide": "loopy-extensions",
+        "check": "Use contract=False for separate multiply and add roundings. A host-specific build may require instructions missing on older CPUs.",
+        "guide": "host",
         "path": "schedule.Schedule.with_host_isa",
-        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.simd(k.j).with_host_isa().history)",
-        "links": "on_groups simd on_items"
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.simd(k.j).with_host_isa(contract=False).history)",
+        "links": "vectorization_report simd artifact_facts",
+        "role": "Implementation"
+      },
+      {
+        "name": "vectorization_report",
+        "purpose": "See what the compiler vectorized",
+        "example": "A compiler can reject an outer loop and still process several numbers at a time in the inner loop. Compare the line numbers.",
+        "check": "Use GCC or Clang on a single C kernel. Inspect the generated source beside the diagnostic rebuild.",
+        "guide": "host",
+        "path": "artifact.vectorization_report",
+        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.artifact import vectorization_report\nimport numpy as np\ns = schedule.simd(square.i)\nreport = vectorization_report(s, dict(\n    x=np.arange(16.), y=np.empty(16)))\nprint(report.source, report)",
+        "links": "simd with_host_isa artifact_facts",
+        "role": "Observation"
       },
       {
         "name": "on_groups",
@@ -625,7 +713,11 @@ dialog::backdrop{background:#10272488}
         "guide": "gpu",
         "path": "schedule.Schedule.on_groups",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k, target=\"opencl\").split(k.j, 128)\nprint(s.on_groups(k.j.outer).history)",
-        "links": "split on_items tag"
+        "links": "split on_items tag",
+        "role": "Transformation",
+        "parts": [
+          "tag"
+        ]
       },
       {
         "name": "on_items",
@@ -635,7 +727,11 @@ dialog::backdrop{background:#10272488}
         "guide": "gpu",
         "path": "schedule.Schedule.on_items",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k, target=\"opencl\").split(k.j, 128)\nprint(s.on_groups(k.j.outer).on_items(k.j.inner).history)",
-        "links": "on_groups collective stage"
+        "links": "on_groups collective stage",
+        "role": "Transformation",
+        "parts": [
+          "tag"
+        ]
       },
       {
         "name": "tag",
@@ -645,7 +741,8 @@ dialog::backdrop{background:#10272488}
         "guide": "gpu",
         "path": "schedule.Schedule.tag",
         "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\ns = Schedule(k)\nprint(s.split(k.i, 4).tag(k.i.inner, \"ilp\").history)",
-        "links": "parallel simd on_groups"
+        "links": "parallel simd on_groups",
+        "role": "Transformation"
       },
       {
         "name": "collective",
@@ -655,7 +752,8 @@ dialog::backdrop{background:#10272488}
         "guide": "cuda",
         "path": "cuda.collectives.collective",
         "use": "import numpy as np\nfrom examples.cuda.warp_exchange import exchange\nlanes = np.arange(32, dtype=np.float32).reshape(32, 1)\nprint(exchange(lanes, 0).ravel())",
-        "links": "on_items tag facts"
+        "links": "on_items tag facts",
+        "role": "Implementation"
       }
     ]
   },
@@ -672,7 +770,8 @@ dialog::backdrop{background:#10272488}
         "guide": "footprints",
         "path": "footprints.footprint",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel, layout\nfrom loopty.footprints import footprint\n\n@kernel\ndef blur(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n    for i in y.dom:\n        if i > 0 and i + 1 < y.dom.size:\n            y[i] = (x[i - 1] + x[i + 1]) / 2\n\ns = Schedule(blur).split(blur.i, 4)\ntile = footprint(s, blur.x, at=(blur.i.outer,))\nprint(tile.relation)\nprint(tile.cells(1, n=11))",
-        "links": "layout transfers split"
+        "links": "layout transfers split",
+        "role": "Relation"
       },
       {
         "name": "storage",
@@ -682,7 +781,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "schedule.Schedule.storage",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nplan = fused.storage(k.f)\nprint(plan.inspect()[\"value\"])\nassert not plan.stages",
-        "links": "part stage materialize"
+        "links": "part stage materialize",
+        "role": "Transformation"
       },
       {
         "name": "stage",
@@ -692,7 +792,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "storage.StoragePlan.stage",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nplan = fused.storage(k.f)\nplan.stage(name=\"window\", placement=lambda j: j % 3)\nprint(plan.inspect()[\"stages\"])",
-        "links": "serve materialize contract"
+        "links": "serve materialize contract",
+        "role": "Transformation"
       },
       {
         "name": "serve",
@@ -702,7 +803,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "storage.StoragePlan.serve",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nplan = fused.storage(k.f)\ntile = plan.stage(name=\"tile\", uses=k.divergence, placement=lambda j: j % 3)\nplan.serve(k.divergence, from_=tile)\nprint(plan.inspect()[\"routes\"])",
-        "links": "stage materialize storage_facts"
+        "links": "stage materialize storage_facts",
+        "role": "Transformation"
       },
       {
         "name": "materialize",
@@ -712,7 +814,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "schedule.Schedule.materialize",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nplan = fused.storage(k.f)\nplan.stage(name=\"window\", placement=lambda j: j % 3)\nresult = fused.materialize(plan)\nprint(result.windows[\"f\"].extents)\nassert not fused.windows",
-        "links": "stage contract storage_facts"
+        "links": "stage contract storage_facts",
+        "role": "Transformation"
       },
       {
         "name": "contract",
@@ -722,7 +825,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "schedule.Schedule.contract",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nresult = fused.contract(k.f, lambda j: j % 3)\nprint(result.windows[\"f\"].extents)\nassert result.windows[\"f\"].extents == (3,)",
-        "links": "fuse storage_facts stage"
+        "links": "fuse storage_facts stage",
+        "role": "Transformation"
       },
       {
         "name": "Space",
@@ -732,7 +836,8 @@ dialog::backdrop{background:#10272488}
         "guide": "hardware",
         "path": "transfers.Space",
         "use": "from loopty.transfers import Space\n\nsram = Space(\"sram\", \"cluster\", 256)\nprint(sram.capacity, \"elements per\", sram.scope)",
-        "links": "stage transfers layout"
+        "links": "stage transfers layout",
+        "role": "Space"
       },
       {
         "name": "pack",
@@ -742,7 +847,8 @@ dialog::backdrop{background:#10272488}
         "guide": "quickstart",
         "path": "schedule.Schedule.pack",
         "use": "from examples.pairs import pairs\nfrom loopty import Schedule\n\npacked = Schedule(pairs).pack(pairs.f)\nprint(packed.history)",
-        "links": "layout Sigma Where"
+        "links": "layout Sigma Where",
+        "role": "Transformation"
       }
     ]
   },
@@ -759,7 +865,8 @@ dialog::backdrop{background:#10272488}
         "guide": "hardware",
         "path": "transfers.transfers",
         "use": "from examples.execution.mixed import schedule, square\nfrom loopty.transfers import Space, transfers\n\nplan = schedule.storage(schedule.part(square.y.read(square.x), over=square.i))\nsrc = plan.stage(name=\"src\", memory=Space(\"dram\", \"device\", 8))\ndst = plan.stage(name=\"dst\", memory=Space(\"sram\", \"group\", 8), source=src)\nlayout = {src: lambda i: i, dst: lambda i: 7 - i}\nmove, = transfers(plan, [(0,), (1,)], layouts=layout)\nprint(move.reads, move.writes)",
-        "links": "Space stage copy"
+        "links": "Space stage copy",
+        "role": "Effect"
       },
       {
         "name": "buffer",
@@ -769,7 +876,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.buffer",
         "use": "from loopty.pipeline import buffer\n\ntile = buffer(\"A\", \"B\", bytes={\"A\": 64, \"B\": 32}, stages=2)\nprint(tile.nslots, tile.brought)",
-        "links": "acquire transfers copy"
+        "links": "acquire transfers copy",
+        "role": "Resource"
       },
       {
         "name": "acquire",
@@ -779,7 +887,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.acquire",
         "use": "from loopty.pipeline import acquire, copy\n\nproducer = (acquire(\"A\"), copy(\"A\"))\nprint([step.action for step in producer])",
-        "links": "copy release check"
+        "links": "copy release check",
+        "role": "Effect"
       },
       {
         "name": "copy",
@@ -789,7 +898,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.copy",
         "use": "from loopty.pipeline import acquire, copy\n\nproducer = (acquire(\"A\"), copy(\"A\"), copy(\"B\"))\nprint([step.array for step in producer if step.action == \"copy\"])",
-        "links": "acquire wait check"
+        "links": "acquire wait check",
+        "role": "Effect"
       },
       {
         "name": "wait",
@@ -799,7 +909,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.wait",
         "use": "from loopty.pipeline import wait, read\n\nconsumer = (wait(\"A\"), read(\"A\"))\nprint([step.action for step in consumer])",
-        "links": "copy read check"
+        "links": "copy read check",
+        "role": "Effect"
       },
       {
         "name": "read",
@@ -809,7 +920,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.read",
         "use": "from loopty.pipeline import wait, read\n\nconsumer = (wait(\"A\", behind=1), read(\"A\", behind=1))\nprint(consumer[1].behind)",
-        "links": "wait retire check"
+        "links": "wait retire check",
+        "role": "Effect"
       },
       {
         "name": "retire",
@@ -819,7 +931,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.retire",
         "use": "from loopty.pipeline import read, retire, release\n\nsteps = (read(\"A\"), retire(\"A\"), release(\"A\"))\nprint([step.action for step in steps])",
-        "links": "read release check"
+        "links": "read release check",
+        "role": "Effect"
       },
       {
         "name": "release",
@@ -829,7 +942,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.release",
         "use": "from loopty.pipeline import retire, release\n\ntail = (retire(\"A\", behind=1), release(\"A\", behind=1))\nprint([(s.action, s.behind) for s in tail])",
-        "links": "acquire retire check"
+        "links": "acquire retire check",
+        "role": "Effect"
       },
       {
         "name": "Protocol",
@@ -839,7 +953,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.Protocol",
         "use": "from loopty import pipeline as pl\ntile = pl.buffer(\"A\", bytes=64, stages=2)\nproduce = (pl.acquire(\"A\"), pl.copy(\"A\"))\nconsume = (pl.wait(\"A\"), pl.read(\"A\"), pl.retire(\"A\"), pl.release(\"A\"))\nprotocol = pl.Protocol(\"k\", \"n\", (tile,), produce, consume)\nprint([step.action for step in protocol.consumer])",
-        "links": "check release retire"
+        "links": "check release retire",
+        "role": "Effect"
       },
       {
         "name": "check",
@@ -849,7 +964,8 @@ dialog::backdrop{background:#10272488}
         "guide": "adapter",
         "path": "pipeline.check",
         "use": "from loopty import pipeline as pl\ntile = pl.buffer(\"A\", bytes=64, stages=2)\nproduce = (pl.acquire(\"A\"), pl.copy(\"A\"))\nconsume = (pl.wait(\"A\"), pl.read(\"A\"), pl.retire(\"A\"), pl.release(\"A\"))\nprotocol = pl.Protocol(\"k\", \"n\", (tile,), produce, consume)\nprint(pl.check(protocol).ok)",
-        "links": "acquire copy release"
+        "links": "acquire copy release",
+        "role": "Evidence"
       }
     ]
   },
@@ -866,7 +982,8 @@ dialog::backdrop{background:#10272488}
         "guide": "effects",
         "path": "effects.Event",
         "use": "from loopty.effects import Event\n\nload = Event(\"copy\", \"io\", reads=(\"input\",), writes=(\"tile\",))\nprint(load.agent, load.reads, load.writes)",
-        "links": "Sync ExecutionPlan barrier"
+        "links": "Sync ExecutionPlan barrier",
+        "role": "Effect"
       },
       {
         "name": "Sync",
@@ -876,7 +993,8 @@ dialog::backdrop{background:#10272488}
         "guide": "causality",
         "path": "effects.Sync",
         "use": "from loopty.effects import Sync\n\nedge = Sync(\"copy\", \"read\", participants=(\"io\", \"worker\"), resources=(\"tile\",))\nprint(edge.before, edge.after, edge.resources)",
-        "links": "Event barrier ExecutionPlan"
+        "links": "Event barrier ExecutionPlan",
+        "role": "Effect"
       },
       {
         "name": "barrier",
@@ -886,7 +1004,8 @@ dialog::backdrop{background:#10272488}
         "guide": "effects",
         "path": "effects.barrier",
         "use": "from loopty.effects import Event, barrier\n\ngroup = (\"a\", \"b\")\nbefore = [Event(\"arrive/\" + name, name) for name in group]\nafter = [Event(\"resume/\" + name, name) for name in group]\nedges = barrier(before, after, participants=group)\nprint([(edge.before, edge.after) for edge in edges])",
-        "links": "Sync Event ExecutionPlan"
+        "links": "Sync Event ExecutionPlan",
+        "role": "Effect"
       },
       {
         "name": "ExecutionPlan",
@@ -896,7 +1015,8 @@ dialog::backdrop{background:#10272488}
         "guide": "execution",
         "path": "execution.ExecutionPlan",
         "use": "from loopty.effects import Event\nfrom loopty.execution import ExecutionPlan\n\nfill = Event(\"fill\", \"a\", writes=(\"x\",))\nuse = Event(\"use\", \"b\", reads=(\"x\",))\nprint(ExecutionPlan((fill, use)).check().witness)",
-        "links": "Event Sync launch_plan"
+        "links": "Event Sync launch_plan",
+        "role": "Transformation"
       },
       {
         "name": "then",
@@ -906,7 +1026,8 @@ dialog::backdrop{background:#10272488}
         "guide": "execution",
         "path": "execution.ExecutionPlan.then",
         "use": "from loopty.effects import Event\nfrom loopty.execution import ExecutionPlan\n\na = ExecutionPlan((Event(\"write\", \"worker\", writes=(\"x\",)),))\nb = ExecutionPlan((Event(\"read\", \"worker\", reads=(\"x\",)),))\nprint(a.then(b).check().ok)",
-        "links": "lower ExecutionPlan launch_plan"
+        "links": "lower ExecutionPlan launch_plan",
+        "role": "Transformation"
       },
       {
         "name": "lower",
@@ -916,7 +1037,8 @@ dialog::backdrop{background:#10272488}
         "guide": "execution",
         "path": "execution.ExecutionPlan.lower",
         "use": "from examples.execution.mixed import plan\n\ndef names(p):\n    return tuple(event.name for event in p.events)\n\nprint(plan.lower(names))",
-        "links": "launch_plan then Group"
+        "links": "launch_plan then Group",
+        "role": "Implementation"
       },
       {
         "name": "launch_plan",
@@ -926,7 +1048,8 @@ dialog::backdrop{background:#10272488}
         "guide": "compilation",
         "path": "launches.launch_plan",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\nfrom loopty.launches import launch_plan\n\ns = Schedule(p, target=\"opencl\")\nplan = launch_plan(s, after=p.flux)\nprint([step.name for step in plan.launches])",
-        "links": "program fuse scheduled_facts"
+        "links": "program fuse scheduled_facts",
+        "role": "Implementation"
       },
       {
         "name": "Group",
@@ -936,7 +1059,19 @@ dialog::backdrop{background:#10272488}
         "guide": "instructions",
         "path": "instructions.Group",
         "use": "from loopty.instructions import Group\n\nrow = Group(\"row\", (\"a\", \"b\", \"c\", \"d\"))\nprint(row.subgroup(\"pair\", (\"a\", \"b\")).members)",
-        "links": "Instruction Event launch_plan"
+        "links": "Instruction Event launch_plan",
+        "role": "Resource"
+      },
+      {
+        "name": "Topology",
+        "purpose": "Specify who can signal whom",
+        "example": "A worker on a grid can send right or down. A message going left needs another route.",
+        "check": "A direct link permits a signal in one direction. Require the reverse link separately when a reply is needed.",
+        "guide": "mesh",
+        "path": "stdlib.topology.Topology",
+        "use": "from examples.accelerator.mesh import mesh, blocking\ntarget = mesh(2, 3)\ntarget.require_direct(blocking(target.group, (2, 3)))\nprint(target.links)",
+        "links": "Group Sync lower",
+        "role": "Relation"
       },
       {
         "name": "Instruction",
@@ -946,7 +1081,8 @@ dialog::backdrop{background:#10272488}
         "guide": "instructions",
         "path": "instructions.Instruction",
         "use": "from loopty.effects import Event\nfrom loopty.execution import ExecutionPlan\nfrom loopty.instructions import Group, Instruction\n\ndef writes(group):\n    return ExecutionPlan(tuple(Event(a, a, writes=(a,)) for a in group.members))\n\nfill = Instruction(\"fill\", writes, collective=True)\nprint(fill(Group(\"pair\", (\"a\", \"b\"))).check().ok)",
-        "links": "Group ExecutionPlan launch_plan"
+        "links": "Group ExecutionPlan launch_plan",
+        "role": "Implementation"
       }
     ]
   },
@@ -963,7 +1099,8 @@ dialog::backdrop{background:#10272488}
         "guide": "physical-effects",
         "path": "stdlib.physical.View",
         "use": "from loopty.stdlib.physical import View\n\na = View(\"arena\").resources(range(4))\nb = View(\"arena\", base=3).resources(range(4))\nprint(set(a) & set(b))",
-        "links": "transfer_event Event check_repeated"
+        "links": "transfer_event Event check_repeated",
+        "role": "Relation"
       },
       {
         "name": "transfer_event",
@@ -973,7 +1110,8 @@ dialog::backdrop{background:#10272488}
         "guide": "physical-effects",
         "path": "stdlib.physical.transfer_event",
         "use": "from examples.accelerator import adapter\nfrom loopty.stdlib.physical import View, transfer_event\n\nmove, _ = adapter.lower(8).moves[0]\nviews = {move.source.memory: View(\"input\"), move.destination.memory: View(\"tile\")}\nload = transfer_event(\"load\", \"dma\", move, bindings=views)\nprint(load.writes)",
-        "links": "View Event check_repeated"
+        "links": "View Event check_repeated",
+        "role": "Effect"
       },
       {
         "name": "check_repeated",
@@ -983,7 +1121,8 @@ dialog::backdrop{background:#10272488}
         "guide": "symbolic-groups",
         "path": "stdlib.symbolic_groups.check_repeated",
         "use": "import islpy as isl\nfrom examples.execution.exchange import scratchpad\nfrom loopty.instructions import Group\nfrom loopty.stdlib.physical import View\nfrom loopty.stdlib.symbolic_groups import check_repeated\npair = Group(\"pair\", (\"a\", \"b\"))\ngroups = isl.Set(\"[n] -> { [g] : 0 <= g < n }\")\nstart = isl.Map(\"{ [g] -> [2g] }\")\nviews = {f\"{p}/{w}\": (View(p, base=i), start)\n         for p in (\"x\", \"slot\", \"y\") for i, w in enumerate(pair.members)}\nprint(check_repeated(pair, scratchpad(pair), groups, bindings=views).ok)",
-        "links": "Group View transfer_event"
+        "links": "Group View transfer_event",
+        "role": "Evidence"
       },
       {
         "name": "Resource",
@@ -993,7 +1132,8 @@ dialog::backdrop{background:#10272488}
         "guide": "resources",
         "path": "stdlib.resources.Resource",
         "use": "from loopty.stdlib.resources import Resource\n\ncache = Resource(\"cache\", \"bytes\", \"cluster\")\nprint(cache.unit, cache.scope)",
-        "links": "Amount check_repeated compare_resources"
+        "links": "Amount check_repeated compare_resources",
+        "role": "Resource"
       },
       {
         "name": "Amount",
@@ -1003,7 +1143,8 @@ dialog::backdrop{background:#10272488}
         "guide": "resources",
         "path": "stdlib.resources.Amount",
         "use": "from loopty.stdlib.resources import Amount, Resource\n\ncache = Resource(\"cache\", \"bytes\", \"cluster\")\ndemand = Amount(cache, 2048, \"tile layout\")\nprint(demand.value, demand.source)",
-        "links": "compare_resources Resource check_repeated"
+        "links": "compare_resources Resource check_repeated",
+        "role": "Resource"
       },
       {
         "name": "compare_resources",
@@ -1013,7 +1154,8 @@ dialog::backdrop{background:#10272488}
         "guide": "resources",
         "path": "stdlib.resources.compare_resources",
         "use": "from loopty.stdlib.resources import Amount, Resource, compare_resources\n\ncache = Resource(\"cache\", \"bytes\", \"cluster\")\ndemand = Amount(cache, 2048, \"tile layout\")\nlimit = Amount(cache, 1024, \"specification\")\nprint(compare_resources([demand], [limit])[0].fits)",
-        "links": "Amount Resource"
+        "links": "Amount Resource",
+        "role": "Observation"
       }
     ]
   },
@@ -1030,7 +1172,8 @@ dialog::backdrop{background:#10272488}
         "guide": "first",
         "path": "schedule.Schedule.nest",
         "use": "from examples.execution.mixed import square, schedule\n\nprint(schedule.nest)\nprint(schedule.split(square.i, 4).nest)",
-        "links": "example retarget"
+        "links": "example retarget",
+        "role": "Observation"
       },
       {
         "name": "example",
@@ -1040,7 +1183,8 @@ dialog::backdrop{background:#10272488}
         "guide": "quickstart",
         "path": "schedule.Schedule.example",
         "use": "import numpy as np\nfrom examples.execution.mixed import schedule\n\ndemo = schedule.example(x=np.arange(4.0), y=np.zeros(4))\nprint(demo.examples[\"x\"])\nassert schedule.examples is None",
-        "links": "retarget nest buildable"
+        "links": "retarget nest buildable",
+        "role": "Evidence"
       },
       {
         "name": "retarget",
@@ -1050,7 +1194,8 @@ dialog::backdrop{background:#10272488}
         "guide": "device-runs",
         "path": "schedule.Schedule.retarget",
         "use": "from examples.execution.mixed import square, schedule\n\nsplit = schedule.split(square.i, 4)\ndevice = split.retarget(\"opencl\")\nprint(device.target, device.history)\nassert split.target == \"c\"",
-        "links": "buildable example emit_code"
+        "links": "buildable example emit_code",
+        "role": "Implementation"
       },
       {
         "name": "buildable",
@@ -1060,7 +1205,8 @@ dialog::backdrop{background:#10272488}
         "guide": "quickstart",
         "path": "schedule.Schedule.buildable",
         "use": "from examples.execution.mixed import square, schedule\n\nsplit = schedule.split(square.i, 4)\nok, reason = split.buildable\nprint(\"Buildable\" if ok else reason)",
-        "links": "emit_code retarget compiled"
+        "links": "emit_code retarget compiled",
+        "role": "Observation"
       },
       {
         "name": "emit_code",
@@ -1070,7 +1216,8 @@ dialog::backdrop{background:#10272488}
         "guide": "compilation",
         "path": "executor.emit_code",
         "use": "from examples.execution.mixed import schedule\nfrom loopty.executor import emit_code\n\nfor line in emit_code(schedule).splitlines():\n    if \"y[\" in line:\n        print(line.strip())",
-        "links": "compiled buildable retarget"
+        "links": "compiled buildable retarget",
+        "role": "Implementation"
       },
       {
         "name": "compiled",
@@ -1080,7 +1227,22 @@ dialog::backdrop{background:#10272488}
         "guide": "quickstart",
         "path": "schedule.Schedule.compiled",
         "use": "import numpy as np\nfrom examples.execution.mixed import schedule\n\nrun = schedule.compiled()\nx = np.arange(4.0)\ny = np.empty_like(x)\nrun(x=x, y=y)\nnp.testing.assert_array_equal(y, x*x)\nprint(y)",
-        "links": "emit_code buildable"
+        "links": "prepare buildable emit_code",
+        "role": "Implementation"
+      },
+      {
+        "name": "prepare",
+        "purpose": "Bind buffers for repeated runs",
+        "example": "Check the arrays and square their entries once. Refill the input in place and call the same function again.",
+        "check": "Use fixed host buffers. Keep index arrays, sizes and offsets unchanged. Preparation itself runs the kernel.",
+        "guide": "host",
+        "path": "compiled.Compiled.prepare",
+        "use": "from examples.execution.mixed import schedule\nimport numpy as np\nx = np.arange(4.0)\ny = np.empty_like(x)\nstep = schedule.compiled().prepare(x=x, y=y)\nx.fill(3)\nstep()\nprint(y)",
+        "links": "compiled buildable example",
+        "role": "Implementation",
+        "parts": [
+          "compiled"
+        ]
       }
     ]
   },
@@ -1097,7 +1259,8 @@ dialog::backdrop{background:#10272488}
         "guide": "composing",
         "path": "schedule.Schedule.history",
         "use": "from examples.execution.mixed import square, schedule\n\nsplit = schedule.split(square.i, 4)\nprint(split.history)\nassert not schedule.history",
-        "links": "compose variants"
+        "links": "compose variants",
+        "role": "Observation"
       },
       {
         "name": "compose",
@@ -1107,7 +1270,33 @@ dialog::backdrop{background:#10272488}
         "guide": "composing",
         "path": "stdlib.transforms.compose",
         "use": "from examples.execution.mixed import square, schedule\nfrom loopty.stdlib.transforms import compose\n\nrecipe = compose(\n    lambda s: s.split(square.i, 4),\n    lambda s: s.tag(square.i.inner, \"unr\"),\n)\nprint(recipe(schedule).history)",
-        "links": "variants tile skew"
+        "links": "variants tile skew",
+        "role": "Transformation"
+      },
+      {
+        "name": "at",
+        "purpose": "Choose where an edit applies",
+        "example": "Use the same split on rows or columns by changing the selected axis.",
+        "check": "Choose a handle that still exists. Once split, the old row loop becomes two new loops.",
+        "guide": "interactions",
+        "path": "stdlib.transforms.at",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import at\nrows = at(k.i, lambda s, axis: s.split(axis, 4))\nprint(rows(Schedule(k)).history)",
+        "links": "split compose part",
+        "role": "Transformation"
+      },
+      {
+        "name": "preserving",
+        "purpose": "Require a property to survive",
+        "example": "A split can keep the sequence of visits. Make order a condition of accepting this edit.",
+        "check": "Ask separately about memory and rounding if they matter.",
+        "guide": "interactions",
+        "path": "stdlib.transforms.preserving",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import preserving\nfrom loopty.order import compare_order\nedit = preserving(lambda s: s.split(k.i, 4), order=compare_order)\nprint(edit(Schedule(k)).history)",
+        "links": "compare_order compare compose",
+        "role": "Transformation",
+        "parts": [
+          "compare"
+        ]
       },
       {
         "name": "variants",
@@ -1117,7 +1306,8 @@ dialog::backdrop{background:#10272488}
         "guide": "composing",
         "path": "stdlib.transforms.variants",
         "use": "from examples.execution.mixed import square, schedule\nfrom loopty.stdlib.transforms import compose, variants\n\noptions = {\"plain\": compose(), \"split\": lambda s: s.split(square.i, 4)}\nfor name, result in variants(schedule, options):\n    print(name, result.nest)",
-        "links": "compose facts register_tile"
+        "links": "compose facts register_tile",
+        "role": "Transformation"
       },
       {
         "name": "register_tile",
@@ -1127,7 +1317,12 @@ dialog::backdrop{background:#10272488}
         "guide": "layers",
         "path": "stdlib.transforms.register_tile",
         "use": "from examples.typed_gemm import matmul as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import register_tile\n\ntiled = register_tile(Schedule(k), k.i, k.j, rows=2, cols=4)\nprint(tiled.history)",
-        "links": "tile tag compose"
+        "links": "tile tag compose",
+        "role": "Transformation",
+        "parts": [
+          "tile",
+          "tag"
+        ]
       },
       {
         "name": "law",
@@ -1137,7 +1332,8 @@ dialog::backdrop{background:#10272488}
         "guide": "laws",
         "path": "stdlib.transforms.law",
         "use": "from examples.execution.mixed import square, schedule\nfrom loopty.order import compare_order\nfrom loopty.stdlib.transforms import compose, law\n\nsplit = lambda s: s.split(square.i, 4)\nresult = law(compose(), split, by=compare_order)(schedule)\nprint(result.equal)\nassert result.equal",
-        "links": "compose compare_order compare_slots"
+        "links": "compose compare_order compare_slots",
+        "role": "Observation"
       },
       {
         "name": "assume",
@@ -1147,7 +1343,8 @@ dialog::backdrop{background:#10272488}
         "guide": "laws",
         "path": "schedule.Schedule.assume",
         "use": "from examples.execution.mixed import square, schedule\n\nplan = schedule.assume(square.n % 4 == 0)\nprint(plan.history)",
-        "links": "facts_for law register_tile"
+        "links": "facts_for law register_tile",
+        "role": "Evidence"
       },
       {
         "name": "facts_for",
@@ -1157,7 +1354,8 @@ dialog::backdrop{background:#10272488}
         "guide": "lean-checks",
         "path": "typing.facts_for",
         "use": "from examples.execution.mixed import schedule\nfrom loopty import facts_for\n\nfor fact in facts_for(schedule.term):\n    print(fact.kind, fact.statement)",
-        "links": "assume law"
+        "links": "assume law",
+        "role": "Evidence"
       }
     ]
   },
@@ -1174,7 +1372,8 @@ dialog::backdrop{background:#10272488}
         "guide": "execution",
         "path": "execution.ExecutionPlan.transform",
         "use": "from examples.execution.diamond import competing_removals\n\nbase, drop_early, _ = competing_removals()\nedited = base.transform(drop_early)\nprint(len(base.syncs), len(edited.syncs))",
-        "links": "narrow coalesce"
+        "links": "narrow coalesce",
+        "role": "Transformation"
       },
       {
         "name": "narrow",
@@ -1184,7 +1383,8 @@ dialog::backdrop{background:#10272488}
         "guide": "effects",
         "path": "stdlib.synchronization.narrow",
         "use": "from dataclasses import replace\nfrom examples.execution.mixed import plan\nfrom loopty.stdlib.synchronization import narrow\n\nedge = replace(plan.syncs[0], resources=None)\nwide = replace(plan, syncs=(edge,))\nprint(wide.transform(narrow(edge, resources=(\"x\",))).syncs)",
-        "links": "coalesce sync.substitute Sync"
+        "links": "coalesce sync.substitute Sync",
+        "role": "Transformation"
       },
       {
         "name": "coalesce",
@@ -1194,7 +1394,8 @@ dialog::backdrop{background:#10272488}
         "guide": "effects",
         "path": "stdlib.synchronization.coalesce",
         "use": "from dataclasses import replace\nfrom examples.execution.mixed import plan\nfrom loopty.stdlib.synchronization import coalesce\n\nfirst, = plan.syncs\nsecond = replace(first, resources=(\"other\",))\nboth = replace(plan, syncs=(first, second))\nprint(both.transform(coalesce(first, second)).syncs)",
-        "links": "narrow sync.substitute Sync"
+        "links": "narrow sync.substitute Sync",
+        "role": "Transformation"
       },
       {
         "name": "sync.substitute",
@@ -1204,7 +1405,8 @@ dialog::backdrop{background:#10272488}
         "guide": "contracts",
         "path": "stdlib.synchronization.substitute",
         "use": "from examples.execution.diamond import competing_removals\nfrom loopty.stdlib.synchronization import substitute\n\nbase, _, _ = competing_removals()\none = base.transform(substitute((base.syncs[0],)))\nprint(one.syncs)",
-        "links": "narrow coalesce Sync"
+        "links": "narrow coalesce Sync",
+        "role": "Transformation"
       }
     ]
   },
@@ -1221,7 +1423,8 @@ dialog::backdrop{background:#10272488}
         "guide": "contracts",
         "path": "stdlib.contracts.Condition",
         "use": "from examples.execution.diamond import competing_removals\nfrom loopty.stdlib.contracts import Condition\n\nbase, drop, _ = competing_removals()\nready = Condition(\"two signals\", lambda p: p.syncs, lambda edges: len(edges) == 2)\nprint(ready.establish(base).inputs)",
-        "links": "Evidence Contract"
+        "links": "Evidence Contract",
+        "role": "Evidence"
       },
       {
         "name": "Evidence",
@@ -1231,7 +1434,8 @@ dialog::backdrop{background:#10272488}
         "guide": "contracts",
         "path": "stdlib.contracts.Evidence",
         "use": "from examples.execution.diamond import competing_removals\nfrom loopty.stdlib.contracts import Condition, Evidence\n\nbase, drop, _ = competing_removals()\nsame = Condition(\"three events\", lambda p: p.events, lambda events: len(events) == 3)\nfact: Evidence = same.establish(base)\nprint(fact.refresh(base.transform(drop)) is fact)",
-        "links": "Condition Contract facts"
+        "links": "Condition Contract facts",
+        "role": "Evidence"
       },
       {
         "name": "Contract",
@@ -1241,7 +1445,8 @@ dialog::backdrop{background:#10272488}
         "guide": "contracts",
         "path": "stdlib.contracts.Contract",
         "use": "from examples.execution.diamond import competing_removals\nfrom loopty.stdlib.contracts import Condition, Contract\n\nbase, drop, _ = competing_removals()\nready = Condition(\"two signals\", lambda p: p.syncs, lambda edges: len(edges) == 2)\nstep = Contract(\"drop early signal\", drop, requires=(ready,))\nprint(base.transform(step).syncs)",
-        "links": "Condition compare_orders ExecutionPlan"
+        "links": "Condition compare_orders ExecutionPlan",
+        "role": "Evidence"
       },
       {
         "name": "compare_orders",
@@ -1251,7 +1456,26 @@ dialog::backdrop{background:#10272488}
         "guide": "contracts",
         "path": "stdlib.contracts.compare_orders",
         "use": "from examples.execution.diamond import competing_removals\nfrom loopty.stdlib.contracts import compare_orders\n\nbase, early, late = competing_removals()\nreport = compare_orders(base, early, late)\nprint(report.individually_valid, report.commutes, report.forward.refusal)",
-        "links": "Contract compare_order Evidence"
+        "links": "Contract compare_order Evidence",
+        "role": "Observation",
+        "parts": [
+          "transform"
+        ]
+      },
+      {
+        "name": "compare_transforms",
+        "purpose": "Try two schedule edits in both orders",
+        "example": "Split rows and columns separately. Either order can leave the same sequence of visits.",
+        "check": "Inspect the first failed step in each route. When both finish, agreement covers only your chosen comparisons.",
+        "guide": "interactions",
+        "path": "stdlib.transforms.compare_transforms",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import compare_transforms\nfrom loopty.order import compare_order\npair = compare_transforms(Schedule(k),\n    lambda s: s.split(k.i, 4),\n    lambda s: s.split(k.j, 8),\n    order=compare_order)\nprint(pair.commutes)",
+        "links": "compare_orders preserving law",
+        "role": "Observation",
+        "parts": [
+          "compose",
+          "compare"
+        ]
       }
     ]
   },
@@ -1268,7 +1492,8 @@ dialog::backdrop{background:#10272488}
         "guide": "inspect",
         "path": "schedule.Schedule.facts",
         "use": "from examples.execution.mixed import schedule, square\n\ns = schedule.split(square.i, 4)\nprint([(f.kind, f.status.value) for f in s.facts()])",
-        "links": "proof_gate storage_facts artifact_facts"
+        "links": "proof_gate storage_facts artifact_facts",
+        "role": "Evidence"
       },
       {
         "name": "proof_gate",
@@ -1278,7 +1503,8 @@ dialog::backdrop{background:#10272488}
         "guide": "inspect",
         "path": "proof_gate.proof_gate",
         "use": "from examples.execution.mixed import schedule, square\nfrom loopty.proof_gate import proof_gate\n\ncandidate = schedule.split(square.i, 4)\nreason, _, facts = proof_gate(candidate, schedule.facts(), minimum=\"tested\")\nprint(reason, [f.kind for f in facts])",
-        "links": "rewrite facts tabulate"
+        "links": "rewrite facts tabulate",
+        "role": "Evidence"
       },
       {
         "name": "storage_facts",
@@ -1288,7 +1514,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "schedule.Schedule.storage_facts",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\ns = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)\nwindow = s.contract(p.f, lambda j: j % 3)\n\nfor fact in window.storage_facts(include_inputs=True):\n    print(fact.kind, fact.status.value)",
-        "links": "contract materialize scheduled_facts"
+        "links": "contract materialize scheduled_facts",
+        "role": "Evidence"
       },
       {
         "name": "scheduled_facts",
@@ -1298,7 +1525,8 @@ dialog::backdrop{background:#10272488}
         "guide": "storage-plans",
         "path": "schedule.Schedule.scheduled_facts",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\ns = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)\nwindow = s.contract(p.f, lambda j: j % 3)\n\nfor fact in window.scheduled_facts(precise=True):\n    print(fact.kind, fact.status.value)",
-        "links": "storage_facts artifact_facts fuse"
+        "links": "storage_facts artifact_facts fuse",
+        "role": "Evidence"
       },
       {
         "name": "artifact_facts",
@@ -1308,7 +1536,8 @@ dialog::backdrop{background:#10272488}
         "guide": "precompute-search",
         "path": "schedule.Schedule.artifact_facts",
         "use": "from examples.execution.mixed import schedule, square\nimport numpy as np\n\nargs = {\"x\": np.arange(4.0), \"y\": np.empty(4)}\nfor fact in schedule.artifact_facts(args):\n    print(fact.kind, fact.status.value)",
-        "links": "simd facts scheduled_facts"
+        "links": "simd facts scheduled_facts",
+        "role": "Evidence"
       },
       {
         "name": "dependencies",
@@ -1318,7 +1547,19 @@ dialog::backdrop{background:#10272488}
         "guide": "observations",
         "path": "stdlib.observations.dependencies",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\nfrom loopty.stdlib.observations import dependencies\n\ns = Schedule(p).assume(p.n <= 3).fuse(p.flux.j, p.divergence.i, shift=1)\nfacts = s.facts()\ndecision = next(f for f in facts if f.kind == \"monotone\")\nprint(dependencies(facts, decision.id).support.text)",
-        "links": "artifact_facts scheduled_facts"
+        "links": "artifact_facts scheduled_facts",
+        "role": "Evidence"
+      },
+      {
+        "name": "SupportIndex",
+        "purpose": "Reuse unchanged evidence summaries",
+        "example": "After splitting rows, split columns. See which earlier checks kept the same supporting facts.",
+        "check": "A replaced assumption can affect every conclusion that cites it. Reuse concerns support summaries only.",
+        "guide": "interactions",
+        "path": "stdlib.observations.SupportIndex",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.observations import SupportIndex\ns = Schedule(k).split(k.i, 4)\nindex = SupportIndex(s.facts())\nprint(index.refresh(s.split(k.j, 8).facts()).reused)",
+        "links": "dependencies facts proof_gate",
+        "role": "Evidence"
       }
     ]
   },
@@ -1335,7 +1576,8 @@ dialog::backdrop{background:#10272488}
         "guide": "observations",
         "path": "stdlib.observations.compare",
         "use": "from examples.execution.mixed import schedule, square\nfrom loopty.order import compare_order\nfrom loopty.stdlib.observations import compare\n\nsplit = schedule.split(square.i, 4)\nprint(compare(schedule, split, order=compare_order).equal)",
-        "links": "compare_order compare_slots"
+        "links": "compare_order compare_slots",
+        "role": "Observation"
       },
       {
         "name": "compare_order",
@@ -1345,7 +1587,8 @@ dialog::backdrop{background:#10272488}
         "guide": "laws",
         "path": "order.compare_order",
         "use": "from examples.execution.mixed import schedule, square\nfrom loopty.order import compare_order\n\nsplit = schedule.split(square.i, 4)\nprint(compare_order(schedule, split).equal)",
-        "links": "compose interchange facts"
+        "links": "compose interchange facts",
+        "role": "Observation"
       },
       {
         "name": "compare_slots",
@@ -1355,7 +1598,8 @@ dialog::backdrop{background:#10272488}
         "guide": "observations",
         "path": "slots.compare_slots",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\ns = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)\nwindow = s.contract(p.f, lambda j: j % 3)\nfrom loopty.slots import compare_slots\n\nother = s.contract(p.f, lambda j: j % 4)\nprint(compare_slots(window, other, array=p.f).witness)",
-        "links": "contract compare_order law"
+        "links": "contract compare_order law",
+        "role": "Observation"
       },
       {
         "name": "compare_outputs",
@@ -1365,7 +1609,8 @@ dialog::backdrop{background:#10272488}
         "guide": "observations",
         "path": "stdlib.observations.compare_outputs",
         "use": "from loopty.stdlib.observations import compare_outputs\n\nresult = compare_outputs([1.0, 3.0], [1.0, 2.0], exactness=\"exact\")\nprint(result.witness)",
-        "links": "compare_rational compare_slots compare_order"
+        "links": "compare_rational compare_slots compare_order",
+        "role": "Observation"
       },
       {
         "name": "compare_rational",
@@ -1375,7 +1620,8 @@ dialog::backdrop{background:#10272488}
         "guide": "observations",
         "path": "stdlib.observations.compare_rational",
         "use": "from loopty.stdlib.observations import compare_rational\n\nresult = compare_rational(lambda x: x + x, lambda x: 2*x, points=[(1,), (3,)])\nprint(result.equal)",
-        "links": "compare_outputs compare_slots"
+        "links": "compare_outputs compare_slots",
+        "role": "Observation"
       }
     ]
   }
@@ -1502,6 +1748,26 @@ function tone(el,e) {
   el.style.setProperty('--tone',e.tone);
   el.style.setProperty('--tint',e.tint);
 }
+// Standalone cards work offline. Tokenize only the displayed Python and
+// construct text nodes so strings, comments and copied code stay literal.
+function pythonCode(pre,source){
+  const tokens=/#.*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|@[a-zA-Z_]\w*|[a-zA-Z_]\w*|\b\d+(?:\.\d*)?(?:[eE][+-]?\d+)?/g;
+  const keyword=/^(from|import|as|def|class|return|for|if|else|elif|while|in|is|and|or|not|with|lambda|assert|raise|try|except|pass|yield)$/;
+  pre.replaceChildren();
+  let cursor=0;
+  for(const m of source.matchAll(tokens)){
+    const word=m[0], suffix=source.slice(m.index+word.length);
+    const kind=keyword.test(word)?'kw':word.startsWith('#')?'comment':
+      /^["']/.test(word)?'str':/^(?:\d|True$|False$|None$)/.test(word)?'num':
+      word.startsWith('@') || suffix.startsWith('(')?'fn':
+      /^[A-Z]/.test(word)?'type':'';
+    if(!kind) continue;
+    pre.append(source.slice(cursor,m.index));
+    node('span',pre,word).className=kind;
+    cursor=m.index+word.length;
+  }
+  pre.append(source.slice(cursor));
+}
 function showPin() {
   $('pin').textContent = pinned ? 'Unpin '+pinned : 'Pin to compare';
   $('pin').setAttribute('aria-pressed', Boolean(pinned));
@@ -1534,7 +1800,7 @@ function select(name, reveal=false, link=false) {
   $('prev').disabled=idx<=0;
   $('next').disabled=idx>=visible.length-1;
   tone($('detail'),e);
-  $('family').textContent=e.lens+' · '+e.family+' / '+e.layer;
+  $('family').textContent=e.lens+' · '+e.role+' / '+e.layer;
   $('name').textContent=name;
   $('purpose').textContent=e.purpose;
   $('check').textContent=e.check;
@@ -1544,10 +1810,17 @@ function select(name, reveal=false, link=false) {
   $('example').textContent=e.example;
   const path=e.path.endsWith(name)?e.path.slice(0,-name.length):e.path+' · ';
   $('owner').textContent='loopty.'+path;
-  $('usage').textContent=e.use;
+  pythonCode($('usage'),e.use);
   $('source').href='https://github.com/xywei/loopty/blob/main/src/loopty/'+parts.slice(0,end).join('/')+'.py';
   const guide=e.guide;
   $('guide').href='https://xywei.github.io/loopty/'+guide+'.html';
+  const partsList=$('components');
+  partsList.replaceChildren();
+  if(e.parts){
+    node('strong',partsList,'Building blocks ');
+    for(const part of e.parts) node('a',partsList,part).href='#'+part;
+  }
+  partsList.hidden=!e.parts;
   $('related').replaceChildren();
   for(const other of e.links.split(' ')) button(other,$('related'),()=>{
     if(!visible.includes(other)) reset();
@@ -1593,14 +1866,17 @@ for(const {family,lens:view,question:task,items} of groups){
     }
     node('span',b,purpose);
     const aliases={on_groups:'blockIdx grid get_group_id CUDA OpenCL',on_items:'threadIdx get_local_id CUDA OpenCL',collective:'warp shuffle shfl',simd:'vectorize avx',barrier:'syncthreads syncwarp synchronization fence',contract:'buffer reuse ring',Space:'shared memory SRAM scratchpad',check_repeated:'alias race',tile:'blocking cache locality'};
-    entry.search=[name,layer,view,family,task,path,purpose,example,check,aliases[name]].join(' ').toLowerCase();
+    entry.search=[name,item.role,...(item.aliases||[]),layer,view,family,task,path,purpose,example,check,aliases[name]].join(' ').toLowerCase();
   }
 }
+const role=$('role');
+for(const kind of [...new Set([...entries.values()].map(e=>e.role))].sort())
+  role.add(new Option(kind,kind));
 function filter(prefer){
   const words=query.value.toLowerCase().trim().split(/\s+/);
   visible=[];
   for(const [name,e] of entries){
-    e.b.hidden=Boolean((lens && lens!==e.lens) || (category.value && category.value!==e.family) || (scope.value && scope.value!==e.layer) || !words.every(w=>e.search.includes(w)));
+    e.b.hidden=Boolean((role.value && role.value!==e.role) || (lens && lens!==e.lens) || (category.value && category.value!==e.family) || (scope.value && scope.value!==e.layer) || !words.every(w=>e.search.includes(w)));
     if(!e.b.hidden) visible.push(name);
   }
   for(const g of $('grid').children) g.hidden=!g.querySelector('.cell:not([hidden])');
@@ -1610,8 +1886,8 @@ function filter(prefer){
   $('empty').hidden=Boolean(visible.length);
   if(visible.length) select(visible.includes(prefer)?prefer:visible.includes(active)?active:visible[0]);
 }
-function reset(prefer){setLens('');query.value=scope.value=category.value='';filter(prefer);}
-query.oninput=scope.onchange=category.onchange=()=>filter(query.value.trim());
+function reset(prefer){setLens('');query.value=role.value=scope.value=category.value='';filter(prefer);}
+query.oninput=role.onchange=scope.onchange=category.onchange=()=>filter(query.value.trim());
 $('clear').onclick=()=>{pinned=null;reset('Fin');query.focus();history.replaceState(null,'',location.pathname+location.search);};
 $('pin').onclick=()=>{pinned=pinned?null:active;select(active);};
 $('close').onclick=closeSheet;
@@ -1626,7 +1902,7 @@ $('compare').onclick=()=>{
     node('b',panel,e.purpose);node('p',panel,e.example);
 
     node('b',panel,'Requirements & limits');
-    node('p',panel,e.check);node('pre',panel,e.use);
+    node('p',panel,e.check);pythonCode(node('pre',panel),e.use);
   }
   $('side').showModal();
 };
@@ -1659,7 +1935,7 @@ for(const [label,note,lines] of JSON.parse($('recipes').textContent)){
  const b=button(label,$('steps'),()=>{
     for(const tab of $('steps').children)tab.setAttribute('aria-pressed',tab===b);
     $('copy').textContent='Copy Python';
-    $('snippet').textContent=lines.join('\n');
+    pythonCode($('snippet'),lines.join('\n'));
     $('outcome').textContent=note;
  });
 }
@@ -1669,7 +1945,8 @@ for(const [target,source] of [['copy','snippet'],['fragment','usage']]) $(target
 };
 $('steps').firstChild.click();
 function fromHash(){
- const name=location.hash.slice(1);
+ const requested=location.hash.slice(1);
+ const name=[...entries].find(([,e])=>e.aliases?.includes(requested))?.[0] || requested;
  $('focus').classList.remove('open');
  if(name==='walk'){if(!active)reset('Fin');return;}
  reset(entries.has(name)?name:'Fin');

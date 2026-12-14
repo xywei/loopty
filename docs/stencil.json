@@ -45,6 +45,18 @@
             }
           ]
         }
+      ],
+      "steps": [
+        {
+          "label": "Start",
+          "nest": [
+            "jacobi.t",
+            "jacobi.i"
+          ],
+          "buildable": true,
+          "added": [],
+          "removed": []
+        }
       ]
     },
     {
@@ -65,6 +77,22 @@
           "heuristic": false,
           "under": [],
           "rests_on": []
+        }
+      ],
+      "steps": [
+        {
+          "label": "Start",
+          "nest": [
+            "jacobi.t",
+            "jacobi.i"
+          ],
+          "buildable": true,
+          "added": [],
+          "removed": []
+        },
+        {
+          "label": "tile",
+          "refusal": "tile(jacobi.t, jacobi.i, 8, 8) illegal: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 writes u[1, 8], read by the same statement at t=1, i=7, scheduled earlier (at nt=3, nx=10, isl's choice)"
         }
       ]
     },
@@ -134,6 +162,31 @@
               "memory": null
             }
           ]
+        }
+      ],
+      "steps": [
+        {
+          "label": "Start",
+          "nest": [
+            "jacobi.t",
+            "jacobi.i"
+          ],
+          "buildable": true,
+          "added": [],
+          "removed": []
+        },
+        {
+          "label": "skew",
+          "nest": [
+            "jacobi.t",
+            "jacobi.i"
+          ],
+          "buildable": true,
+          "added": [
+            "bijective",
+            "monotone"
+          ],
+          "removed": []
         }
       ]
     },
@@ -246,6 +299,46 @@
               "memory": null
             }
           ]
+        }
+      ],
+      "steps": [
+        {
+          "label": "Start",
+          "nest": [
+            "jacobi.t",
+            "jacobi.i"
+          ],
+          "buildable": true,
+          "added": [],
+          "removed": []
+        },
+        {
+          "label": "skew",
+          "nest": [
+            "jacobi.t",
+            "jacobi.i"
+          ],
+          "buildable": true,
+          "added": [
+            "bijective",
+            "monotone"
+          ],
+          "removed": []
+        },
+        {
+          "label": "tile",
+          "nest": [
+            "jacobi.t.outer",
+            "jacobi.i.outer",
+            "jacobi.t.inner",
+            "jacobi.i.inner"
+          ],
+          "buildable": true,
+          "added": [
+            "bijective",
+            "monotone"
+          ],
+          "removed": []
         }
       ]
     }

@@ -639,6 +639,7 @@ class Compiled:
             (declining, naming_the_fix, lowering, _quiet_parameter_finder),
         )
         prepared()
+        prepared._bound = _bind_host(executor, call)
         return prepared
 
     def _supplied(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -1196,6 +1197,57 @@ class Compiled:
     # }}}
 
 
+def _bind_host(executor, call):
+    """Freeze one Loopy C invocation after the checked run.
+
+    Ask the actual generated invoker for ABI order and inferred sizes. Only
+    bind a single direct call on the original buffers. More elaborate launch
+    plans, packing, copied arguments and unknown Loopy APIs keep the executor.
+    """
+    from loopy.target.c import c_execution as host
+
+    try:
+        if type(executor) is not host.CExecutor or executor.packing_controller:
+            return None
+        info = executor.translation_unit_info(executor.arg_to_dtype(call))
+        if len(info.c_kernels) != 1:
+            return None
+        kernel = info.c_kernels[0]
+        if type(kernel) is not host.CompiledCKernel:
+            return None
+        fn = kernel._fn
+        if fn.restype is not None or not fn.argtypes:
+            return None
+        launches = []
+        info.invoker([lambda *args: launches.append(args)], **call)
+        if len(launches) != 1:
+            return None
+        pointers, buffers = [], []
+        original = {id(a) for a in call.values()}
+        for arg, kind in zip(launches[0], fn.argtypes, strict=True):
+            if type(arg) is np.ndarray:
+                if id(arg) not in original or not arg.size:
+                    return None
+                pointers.append(arg.ctypes.data_as(kind))
+                buffers.append((arg, arg.ctypes.data, arg.shape, arg.strides,
+                                arg.dtype, arg.flags.writeable))
+            elif type(arg) in (int, float, bool):
+                pointers.append(kind(arg))
+            else:
+                return None
+    except (AttributeError, TypeError, ValueError, NotImplementedError):
+        return None
+
+    def run():
+        for a, address, shape, strides, dtype, writable in buffers:
+            if (a.ctypes.data != address or a.shape != shape or a.strides != strides
+                    or a.dtype != dtype or a.flags.writeable != writable):
+                raise ValueError("prepared buffer changed layout, prepare again")
+        fn(*pointers)
+
+    return run
+
+
 class Prepared:
     """A host call on fixed arrays, checked once: :meth:`Compiled.prepare`.
 
@@ -1224,6 +1276,7 @@ class Prepared:
         self._heap = tuple(call[name] for name in heap)
         self.results = results
         self._context = context
+        self._bound = None
 
     def __repr__(self) -> str:
         return f"<prepared {self._name} on the host>"
@@ -1235,8 +1288,11 @@ class Prepared:
             array.fill(0)
         for flag in self._flags.values():
             flag.fill(0)
-        with declining(), naming_the_fix(lowering), quiet():
-            self._executor(**self._call)
+        if self._bound is None:
+            with declining(), naming_the_fix(lowering), quiet():
+                self._executor(**self._call)
+        else:
+            self._bound()
         for flag, message in self._checks.items():
             if np.asarray(self._flags[flag]).reshape(-1)[0]:
                 raise ValueError(message)

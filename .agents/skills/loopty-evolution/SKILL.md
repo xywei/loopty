@@ -102,3 +102,58 @@ that selection with the complete vendor operation on new seeds. Record
 first call, steady-state samples, dtype, error, toolchain and launch mode.
 Keep measured hardware results separate from modeled costs. If a different
 candidate wins on the fresh seeds it is a hypothesis for the next round.
+
+## Save and replay a research record
+
+Keep one [record](scripts/research_record.py) per bounded batch, including
+negative results. Save either `Selection.to_json()` as a JSON file or the
+JSON lines from [benchmarks.host_suite](../../../benchmarks/host_suite.py).
+Supply a short context file. Replace the example values with actual run
+details before packing.
+
+```json
+{
+  "method": "manual",
+  "hypothesis": "Packing B improves reuse across rows.",
+  "revision": "<source commit>",
+  "workload": "matmul 32x32x32 FP64, NumPy reference, input seed 42",
+  "device": "<processor model and thread count>",
+  "environment": "<compiler, Python, library and driver versions>",
+  "contract": "Exact accumulation, rtol=0, atol=0",
+  "reproduce": "python -m my_driver",
+  "seed": 17,
+  "budget": 6,
+  "submitted": 6
+}
+```
+
+Keep the actual driver, kernel definitions and generated artifacts with
+the record. Use `--artifact` repeatedly to hash them. Preserve any
+counterexample, failed proof, timing spread and interpretation in extra
+context fields. Use `method` to distinguish manual, e-graph and evolutionary
+proposals. When combining branches, preserve each parent's complete file.
+
+```sh
+python -m research_record pack context.json --selection selection.json \
+    --artifact my_driver.py > manual.json
+python -m research_record pack combination.json --host suite.jsonl \
+    --parent manual.json --parent egraph.json > combined.json
+python -m research_record replay combined.json --budget 2 > cases.json
+python -m research_record replay manual.json --budget 2 > seeds.json
+```
+
+- `budget` bounds case submissions for the host suite and recipe submissions
+  for tuning. Count duplicates and refusals in `submitted`. Vendor controls
+  are separate. The script checks the reported count against the visible
+  minimum. The tuning report can omit duplicates. Set time, memory and
+  proposal limits in the driver before running it.
+- Inputs and parent files are data. The script checks parent and replay
+  digests, records parent IDs and never executes a saved command. Hashes
+  identify content. They cannot establish authorship or correctness.
+- After reviewing cost and restoring the workload, pass each object from
+  `cases.json` to `benchmarks.host_suite.measure(**case)`. Pass the contents
+  of `seeds.json` to `Evolution.from_report` and set a fresh run budget.
+  Replay exports only case parameters or accepted nonvendor recipes.
+  Repeat the algebraic rewrites from the versioned driver, check all
+  evidence again and remeasure on fresh buffers. Use a new experiment
+  record for any held-out seed or changed hardware.

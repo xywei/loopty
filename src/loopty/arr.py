@@ -289,6 +289,9 @@ class Arr:
         layout to store it in: ``Arr.zeros(triangle, n=4, storage="packed")``.
         A kernel's declared domain is ``kernel.arg_types[name].domain``.
 
+        At kernel entry a dense shape of fixed dimensions or argument extents
+        declares a per-call temporary. Its zero writes belong to the term.
+
         In a program's body it makes an array of the program's own, a
         temporary of its term with the given shape and storage. A size is a
         number or a size of an array the program is passed,
@@ -300,6 +303,18 @@ class Arr:
         recorder = current_recorder()
         if recorder is not None:
             return recorder.declare(shape, sys._getframe(1), dtype, storage, sizes)
+        from loopty.trace import current_tracer
+
+        tracer = current_tracer()
+        if tracer is not None:
+            if sizes or storage != "box" or index_domain(shape) is not None:
+                from loopty.trace import TraceError
+
+                raise TraceError("kernel-local Arr.zeros needs a dense shape")
+            axes = shape if isinstance(shape, tuple | list) else (shape,)
+            return tracer.temporary(
+                tuple(axis_size(axis) for axis in axes), dtype, sys._getframe(1)
+            )
         domain = index_domain(shape)
         if domain is not None:
             fixed = domain.fixed(sizes)
@@ -389,6 +404,9 @@ class Arr:
         Dense or ragged as ``other`` is, with its own copy of the offsets, or
         over ``other``'s domain in its storage, and of ``other``'s dtype unless
         ``dtype`` says otherwise.
+
+        At kernel entry a dense argument can supply a temporary's shape and
+        dtype. Pass an explicit dtype to choose the storage independently.
 
         This is how a program makes an array of its own, an intermediate that
         one kernel writes and the next reads. Inside a

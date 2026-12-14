@@ -498,3 +498,74 @@ def test_a_bound_computed_from_the_offsets_reads_both_ends_of_the_row() -> None:
 
 
 # }}}
+
+
+def unrolled(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    for i in y.dom:
+        y[i] = x[i]
+        y[i] = y[i] * y[i]
+        y[i] = y[i] * y[i]
+        y[i] = y[i] * y[i]
+        y[i] = y[i] * y[i]
+        y[i] = y[i] * y[i]
+        y[i] = y[i] * y[i]
+        y[i] = y[i] * y[i]
+
+
+def test_unrolled_iteration_order_stays_compact_and_exact():
+    term = term_of(unrolled)
+    schedule = flow.schedule_of(term)
+    lex = isl.Map.lex_lt(schedule.get_space().range())
+    expanded = schedule.apply_range(lex).apply_range(schedule.reverse())
+    order = flow.program_order(term)
+    assert order.is_equal(expanded)
+    assert order.n_basic_map() < len(term.stmts)
+    expected = isl.Map("[n] -> { [s,i] -> [t,i] : 0<=i<n and 0<=s<t<8 }")
+    assert flow.dependences(term).is_equal(expected)
+
+
+def test_unrolled_sharing_checks_compose_by_family(monkeypatch):
+    comparisons = []
+    original = flow.Footprint.sharing
+
+    def counted(self, other):
+        comparisons.append((self.array, self.kind, other.kind))
+        return original(self, other)
+
+    monkeypatch.setattr(flow.Footprint, "sharing", counted)
+    flow.dependences(term_of(unrolled))
+    assert sorted(comparisons) == [
+        ("y", "acc", "acc"),
+        ("y", "acc", "write"),
+        ("y", "write", "acc"),
+        ("y", "write", "write"),
+    ]
+
+
+def test_access_families_preserve_dependences(monkeypatch):
+    for fn in (scan, jacobi, rolling, guarded_rows, counts_rewritten_ahead, unrolled):
+        term = term_of(fn)
+        grouped = flow.dependences(term)
+        with monkeypatch.context() as patch:
+            patch.setattr(flow, "_access_families", lambda accesses, _: accesses)
+            assert grouped.is_equal(flow.dependences(term))
+
+
+def test_schedule_keeps_each_attributed_pair_after_batching(monkeypatch):
+    from loopty import Schedule, schedule
+
+    monkeypatch.setenv("LOOPTY_BUILD_CACHE", "off")
+    for fn in (scan, jacobi, unrolled):
+        term = term_of(fn)
+        fast = Schedule(term)
+        with monkeypatch.context() as patch:
+            patch.setattr(schedule, "_direct_axes", lambda *_: None)
+            plain = Schedule(term)
+        assert fast._flow_note == plain._flow_note
+        assert fast._deps_total.is_equal(plain._deps_total)
+        for a, b in zip(fast._deps, plain._deps, strict=True):
+            assert (a.source, a.sink, a.kind) == (b.source, b.sink, b.kind)
+            assert a.relation.is_equal(b.relation)
+        if fn is unrolled:
+            assert len(fast._deps) > 64
+            assert fast._deps_total.is_equal(flow.dependences(term))

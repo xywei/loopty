@@ -138,3 +138,57 @@ def compare_rational(
     if not seen:
         raise ValueError("supply a nonempty finite domain")
     return ValueComparison()
+
+
+class SupportIndex:
+    """Incremental Lanky support verdicts for successive collections of facts.
+
+    A replacement fact, even with the same id, invalidates all its dependents.
+    Snapshot the mutable provenance fields used by Ledger.support as well.
+    This caches only strength/assumption reports, never an oracle decision.
+    """
+
+    def __init__(self, facts: Iterable[Fact], *, previous: SupportIndex | None = None):
+        ledger = Ledger(facts)
+        self._facts = {f.id: f for f in ledger}
+        self._scope = {
+            f.id: (
+                f.is_heuristic,
+                f.provenance.get("runtime_check") is True,
+                tuple(f.provenance.get("passed_runtime_checks", ())),
+            )
+            for f in ledger
+        }
+        changed = set(self._facts)
+        if previous is not None:
+            changed.update(previous._facts)
+            changed = {
+                k
+                for k in changed
+                if self._facts.get(k) is not previous._facts.get(k)
+                or self._scope.get(k) != previous._scope.get(k)
+            }
+            users: dict[str, set[str]] = {}
+            for fact in ledger:
+                for key in fact.rests_on:
+                    users.setdefault(key, set()).add(fact.id)
+            pending = list(changed)
+            while pending:
+                for user in users.get(pending.pop(), ()):
+                    if user not in changed:
+                        changed.add(user)
+                        pending.append(user)
+
+        self.reused = frozenset(self._facts.keys() - changed)
+        self.invalidated = frozenset(
+            previous._facts.keys() & changed if previous else ()
+        )
+        self.support = MappingProxyType(
+            {
+                k: previous.support[k] if k in self.reused else ledger.support(k)
+                for k in self._facts
+            }
+        )
+
+    def refresh(self, facts: Iterable[Fact]) -> SupportIndex:
+        return SupportIndex(facts, previous=self)

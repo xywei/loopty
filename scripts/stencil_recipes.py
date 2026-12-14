@@ -3,7 +3,6 @@
 from examples.stencil_skew import jacobi
 
 from loopty import Schedule
-from loopty.stdlib.transforms import compose
 
 base = Schedule(jacobi)
 
@@ -17,10 +16,10 @@ def skew(s):
 
 
 recipes = {
-    "Original": compose(),
-    "Tile": tile,
-    "Skew": skew,
-    "Skew then tile": compose(skew, tile),
+    "Original": (),
+    "Tile": (tile,),
+    "Skew": (skew,),
+    "Skew then tile": (skew, tile),
 }
 
 

@@ -61,6 +61,7 @@ import os
 import re
 import shutil
 import tempfile
+import warnings
 import weakref
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -724,6 +725,16 @@ class _ProcessCompiler(CCompiler):
         atexit.register(self._remove)
 
     def build(self, *args: Any, **kwargs: Any) -> Any:
+        # Loopy 2025.2 calls codepy's deprecated Toolchain.copy internally.
+        # Keep every other diagnostic, including compiler warnings.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", r"'.*Toolchain\.copy' is deprecated",
+                DeprecationWarning, r"loopy\.target\.c\.c_execution$",
+            )
+            return self._build_in_process(*args, **kwargs)
+
+    def _build_in_process(self, *args: Any, **kwargs: Any) -> Any:
         if self._owner != os.getpid():
             self.tempdir = tempfile.mkdtemp(prefix="tmp_loopy")
             self._owner = os.getpid()
@@ -1481,6 +1492,88 @@ def _shared_sums(
     return [(names[name], sums[name], where[name]) for name in sums], (
         _SumsByName(names, key)(body)
     )
+
+
+def _share_calls(
+    insns: list[Any], builder: _Builder, statements: dict[str, str],
+    owners: dict[str, str],
+) -> list[Any]:
+    """Compute repeated elementary calls once per point in one loop nest.
+
+    Group consumers only when they have identical loops and predecessors.
+    Leave conditional bodies, reductions and external calls untouched. The
+    expression must read only immutable inputs. A matching expression after
+    a write could otherwise name a different value. Exact keys distinguish
+    equal literals of different dtypes and opposite signs of zero.
+    """
+    written = {name for insn in insns for name in insn.assignee_var_names()}
+    calls: dict[tuple, list[tuple[Any, Any]]] = {}
+    key = _Keys()
+    skip = (LoopyReduction, prim.If, prim.LogicalAnd, prim.LogicalOr)
+    for insn in insns:
+        if insn.id not in statements or insn.predicates:
+            continue
+        candidates = []
+        for node in walk(insn.expression):
+            if isinstance(node, skip):
+                break
+            if isinstance(node, prim.Call):
+                if not (
+                    isinstance(node.function, prim.Variable)
+                    and node.function.name in MATH_FUNCTIONS
+                ):
+                    break
+                candidates.append(node)
+        else:
+            for call in candidates:
+                if not written.intersection(_names_in(call)):
+                    group = (insn.within_inames, insn.depends_on, key(call))
+                    calls.setdefault(group, []).append((call, insn))
+    replacements: dict[str, dict[int, str]] = {}
+    definitions = {}
+    taken = {insn.id for insn in insns}
+    for uses in calls.values():
+        if len(uses) < 2:
+            continue
+        name = builder.fresh_argument(f"shared_call_{len(definitions)}")
+        while name in taken:
+            name = builder.fresh_argument(name + "_")
+        taken.add(name)
+        for call, insn in uses:
+            replacements.setdefault(insn.id, {})[id(call)] = name
+        definitions[name] = uses[0]
+    if not definitions:
+        return insns
+
+    class ByName(IdentityMapper):
+        def __init__(self, insn_id: str):
+            super().__init__()
+            self.names = replacements[insn_id]
+
+        def get_cache_key(self, expr: Any) -> int:
+            return id(expr)
+
+        def map_call(self, expr: Any) -> Any:
+            if (name := self.names.get(id(expr))) is not None:
+                return prim.Variable(name)
+            return super().map_call(expr)
+
+    def replace(insn: Any, body: Any) -> Any:
+        depends = insn.depends_on | (definitions.keys() & _names_in(body))
+        return insn.copy(expression=body, depends_on=frozenset(depends))
+
+    builder.shared_calls.update(definitions)
+    out = []
+    for name, (call, insn) in definitions.items():
+        mapper = ByName(insn.id)
+        body = prim.Call(call.function, tuple(mapper(p) for p in call.parameters))
+        owners[name] = statements[insn.id]
+        out.append(replace(insn.copy(id=name, assignee=prim.Variable(name)), body))
+    for insn in insns:
+        if insn.id in replacements:
+            insn = replace(insn, ByName(insn.id)(insn.expression))
+        out.append(insn)
+    return out
 
 
 def reductions_of(expr: Any) -> tuple[Reduction, ...]:
@@ -2509,9 +2602,9 @@ class Lowering:
     passes it zeroed, reads it after the run, and keeps it out of the
     results, which :attr:`results` lists.
 
-    ``sum_statements`` maps each instruction that computes a sum of a
-    statement once, before the statement (:func:`_shared_sums`), to the
-    statement, so that a message about the instruction names the statement.
+    ``sum_statements`` maps an instruction computing a shared sum or
+    elementary call to its first consumer. Diagnostics can name the original
+    statement even for a scalar introduced during lowering.
     """
 
     term: Term
@@ -3237,6 +3330,7 @@ class _Builder:
         #: The private temporaries that hold a statement's sums once each
         #: (:func:`_shared_sums`).
         self.shared_sums: set[str] = set()
+        self.shared_calls: set[str] = set()
         self._renames: list[dict[str, str]] = []
         #: The statement whose expressions are being lowered, which is the
         #: other half of a reduction's key.
@@ -4872,6 +4966,9 @@ def lower_generic(
     merged = _nest_domains(_merge_domains(domains))
     _refuse_redefined_inames(merged, term)
     insns = _restore_narrower_domains(insns, own_domains, merged)
+    called = _called_functions(term)
+    if called & MATH_FUNCTIONS:
+        insns = _share_calls(insns, builder, statement_of, sum_statements)
 
     args, array_args, value_args, outputs = _arguments(
         term, builder, domains, count_ids, insns
@@ -4901,7 +4998,6 @@ def lower_generic(
     if target in ("c", None):
         flags = [WRAP_FLAG] if contraction else [WRAP_FLAG, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
-    called = _called_functions(term)
     for function, callable_type in (("log2", _RealLog2), ("exp2", _RealExp2)):
         if function in called:
             for name in (function, f"{function}f"):
@@ -5474,6 +5570,7 @@ def _arguments(
         and name not in temporaries
         and name not in tables
         and name not in builder.shared_sums
+        and name not in builder.shared_calls
     ]
     scalars = {name for name, typ in term.params if not isinstance(typ, ArrType)}
 
@@ -5639,7 +5736,7 @@ def _arguments(
     for name, values in term.tables:
         args.append(_table(name, values, builder.target))
         declared.add(name)
-    for name in sorted(builder.shared_sums):
+    for name in sorted(builder.shared_sums | builder.shared_calls):
         args.append(
             lp.TemporaryVariable(
                 name, None, shape=(), address_space=lp.AddressSpace.PRIVATE

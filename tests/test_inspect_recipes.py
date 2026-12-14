@@ -80,3 +80,16 @@ def test_execution_report_preserves_reference_across_reordering():
     assert edited["events"] == fresh["events"]
     assert edited["reference"] == ["write", "read"] and not edited["ok"]
     assert fresh["reference"] == ["read", "write"] and fresh["ok"]
+
+
+def test_stepper_preserves_successful_prefix_on_failure():
+    from scripts.stencil_recipes import skew, tile
+
+    result = inspect_recipes(base, {"bad": (tile,), "good": (skew, tile)})
+    bad, good = result["variants"]
+    assert bad["steps"][0]["nest"] == base.nest
+    assert bad["steps"][1]["refusal"] == bad["reason"]
+    assert [s["label"] for s in good["steps"]] == ["Start", "skew", "tile"]
+    assert good["steps"][1]["nest"] == skew(base).nest
+    assert good["steps"][2]["nest"] == good["nest"]
+    assert "monotone" in good["steps"][2]["added"]
