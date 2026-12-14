@@ -95,6 +95,15 @@ def case(name, n, seed):
         from examples.sum_factorization import inputs, kronecker, weak_derivative
 
         data = inputs(n, seed)
+        # Polynomial root solvers may return real roots in complex storage.
+        # Convert only when every entry has zero imaginary part, before
+        # constructing the reference and the measured inputs.
+        for key in ("D", "M"):
+            raw = data[key].numpy()
+            if np.iscomplexobj(raw):
+                if raw.imag.any():
+                    raise ValueError("expected a real differentiation rule")
+                data[key] = Arr.from_numpy(raw.real.copy())
         return weak_derivative, data, "w", kronecker(data)
     if name in {"spmv", "ragged"}:
         from examples.spmv import random_csr, spmv
@@ -137,7 +146,10 @@ def case(name, n, seed):
 def bindings(call, data):
     for name, arg in data.items():
         raw = arg.numpy() if isinstance(arg, Arr) else arg
-        array = np.ascontiguousarray(raw, dtype=call.dtypes[name])
+        dtype = call.dtypes[name]
+        if np.iscomplexobj(raw) and not np.issubdtype(dtype, np.complexfloating):
+            raise ValueError(f"complex input for real argument {name}")
+        array = np.ascontiguousarray(raw, dtype=dtype)
         if isinstance(arg, Arr) and arg.is_ragged:
             array = Rows(array, offsets=arg.offsets.astype(call.offsets_dtypes[name]))
         yield name, array
@@ -183,7 +195,7 @@ def measure(name, *, n, seed, rounds, batch_size, native=False):
         n=n,
         seed=seed,
         batch_size=batch_size,
-        dtype=str(ref.dtype),
+        dtype=str(args[out].dtype),
         history=schedule.history,
         flags=schedule.kernel.default_entrypoint.options.build_options,
         source_sha256=hashlib.sha256(emit_code(schedule).encode()).hexdigest(),
