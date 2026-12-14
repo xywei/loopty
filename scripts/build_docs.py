@@ -59,6 +59,7 @@ GROUPS = {
         "inspect": "Schedule inspector",
         "layers": "Design",
         "compilation": "Compilation and launches",
+        "beside": "Side by side",
         "execution": "Execution plans",
         "effects": "Synchronization",
         "progress": "Can both workers finish?",
