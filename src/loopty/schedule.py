@@ -9184,10 +9184,10 @@ class Schedule:
             words=words,
             reason="lanky.known.rescaled_running_sum_between",
             decided=(
-                (how, None, "structure"),
                 _one_first_cell(text, shown, after, walk2),
+                (how, None, "structure"),
             ),
-            needs=(1,),
+            needs=(0,),
             walk=walk2,
             walk_before=walk,
             kept=kept,
