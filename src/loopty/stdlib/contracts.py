@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, field
 
 from loopty.effects import Event, Sync
 from loopty.execution import ExecutionPlan
@@ -89,12 +89,13 @@ class Contract:
 
 
 @dataclass(frozen=True)
-class Trial:
+class Trial[T]:
     """The checked prefix of one two-step attempt and any refusal."""
 
-    first: ExecutionPlan | None
-    result: ExecutionPlan | None
+    first: T | None
+    result: T | None
     refusal: str | None = None
+    error: Exception | None = field(default=None, compare=False, repr=False)
 
     @property
     def failed_step(self) -> int | None:
@@ -103,10 +104,24 @@ class Trial:
         return 2 if self.result is None else None
 
 
+def _trial[T](
+    base: T,
+    first: Callable[[T], T],
+    second: Callable[[T], T],
+    refusals: tuple[type[Exception], ...],
+) -> Trial[T]:
+    middle = None
+    try:
+        middle = first(base)
+        return Trial(middle, second(middle))
+    except refusals as error:
+        return Trial(middle, None, str(error), error)
+
+
 @dataclass(frozen=True)
 class Comparison:
-    forward: Trial
-    reverse: Trial
+    forward: Trial[ExecutionPlan]
+    reverse: Trial[ExecutionPlan]
     commutes: bool
 
     @property
@@ -127,13 +142,10 @@ def compare_orders(
     observations requires two successful routes, including intermediate checks.
     """
 
-    def run(a: Edit, b: Edit) -> Trial:
-        middle = None
-        try:
-            middle = plan.transform(a)
-            return Trial(middle, middle.transform(b))
-        except ValueError as error:
-            return Trial(middle, None, str(error))
+    def run(a: Edit, b: Edit) -> Trial[ExecutionPlan]:
+        return _trial(
+            plan, lambda p: p.transform(a), lambda p: p.transform(b), (ValueError,)
+        )
 
     plan.check().require()
     forward = run(first, second)

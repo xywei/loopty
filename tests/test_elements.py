@@ -30,7 +30,10 @@ def test_elements_are_unique_linked_and_importable():
                 obj = getattr(obj, part)
             name = item["name"]
             assert name not in links
-            links[name] = item["links"].split()
+            assert item["role"]
+            links[name] = item["links"].split() + item.get("parts", [])
+            for alias in item.get("aliases", ()):
+                assert hasattr(importlib.import_module("loopty").Schedule, alias)
             ast.parse(item["use"])
     for name, others in links.items():
         assert name not in others

@@ -1318,6 +1318,7 @@ class _Composer:
         self.slots: list[_Done | tuple[_Made, int]] = []
         self.reflected: list[tuple[str, Any]] = []
         self.made: dict[str, _Made] = {}
+        self.kernel_locals: list[str] = []
         #: Every program array something has written so far, with what wrote
         #: it first: a call, or the ``Arr.zeros_like`` that made it.
         self.writers: dict[str, str] = {}
@@ -1711,6 +1712,19 @@ class _Composer:
             param: _rename_type(typ, names, exprs) for param, typ in term.params
         }
 
+        # Each invocation owns a separate copy. Its zero writes are already
+        # ordinary statements in the callee, so no new program block is needed.
+        for name, typ in term.temporaries:
+            local = names[name] = self.fresh(name)
+            self.kernel_locals.append(local)
+            self.types[local] = _rename_type(typ, names, exprs)
+            self.origin[local] = f"{kernel.__name__} at {call.where}"
+        for name, source in term.temporaries_like:
+            origin = names[source]
+            if origin in self.made:
+                self.stored_like(names[name], self.made[origin])
+            else:
+                self.inherits.append((names[name], origin))
         for name in _own_names(term):
             if name not in names and name not in exprs:
                 names[name] = self.fresh(name)
@@ -1727,7 +1741,11 @@ class _Composer:
             top = max(top, order[0] + 1)
             stmts.append(
                 Stmt(
-                    id=f"{label}.{stmt.id}",
+                    id=(
+                        f"{names[stmt.assignee.array]}.zeros"
+                        if stmt.id.endswith(".zeros")
+                        else f"{label}.{stmt.id}"
+                    ),
                     inames=tuple(names[iname] for iname in stmt.inames),
                     domain=rename_set(stmt.domain, names, exprs),
                     assignee=rename_expr(stmt.assignee, names, exprs),
@@ -1776,7 +1794,10 @@ class _Composer:
             if binder.name in names
         )
         callsites = (
-            Callsite((label,), kernel.__name__, call.where, tuple(arrays.items())),
+            Callsite(
+                (label,), kernel.__name__, call.where,
+                (*arrays.items(), *((n, names[n]) for n, _ in term.temporaries)),
+            ),
             *(
                 dataclasses.replace(
                     site,
@@ -2590,6 +2611,7 @@ class _Composer:
         temporaries = [
             (name, self.types[name]) for name in self.made if name in self.types
         ]
+        temporaries.extend((n, self.types[n]) for n in self.kernel_locals)
         if not any(value.name in self.writers for value in self.recorder.params):
             raise TraceError(
                 f"the program {self.program} writes none of its parameters. Its "

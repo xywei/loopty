@@ -10,6 +10,10 @@ Write numerical kernels in typed Python. Compose schedules, explore implementati
 
 Use the [illustrated glossary](glossary.md) for terminology or browse the [Elements of computation](elements.html) by task, operation or API layer.
 
+[Follow one cell through a schedule](coordinates.md), [compare two edits](interactions.md)
+or try a [custom processor mesh](mesh.md). For CPU performance, see
+[vectorization and repeated calls](host.md).
+
 ## Three views of a computation
 
 The [interactive graph explorer](graphs.md) follows one exchange between four workers. Switch views to see why a change is valid and which alternatives fail.

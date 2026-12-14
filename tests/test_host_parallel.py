@@ -183,3 +183,37 @@ def test_host_isa_build_keeps_exact_kernels_uncontracted() -> None:
     inputs = {"A": Arr.from_numpy(A), "s": Arr.from_numpy(s), "B": Arr.zeros((8, 8))}
     fact = LoopyExecutor().differential(scaled_rows, approx, inputs)
     assert fact.status is Status.TESTED, fact.provenance
+
+
+def test_host_rounding_choice_is_replayable_and_reversible():
+    base = Schedule(scaled_rows)
+    separate = base.with_host_isa(contract=False)
+    flags = separate.kernel.default_entrypoint.options.build_options
+    assert "-ffp-contract=off" in flags and "-ffp-contract=fast" not in flags
+    assert "FP_CONTRACT OFF" in emit_code(separate)
+    assert separate.key != base.with_host_isa().key
+    assert "contract=False" in separate.history[-1]
+    fused = separate.with_host_isa(contract=True)
+    assert "FP_CONTRACT OFF" not in emit_code(fused)
+    options = fused.kernel.default_entrypoint.options
+    assert "-ffp-contract=off" not in options.build_options
+    with pytest.raises(ValueError, match="exact"):
+        Schedule(exact_copy).with_host_isa(contract=True)
+    with pytest.raises(TypeError, match="contract"):
+        base.with_host_isa(contract="off")
+
+
+def test_report_uses_actual_host_flags_and_private_arguments():
+    import warnings
+
+    from loopty.artifact import vectorization_report
+
+    s = Schedule(scaled_rows).simd(scaled_rows.j).with_host_isa(contract=False)
+    args = dict(A=np.ones((3, 16)), s=np.ones(3), B=np.zeros((3, 16)))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", ".*Toolchain.copy.*", DeprecationWarning)
+        report = vectorization_report(s, args)
+    assert "-ffp-contract=off" in report.flags
+    assert "scaled_rows" in report.source
+    assert "kernel.c" in report.remarks
+    assert not args["B"].any()
