@@ -2907,24 +2907,32 @@ def _axis_reason(draft: _Draft) -> str | None:
         tag = next(
             t for t in tags[names[0]] if isinstance(t, grid_tags) and t.key == key
         )
+        # The maximum is taken in islpy; loopy main keeps bounds and assumptions
+        # as namedisl objects, so each bound is read back with as_isl and the
+        # maximum goes to loopy's static_max_of_pw_aff in loopy's own kind.
         largest = None
         try:
             for name in names:
-                size = entry.get_iname_bounds(name).size
+                size = as_isl(entry.get_iname_bounds(name).size)
+                if isinstance(size, isl.Aff):
+                    size = isl.PwAff.from_aff(size)
                 if largest is not None:
                     largest, size = isl.align_two(largest, size)
                     size = largest.max(size)
-                try:
-                    size = isl.PwAff.from_aff(
-                        static_max_of_pw_aff(
-                            size,
-                            constants_only=isinstance(tag, LocalInameTag),
-                            context=entry.assumptions,
-                        )
-                    )
-                except StaticValueFindingError:
-                    pass
                 largest = size
+            try:
+                static = as_isl(
+                    static_max_of_pw_aff(
+                        to_named(largest),
+                        constants_only=isinstance(tag, LocalInameTag),
+                        context=entry.assumptions,
+                    )
+                )
+                if isinstance(static, isl.Aff):
+                    static = isl.PwAff.from_aff(static)
+                largest = static
+            except StaticValueFindingError:
+                pass
             pieces = largest.coalesce().n_piece()
         except Exception:  # noqa: BLE001 - a bound loopy cannot say is its own refusal
             continue
