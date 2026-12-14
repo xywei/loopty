@@ -57,3 +57,6 @@ Open the JSON above to explore a node and its immediate neighbors. Follow an inc
 * **Derivations** follows recorded schedule steps and supporting facts. For an execution plan it shows the reference order, candidate and check result. A single plan retains no history of intermediate edits.
 
 Use `graph_report(obj)` from `scripts.graphs` to obtain the same data as a Python dictionary. For generated launches and barriers, open the [schedule inspector](inspect.md).
+
+[Step 07](step-07.md) shows all three views for a single sensor reading.
+Select **Distributed input** and advance one event to follow a transfer.

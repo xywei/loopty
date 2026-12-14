@@ -189,7 +189,7 @@
       }
     }
   }
-  function show(data) {
+  function show(data, panel, initial, lens = "values") {
     validate(data);
     panel.replaceChildren();
     add(panel, 'strong', data.title);
@@ -200,7 +200,7 @@
     const detail = add(panel, 'div', '');
     detail.setAttribute('aria-live', 'polite');
     const buttons = new Map();
-    let mode, step;
+    let mode, step = initial;
     const remember = {};
     function focus(key) {
       select.value = key;
@@ -244,11 +244,21 @@
       buttons.set(mode,b);
     }
     select.onchange = () => focus(select.value);
-    open('values');
+    open(lens);
     panel.hidden = false;
   }
+  if (id('trace')) {
+    const target = id('trace');
+    target.addEventListener("inspect-event", ({detail}) => {
+      const panel = id('portable');
+      const selected = panel.querySelector('button[aria-pressed=true]')?.textContent;
+      const lens = Object.keys(modes).find(key => modes[key] === selected);
+      show(detail.graph, panel, 'step/'+detail.event, lens);
+    });
+    return;
+  }
   if (id('saved-graphs')) {
-    show(JSON.parse(id('saved-graphs').textContent));
+    show(JSON.parse(id('saved-graphs').textContent), panel);
     return;
   }
   const file = id('open-graphs'), restore = id('restore-graphs'), error = id('graph-error');
@@ -258,7 +268,7 @@
     try {
       const data = JSON.parse(await input.text());
       if (input !== file.files[0]) return;
-      show(data);
+      show(data, panel);
       id('graphs').hidden = true;
       restore.hidden = false;
       error.textContent = '';

@@ -68,3 +68,5 @@ Each route prints `[[8.0, 6.0], [3.0, 2.0], [9.0, 7.0]]`. The last line compares
 Why does the method work for other sizes too? Each copy reads the original table and writes a different cell in a separate table. No copy needs a value produced by another. If the two tables shared storage, that argument could fail.
 
 **Next** · [Give two workers a calculation where order matters](causality.md), or [look up an unfamiliar term](glossary.md).
+
+[Run the same table as a Python kernel](step-00.md).

@@ -1,0 +1,211 @@
+{
+  "timelines": [],
+  "implementation": {
+    "Compute these rays": "0, 1, 2, 3",
+    "Reconstruct the others": "Follow ((0, 6), (1, 5), (2, 4), (3,)) with sign +1. A one-element cycle stays put."
+  },
+  "sha256": "2e6e92bc3759a9b158d84a1833bba7bea9f3ccc41d9e06e7f1c4f8765edbcc12",
+  "traces": [
+    {
+      "array": "out",
+      "statement": "S5",
+      "point": {
+        "i": 1,
+        "j": 1
+      },
+      "sizes": {
+        "n": 4,
+        "r": 7
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "definedness",
+              "decided"
+            ]
+          ],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(rays.j)",
+          "coordinates": {
+            "i": 1,
+            "j": 1
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        },
+        {
+          "edit": "with_host_isa(contract=False)",
+          "coordinates": {
+            "i": 1,
+            "j": 1
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "S5",
+      "point": {
+        "i": 1,
+        "j": 5
+      },
+      "sizes": {
+        "n": 4,
+        "r": 7
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "definedness",
+              "decided"
+            ]
+          ],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(rays.j)",
+          "coordinates": {
+            "i": 1,
+            "j": 5
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        },
+        {
+          "edit": "with_host_isa(contract=False)",
+          "coordinates": {
+            "i": 1,
+            "j": 5
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "S5",
+      "point": {
+        "i": 1,
+        "j": 3
+      },
+      "sizes": {
+        "n": 4,
+        "r": 7
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 1,
+            "j": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "definedness",
+              "decided"
+            ],
+            [
+              "definedness",
+              "decided"
+            ]
+          ],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "simd(rays.j)",
+          "coordinates": {
+            "i": 1,
+            "j": 3
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "Allow independent iterations to run in vector lanes."
+        },
+        {
+          "edit": "with_host_isa(contract=False)",
+          "coordinates": {
+            "i": 1,
+            "j": 3
+          },
+          "tags": {
+            "j": "lanes"
+          },
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

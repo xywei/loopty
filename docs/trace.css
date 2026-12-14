@@ -12,3 +12,15 @@
 #trace .trace-flow span{font:14px monospace}
 #trace .trace-flow b{font:1.3rem Georgia,serif}
 #trace .trace-checks{font-size:.88em;color:#355f56}
+#trace .trace-loan{margin:.3em 0;padding:.4em .65em;border-left:3px solid #b5612f;background:#fff0d9;font-size:.93em}
+#trace .trace-how{border-top:1px solid #abc9c1;padding:.8em 0 0;margin-top:1.2em}
+#trace .trace-how summary{cursor:pointer;font-weight:bold;color:#075649}
+#trace .trace-how[open] summary{margin-bottom:1em}
+#trace .trace-how p{margin:.25em 0 .8em}
+#trace .trace-switch{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.5rem}
+#trace .trace-switch button{background:#ebf5f1;font-size:.8rem}
+#trace .trace-switch button:before{content:"↳ "}
+#trace #portable{--rule:#abc9c1;--green:#075649;padding:.7rem}
+#trace #portable button{margin:.2rem;overflow-wrap:anywhere}
+#trace #portable button[aria-pressed=true]{color:white;background:#075649}
+#trace #portable pre{color:#183b35;overflow-wrap:anywhere}

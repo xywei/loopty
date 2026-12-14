@@ -59,6 +59,10 @@ neighbors supply every required row.
 
 ## Read the two schedules
 
+Choose **Execution · Overlap** and advance to `inner0`. The list shows which buffers the requests still hold. Compare with **Execution · Wait first**. Both use the [same protocol checks as local copies](hierarchy.md).
+
+<div id="trace"></div>
+
 Inside each rank, the `smooth` kernel writes a new array from three
 shifted views of the old one. Each output cell has a single writer and
 the inputs stay unchanged during the call.
@@ -85,7 +89,7 @@ Wait first    Post → Wait     → Interior → Edge strips → Second update
 Overlap       Post → Interior → Wait     → Edge strips → Second update
 ```
 
-The file builds each rank's events with `Rendezvous.then`. Composing
+The file builds each rank's events with `Protocol.then`. Composing
 fragments keeps the send/receive pairs, original memory effects and
 request limits. A send may still be reading its source. A receive may
 still be writing its destination. The wait ends these obligations.
@@ -207,6 +211,7 @@ mpiexec -hosts host-a,host-b -n 2 python step_05.py --mpi --separate-nodes --row
 Each entry gives the first run and a repeat in microseconds. We added
 the placement check for the repeat. The grid sizes are per rank.
 
+<!-- timing Two ranks on separate machines · first run / repeat -->
 | Schedule | 32 × 64 | 128 × 4,096 |
 | --- | ---: | ---: |
 | Two exchanges | 203.68 / 210.73 | 1,849.59 / 1,777.44 |

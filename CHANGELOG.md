@@ -12,6 +12,15 @@ All notable changes to loopty are recorded here. The format follows
   and every call checks it. For a complex Horner step of degree 26 this took
   112 ns per point to 57 ns, as fast as C with the degree as a constant
   (docs/recurrences.md).
+- Derive tile reads, writes and worker transfers with
+  `loopty.stdlib.placement.partition`. Inspect placement and collective
+  protocols in the same offline walkthrough as the schedule.
+- Add checked reduction and broadcast plans in `loopty.stdlib.collectives`,
+  native sequences of prepared host calls in `loopty.stdlib.execution`
+  and CUDA warp reduction lowering in `loopty.stdlib.warp`.
+- Add standalone Steps 00 and 07–16 with a searchable task index. Generate
+  the warp schedules in Step 02 and allow Real and Nat scratch arrays.
+
 - `Schedule.beside(first.i, second.r, share=(5, 3))` runs independent calls of a
   program at the same time, on separate, interleaved work groups of one launch.
   The step records `independent` (decided with isl over the program's
@@ -31,6 +40,14 @@ All notable changes to loopty are recorded here. The format follows
   (`merge_is_associative`, `merge_is_commutative`, `merge_with_nothing`,
   `merged_parts`) where lanky has them.
 
+- Split reductions and assign instruction fragments with checked index
+  maps. Model rotating scratch storage and estimate block residency.
+  Steps 02 and 04 now derive parts of their CUDA code from these maps.
+- `Protocol` checks local and paired transfers in one execution plan,
+  shows live buffer borrows and honors queue limits in the TLA+ export.
+  `Rendezvous` is still available. All six walkthroughs are interactive.
+- Prepared host calls skip empty housekeeping passes and retain buffer
+  guards. Signed permutations generalize reflection for finite vector sums.
 - `Schedule.explain` follows a source iteration through schedule edits and
   shows slot reuse for supported serial temporaries. Steps 02–04 include
   interactive traces. Export a standalone HTML lesson with
