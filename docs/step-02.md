@@ -139,7 +139,6 @@ four terms to all 64 running sums.
   scratch space. A block barrier waits for the whole panel before any
   warp reads it. Fewer blocks can run concurrently, but the temporary
   stays on the chip.
-
 * `split8` returns to two launches. Eight warps cooperate on a tile.
   Number the groups of four terms from zero. Warp 3 takes groups 3, 11,
   19 and so on. Each group has exactly one owner, its remainder on
@@ -154,12 +153,74 @@ four terms to all 64 running sums.
 
 These partitions cover every term once. Changing the order of addition
 can change floating-point rounding. The algebraic proof above covers the
-factorization. Numerical tests check the hand-written GPU implementations.
+factorization.
 
-The downloadable program now generates the split and fragment indices
-from [checked maps](fragments.md). The table below records the
-[hand-indexed version](https://github.com/xywei/loopty/blob/4329849/examples/steps/step_02.py)
-before that change. Recheck timings when changing generated code.
+## Generate the GPU version on a laptop
+
+Ask for the CUDA source from the command line. No GPU, CUDA toolkit
+or CuPy installation is needed to inspect it.
+
+```sh
+python step_02.py --emit-cuda 128
+```
+
+The first line gives the launch configuration. For side 128 a group
+of 256 threads produces a 16 × 16 tile. Eight tiles fit across and
+eight fit down. The same kernel runs twice on one stream. Its first
+call writes `T` from `B` and `U`. Its second writes `Y` from `A` and `T`.
+
+From a checkout, try the fixed choice and one alternate schedule for
+the same kernel. The large tile has twice as many rows. Can you predict
+how that changes the grid and scratch storage?
+
+```python
+from examples.steps.step_02 import dense, gpu_program, selected, two_passes
+from loopty import Schedule
+
+factored = Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",))
+chosen = selected(factored, 128)
+larger = gpu_program(factored, 128, tile=(32, 16), parts=8, order="blocked")
+for variant in (chosen, larger):
+    variant.handoff.check().require()
+    print(variant.name, variant.grid, variant.threads, variant.scratch_bytes)
+assert chosen.grid == (8, 8) and larger.grid == (8, 4)
+assert chosen.scratch_bytes == 16384 and larger.scratch_bytes == 32768
+```
+
+Each warp has one partial sum for each answer in the tile. With eight
+warps and eight bytes per number, the smaller rectangle uses
+`16 × 16 × 8 × 8 = 16,384` bytes. Doubling the rows halves the number of
+blocks and doubles each block's scratch allocation.
+
+### Follow the last addition
+
+In the interactive diagram above, choose **Execution · Side 64**.
+Follow the eight warps as they publish their partial answers and wait
+for them to become visible. Only warp zero needs to read the partials
+at this size. Switch to **Execution · Side 16** to see the difference.
+In the fused version, every warp needs every piece of the panel.
+
+At side 128 each thread holds four sums for each of two instructions.
+The [warp lowering](../src/loopty/stdlib/warp.py) distributes the four
+pairs of registers among warps 0 through 3. Each of those warps adds
+eight contributions and writes its pairs of neighboring values. isl
+checks that the [fragment maps](fragments.md) take each register pair to
+adjacent output columns starting at an even column. The CUDA adapter
+also relies on an aligned allocation, an even stride and complete tiles.
+
+The program provides the tensor instructions and the order of the
+operands. Loopty generates the chunk loop, shared storage, barrier,
+addition across warps and final stores. The ownership and handoff
+checks cover the declared maps and effects. The benchmark checks the
+actual GPU outputs numerically.
+
+All 40 configurations across the six sizes compiled offline for SM90
+with NVRTC 12.9. Compared with [the preceding implementation](https://github.com/xywei/loopty/blob/8f061f0/examples/steps/step_02.py),
+the fixed choices at sides 8, 16, 32, 128 and 256 produced identical
+kernel disassembly. At side 64 the new implementation writes pairs
+together and the generated instructions changed. The following table
+records the [original hand-indexed study](https://github.com/xywei/loopty/blob/4329849/examples/steps/step_02.py).
+Rerun the benchmark to measure the current code on your hardware.
 
 ## Did it beat cuBLAS?
 
@@ -188,7 +249,7 @@ leaves little room for variation across devices or library versions.
 The [earlier OpenCL study](device-runs/contractions.csv) won at sides
 32 and 64 against the faster of the two cuBLAS orders, then lost at 128
 (39.10 vs 22.78 µs). It used a different GPU schedule and timed host
-submission too. The new measurements use CuPy 14.2 and CUDA 13.2.
+submission too. The CUDA measurements use CuPy 14.2 and CUDA 13.2.
 
 ## Repeat the experiment
 

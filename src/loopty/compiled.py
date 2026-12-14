@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
+from ctypes import addressof, c_char
 from typing import Any
 
 import numpy as np
@@ -641,6 +642,7 @@ class Compiled:
         )
         prepared()
         prepared._bound = _bind_host(executor, call)
+        prepared._layout_only = self._layout_key(supplied) is not None
         return prepared
 
     def _supplied(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -1205,8 +1207,6 @@ def _bind_host(executor, call):
     bind a single direct call on the original buffers. More elaborate launch
     plans, packing, copied arguments and unknown Loopy APIs keep the executor.
     """
-    from ctypes import addressof, c_char
-
     from loopy.target.c import c_execution as host
 
     try:
@@ -1243,28 +1243,40 @@ def _bind_host(executor, call):
     except (AttributeError, TypeError, ValueError, NotImplementedError):
         return None
 
+    return _Direct(fn, pointers, buffers, getattr(kernel, "code", ""))
+
+
+class _Direct:
+    """One checked ABI binding. Keep the library and array owners alive."""
+
+    def __init__(self, fn, pointers, buffers, source):
+        self.fn = fn
+        self.pointers = pointers
+        self.buffers = buffers
+        self.source = source
+
+    def __call__(self):
+        _check_buffers(self.buffers)
+        self.fn(*self.pointers)
+
+
+def _check_buffers(buffers, borrow=c_char.from_buffer):
     # Borrow a single byte to query the current address of writable C arrays.
     # Never retain the view across calls. Even an array with the same shape
     # can have moved after a resize. Read-only inputs need the NumPy path.
-    borrow = c_char.from_buffer
-
-    def run():
-        for a, address, shape, strides, dtype, writable, direct in buffers:
-            # Matching strides, shape and dtype imply unchanged contiguity.
-            # Cache the address query choice, never the result of that query.
-            if (
-                a.shape != shape
-                or a.strides != strides
-                or a.dtype != dtype
-                or a.flags.writeable != writable
-            ):
-                raise ValueError("prepared buffer changed layout, prepare again")
-            current = addressof(borrow(a)) if direct else a.ctypes.data
-            if current != address:
-                raise ValueError("prepared buffer changed layout, prepare again")
-        fn(*pointers)
-
-    return run
+    for a, address, shape, strides, dtype, writable, direct in buffers:
+        # Matching strides, shape and dtype imply unchanged contiguity.
+        # Cache the address query choice, never the result of that query.
+        if (
+            a.shape != shape
+            or a.strides != strides
+            or a.dtype != dtype
+            or a.flags.writeable != writable
+        ):
+            raise ValueError("prepared buffer changed layout, prepare again")
+        current = addressof(borrow(a)) if direct else a.ctypes.data
+        if current != address:
+            raise ValueError("prepared buffer changed layout, prepare again")
 
 
 class Prepared:
@@ -1296,6 +1308,7 @@ class Prepared:
         self.results = results
         self._context = context
         self._bound = None
+        self._layout_only = False
         self._plain = not (heap or flags or checks)
 
     def __repr__(self) -> str:

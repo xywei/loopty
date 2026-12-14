@@ -4,6 +4,7 @@ Run with Python, Loopty, Lanky, NumPy and GCC. No sibling examples needed.
   python step_02.py                        # mathematical and C checks only
   python step_02.py --lean                 # also verify the algebra in Lean 4
   OPENBLAS_NUM_THREADS=1 python step_02.py --cpu 8 16 32 64 128 256
+  python step_02.py --emit-cuda 128         # inspect CUDA without a device
   python step_02.py --gpu 8 16 32 64 128 256
 
 CPU timings need one core, LP64 libopenblas.so.0 and AVX2 with FMA.
@@ -20,6 +21,8 @@ import random
 import subprocess
 import tempfile
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
@@ -29,9 +32,11 @@ from lanky import claim
 from lanky.prelude import Fin, Fn, Nat, Real
 
 from loopty import Arr, Schedule, kernel, reduce_sum
+from loopty.execution import ExecutionPlan
 from loopty.executor import emit_code
 from loopty.proof_gate import proof_gate
 from loopty.stdlib.fragments import fragment, split_sum
+from loopty.stdlib.warp import WarpSum, address, exchange
 
 
 # 1. WHAT to compute. Fin[n] names the integers 0 through n-1.
@@ -501,144 +506,41 @@ def gpu_layout(plan, n, *, parts=8, h=1, w=2, order="blocked"):
     )
 
 
-def _address(name, layout):
-    # Let isl print the same index expressions it checked above, with the
-    # bounds of the registers and instruction grid as its assumptions.
-    import islpy as isl
-
-    domain = layout.accesses.source
-    param = isl.dim_type.param
-    context = domain.move_dims(param, 0, isl.dim_type.set, 0, 4)
-    builder = isl.AstBuild.from_context(context)
-    row, col = (
-        builder.expr_from_pw_aff(
-            e.move_dims(param, 0, isl.dim_type.in_, 0, 4)
-        ).to_C_str()
-        for e in layout.indices
+def _small_fragments():
+    # In the 8 x 8 instruction each lane supplies one value per input.
+    # Four lanes share a row. The output gives each lane a pair of columns.
+    operand = fragment(
+        (8, 4), lanes=32, slots=1, at=lambda lane, r: (lane // 4, lane % 4)
     )
-    # Combine row offsets before multiplying by the leading dimension.
-    # This reduces address arithmetic in the SM90 build of this example.
+    result = fragment(
+        (8, 8),
+        lanes=32,
+        slots=2,
+        at=lambda lane, r: (lane // 4, 2 * (lane % 4) + r),
+    )
     return (
-        f"#define {name}(base_i,base_j,lane,slot,tile0,tile1) "
-        f"((base_i+({row}))*N+base_j+({col}))"
+        operand.repeat((1, 1), axes=(0, None)),
+        operand.repeat((1, 1), axes=(None, 0)),
+        result.repeat((1, 1), axes=(0, 1)),
     )
 
 
-def split_source(n, division, *layouts):
-    # These constants set the actual CUDA loop starts, increments and trip
-    # counts. A barrier and the final addition loop remain hand-written.
-    defines = [
-        f"#define N {n}",
-        f"#define P {division.parts}",
-        f"#define PART_STRIDE {division.part_stride}",
-        f"#define STEP {division.step}",
-        f"#define ROUNDS {division.rounds}",
-    ]
-    if layouts:
-        left, right, output = layouts
-        rows, cols = output.shape
-        defines.extend(
-            [
-                f"#define H {rows // 16}",
-                f"#define W {cols // 8}",
-                _address("LEFT", left),
-                _address("RIGHT", right),
-                _address("OUT", output),
-            ]
-        )
-    return "\n".join(defines) + "\n" + CUDA
-
-
-CUDA = r"""
-// Lane 4*g+q supplies position q in row g of each input fragment.
-// It owns adjacent output columns 2*q and 2*q+1 of row g. Each row
-// therefore has four owners writing disjoint pairs. Every lane must
-// enter the instruction, even if its contribution happens to be zero.
-__device__ __forceinline__ void tile(
-        const double *L, const double *R, double *C) {
-    int lane = threadIdx.x % 32, g = lane / 4, q = lane % 4;
-    double x=0, y=0;
-    #pragma unroll
-    for(int k=0;k<N;k+=4) {
-        double a = L[g*N+k+q], b = R[g*N+k+q];
+# Each of these two instruction bodies performs ONE chunk of a sum. WarpSum
+# supplies the loop over chunks and the final stores. It builds the address
+# macros from the checked fragment maps. Inspect the exact code with
+# python step_02.py --emit-cuda 128. You do not need CUDA to generate it.
+_SMALL = r"""
+        double a=L[LEFT(i,k,lane,0,0,0)], b=R[RIGHT(j,k,lane,0,0,0)];
+        double *d=acc[0][0];
         asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 "
                      "{%0,%1}, {%2}, {%3}, {%0,%1};"
-                     : "+d"(x), "+d"(y) : "d"(a), "d"(b));
-    }
-    C[g*N+2*q]=x;
-    C[g*N+2*q+1]=y;
-}
+                     : "+d"(d[0]), "+d"(d[1]) : "d"(a), "d"(b));
+"""
 
-// Two launches on one stream. The second starts only after the first
-// finishes. Each block has one warp. Blocks can run in any order.
-extern "C" __global__ void stage(
-        const double *L, const double *R, double *C) {
-    int i = blockIdx.y*8, j = blockIdx.x*8;
-    tile(L+i*N, R+j*N, C+i*N+j);
-}
-
-// Alternative: one block per eight output columns j. Block-local scratch
-// holds only the eight rows of T needed there. Each warp writes eight
-// columns of that panel, then reads the whole panel to finish eight rows
-// of Y. A block barrier makes every write visible to every reader.
-extern "C" __global__ void fused(
-        const double *A, const double *U, const double *B, double *Y) {
-    __shared__ double panel[8*N];
-    int j = blockIdx.x*8, i = (threadIdx.x/32)*8;
-    tile(B+j*N, U+i*N, panel+i);
-    __syncthreads();
-    tile(A+i*N, panel, Y+i*N+j);
-}
-// For a long dot product, divide the terms among P warps. Each warp
-// owns chunks numbered warp, warp+P, ... . Quotient and remainder
-// prove that every group of four terms belongs to exactly one warp.
-// Each lane writes two partial sums. The first warp combines them after
-// a block barrier. This changes FP64 grouping, so check every result.
-#if defined(P) && !defined(H)
-extern "C" __global__ void partial(
-        const double *L, const double *R, double *C) {
-    unsigned warp=threadIdx.x/32, lane=threadIdx.x%32, g=lane/4, q=lane%4;
-    unsigned i=blockIdx.y*8+g, j=blockIdx.x*8;
-    double x=0, y=0;
-    #pragma unroll
-    for (int k=warp*PART_STRIDE;k<N;k+=STEP) {
-        double a=L[i*N+k+q], b=R[(j+g)*N+k+q];
-        asm volatile("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 "
-                     "{%0,%1}, {%2}, {%3}, {%0,%1};"
-                     : "+d"(x), "+d"(y) : "d"(a), "d"(b));
-    }
-    __shared__ double sx[P][32], sy[P][32];
-    sx[warp][lane]=x;
-    sy[warp][lane]=y;
-    __syncthreads();
-    if (warp==0) {
-        #pragma unroll
-        for (int r=1;r<P;r++) {
-            x+=sx[r][lane];
-            y+=sy[r][lane];
-        }
-        C[i*N+j+2*q]=x;
-        C[i*N+j+2*q+1]=y;
-    }
-}
-#endif
-#if defined(H) && defined(W)
-
-// Reuse fragments. A warp loads a 16x8 A fragment and a B fragment
-// for each group of 8 columns. H and W count fragments. Increasing W
-// reuses each A value W times. Increasing H reuses each B value H times.
-// With fewer tiles there are also fewer warps to keep the device busy.
-extern "C" __global__ void wide_partial(
-        const double *L, const double *R, double *C) {
-    unsigned warp=threadIdx.x/32, lane=threadIdx.x%32;
-    unsigned i=blockIdx.y*(16*H), j=blockIdx.x*(8*W);
-    double acc[H][W][4] = {};
-    // Compare interleaved chunks with consecutive intervals. Both cover
-    // [0,N) exactly, as 8*P divides N. Consecutive intervals change
-    // rounding again but can reuse neighboring memory transactions.
-    #pragma unroll
-    for (int z=0;z<ROUNDS;z++) {
-        int k=warp*PART_STRIDE + z*STEP;
+# In the wider version a warp computes H rows by W columns of instruction
+# tiles. Load each left fragment once per tile row and each right fragment
+# once per tile column, then feed every pair to a tensor instruction.
+_WIDE = r"""
         double a[H][4], b[W][2];
         #pragma unroll
         for (int x=0;x<H;x++) {
@@ -664,34 +566,185 @@ extern "C" __global__ void wide_partial(
                         "d"(b[y][0]), "d"(b[y][1]));
             }
         }
-    }
-    // Same split across warps as partial(). A fixed (x,y,r) is
-    // contiguous across the 32 lanes of one warp in shared memory.
-    __shared__ double sums[H][W][4][P][32];
-    #pragma unroll
-    for(int x=0;x<H;x++)
-        for(int y=0;y<W;y++)
-            for(int r=0;r<4;r++)
-                sums[x][y][r][warp][lane]=acc[x][y][r];
-    __syncthreads();
-    // Share the final work too. Each pair number identifies one of
-    // H*W fragments and one of its two groups of eight rows. Assign
-    // pair numbers by remainder modulo P, exactly once per group.
-    for(unsigned pair=warp;pair<H*W*2;pair+=P) {
-        int x=pair/(2*W), y=(pair/2)%W, r=(pair%2)*2;
-        double left=0, right=0;
-        #pragma unroll
-        for(int w=0;w<P;w++) {
-            left+=sums[x][y][r][w][lane];
-            right+=sums[x][y][r+1][w][lane];
-        }
-        unsigned pos=OUT(i,j,lane,r,x,y);
-        // cudaMalloc is aligned and pos is even.
-        *reinterpret_cast<double2 *>(C+pos)=make_double2(left,right);
-    }
-}
-#endif
 """
+
+
+def _source(n, fold, left, right, *, fused=False):
+    # Both passes read rows of L and R with pitch N. The CUDA grids cover
+    # the output rectangle exactly, so no lane skips the collective.
+    rows, cols = fold.output.shape
+    if n != fold.split.extent or n % rows or n % cols:
+        raise ValueError("require whole tiles and a reduction covering the row")
+    _, slots, h, w = fold.extents
+    chunk = fold.split.chunk
+    if (
+        (chunk, slots, rows, cols) not in ((4, 2, 8, 8), (8, 4, 16 * h, 8 * w))
+        or left.shape != (rows, chunk)
+        or right.shape != (cols, chunk)
+    ):
+        raise ValueError("expected matching FP64 instruction fragments")
+    update = _SMALL if chunk == 4 else _WIDE
+    code = "\n".join(
+        (
+            f"#define N {n}",
+            fold.header(),
+            address("LEFT", left),
+            address("RIGHT", right),
+        )
+    )
+    args = "(const double *L, const double *R, double *C)"
+    body = fold.emit(update)
+    if fused:
+        # One block owns a whole panel. Every warp writes a disjoint
+        # column strip of the transposed intermediate. The block barrier
+        # orders those publications before all warps consume the panel.
+        return (
+            code
+            + f"""
+__device__ __forceinline__ void tile{args} {{
+    const int i=0, j=0;
+    {body}
+}}
+extern "C" __global__ void fused(
+        const double *A, const double *U, const double *B, double *Y) {{
+    __shared__ double panel[{cols}*N];
+    int j=blockIdx.x*{cols}, i=(threadIdx.x/32)*{rows};
+    tile(B+j*N,U+i*N,panel+i);
+    __syncthreads();
+    tile(A+i*N,panel,Y+i*N+j);
+}}
+"""
+        )
+    name = _entry(fold)
+    return (
+        code
+        + f"""
+extern "C" __global__ void {name}{args} {{
+    unsigned i=blockIdx.y*{rows}, j=blockIdx.x*{cols};
+    {body}
+}}
+"""
+    )
+
+
+def _entry(fold):
+    if fold.split.chunk == 8:
+        return "wide_partial"
+    return "stage" if fold.split.parts == 1 else "partial"
+
+
+def split_source(n, division, *layouts):
+    """Inspect a two-launch kernel, with optional wider operand layouts."""
+    left, right, out = layouts or _small_fragments()
+    return _source(n, WarpSum(division, out), left, right)
+
+
+@dataclass(frozen=True)
+class GPUProgram:
+    name: str
+    source: str
+    entry: str
+    grid: tuple[int, ...]
+    threads: int
+    scratch_bytes: int
+    handoff: ExecutionPlan
+
+    def bind(self, cp, a, u, b, v, y):
+        # The calls run on one stream. Each output has exactly one
+        # owner. A second launch sees the entire previous result.
+        kernel = cp.RawKernel(self.source, self.entry)
+        args = ((a, u, b, y),) if self.entry == "fused" else ((b, u, v), (a, v, y))
+
+        def run():
+            for arrays in args:
+                kernel(self.grid, (self.threads,), arrays)
+
+        return run
+
+
+@cache
+def _factored_kernel():
+    # This adapter implements exactly the two assignments derived above,
+    # including the orientation of B, U and V. Reject other rewrites.
+    return Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",)).kernel
+
+
+def gpu_program(plan, n, *, tile=(8, 8), parts=1, order="cyclic", fused=False):
+    """Lower this example's factored square product. No GPU is needed here."""
+    if plan.kernel != _factored_kernel():
+        raise ValueError("expected the factored schedule before panel tiling")
+    if type(n) is not int or n not in (8, 16, 32, 64, 128, 256):
+        raise ValueError("choose a benchmark size from 8 through 256")
+    if type(parts) is not int or parts < 1:
+        raise ValueError("expected a positive warp count")
+    if fused and (tile != (8, 8) or parts != 1):
+        raise ValueError("the fused panel uses one warp per 8 x 8 tile")
+    if tile == (8, 8):
+        _, split = gpu_sums(plan, n, parts, 4, order)
+        left, right, out = _small_fragments()
+        name = "staged" if parts == 1 else f"split{parts}"
+    elif tile in ((16, 16), (32, 16)):
+        _, split, left, right, out = gpu_layout(
+            plan, n, parts=parts, h=tile[0] // 16, w=tile[1] // 8, order=order
+        )
+        name = f"warp{tile[0]}x{tile[1]}s{parts}" + ("c" if order == "blocked" else "")
+    else:
+        raise ValueError("choose a tile of 8 x 8, 16 x 16 or 32 x 16")
+
+    fold = WarpSum(split, out)
+    rows, cols = out.shape
+    # Divide the output into complete tiles. Each block is independent.
+    # Fusing gives each block ALL the row tiles of a column panel.
+    if fused:
+        warps = n // rows
+        users = tuple(range(warps))
+        handoff = exchange("panel", (users,) * warps)
+        handoff.check().require()
+        return GPUProgram(
+            "fused",
+            _source(n, fold, left, right, fused=True),
+            "fused",
+            (n // cols,),
+            32 * warps,
+            cols * n * 8,
+            handoff,
+        )
+    # Otherwise P warps compute partial sums. Each publishes its own
+    # partials to shared memory. After the barrier, pair t belongs to
+    # warp t % P. That warp adds all P contributions in part order.
+    return GPUProgram(
+        name,
+        _source(n, fold, left, right),
+        _entry(fold),
+        (n // cols, n // rows),
+        fold.threads,
+        fold.scratch_bytes,
+        fold.handoff(),
+    )
+
+
+def selected(plan, n):
+    # Fixed choices from the Hopper study, selected before testing fresh
+    # inputs. These are examples of tuning decisions, not portable defaults.
+    if n <= 32:
+        return gpu_program(plan, n, fused=True)
+    if n == 64:
+        return gpu_program(plan, n, parts=8)
+    rows = 16 if n == 128 else 32
+    return gpu_program(plan, n, tile=(rows, 16), parts=8, order="blocked")
+
+
+def candidates(plan, n, wide):
+    yield gpu_program(plan, n)
+    yield gpu_program(plan, n, fused=True)
+    if n >= 64:
+        for parts in (2, 4, 8, 16):
+            yield gpu_program(plan, n, parts=parts)
+    if n >= 128 and wide:
+        for tile in ((16, 16), (32, 16)):
+            for parts in (4, 8):
+                for order in ("cyclic", "blocked"):
+                    yield gpu_program(plan, n, tile=tile, parts=parts, order=order)
 
 
 @contextmanager
@@ -703,18 +756,6 @@ def gpu(plan, n, data):
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
         a, u, b, v, y = map(cp.asarray, data)
-        source = f"#define N {n}\n" + CUDA
-        stage = cp.RawKernel(source, "stage")
-        fused = cp.RawKernel(source, "fused")
-        blocks = n // 8
-
-        def staged():
-            stage((blocks, blocks), (32,), (b, u, v))
-            stage((blocks, blocks), (32,), (a, v, y))
-
-        def together():
-            fused((blocks,), (32 * blocks,), (a, u, b, y))
-
         # CuPy's high-level wrappers can reject stream capture. Bind a
         # dedicated cuBLAS handle to this stream before recording the graph.
         major = cp.cuda.runtime.runtimeGetVersion() // 1000
@@ -763,41 +804,18 @@ def gpu(plan, n, data):
             # A CUDA graph records an entire batch, keeping Python dispatch
             # outside the measured device interval. Keep kernels and arrays
             # alive in 'calls' until after the last graph replay.
+            wide = int(cp.cuda.Device().compute_capability) >= 90
+            programs = iter(candidates(plan, n, wide))
+            # Preserve insertion order for the seeded timing comparison.
+            staged, fused = next(programs), next(programs)
             calls = {
-                "staged": staged,
-                "fused": together,
+                staged.name: staged.bind(cp, a, u, b, v, y),
+                fused.name: fused.bind(cp, a, u, b, v, y),
                 "cuBLAS-1": left,
                 "cuBLAS-0": right,
             }
-            if n >= 64:
-                for warps in (2, 4, 8, 16):
-                    _, division = gpu_sums(plan, n, warps, 4, "cyclic")
-                    kernel = cp.RawKernel(split_source(n, division), "partial")
-
-                    def split_k(fn=kernel, workers=32 * warps):
-                        fn((blocks, blocks), (workers,), (b, u, v))
-                        fn((blocks, blocks), (workers,), (a, v, y))
-
-                    calls[f"split{warps}"] = split_k
-            if n >= 128 and int(cp.cuda.Device().compute_capability) >= 90:
-                for h, w in ((1, 2), (2, 2)):
-                    for p in (4, 8):
-                        if h * w * p > 48:
-                            continue
-                        for suffix, order in (("", "cyclic"), ("c", "blocked")):
-                            _, division, left_map, right_map, out = gpu_layout(
-                                plan, n, parts=p, h=h, w=w, order=order
-                            )
-                            code = split_source(n, division, left_map, right_map, out)
-                            kernel = cp.RawKernel(code, "wide_partial")
-                            rows, cols = out.shape
-                            grid = (n // cols, n // rows)
-
-                            def larger(fn=kernel, workers=32 * p, tiles=grid):
-                                fn(tiles, (workers,), (b, u, v))
-                                fn(tiles, (workers,), (a, v, y))
-
-                            calls[f"warp{16 * h}x{8 * w}s{p}{suffix}"] = larger
+            for candidate in programs:
+                calls[candidate.name] = candidate.bind(cp, a, u, b, v, y)
             graphs = {}
             repeats = 64
             for name, call in calls.items():
@@ -881,20 +899,41 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cpu", nargs="+", type=int)
     mode.add_argument("--gpu", nargs="+", type=int)
+    mode.add_argument("--emit-cuda", type=int, choices=(8, 16, 32, 64, 128, 256))
     parser.add_argument("--seed", type=int, default=29)
     parser.add_argument("--mkl", action="store_true")
     parser.add_argument(
         "--lean", action="store_true", help="check the finite-sum proof"
     )
     args = parser.parse_args()
+    if args.lean and args.emit_cuda is not None:
+        parser.error("run --lean separately to keep the CUDA output clean")
     if args.lean:
         subprocess.run(["lean", "--stdin"], input=PROOF, text=True, check=True)
         print("Lean accepted the algebra under the three stated laws.")
+    if args.emit_cuda is not None:
+        plan = Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",))
+        program = selected(plan, args.emit_cuda)
+        print(f"// {program.name} grid={program.grid} threads={program.threads}")
+        print(program.source)
+        return
     plan = check()
     for n in args.cpu or args.gpu or []:
         if n not in (8, 16, 32, 64, 128, 256):
             parser.error("use 8, 16, 32, 64, 128 or 256")
         compare(plan, args, n)
+
+
+def timelines():
+    # The execution diagrams model one block. The small panel shares
+    # every publication with every warp. The split at 64 sends each
+    # warp's partial values to a single warp for final addition.
+    from loopty.stdlib.progress import Protocol
+
+    plan = Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",))
+    for n in (16, 64):
+        program = selected(plan, n)
+        yield f"Side {n} · {program.name}", Protocol(program.handoff)
 
 
 def implementation():
@@ -903,7 +942,10 @@ def implementation():
     plan = Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",))
     first, _, left, right, output = gpu_layout(plan, 128)
     terms = tuple(first.terms(3))
+    program = selected(plan, 128)
     return {
+        "One block at side 128": f"{program.threads} threads and "
+        f"{program.scratch_bytes:,} shared bytes.",
         "GPU mapping at side 128": f"Warp 3 adds "
         f"terms {min(terms)} through {max(terms)}.",
         "Operand reuse": f"Each left value feeds {left.reuse} instructions "

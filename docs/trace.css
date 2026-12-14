@@ -17,3 +17,10 @@
 #trace .trace-how summary{cursor:pointer;font-weight:bold;color:#075649}
 #trace .trace-how[open] summary{margin-bottom:1em}
 #trace .trace-how p{margin:.25em 0 .8em}
+#trace .trace-switch{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.5rem}
+#trace .trace-switch button{background:#ebf5f1;font-size:.8rem}
+#trace .trace-switch button:before{content:"↳ "}
+#trace #portable{--rule:#abc9c1;--green:#075649;padding:.7rem}
+#trace #portable button{margin:.2rem;overflow-wrap:anywhere}
+#trace #portable button[aria-pressed=true]{color:white;background:#075649}
+#trace #portable pre{color:#183b35;overflow-wrap:anywhere}

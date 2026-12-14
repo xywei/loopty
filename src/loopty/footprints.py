@@ -166,17 +166,22 @@ def footprint(
         raise ValueError("footprint needs a read-only non-ragged input")
     if schedule.substituted or term.reflected or term.evaluations:
         raise ValueError("footprint requires direct reads on exact affine domains")
+    return _grouped(schedule, name, typ, at, window.accesses(term, name, term.stmts))
+
+
+def _grouped(schedule, name, typ, at, accesses):
+    """Use the same projection for exact input and output cell sets."""
     axes = tuple(schedule._loop(axis, "footprint") for axis in at)
     if len(set(axes)) != len(axes):
         raise ValueError("a tile axis was selected twice")
     origin, current = schedule._origin_layout, schedule._layout
     result = None
-    for access in window.accesses(term, name, term.stmts):
+    for access in accesses:
         stmt = access.stmt
         reads = _exact_access(access, origin, name)
         coords = current.coords[stmt.id]
         if not set(axes) <= set(coords):
-            raise ValueError(f"every reader of {name} must run on all tile axes")
+            raise ValueError(f"every access to {name} must run on all tile axes")
         target = ", ".join(f"x{coords.index(axis)}" for axis in axes)
         tile = isl.Map(f"{{ [{current.dims('x')}] -> [{target}] }}")
         here = schedule._reindex.apply_range(tile).intersect_domain(schedule._origin)

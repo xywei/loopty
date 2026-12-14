@@ -19,6 +19,17 @@
   for (const {title} of timelines) {
     select.add(new Option("Execution · "+title, select.options.length));
   }
+  if (timelines.length) {
+    const jump = add(root, "div", "", "trace-switch");
+    for (const [i,timeline] of timelines.entries()) {
+      const b = add(jump, "button", timeline.title);
+      b.onclick = () => {
+        select.value = traces.length+i;
+        select.onchange();
+        inspector.open = true;
+      };
+    }
+  }
   const back = add(header, "button", "← Back");
   const next = add(header, "button", "Next →");
   const last = add(header, "button", "Result");
@@ -29,9 +40,22 @@
   const view = add(root, "div", "");
   view.setAttribute("aria-live", "polite");
 
+  const inspector = add(root, "details", "", "trace-how");
+  add(inspector, "summary", "Inspect values, execution and evidence");
+  add(inspector, "div", "").id = "portable";
+  let active;
+  function inspect() {
+    if (inspector.open && active) {
+      root.dispatchEvent(new CustomEvent('inspect-event', {detail: active}));
+    }
+  }
+  inspector.ontoggle = inspect;
+
   function action(timeline, i) {
     const {steps, progress} = timeline;
     const {event, needs, held} = steps[i];
+    active = {graph:timeline.graph, event:event.name};
+    inspect();
     add(view, "strong", "Event "+(i+1)+" of "+steps.length+" · worker "+event.agent);
     add(view, "code", event.name, "trace-edit");
     const row = add(view, "div", "", "trace-flow");
@@ -68,6 +92,7 @@
     progress.value = i;
     view.replaceChildren();
     progress.setAttribute("aria-label", timeline ? "Execution event" : "Schedule edit");
+    inspector.hidden = !timeline;
     if (timeline) return action(timeline, i);
     add(view, "strong", (i === 0 ? "Starting point" : "Edit "+i+" of "+end));
     add(view, "code", step.edit, "trace-edit");

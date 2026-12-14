@@ -2,6 +2,429 @@
   "timelines": [
     {
       "title": "scratchpad",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/send/a": [
+                "send/a",
+                "Agent a"
+              ],
+              "var/slot/a": [
+                "slot/a",
+                "Variable or resource"
+              ],
+              "var/x/a": [
+                "x/a",
+                "Variable or resource"
+              ],
+              "step/send/b": [
+                "send/b",
+                "Agent b"
+              ],
+              "var/slot/b": [
+                "slot/b",
+                "Variable or resource"
+              ],
+              "var/x/b": [
+                "x/b",
+                "Variable or resource"
+              ],
+              "step/send/c": [
+                "send/c",
+                "Agent c"
+              ],
+              "var/slot/c": [
+                "slot/c",
+                "Variable or resource"
+              ],
+              "var/x/c": [
+                "x/c",
+                "Variable or resource"
+              ],
+              "step/send/d": [
+                "send/d",
+                "Agent d"
+              ],
+              "var/slot/d": [
+                "slot/d",
+                "Variable or resource"
+              ],
+              "var/x/d": [
+                "x/d",
+                "Variable or resource"
+              ],
+              "step/receive/a": [
+                "receive/a",
+                "Agent a"
+              ],
+              "var/y/a": [
+                "y/a",
+                "Variable or resource"
+              ],
+              "step/receive/b": [
+                "receive/b",
+                "Agent b"
+              ],
+              "var/y/b": [
+                "y/b",
+                "Variable or resource"
+              ],
+              "step/receive/c": [
+                "receive/c",
+                "Agent c"
+              ],
+              "var/y/c": [
+                "y/c",
+                "Variable or resource"
+              ],
+              "step/receive/d": [
+                "receive/d",
+                "Agent d"
+              ],
+              "var/y/d": [
+                "y/d",
+                "Variable or resource"
+              ]
+            },
+            "edges": [
+              [
+                "step/send/a",
+                "var/slot/a",
+                "write"
+              ],
+              [
+                "var/x/a",
+                "step/send/a",
+                "read"
+              ],
+              [
+                "step/send/b",
+                "var/slot/b",
+                "write"
+              ],
+              [
+                "var/x/b",
+                "step/send/b",
+                "read"
+              ],
+              [
+                "step/send/c",
+                "var/slot/c",
+                "write"
+              ],
+              [
+                "var/x/c",
+                "step/send/c",
+                "read"
+              ],
+              [
+                "step/send/d",
+                "var/slot/d",
+                "write"
+              ],
+              [
+                "var/x/d",
+                "step/send/d",
+                "read"
+              ],
+              [
+                "var/slot/b",
+                "step/receive/a",
+                "read"
+              ],
+              [
+                "step/receive/a",
+                "var/y/a",
+                "write"
+              ],
+              [
+                "var/slot/a",
+                "step/receive/b",
+                "read"
+              ],
+              [
+                "step/receive/b",
+                "var/y/b",
+                "write"
+              ],
+              [
+                "var/slot/d",
+                "step/receive/c",
+                "read"
+              ],
+              [
+                "step/receive/c",
+                "var/y/c",
+                "write"
+              ],
+              [
+                "var/slot/c",
+                "step/receive/d",
+                "read"
+              ],
+              [
+                "step/receive/d",
+                "var/y/d",
+                "write"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/send/a": [
+                "send/a",
+                "Agent a"
+              ],
+              "step/send/b": [
+                "send/b",
+                "Agent b"
+              ],
+              "step/send/c": [
+                "send/c",
+                "Agent c"
+              ],
+              "step/send/d": [
+                "send/d",
+                "Agent d"
+              ],
+              "step/receive/a": [
+                "receive/a",
+                "Agent a"
+              ],
+              "step/receive/b": [
+                "receive/b",
+                "Agent b"
+              ],
+              "step/receive/c": [
+                "receive/c",
+                "Agent c"
+              ],
+              "step/receive/d": [
+                "receive/d",
+                "Agent d"
+              ]
+            },
+            "edges": [
+              [
+                "step/send/a",
+                "step/receive/a",
+                "agent order"
+              ],
+              [
+                "step/send/b",
+                "step/receive/b",
+                "agent order"
+              ],
+              [
+                "step/send/c",
+                "step/receive/c",
+                "agent order"
+              ],
+              [
+                "step/send/d",
+                "step/receive/d",
+                "agent order"
+              ],
+              [
+                "step/send/a",
+                "step/receive/a",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/a",
+                "step/receive/b",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/a",
+                "step/receive/c",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/a",
+                "step/receive/d",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/b",
+                "step/receive/a",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/b",
+                "step/receive/b",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/b",
+                "step/receive/c",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/b",
+                "step/receive/d",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/c",
+                "step/receive/a",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/c",
+                "step/receive/b",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/c",
+                "step/receive/c",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/c",
+                "step/receive/d",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/d",
+                "step/receive/a",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/d",
+                "step/receive/b",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/d",
+                "step/receive/c",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ],
+              [
+                "step/send/d",
+                "step/receive/d",
+                "sync (a, b, c, d) \u00b7 slot/a, slot/b, slot/c, slot/d"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "send/a \u2192 send/b \u2192 send/c \u2192 send/d \u2192 receive/a \u2192 receive/b \u2192 receive/c \u2192 receive/d"
+              ],
+              "candidate": [
+                "Candidate",
+                "send/a \u2192 send/b \u2192 send/c \u2192 send/d \u2192 receive/a \u2192 receive/b \u2192 receive/c \u2192 receive/d"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/send/a": [
+                "send/a",
+                "Agent a"
+              ],
+              "step/send/b": [
+                "send/b",
+                "Agent b"
+              ],
+              "step/send/c": [
+                "send/c",
+                "Agent c"
+              ],
+              "step/send/d": [
+                "send/d",
+                "Agent d"
+              ],
+              "step/receive/a": [
+                "receive/a",
+                "Agent a"
+              ],
+              "step/receive/b": [
+                "receive/b",
+                "Agent b"
+              ],
+              "step/receive/c": [
+                "receive/c",
+                "Agent c"
+              ],
+              "step/receive/d": [
+                "receive/d",
+                "Agent d"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/send/a",
+                "check",
+                "effects"
+              ],
+              [
+                "step/send/b",
+                "check",
+                "effects"
+              ],
+              [
+                "step/send/c",
+                "check",
+                "effects"
+              ],
+              [
+                "step/send/d",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/a",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/b",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/c",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/d",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
       "progress": {
         "prefix": [
           "send/a",
@@ -170,6 +593,369 @@
     },
     {
       "title": "direct",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/send/a": [
+                "send/a",
+                "Agent a"
+              ],
+              "var/slot/a": [
+                "slot/a",
+                "Variable or resource"
+              ],
+              "var/x/a": [
+                "x/a",
+                "Variable or resource"
+              ],
+              "step/send/b": [
+                "send/b",
+                "Agent b"
+              ],
+              "var/slot/b": [
+                "slot/b",
+                "Variable or resource"
+              ],
+              "var/x/b": [
+                "x/b",
+                "Variable or resource"
+              ],
+              "step/send/c": [
+                "send/c",
+                "Agent c"
+              ],
+              "var/slot/c": [
+                "slot/c",
+                "Variable or resource"
+              ],
+              "var/x/c": [
+                "x/c",
+                "Variable or resource"
+              ],
+              "step/send/d": [
+                "send/d",
+                "Agent d"
+              ],
+              "var/slot/d": [
+                "slot/d",
+                "Variable or resource"
+              ],
+              "var/x/d": [
+                "x/d",
+                "Variable or resource"
+              ],
+              "step/receive/a": [
+                "receive/a",
+                "Agent a"
+              ],
+              "var/y/a": [
+                "y/a",
+                "Variable or resource"
+              ],
+              "step/receive/b": [
+                "receive/b",
+                "Agent b"
+              ],
+              "var/y/b": [
+                "y/b",
+                "Variable or resource"
+              ],
+              "step/receive/c": [
+                "receive/c",
+                "Agent c"
+              ],
+              "var/y/c": [
+                "y/c",
+                "Variable or resource"
+              ],
+              "step/receive/d": [
+                "receive/d",
+                "Agent d"
+              ],
+              "var/y/d": [
+                "y/d",
+                "Variable or resource"
+              ]
+            },
+            "edges": [
+              [
+                "step/send/a",
+                "var/slot/a",
+                "write"
+              ],
+              [
+                "var/x/a",
+                "step/send/a",
+                "read"
+              ],
+              [
+                "step/send/b",
+                "var/slot/b",
+                "write"
+              ],
+              [
+                "var/x/b",
+                "step/send/b",
+                "read"
+              ],
+              [
+                "step/send/c",
+                "var/slot/c",
+                "write"
+              ],
+              [
+                "var/x/c",
+                "step/send/c",
+                "read"
+              ],
+              [
+                "step/send/d",
+                "var/slot/d",
+                "write"
+              ],
+              [
+                "var/x/d",
+                "step/send/d",
+                "read"
+              ],
+              [
+                "var/slot/b",
+                "step/receive/a",
+                "read"
+              ],
+              [
+                "step/receive/a",
+                "var/y/a",
+                "write"
+              ],
+              [
+                "var/slot/a",
+                "step/receive/b",
+                "read"
+              ],
+              [
+                "step/receive/b",
+                "var/y/b",
+                "write"
+              ],
+              [
+                "var/slot/d",
+                "step/receive/c",
+                "read"
+              ],
+              [
+                "step/receive/c",
+                "var/y/c",
+                "write"
+              ],
+              [
+                "var/slot/c",
+                "step/receive/d",
+                "read"
+              ],
+              [
+                "step/receive/d",
+                "var/y/d",
+                "write"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/send/a": [
+                "send/a",
+                "Agent a"
+              ],
+              "step/send/b": [
+                "send/b",
+                "Agent b"
+              ],
+              "step/send/c": [
+                "send/c",
+                "Agent c"
+              ],
+              "step/send/d": [
+                "send/d",
+                "Agent d"
+              ],
+              "step/receive/a": [
+                "receive/a",
+                "Agent a"
+              ],
+              "step/receive/b": [
+                "receive/b",
+                "Agent b"
+              ],
+              "step/receive/c": [
+                "receive/c",
+                "Agent c"
+              ],
+              "step/receive/d": [
+                "receive/d",
+                "Agent d"
+              ]
+            },
+            "edges": [
+              [
+                "step/send/a",
+                "step/receive/a",
+                "agent order"
+              ],
+              [
+                "step/send/b",
+                "step/receive/b",
+                "agent order"
+              ],
+              [
+                "step/send/c",
+                "step/receive/c",
+                "agent order"
+              ],
+              [
+                "step/send/d",
+                "step/receive/d",
+                "agent order"
+              ],
+              [
+                "step/send/a",
+                "step/receive/b",
+                "sync (a, b) \u00b7 slot/a"
+              ],
+              [
+                "step/send/b",
+                "step/receive/a",
+                "sync (b, a) \u00b7 slot/b"
+              ],
+              [
+                "step/send/c",
+                "step/receive/d",
+                "sync (c, d) \u00b7 slot/c"
+              ],
+              [
+                "step/send/d",
+                "step/receive/c",
+                "sync (d, c) \u00b7 slot/d"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "send/a \u2192 send/b \u2192 send/c \u2192 send/d \u2192 receive/a \u2192 receive/b \u2192 receive/c \u2192 receive/d"
+              ],
+              "candidate": [
+                "Candidate",
+                "send/a \u2192 send/b \u2192 send/c \u2192 send/d \u2192 receive/a \u2192 receive/b \u2192 receive/c \u2192 receive/d"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/send/a": [
+                "send/a",
+                "Agent a"
+              ],
+              "step/send/b": [
+                "send/b",
+                "Agent b"
+              ],
+              "step/send/c": [
+                "send/c",
+                "Agent c"
+              ],
+              "step/send/d": [
+                "send/d",
+                "Agent d"
+              ],
+              "step/receive/a": [
+                "receive/a",
+                "Agent a"
+              ],
+              "step/receive/b": [
+                "receive/b",
+                "Agent b"
+              ],
+              "step/receive/c": [
+                "receive/c",
+                "Agent c"
+              ],
+              "step/receive/d": [
+                "receive/d",
+                "Agent d"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/send/a",
+                "check",
+                "effects"
+              ],
+              [
+                "step/send/b",
+                "check",
+                "effects"
+              ],
+              [
+                "step/send/c",
+                "check",
+                "effects"
+              ],
+              [
+                "step/send/d",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/a",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/b",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/c",
+                "check",
+                "effects"
+              ],
+              [
+                "step/receive/d",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
       "progress": {
         "prefix": [
           "send/a",

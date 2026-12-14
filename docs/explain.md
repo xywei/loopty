@@ -169,3 +169,7 @@ fragment reuse and [Step 06](step-06.md) for mirror pairs. The HTML
 export of a repository example also includes the table marked with
 `<!-- timing caption -->` in its guide. Timings are historical observations.
 Building a lesson never launches a benchmark.
+
+[Step 07](step-07.md) pairs a schedule with two placements. Its
+`timelines()` yields each label and placement. Exporting the file
+keeps the event inspector available offline.
