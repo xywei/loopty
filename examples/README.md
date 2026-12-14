@@ -4107,6 +4107,8 @@ decided  isl            attention.py:204  sliding_window                running(
                                                                           so every cell but the first is stored by the block before it
 decided  isl            attention.py:204  sliding_window                running(sliding_window.o.j.outer, keep=('O', 'l')):
                                                                           every instance of sliding_window.o's statement has a block, so a running state reaches it
+decided  isl            attention.py:204  sliding_window                running(sliding_window.o.j.outer, keep=('O', 'l')):
+                                                                          every instance of sliding_window.o's statement has exactly one cell before its row's first block
 decided  isl            attention.py:204  sliding_window                O[b_0, h_0, i_0, t, e] is in bounds
                                                                           for every instance of O[b, h, i, t, e] = 0.0
                                                                           (attention.py:204, the cell before the row's first block)
@@ -4149,6 +4151,8 @@ tested   interpreter    attention.py:205  sliding_window                offset(s
                                                                           whatever m holds (rescaled_running_sum_between, exp_of_a_sum, distribute)
 decided  structure      attention.py:205  sliding_window                offset(sliding_window.s, by=running_max, keep='m'): sliding_window.o reads O
                                                                           and l as a ratio, so the factor exp(-m) cancels
+decided  isl            attention.py:205  sliding_window                offset(sliding_window.s, by=running_max, keep='m'):
+                                                                          every instance of sliding_window.o's statement has exactly one cell before its row's first block
 decided  isl            attention.py:205  sliding_window                m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
                                                                           (attention.py:205, the cell before the row's first block)
 decided  isl            attention.py:205  sliding_window                m[b_0, h_0, i_0, t] is in bounds for every instance of m[b, h, i, t] = sink[h]
@@ -4229,7 +4233,7 @@ tested   property-test  lanky.known       rescaled_running_sum_between  first : 
                                                                         | keeps: forall t in Fin(last + 1) where first <= t. kept[t + 1] == r[t]*kept[t] + w[t + 1]*g[t]
                                                                         |- kept[last + 1] == w[last + 1]*acc[last + 1]
 
-101 facts: 88 decided, 13 tested
+103 facts: 90 decided, 13 tested
 
 WITHOUT LEAN: running_sum_between, rescaled_running_sum_between and 37 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: running_sum_between, rescaled_running_sum_between and 3 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
@@ -4380,7 +4384,7 @@ tested                                     tested     loopy        attention.py:
 tested                                     tested     loopy        attention.py:127  dense           the scheduled run of dense agrees with the native run to the accuracy its types state
 tested                                     tested     loopy        attention.py:148  causal          the scheduled run of causal agrees with the native run to the accuracy its types state
 
-57 facts: 46 decided, 11 tested
+59 facts: 48 decided, 11 tested
 
 WITHOUT LEAN: 4 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: 3 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
