@@ -11,8 +11,8 @@ from examples.steps.step_02 import dense, panels, two_passes
 from examples.typed_gemm import matmul
 
 from loopty import Schedule
+from loopty.explain import explain
 from loopty.stdlib.coordinates import correspondence
-from loopty.stdlib.explain import explain
 
 
 @pytest.fixture(scope="module")

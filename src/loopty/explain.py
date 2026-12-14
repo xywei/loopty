@@ -13,9 +13,25 @@ from loopty.footprints import _at, _exact_access
 from loopty.handles import Array, Call, Kept, Statement
 from loopty.oracle import sample_point
 from loopty.schedule import Schedule, _replaying, _time_map
-from loopty.stdlib.coordinates import _traversal
 
 __all__ = ["Explanation", "Lifetime", "Visit", "explain"]
+
+
+def _traversal(schedule: Schedule, sid: str) -> isl.Map:
+    # Project the uniform instance space down to this statement's axes,
+    # permuted from canonical storage order into the schedule's loop order.
+    layout = schedule._layout
+    coords = layout.coords[sid]
+    axes = [name for name in schedule.order if name in coords]
+    if len(axes) != len(coords):
+        raise ValueError("expected all statement coordinates in the loop nest")
+    out = ", ".join(f"x{coords.index(name)}" for name in axes)
+    projection = isl.Map(
+        f"{{ [{layout.dims('x')}] -> [{out}] : s={layout.index(sid)} }}"
+    )
+    for i, name in enumerate(axes):
+        projection = projection.set_dim_name(isl.dim_type.out, i, name)
+    return schedule._reindex.intersect_domain(schedule._origin).apply_range(projection)
 
 
 def _label(values):

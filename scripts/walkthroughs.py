@@ -14,7 +14,7 @@ from pathlib import Path
 
 from lanky.check import import_path
 
-from loopty.stdlib.explain import Explanation
+from loopty.explain import Explanation
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"

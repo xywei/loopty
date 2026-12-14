@@ -7528,9 +7528,9 @@ class Schedule:
 
         Use source names in ``point``, give concrete ``sizes`` and, for
         multiple statements, select a writer with ``of=``. See
-        :func:`loopty.stdlib.explain.explain` for storage lifetime support.
+        :func:`loopty.explain.explain` for storage lifetime support.
         """
-        from loopty.stdlib.explain import explain
+        from loopty.explain import explain
 
         return explain(self, point=point, sizes=sizes, of=of)
 
