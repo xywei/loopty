@@ -52,3 +52,36 @@ def test_distributivity_proof():
     if not shutil.which("lean"):
         pytest.skip("Lean unavailable")
     subprocess.run(["lean", "--stdin"], input=PROOF, text=True, check=True)
+
+
+@pytest.mark.parametrize("step", ["02", "03", "04"])
+def test_trace_matches_program(step):
+    import json
+
+    from scripts.walkthroughs import generate
+
+    source = DOCS.parent / "examples" / "steps" / f"step_{step}.py"
+    data = json.loads((DOCS / f"step-{step}.json").read_text())
+    fresh = generate(source)
+    assert data["sha256"] == fresh["sha256"]
+    for trace, actual in zip(data["traces"], fresh["traces"], strict=True):
+        # Dict equality alone would miss a changed traversal order.
+        assert trace == actual
+        for visit, other in zip(trace["steps"], actual["steps"], strict=True):
+            assert list(visit["coordinates"] or {}) == list(other["coordinates"] or {})
+
+
+def test_export_with_program(tmp_path):
+    from html import unescape
+
+    from scripts.walkthroughs import export
+
+    program = DOCS.parent / "examples" / "steps" / "step_03.py"
+    dest = tmp_path / "lesson.html"
+    export(program, dest)
+    data = dest.read_text()
+    assert (
+        unescape(data.split('<pre id="source">')[1].split("</pre>")[0])
+        == program.read_text()
+    )
+    assert "script src=" not in data

@@ -8,6 +8,7 @@ import islpy as isl
 
 from loopty import window
 from loopty.affine_handles import _statements
+from loopty.explain import _traversal
 from loopty.footprints import _exact_access, _points_at
 from loopty.handles import Array, Call, Statement
 from loopty.order import _common_domain
@@ -69,23 +70,6 @@ class Correspondence:
     def image(self, *point: int, **sizes: int) -> tuple[tuple[int, ...], ...]:
         """Enumerate a small finite image in lexicographic order at concrete sizes."""
         return _points_at(self.relation, point, sizes)
-
-
-def _traversal(schedule: Schedule, sid: str) -> isl.Map:
-    # Project the uniform instance space down to this statement's axes,
-    # permuted from canonical storage order into the schedule's loop order.
-    layout = schedule._layout
-    coords = layout.coords[sid]
-    axes = [name for name in schedule.order if name in coords]
-    if len(axes) != len(coords):
-        raise ValueError("expected all statement coordinates in the loop nest")
-    out = ", ".join(f"x{coords.index(name)}" for name in axes)
-    projection = isl.Map(
-        f"{{ [{layout.dims('x')}] -> [{out}] : s={layout.index(sid)} }}"
-    )
-    for i, name in enumerate(axes):
-        projection = projection.set_dim_name(isl.dim_type.out, i, name)
-    return schedule._reindex.intersect_domain(schedule._origin).apply_range(projection)
 
 
 def _uses(before: Schedule, after: Schedule, producer: str, reader: str) -> isl.Map:

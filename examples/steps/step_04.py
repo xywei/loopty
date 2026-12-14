@@ -79,6 +79,7 @@ class Tile:
     stages: int = 3
     unroll: int = 3
     spare: bool = False
+    band: int = 8
 
     @property
     def slots(self):
@@ -98,6 +99,17 @@ OPTIONS = {
     "wide": Tile(rows=128, stages=2, unroll=2),
     "wide_spare": Tile(rows=128, stages=2, spare=True, unroll=3),
     "wide_three": Tile(rows=128),
+    "wide_six": Tile(rows=128, unroll=6),
+    "wide_four": Tile(rows=128, stages=4, unroll=4),
+    "four": Tile(stages=4, unroll=4),
+    **{
+        f"wide_s{s}u{u}": Tile(rows=128, stages=s, unroll=u)
+        for s in (4, 5, 6)
+        for u in (3, 5, 6)
+    },
+    **{f"s{s}u{u}": Tile(stages=s, unroll=u) for s in (4, 5) for u in (3, 5, 6)},
+    **{f"band{b}": Tile(band=b) for b in (1, 2, 4, 16)},
+    **{f"wide_band{b}": Tile(rows=128, unroll=6, band=b) for b in (1, 2, 4)},
     "small": Tile(cols=32, depth=16, stages=2, unroll=8),
 }
 
@@ -132,21 +144,21 @@ def check_layout(m, n, k, tile):
     if (
         tile not in OPTIONS.values()
         or min(m, n, k) <= 0
-        or m % (8 * h)
+        or m % (tile.band * h)
         or n % w
         or k % depth
         or max(m * n, m * k, k * n) >= 2**31
     ):
-        raise ValueError(
-            "need full groups of eight block rows, full panels and int32 offsets"
-        )
+        raise ValueError("need full bands of block rows, full panels and int32 offsets")
 
-    # Number blocks down a band of eight block rows, then across. Neighbors
+    # Number blocks down a band of block rows, then across. Neighbors
     # can reuse the same B data from cache. Division and remainder invert
     # this map. The set check also catches a repeated or missing rectangle.
+    band = tile.band
     blocks = (m // h) * (n // w)
     coords = {
-        (8 * (z // (8 * (n // w))) + z % 8, (z // 8) % (n // w)) for z in range(blocks)
+        (band * (z // (band * (n // w))) + z % band, (z // band) % (n // w))
+        for z in range(blocks)
     }
     assert coords == {(i, j) for i in range(m // h) for j in range(n // w)}
 
@@ -194,6 +206,7 @@ def cuda_source(n, k, tile):
         S=tile.stages,
         L=tile.slots,
         U=tile.unroll,
+        BAND=tile.band,
     )
     return (
         "".join(f"constexpr int {key} = {value};\n" for key, value in fields.items())
@@ -224,8 +237,8 @@ extern "C" __global__ void __launch_bounds__(128) linear_gpu(
     // These coordinates are nonnegative. Unsigned division and remainder
     // avoid sign corrections when the divisor is a power of two.
     unsigned z = blockIdx.x, t = threadIdx.x, lane = t % 32;
-    int i0 = (8 * (z / (8*(N/W))) + z%8) * H;
-    int j0 = ((z/8) % (N/W)) * W;
+    int i0 = (BAND * (z / (BAND*(N/W))) + z%BAND) * H;
+    int j0 = ((z/BAND) % (N/W)) * W;
     int i = t/64 * (H/2) + lane/4, j = (t/32)%2 * (W/2) + lane/4;
     constexpr int X = H/32, Y = W/16;
     double c[X][Y][4] = {};  // four running sums per lane per fragment
@@ -579,6 +592,9 @@ def compare(cp, stream, m, n, k, names, seed, rounds):
         for name in names:
             tile = OPTIONS[name]
             gpu = cp.RawKernel(cuda_source(n, k, tile), "linear_gpu")
+            # Larger rings need the explicit dynamic shared memory opt-in.
+            if tile.shared_bytes > 48 * 1024:
+                gpu.max_dynamic_shared_size_bytes = tile.shared_bytes
             grid = (m // tile.rows * (n // tile.cols),)
             calls[name] = partial(
                 gpu, grid, (128,), (a, b, bias, out), shared_mem=tile.shared_bytes
@@ -679,6 +695,15 @@ def main():
             names = list(OPTIONS) if args.sweep else [pick]
             result = compare(cp, stream, size, size, k, names, args.seed, args.rounds)
             print(json.dumps(result, allow_nan=False), flush=True)
+
+
+def walkthrough():
+    """Follow individual cells in the online diagram or print each report."""
+    plan = schedule(1024, 1024, 1024, OPTIONS["three"])
+    for i, j in ((133, 70), (63, 63), (64, 64)):
+        yield plan.explain(
+            point={"i": i, "j": j}, sizes={"m": 1024, "n": 1024, "k": 1024}
+        )
 
 
 if __name__ == "__main__":

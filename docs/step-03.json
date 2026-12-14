@@ -1,0 +1,497 @@
+{
+  "sha256": "68e7d20a120ac0353ff1d4b363ebbbf39738d03fb02179c00174182ff4c76ffe",
+  "traces": [
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 6,
+        "j": 34
+      },
+      "sizes": {
+        "m": 7,
+        "n": 35,
+        "k": 9
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 6,
+            "j": 34
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(matmul.m == 7)",
+          "coordinates": {
+            "i": 6,
+            "j": 34
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.n == 35)",
+          "coordinates": {
+            "i": 6,
+            "j": 34
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.k == 9)",
+          "coordinates": {
+            "i": 6,
+            "j": 34
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "with_host_isa(contract=True)",
+          "coordinates": {
+            "i": 6,
+            "j": 34
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "tile(matmul.i, matmul.j, 4, 32)",
+          "coordinates": {
+            "i.outer": 1,
+            "j.outer": 1,
+            "i.inner": 2,
+            "j.inner": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "interchange(matmul.j.outer, matmul.i.outer, matmul.i.inner, matmul.j.inner)",
+          "coordinates": {
+            "j.outer": 1,
+            "i.outer": 1,
+            "i.inner": 2,
+            "j.inner": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 0
+      },
+      "sizes": {
+        "m": 7,
+        "n": 35,
+        "k": 9
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0,
+            "j": 0
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(matmul.m == 7)",
+          "coordinates": {
+            "i": 0,
+            "j": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.n == 35)",
+          "coordinates": {
+            "i": 0,
+            "j": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.k == 9)",
+          "coordinates": {
+            "i": 0,
+            "j": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "with_host_isa(contract=True)",
+          "coordinates": {
+            "i": 0,
+            "j": 0
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "tile(matmul.i, matmul.j, 4, 32)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 0,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "interchange(matmul.j.outer, matmul.i.outer, matmul.i.inner, matmul.j.inner)",
+          "coordinates": {
+            "j.outer": 0,
+            "i.outer": 0,
+            "i.inner": 0,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 3,
+        "j": 31
+      },
+      "sizes": {
+        "m": 7,
+        "n": 35,
+        "k": 9
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 3,
+            "j": 31
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(matmul.m == 7)",
+          "coordinates": {
+            "i": 3,
+            "j": 31
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.n == 35)",
+          "coordinates": {
+            "i": 3,
+            "j": 31
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.k == 9)",
+          "coordinates": {
+            "i": 3,
+            "j": 31
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "with_host_isa(contract=True)",
+          "coordinates": {
+            "i": 3,
+            "j": 31
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "tile(matmul.i, matmul.j, 4, 32)",
+          "coordinates": {
+            "i.outer": 0,
+            "j.outer": 0,
+            "i.inner": 3,
+            "j.inner": 31
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "interchange(matmul.j.outer, matmul.i.outer, matmul.i.inner, matmul.j.inner)",
+          "coordinates": {
+            "j.outer": 0,
+            "i.outer": 0,
+            "i.inner": 3,
+            "j.inner": 31
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "C",
+      "statement": "S0",
+      "point": {
+        "i": 4,
+        "j": 32
+      },
+      "sizes": {
+        "m": 7,
+        "n": 35,
+        "k": 9
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 4,
+            "j": 32
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "assume(matmul.m == 7)",
+          "coordinates": {
+            "i": 4,
+            "j": 32
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.n == 35)",
+          "coordinates": {
+            "i": 4,
+            "j": 32
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "assume(matmul.k == 9)",
+          "coordinates": {
+            "i": 4,
+            "j": 32
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "assumption",
+              "assumed"
+            ]
+          ],
+          "description": "Restrict the sizes for which the schedule is valid."
+        },
+        {
+          "edit": "with_host_isa(contract=True)",
+          "coordinates": {
+            "i": 4,
+            "j": 32
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "tile(matmul.i, matmul.j, 4, 32)",
+          "coordinates": {
+            "i.outer": 1,
+            "j.outer": 1,
+            "i.inner": 0,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "interchange(matmul.j.outer, matmul.i.outer, matmul.i.inner, matmul.j.inner)",
+          "coordinates": {
+            "j.outer": 1,
+            "i.outer": 1,
+            "i.inner": 0,
+            "j.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

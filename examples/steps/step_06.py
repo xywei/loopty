@@ -21,6 +21,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.math import cosh, sinh, sqrt
+from loopty.stdlib.symmetry import reflect
 
 
 # 1. Integrate dx/sqrt(1+(x-offset)^2) from sinh(-1) to sinh(1).
@@ -129,17 +130,17 @@ def check(nodes, width, timing=False):
     # Pairing i with nodes-1-i therefore proves the two ray sums equal
     # over the reals. Mirroring reverses summation order in FP64. Guard
     # both assumptions and keep the middle ray exactly once for odd widths.
-    if np.array_equal(t, -t[::-1]) and np.array_equal(offset, -offset[::-1]):
-        split = (width + 1) // 2
-        half = (
-            scheduled().compiled().prepare(t=t, offset=offset[:split], out=out[:split])
-        )
-
-        def reflect():
-            half()
-            out[split:] = out[: width // 2][::-1]
-
-        calls["Loopty reflected"] = reflect
+    # realize grants permission to regroup a floating-point sum. reflect
+    # checks the actual scheduled expression and iteration domains. An odd
+    # input or local has sign -1 below and an even one has sign +1.
+    reflected = reflect(scheduled().realize(rays.out, tree=True), rays.out)
+    print("Under joint reversal", reflected.parity)
+    # prepare copies both inputs, verifies the grid symmetry, compares one
+    # complete evaluation and checks a prefix followed by a reverse copy.
+    # Repeated calls use those private snapshots and still write EVERY ray.
+    calls["Loopty reflected"] = reflected.prepare(
+        t=t, offset=offset, out=out, rtol=1e-13, atol=0.0
+    )
 
     # Test the discrete rule separately from its approximation to the
     # continuous integral. Different rounding orders require a tolerance.

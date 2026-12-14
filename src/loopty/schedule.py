@@ -7520,6 +7520,20 @@ class Schedule:
         """The arrays :meth:`substitute` computes where they are read, in order."""
         return self._substituted
 
+    def explain(
+        self, *, point: Mapping[str, int], sizes: Mapping[str, int] | None = None,
+        of: Any = None,
+    ) -> Any:
+        """Trace a statement's original loop indices through the schedule edits.
+
+        Use source names in ``point``, give concrete ``sizes`` and, for
+        multiple statements, select a writer with ``of=``. See
+        :func:`loopty.explain.explain` for storage lifetime support.
+        """
+        from loopty.explain import explain
+
+        return explain(self, point=point, sizes=sizes, of=of)
+
     def storage(self, value: Any) -> Any:
         """Build an experimental scoped storage plan without changing this schedule.
 

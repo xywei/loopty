@@ -25,6 +25,13 @@ All notable changes to loopty are recorded here. The format follows
   (`merge_is_associative`, `merge_is_commutative`, `merge_with_nothing`,
   `merged_parts`) where lanky has them.
 
+- `Schedule.explain` follows a source iteration through schedule edits and
+  shows slot reuse for supported serial temporaries. Steps 02–04 include
+  interactive traces. Export a standalone HTML lesson with
+  `python -m scripts.walkthroughs examples/steps/step_02.py -o lesson.html`.
+- Standard library adapters for CPU register tiles and packed panels,
+  masked host vectors, explicit tree reductions and checked reflection.
+  Updated worked examples include Hopper, CPU and two-host MPI results.
 - `Scratch[...]`: an array parameter the kernel writes and reads as its own,
   which no caller passes. A native call makes it; the term keeps it among the
   arrays the kernel makes, so a compiled schedule declares it, `contract` may

@@ -1,0 +1,14 @@
+#trace{border:1px solid #abc9c1;border-radius:.6rem;background:white;padding:clamp(.7rem,3vw,1.5rem);margin:1.5rem 0;overflow-wrap:anywhere;color:#173631}
+#trace .trace-tools,#trace .trace-flow{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:1em}
+#trace .trace-tools label{margin-right:auto;max-width:100%}
+#trace :is(select,button){background:white;border:1px solid #839f97;border-radius:.3rem;color:#075649;max-width:100%;font:inherit;font-size:.9em;padding:.4em .55em;margin:0}
+#trace button:not(:disabled):hover{background:#e3efe8;cursor:pointer}
+#trace button:disabled{opacity:.48}
+#trace input{display:block;width:100%;margin:.75rem 0 1.3rem;accent-color:#006557}
+#trace .trace-edit{display:block;padding:.6em .8em;background:#edf2ef;color:#183b35;white-space:pre-wrap;margin-top:.5rem}
+#trace .trace-flow{margin-top:.4rem;align-items:stretch}
+#trace .trace-flow div{flex:1 1 95px;display:grid;background:#e6efeb;padding:.55em .8em;border-top:3px solid #65988d}
+#trace .trace-flow .changed{background:#fff0d9;border-color:#b5612f}
+#trace .trace-flow span{font:14px monospace}
+#trace .trace-flow b{font:1.3rem Georgia,serif}
+#trace .trace-checks{font-size:.88em;color:#355f56}

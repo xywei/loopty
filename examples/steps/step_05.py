@@ -341,6 +341,11 @@ def check(rows=5, width=7, *, comm=None, rounds=0, batch=100):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpi", action="store_true")
+    parser.add_argument(
+        "--separate-nodes",
+        action="store_true",
+        help="require one rank per shared-memory domain (use with --mpi)",
+    )
     parser.add_argument("--rows", type=int, default=5)
     parser.add_argument("--width", type=int, default=7)
     parser.add_argument("--rounds", type=int, default=0)
@@ -351,6 +356,22 @@ if __name__ == "__main__":
         from mpi4py import MPI
 
         world = MPI.COMM_WORLD
+        # Ask MPI which ranks can share memory. Check collectively before
+        # the first message, so a misplaced rank cannot strand its peer.
+        if args.separate_nodes:
+            local = world.Split_type(MPI.COMM_TYPE_SHARED)
+            try:
+                separate = world.allreduce(local.size, op=MPI.MAX) == 1
+            finally:
+                local.Free()
+            if not separate:
+                parser.error("expected one rank per shared-memory domain")
+            if world.rank == 0:
+                print(
+                    "Verified separate shared-memory domains for", world.size, "ranks"
+                )
+    elif args.separate_nodes:
+        parser.error("use --separate-nodes with --mpi")
     elif args.rounds:
         parser.error("use mpiexec and --mpi to time communication")
     check(args.rows, args.width, comm=world, rounds=args.rounds, batch=args.batch)
