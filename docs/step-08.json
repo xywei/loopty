@@ -1,0 +1,4336 @@
+{
+  "timelines": [
+    {
+      "title": "Left fold and broadcast",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/reduce/input/a": [
+                "reduce/input/a",
+                "Agent a"
+              ],
+              "var/reduce/slot/a": [
+                "reduce/slot/a",
+                "Variable or resource"
+              ],
+              "step/reduce/input/b": [
+                "reduce/input/b",
+                "Agent b"
+              ],
+              "var/reduce/slot/b": [
+                "reduce/slot/b",
+                "Variable or resource"
+              ],
+              "step/reduce/input/c": [
+                "reduce/input/c",
+                "Agent c"
+              ],
+              "var/reduce/slot/c": [
+                "reduce/slot/c",
+                "Variable or resource"
+              ],
+              "step/reduce/input/d": [
+                "reduce/input/d",
+                "Agent d"
+              ],
+              "var/reduce/slot/d": [
+                "reduce/slot/d",
+                "Variable or resource"
+              ],
+              "step/reduce/0": [
+                "reduce/0",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.receive": [
+                "reduce/0.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "var/reduce/0/incoming": [
+                "reduce/0/incoming",
+                "Variable or resource"
+              ],
+              "step/reduce/0.done": [
+                "reduce/0.done",
+                "Agent b \u00b7 completes reduce/0"
+              ],
+              "step/reduce/0.ready": [
+                "reduce/0.ready",
+                "Agent a \u00b7 completes reduce/0.receive"
+              ],
+              "step/reduce/0/merge": [
+                "reduce/0/merge",
+                "Agent a"
+              ],
+              "step/reduce/1": [
+                "reduce/1",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.receive": [
+                "reduce/1.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "var/reduce/1/incoming": [
+                "reduce/1/incoming",
+                "Variable or resource"
+              ],
+              "step/reduce/1.done": [
+                "reduce/1.done",
+                "Agent c \u00b7 completes reduce/1"
+              ],
+              "step/reduce/1.ready": [
+                "reduce/1.ready",
+                "Agent a \u00b7 completes reduce/1.receive"
+              ],
+              "step/reduce/1/merge": [
+                "reduce/1/merge",
+                "Agent a"
+              ],
+              "step/reduce/2": [
+                "reduce/2",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.receive": [
+                "reduce/2.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "var/reduce/2/incoming": [
+                "reduce/2/incoming",
+                "Variable or resource"
+              ],
+              "step/reduce/2.done": [
+                "reduce/2.done",
+                "Agent d \u00b7 completes reduce/2"
+              ],
+              "step/reduce/2.ready": [
+                "reduce/2.ready",
+                "Agent a \u00b7 completes reduce/2.receive"
+              ],
+              "step/reduce/2/merge": [
+                "reduce/2/merge",
+                "Agent a"
+              ],
+              "step/reduce/3": [
+                "reduce/3",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.receive": [
+                "reduce/3.receive",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.done": [
+                "reduce/3.done",
+                "Agent a \u00b7 completes reduce/3"
+              ],
+              "step/reduce/3.ready": [
+                "reduce/3.ready",
+                "Agent d \u00b7 completes reduce/3.receive"
+              ],
+              "step/reduce/4": [
+                "reduce/4",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.receive": [
+                "reduce/4.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.done": [
+                "reduce/4.done",
+                "Agent a \u00b7 completes reduce/4"
+              ],
+              "step/reduce/4.ready": [
+                "reduce/4.ready",
+                "Agent c \u00b7 completes reduce/4.receive"
+              ],
+              "step/reduce/5": [
+                "reduce/5",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.receive": [
+                "reduce/5.receive",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.done": [
+                "reduce/5.done",
+                "Agent a \u00b7 completes reduce/5"
+              ],
+              "step/reduce/5.ready": [
+                "reduce/5.ready",
+                "Agent b \u00b7 completes reduce/5.receive"
+              ]
+            },
+            "edges": [
+              [
+                "var/reduce/slot/a",
+                "step/reduce/input/a",
+                "read"
+              ],
+              [
+                "var/reduce/slot/b",
+                "step/reduce/input/b",
+                "read"
+              ],
+              [
+                "var/reduce/slot/c",
+                "step/reduce/input/c",
+                "read"
+              ],
+              [
+                "var/reduce/slot/d",
+                "step/reduce/input/d",
+                "read"
+              ],
+              [
+                "var/reduce/slot/b",
+                "step/reduce/0",
+                "read"
+              ],
+              [
+                "step/reduce/0.receive",
+                "var/reduce/0/incoming",
+                "write"
+              ],
+              [
+                "var/reduce/0/incoming",
+                "step/reduce/0/merge",
+                "read"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/0/merge",
+                "read"
+              ],
+              [
+                "step/reduce/0/merge",
+                "var/reduce/slot/a",
+                "write"
+              ],
+              [
+                "var/reduce/slot/c",
+                "step/reduce/1",
+                "read"
+              ],
+              [
+                "step/reduce/1.receive",
+                "var/reduce/1/incoming",
+                "write"
+              ],
+              [
+                "var/reduce/1/incoming",
+                "step/reduce/1/merge",
+                "read"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/1/merge",
+                "read"
+              ],
+              [
+                "step/reduce/1/merge",
+                "var/reduce/slot/a",
+                "write"
+              ],
+              [
+                "var/reduce/slot/d",
+                "step/reduce/2",
+                "read"
+              ],
+              [
+                "step/reduce/2.receive",
+                "var/reduce/2/incoming",
+                "write"
+              ],
+              [
+                "var/reduce/2/incoming",
+                "step/reduce/2/merge",
+                "read"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/2/merge",
+                "read"
+              ],
+              [
+                "step/reduce/2/merge",
+                "var/reduce/slot/a",
+                "write"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/3",
+                "read"
+              ],
+              [
+                "step/reduce/3.receive",
+                "var/reduce/slot/d",
+                "write"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/4",
+                "read"
+              ],
+              [
+                "step/reduce/4.receive",
+                "var/reduce/slot/c",
+                "write"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/5",
+                "read"
+              ],
+              [
+                "step/reduce/5.receive",
+                "var/reduce/slot/b",
+                "write"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.receive",
+                "payload"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/reduce/input/a": [
+                "reduce/input/a",
+                "Agent a"
+              ],
+              "step/reduce/input/b": [
+                "reduce/input/b",
+                "Agent b"
+              ],
+              "step/reduce/input/c": [
+                "reduce/input/c",
+                "Agent c"
+              ],
+              "step/reduce/input/d": [
+                "reduce/input/d",
+                "Agent d"
+              ],
+              "step/reduce/0": [
+                "reduce/0",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.receive": [
+                "reduce/0.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.done": [
+                "reduce/0.done",
+                "Agent b \u00b7 completes reduce/0"
+              ],
+              "step/reduce/0.ready": [
+                "reduce/0.ready",
+                "Agent a \u00b7 completes reduce/0.receive"
+              ],
+              "step/reduce/0/merge": [
+                "reduce/0/merge",
+                "Agent a"
+              ],
+              "step/reduce/1": [
+                "reduce/1",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.receive": [
+                "reduce/1.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.done": [
+                "reduce/1.done",
+                "Agent c \u00b7 completes reduce/1"
+              ],
+              "step/reduce/1.ready": [
+                "reduce/1.ready",
+                "Agent a \u00b7 completes reduce/1.receive"
+              ],
+              "step/reduce/1/merge": [
+                "reduce/1/merge",
+                "Agent a"
+              ],
+              "step/reduce/2": [
+                "reduce/2",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.receive": [
+                "reduce/2.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.done": [
+                "reduce/2.done",
+                "Agent d \u00b7 completes reduce/2"
+              ],
+              "step/reduce/2.ready": [
+                "reduce/2.ready",
+                "Agent a \u00b7 completes reduce/2.receive"
+              ],
+              "step/reduce/2/merge": [
+                "reduce/2/merge",
+                "Agent a"
+              ],
+              "step/reduce/3": [
+                "reduce/3",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.receive": [
+                "reduce/3.receive",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.done": [
+                "reduce/3.done",
+                "Agent a \u00b7 completes reduce/3"
+              ],
+              "step/reduce/3.ready": [
+                "reduce/3.ready",
+                "Agent d \u00b7 completes reduce/3.receive"
+              ],
+              "step/reduce/4": [
+                "reduce/4",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.receive": [
+                "reduce/4.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.done": [
+                "reduce/4.done",
+                "Agent a \u00b7 completes reduce/4"
+              ],
+              "step/reduce/4.ready": [
+                "reduce/4.ready",
+                "Agent c \u00b7 completes reduce/4.receive"
+              ],
+              "step/reduce/5": [
+                "reduce/5",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.receive": [
+                "reduce/5.receive",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.done": [
+                "reduce/5.done",
+                "Agent a \u00b7 completes reduce/5"
+              ],
+              "step/reduce/5.ready": [
+                "reduce/5.ready",
+                "Agent b \u00b7 completes reduce/5.receive"
+              ]
+            },
+            "edges": [
+              [
+                "step/reduce/input/b",
+                "step/reduce/0",
+                "agent order"
+              ],
+              [
+                "step/reduce/input/a",
+                "step/reduce/0.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/0.receive",
+                "step/reduce/0.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/0.ready",
+                "step/reduce/0/merge",
+                "agent order"
+              ],
+              [
+                "step/reduce/input/c",
+                "step/reduce/1",
+                "agent order"
+              ],
+              [
+                "step/reduce/0/merge",
+                "step/reduce/1.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/1.receive",
+                "step/reduce/1.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/1.ready",
+                "step/reduce/1/merge",
+                "agent order"
+              ],
+              [
+                "step/reduce/input/d",
+                "step/reduce/2",
+                "agent order"
+              ],
+              [
+                "step/reduce/1/merge",
+                "step/reduce/2.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/2.receive",
+                "step/reduce/2.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/2.ready",
+                "step/reduce/2/merge",
+                "agent order"
+              ],
+              [
+                "step/reduce/2/merge",
+                "step/reduce/3",
+                "agent order"
+              ],
+              [
+                "step/reduce/2.done",
+                "step/reduce/3.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/3.receive",
+                "step/reduce/3.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/3.done",
+                "step/reduce/4",
+                "agent order"
+              ],
+              [
+                "step/reduce/1.done",
+                "step/reduce/4.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/4.receive",
+                "step/reduce/4.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/4.done",
+                "step/reduce/5",
+                "agent order"
+              ],
+              [
+                "step/reduce/0.done",
+                "step/reduce/5.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/5.receive",
+                "step/reduce/5.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/0.receive",
+                "step/reduce/0.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/1.receive",
+                "step/reduce/1.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/2.receive",
+                "step/reduce/2.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/3.receive",
+                "step/reduce/3.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/4.receive",
+                "step/reduce/4.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/5.receive",
+                "step/reduce/5.done",
+                "peer must post"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "reduce/input/a \u2192 reduce/input/b \u2192 reduce/input/c \u2192 reduce/input/d \u2192 reduce/0 \u2192 reduce/0.receive \u2192 reduce/0.done \u2192 reduce/0.ready \u2192 reduce/0/merge \u2192 reduce/1 \u2192 reduce/1.receive \u2192 reduce/1.done \u2192 reduce/1.ready \u2192 reduce/1/merge \u2192 reduce/2 \u2192 reduce/2.receive \u2192 reduce/2.done \u2192 reduce/2.ready \u2192 reduce/2/merge \u2192 reduce/3 \u2192 reduce/3.receive \u2192 reduce/3.done \u2192 reduce/3.ready \u2192 reduce/4 \u2192 reduce/4.receive \u2192 reduce/4.done \u2192 reduce/4.ready \u2192 reduce/5 \u2192 reduce/5.receive \u2192 reduce/5.done \u2192 reduce/5.ready"
+              ],
+              "candidate": [
+                "Candidate",
+                "reduce/input/a \u2192 reduce/input/b \u2192 reduce/input/c \u2192 reduce/input/d \u2192 reduce/0 \u2192 reduce/0.receive \u2192 reduce/0.done \u2192 reduce/0.ready \u2192 reduce/0/merge \u2192 reduce/1 \u2192 reduce/1.receive \u2192 reduce/1.done \u2192 reduce/1.ready \u2192 reduce/1/merge \u2192 reduce/2 \u2192 reduce/2.receive \u2192 reduce/2.done \u2192 reduce/2.ready \u2192 reduce/2/merge \u2192 reduce/3 \u2192 reduce/3.receive \u2192 reduce/3.done \u2192 reduce/3.ready \u2192 reduce/4 \u2192 reduce/4.receive \u2192 reduce/4.done \u2192 reduce/4.ready \u2192 reduce/5 \u2192 reduce/5.receive \u2192 reduce/5.done \u2192 reduce/5.ready"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/reduce/input/a": [
+                "reduce/input/a",
+                "Agent a"
+              ],
+              "step/reduce/input/b": [
+                "reduce/input/b",
+                "Agent b"
+              ],
+              "step/reduce/input/c": [
+                "reduce/input/c",
+                "Agent c"
+              ],
+              "step/reduce/input/d": [
+                "reduce/input/d",
+                "Agent d"
+              ],
+              "step/reduce/0": [
+                "reduce/0",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.receive": [
+                "reduce/0.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.done": [
+                "reduce/0.done",
+                "Agent b \u00b7 completes reduce/0"
+              ],
+              "step/reduce/0.ready": [
+                "reduce/0.ready",
+                "Agent a \u00b7 completes reduce/0.receive"
+              ],
+              "step/reduce/0/merge": [
+                "reduce/0/merge",
+                "Agent a"
+              ],
+              "step/reduce/1": [
+                "reduce/1",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.receive": [
+                "reduce/1.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.done": [
+                "reduce/1.done",
+                "Agent c \u00b7 completes reduce/1"
+              ],
+              "step/reduce/1.ready": [
+                "reduce/1.ready",
+                "Agent a \u00b7 completes reduce/1.receive"
+              ],
+              "step/reduce/1/merge": [
+                "reduce/1/merge",
+                "Agent a"
+              ],
+              "step/reduce/2": [
+                "reduce/2",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.receive": [
+                "reduce/2.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.done": [
+                "reduce/2.done",
+                "Agent d \u00b7 completes reduce/2"
+              ],
+              "step/reduce/2.ready": [
+                "reduce/2.ready",
+                "Agent a \u00b7 completes reduce/2.receive"
+              ],
+              "step/reduce/2/merge": [
+                "reduce/2/merge",
+                "Agent a"
+              ],
+              "step/reduce/3": [
+                "reduce/3",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.receive": [
+                "reduce/3.receive",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.done": [
+                "reduce/3.done",
+                "Agent a \u00b7 completes reduce/3"
+              ],
+              "step/reduce/3.ready": [
+                "reduce/3.ready",
+                "Agent d \u00b7 completes reduce/3.receive"
+              ],
+              "step/reduce/4": [
+                "reduce/4",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.receive": [
+                "reduce/4.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.done": [
+                "reduce/4.done",
+                "Agent a \u00b7 completes reduce/4"
+              ],
+              "step/reduce/4.ready": [
+                "reduce/4.ready",
+                "Agent c \u00b7 completes reduce/4.receive"
+              ],
+              "step/reduce/5": [
+                "reduce/5",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.receive": [
+                "reduce/5.receive",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.done": [
+                "reduce/5.done",
+                "Agent a \u00b7 completes reduce/5"
+              ],
+              "step/reduce/5.ready": [
+                "reduce/5.ready",
+                "Agent b \u00b7 completes reduce/5.receive"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/reduce/input/a",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/input/b",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/input/c",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/input/d",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0.receive",
+                "step/reduce/0.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/0.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0/merge",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1.receive",
+                "step/reduce/1.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/1.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1/merge",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2.receive",
+                "step/reduce/2.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/2.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2/merge",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3.receive",
+                "step/reduce/3.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/3.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/4",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4.receive",
+                "step/reduce/4.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/4.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/5",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5.receive",
+                "step/reduce/5.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/5.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5.ready",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "reduce/input/a",
+          "reduce/input/b",
+          "reduce/input/c",
+          "reduce/input/d",
+          "reduce/0.receive",
+          "reduce/0",
+          "reduce/1",
+          "reduce/2",
+          "reduce/0.done",
+          "reduce/0.ready",
+          "reduce/5.receive",
+          "reduce/0/merge",
+          "reduce/1.receive",
+          "reduce/1.done",
+          "reduce/1.ready",
+          "reduce/4.receive",
+          "reduce/1/merge",
+          "reduce/2.receive",
+          "reduce/2.done",
+          "reduce/2.ready",
+          "reduce/3.receive",
+          "reduce/2/merge",
+          "reduce/3",
+          "reduce/3.done",
+          "reduce/3.ready",
+          "reduce/4",
+          "reduce/4.done",
+          "reduce/4.ready",
+          "reduce/5",
+          "reduce/5.done",
+          "reduce/5.ready"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "reduce/input/a",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/input/b",
+            "agent": "b",
+            "reads": [
+              "reduce/slot/b"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/input/c",
+            "agent": "c",
+            "reads": [
+              "reduce/slot/c"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/input/d",
+            "agent": "d",
+            "reads": [
+              "reduce/slot/d"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/0.receive",
+            "agent": "a",
+            "reads": [],
+            "writes": [
+              "reduce/0/incoming"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/a"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0",
+            "agent": "b",
+            "reads": [
+              "reduce/slot/b"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/b"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/0",
+              "peer": "reduce/0.receive",
+              "reads": [
+                "reduce/slot/b"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1",
+            "agent": "c",
+            "reads": [
+              "reduce/slot/c"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/c"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/0",
+              "peer": "reduce/0.receive",
+              "reads": [
+                "reduce/slot/b"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2",
+            "agent": "d",
+            "reads": [
+              "reduce/slot/d"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/d"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/0",
+              "peer": "reduce/0.receive",
+              "reads": [
+                "reduce/slot/b"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0.done",
+            "agent": "b",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/0"
+            ]
+          },
+          "needs": [
+            "reduce/0",
+            "reduce/0.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0.ready",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/0.receive"
+            ]
+          },
+          "needs": [
+            "reduce/0",
+            "reduce/0.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5.receive",
+            "agent": "b",
+            "reads": [],
+            "writes": [
+              "reduce/slot/b"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/0.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0/merge",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a",
+              "reduce/0/incoming"
+            ],
+            "writes": [
+              "reduce/slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "reduce/0.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1.receive",
+            "agent": "a",
+            "reads": [],
+            "writes": [
+              "reduce/1/incoming"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/0/merge"
+          ],
+          "held": [
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1.done",
+            "agent": "c",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/1"
+            ]
+          },
+          "needs": [
+            "reduce/1",
+            "reduce/1.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1.ready",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/1.receive"
+            ]
+          },
+          "needs": [
+            "reduce/1",
+            "reduce/1.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4.receive",
+            "agent": "c",
+            "reads": [],
+            "writes": [
+              "reduce/slot/c"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/1.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1/merge",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a",
+              "reduce/1/incoming"
+            ],
+            "writes": [
+              "reduce/slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "reduce/1.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2.receive",
+            "agent": "a",
+            "reads": [],
+            "writes": [
+              "reduce/2/incoming"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/1/merge"
+          ],
+          "held": [
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/2.receive",
+              "peer": "reduce/2",
+              "reads": [],
+              "writes": [
+                "reduce/2/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2.done",
+            "agent": "d",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/2"
+            ]
+          },
+          "needs": [
+            "reduce/2",
+            "reduce/2.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/2.receive",
+              "peer": "reduce/2",
+              "reads": [],
+              "writes": [
+                "reduce/2/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2.ready",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/2.receive"
+            ]
+          },
+          "needs": [
+            "reduce/2",
+            "reduce/2.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3.receive",
+            "agent": "d",
+            "reads": [],
+            "writes": [
+              "reduce/slot/d"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/2.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2/merge",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a",
+              "reduce/2/incoming"
+            ],
+            "writes": [
+              "reduce/slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "reduce/2.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/2/merge"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/3",
+              "peer": "reduce/3.receive",
+              "reads": [
+                "reduce/slot/a"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3.done",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/3"
+            ]
+          },
+          "needs": [
+            "reduce/3",
+            "reduce/3.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3.ready",
+            "agent": "d",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/3.receive"
+            ]
+          },
+          "needs": [
+            "reduce/3",
+            "reduce/3.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/3.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/4",
+              "peer": "reduce/4.receive",
+              "reads": [
+                "reduce/slot/a"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4.done",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/4"
+            ]
+          },
+          "needs": [
+            "reduce/4",
+            "reduce/4.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4.ready",
+            "agent": "c",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/4.receive"
+            ]
+          },
+          "needs": [
+            "reduce/4",
+            "reduce/4.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/4.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/5",
+              "peer": "reduce/5.receive",
+              "reads": [
+                "reduce/slot/a"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5.done",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/5"
+            ]
+          },
+          "needs": [
+            "reduce/5",
+            "reduce/5.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5.ready",
+            "agent": "b",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/5.receive"
+            ]
+          },
+          "needs": [
+            "reduce/5",
+            "reduce/5.receive"
+          ],
+          "held": []
+        }
+      ]
+    },
+    {
+      "title": "Tree and broadcast",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Protocol",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/reduce/input/a": [
+                "reduce/input/a",
+                "Agent a"
+              ],
+              "var/reduce/slot/a": [
+                "reduce/slot/a",
+                "Variable or resource"
+              ],
+              "step/reduce/input/b": [
+                "reduce/input/b",
+                "Agent b"
+              ],
+              "var/reduce/slot/b": [
+                "reduce/slot/b",
+                "Variable or resource"
+              ],
+              "step/reduce/input/c": [
+                "reduce/input/c",
+                "Agent c"
+              ],
+              "var/reduce/slot/c": [
+                "reduce/slot/c",
+                "Variable or resource"
+              ],
+              "step/reduce/input/d": [
+                "reduce/input/d",
+                "Agent d"
+              ],
+              "var/reduce/slot/d": [
+                "reduce/slot/d",
+                "Variable or resource"
+              ],
+              "step/reduce/0": [
+                "reduce/0",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.receive": [
+                "reduce/0.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "var/reduce/0/incoming": [
+                "reduce/0/incoming",
+                "Variable or resource"
+              ],
+              "step/reduce/0.done": [
+                "reduce/0.done",
+                "Agent b \u00b7 completes reduce/0"
+              ],
+              "step/reduce/0.ready": [
+                "reduce/0.ready",
+                "Agent a \u00b7 completes reduce/0.receive"
+              ],
+              "step/reduce/0/merge": [
+                "reduce/0/merge",
+                "Agent a"
+              ],
+              "step/reduce/1": [
+                "reduce/1",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.receive": [
+                "reduce/1.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "var/reduce/1/incoming": [
+                "reduce/1/incoming",
+                "Variable or resource"
+              ],
+              "step/reduce/1.done": [
+                "reduce/1.done",
+                "Agent d \u00b7 completes reduce/1"
+              ],
+              "step/reduce/1.ready": [
+                "reduce/1.ready",
+                "Agent c \u00b7 completes reduce/1.receive"
+              ],
+              "step/reduce/1/merge": [
+                "reduce/1/merge",
+                "Agent c"
+              ],
+              "step/reduce/2": [
+                "reduce/2",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.receive": [
+                "reduce/2.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "var/reduce/2/incoming": [
+                "reduce/2/incoming",
+                "Variable or resource"
+              ],
+              "step/reduce/2.done": [
+                "reduce/2.done",
+                "Agent c \u00b7 completes reduce/2"
+              ],
+              "step/reduce/2.ready": [
+                "reduce/2.ready",
+                "Agent a \u00b7 completes reduce/2.receive"
+              ],
+              "step/reduce/2/merge": [
+                "reduce/2/merge",
+                "Agent a"
+              ],
+              "step/reduce/3": [
+                "reduce/3",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.receive": [
+                "reduce/3.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.done": [
+                "reduce/3.done",
+                "Agent a \u00b7 completes reduce/3"
+              ],
+              "step/reduce/3.ready": [
+                "reduce/3.ready",
+                "Agent c \u00b7 completes reduce/3.receive"
+              ],
+              "step/reduce/4": [
+                "reduce/4",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.receive": [
+                "reduce/4.receive",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.done": [
+                "reduce/4.done",
+                "Agent c \u00b7 completes reduce/4"
+              ],
+              "step/reduce/4.ready": [
+                "reduce/4.ready",
+                "Agent d \u00b7 completes reduce/4.receive"
+              ],
+              "step/reduce/5": [
+                "reduce/5",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.receive": [
+                "reduce/5.receive",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.done": [
+                "reduce/5.done",
+                "Agent a \u00b7 completes reduce/5"
+              ],
+              "step/reduce/5.ready": [
+                "reduce/5.ready",
+                "Agent b \u00b7 completes reduce/5.receive"
+              ]
+            },
+            "edges": [
+              [
+                "var/reduce/slot/a",
+                "step/reduce/input/a",
+                "read"
+              ],
+              [
+                "var/reduce/slot/b",
+                "step/reduce/input/b",
+                "read"
+              ],
+              [
+                "var/reduce/slot/c",
+                "step/reduce/input/c",
+                "read"
+              ],
+              [
+                "var/reduce/slot/d",
+                "step/reduce/input/d",
+                "read"
+              ],
+              [
+                "var/reduce/slot/b",
+                "step/reduce/0",
+                "read"
+              ],
+              [
+                "step/reduce/0.receive",
+                "var/reduce/0/incoming",
+                "write"
+              ],
+              [
+                "var/reduce/0/incoming",
+                "step/reduce/0/merge",
+                "read"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/0/merge",
+                "read"
+              ],
+              [
+                "step/reduce/0/merge",
+                "var/reduce/slot/a",
+                "write"
+              ],
+              [
+                "var/reduce/slot/d",
+                "step/reduce/1",
+                "read"
+              ],
+              [
+                "step/reduce/1.receive",
+                "var/reduce/1/incoming",
+                "write"
+              ],
+              [
+                "var/reduce/1/incoming",
+                "step/reduce/1/merge",
+                "read"
+              ],
+              [
+                "var/reduce/slot/c",
+                "step/reduce/1/merge",
+                "read"
+              ],
+              [
+                "step/reduce/1/merge",
+                "var/reduce/slot/c",
+                "write"
+              ],
+              [
+                "var/reduce/slot/c",
+                "step/reduce/2",
+                "read"
+              ],
+              [
+                "step/reduce/2.receive",
+                "var/reduce/2/incoming",
+                "write"
+              ],
+              [
+                "var/reduce/2/incoming",
+                "step/reduce/2/merge",
+                "read"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/2/merge",
+                "read"
+              ],
+              [
+                "step/reduce/2/merge",
+                "var/reduce/slot/a",
+                "write"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/3",
+                "read"
+              ],
+              [
+                "step/reduce/3.receive",
+                "var/reduce/slot/c",
+                "write"
+              ],
+              [
+                "var/reduce/slot/c",
+                "step/reduce/4",
+                "read"
+              ],
+              [
+                "step/reduce/4.receive",
+                "var/reduce/slot/d",
+                "write"
+              ],
+              [
+                "var/reduce/slot/a",
+                "step/reduce/5",
+                "read"
+              ],
+              [
+                "step/reduce/5.receive",
+                "var/reduce/slot/b",
+                "write"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.receive",
+                "payload"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.receive",
+                "payload"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/reduce/input/a": [
+                "reduce/input/a",
+                "Agent a"
+              ],
+              "step/reduce/input/b": [
+                "reduce/input/b",
+                "Agent b"
+              ],
+              "step/reduce/input/c": [
+                "reduce/input/c",
+                "Agent c"
+              ],
+              "step/reduce/input/d": [
+                "reduce/input/d",
+                "Agent d"
+              ],
+              "step/reduce/0": [
+                "reduce/0",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.receive": [
+                "reduce/0.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.done": [
+                "reduce/0.done",
+                "Agent b \u00b7 completes reduce/0"
+              ],
+              "step/reduce/0.ready": [
+                "reduce/0.ready",
+                "Agent a \u00b7 completes reduce/0.receive"
+              ],
+              "step/reduce/0/merge": [
+                "reduce/0/merge",
+                "Agent a"
+              ],
+              "step/reduce/1": [
+                "reduce/1",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.receive": [
+                "reduce/1.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.done": [
+                "reduce/1.done",
+                "Agent d \u00b7 completes reduce/1"
+              ],
+              "step/reduce/1.ready": [
+                "reduce/1.ready",
+                "Agent c \u00b7 completes reduce/1.receive"
+              ],
+              "step/reduce/1/merge": [
+                "reduce/1/merge",
+                "Agent c"
+              ],
+              "step/reduce/2": [
+                "reduce/2",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.receive": [
+                "reduce/2.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.done": [
+                "reduce/2.done",
+                "Agent c \u00b7 completes reduce/2"
+              ],
+              "step/reduce/2.ready": [
+                "reduce/2.ready",
+                "Agent a \u00b7 completes reduce/2.receive"
+              ],
+              "step/reduce/2/merge": [
+                "reduce/2/merge",
+                "Agent a"
+              ],
+              "step/reduce/3": [
+                "reduce/3",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.receive": [
+                "reduce/3.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.done": [
+                "reduce/3.done",
+                "Agent a \u00b7 completes reduce/3"
+              ],
+              "step/reduce/3.ready": [
+                "reduce/3.ready",
+                "Agent c \u00b7 completes reduce/3.receive"
+              ],
+              "step/reduce/4": [
+                "reduce/4",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.receive": [
+                "reduce/4.receive",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.done": [
+                "reduce/4.done",
+                "Agent c \u00b7 completes reduce/4"
+              ],
+              "step/reduce/4.ready": [
+                "reduce/4.ready",
+                "Agent d \u00b7 completes reduce/4.receive"
+              ],
+              "step/reduce/5": [
+                "reduce/5",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.receive": [
+                "reduce/5.receive",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.done": [
+                "reduce/5.done",
+                "Agent a \u00b7 completes reduce/5"
+              ],
+              "step/reduce/5.ready": [
+                "reduce/5.ready",
+                "Agent b \u00b7 completes reduce/5.receive"
+              ]
+            },
+            "edges": [
+              [
+                "step/reduce/input/b",
+                "step/reduce/0",
+                "agent order"
+              ],
+              [
+                "step/reduce/input/a",
+                "step/reduce/0.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/0.receive",
+                "step/reduce/0.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/0.ready",
+                "step/reduce/0/merge",
+                "agent order"
+              ],
+              [
+                "step/reduce/input/d",
+                "step/reduce/1",
+                "agent order"
+              ],
+              [
+                "step/reduce/input/c",
+                "step/reduce/1.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/1.receive",
+                "step/reduce/1.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/1.ready",
+                "step/reduce/1/merge",
+                "agent order"
+              ],
+              [
+                "step/reduce/1/merge",
+                "step/reduce/2",
+                "agent order"
+              ],
+              [
+                "step/reduce/0/merge",
+                "step/reduce/2.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/2.receive",
+                "step/reduce/2.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/2.ready",
+                "step/reduce/2/merge",
+                "agent order"
+              ],
+              [
+                "step/reduce/2/merge",
+                "step/reduce/3",
+                "agent order"
+              ],
+              [
+                "step/reduce/2.done",
+                "step/reduce/3.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/3.receive",
+                "step/reduce/3.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/3.ready",
+                "step/reduce/4",
+                "agent order"
+              ],
+              [
+                "step/reduce/1.done",
+                "step/reduce/4.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/4.receive",
+                "step/reduce/4.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/3.done",
+                "step/reduce/5",
+                "agent order"
+              ],
+              [
+                "step/reduce/0.done",
+                "step/reduce/5.receive",
+                "agent order"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.done",
+                "agent order"
+              ],
+              [
+                "step/reduce/5.receive",
+                "step/reduce/5.ready",
+                "agent order"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/0.receive",
+                "step/reduce/0.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/1.receive",
+                "step/reduce/1.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/2.receive",
+                "step/reduce/2.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/3.receive",
+                "step/reduce/3.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/4.receive",
+                "step/reduce/4.done",
+                "peer must post"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.ready",
+                "peer must post"
+              ],
+              [
+                "step/reduce/5.receive",
+                "step/reduce/5.done",
+                "peer must post"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "reduce/input/a \u2192 reduce/input/b \u2192 reduce/input/c \u2192 reduce/input/d \u2192 reduce/0 \u2192 reduce/0.receive \u2192 reduce/0.done \u2192 reduce/0.ready \u2192 reduce/0/merge \u2192 reduce/1 \u2192 reduce/1.receive \u2192 reduce/1.done \u2192 reduce/1.ready \u2192 reduce/1/merge \u2192 reduce/2 \u2192 reduce/2.receive \u2192 reduce/2.done \u2192 reduce/2.ready \u2192 reduce/2/merge \u2192 reduce/3 \u2192 reduce/3.receive \u2192 reduce/3.done \u2192 reduce/3.ready \u2192 reduce/4 \u2192 reduce/4.receive \u2192 reduce/4.done \u2192 reduce/4.ready \u2192 reduce/5 \u2192 reduce/5.receive \u2192 reduce/5.done \u2192 reduce/5.ready"
+              ],
+              "candidate": [
+                "Candidate",
+                "reduce/input/a \u2192 reduce/input/b \u2192 reduce/input/c \u2192 reduce/input/d \u2192 reduce/0 \u2192 reduce/0.receive \u2192 reduce/0.done \u2192 reduce/0.ready \u2192 reduce/0/merge \u2192 reduce/1 \u2192 reduce/1.receive \u2192 reduce/1.done \u2192 reduce/1.ready \u2192 reduce/1/merge \u2192 reduce/2 \u2192 reduce/2.receive \u2192 reduce/2.done \u2192 reduce/2.ready \u2192 reduce/2/merge \u2192 reduce/3 \u2192 reduce/3.receive \u2192 reduce/3.done \u2192 reduce/3.ready \u2192 reduce/4 \u2192 reduce/4.receive \u2192 reduce/4.done \u2192 reduce/4.ready \u2192 reduce/5 \u2192 reduce/5.receive \u2192 reduce/5.done \u2192 reduce/5.ready"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/reduce/input/a": [
+                "reduce/input/a",
+                "Agent a"
+              ],
+              "step/reduce/input/b": [
+                "reduce/input/b",
+                "Agent b"
+              ],
+              "step/reduce/input/c": [
+                "reduce/input/c",
+                "Agent c"
+              ],
+              "step/reduce/input/d": [
+                "reduce/input/d",
+                "Agent d"
+              ],
+              "step/reduce/0": [
+                "reduce/0",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.receive": [
+                "reduce/0.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/0.done": [
+                "reduce/0.done",
+                "Agent b \u00b7 completes reduce/0"
+              ],
+              "step/reduce/0.ready": [
+                "reduce/0.ready",
+                "Agent a \u00b7 completes reduce/0.receive"
+              ],
+              "step/reduce/0/merge": [
+                "reduce/0/merge",
+                "Agent a"
+              ],
+              "step/reduce/1": [
+                "reduce/1",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.receive": [
+                "reduce/1.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/1.done": [
+                "reduce/1.done",
+                "Agent d \u00b7 completes reduce/1"
+              ],
+              "step/reduce/1.ready": [
+                "reduce/1.ready",
+                "Agent c \u00b7 completes reduce/1.receive"
+              ],
+              "step/reduce/1/merge": [
+                "reduce/1/merge",
+                "Agent c"
+              ],
+              "step/reduce/2": [
+                "reduce/2",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.receive": [
+                "reduce/2.receive",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/2.done": [
+                "reduce/2.done",
+                "Agent c \u00b7 completes reduce/2"
+              ],
+              "step/reduce/2.ready": [
+                "reduce/2.ready",
+                "Agent a \u00b7 completes reduce/2.receive"
+              ],
+              "step/reduce/2/merge": [
+                "reduce/2/merge",
+                "Agent a"
+              ],
+              "step/reduce/3": [
+                "reduce/3",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.receive": [
+                "reduce/3.receive",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/3.done": [
+                "reduce/3.done",
+                "Agent a \u00b7 completes reduce/3"
+              ],
+              "step/reduce/3.ready": [
+                "reduce/3.ready",
+                "Agent c \u00b7 completes reduce/3.receive"
+              ],
+              "step/reduce/4": [
+                "reduce/4",
+                "Agent c \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.receive": [
+                "reduce/4.receive",
+                "Agent d \u00b7 asynchronous issue"
+              ],
+              "step/reduce/4.done": [
+                "reduce/4.done",
+                "Agent c \u00b7 completes reduce/4"
+              ],
+              "step/reduce/4.ready": [
+                "reduce/4.ready",
+                "Agent d \u00b7 completes reduce/4.receive"
+              ],
+              "step/reduce/5": [
+                "reduce/5",
+                "Agent a \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.receive": [
+                "reduce/5.receive",
+                "Agent b \u00b7 asynchronous issue"
+              ],
+              "step/reduce/5.done": [
+                "reduce/5.done",
+                "Agent a \u00b7 completes reduce/5"
+              ],
+              "step/reduce/5.ready": [
+                "reduce/5.ready",
+                "Agent b \u00b7 completes reduce/5.receive"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/reduce/input/a",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/input/b",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/input/c",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/input/d",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0",
+                "step/reduce/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0.receive",
+                "step/reduce/0.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/0.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/0/merge",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1",
+                "step/reduce/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1.receive",
+                "step/reduce/1.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/1.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/1/merge",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2",
+                "step/reduce/2.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/2",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2.receive",
+                "step/reduce/2.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/2.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/2/merge",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3",
+                "step/reduce/3.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/3",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3.receive",
+                "step/reduce/3.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/3.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/3.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4",
+                "step/reduce/4.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/4",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4.receive",
+                "step/reduce/4.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/4.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/4.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5",
+                "step/reduce/5.done",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/5",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5.receive",
+                "step/reduce/5.ready",
+                "borrow ends"
+              ],
+              [
+                "step/reduce/5.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/reduce/5.ready",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "reduce/input/a",
+          "reduce/input/b",
+          "reduce/input/c",
+          "reduce/input/d",
+          "reduce/0.receive",
+          "reduce/0",
+          "reduce/1.receive",
+          "reduce/1",
+          "reduce/0.done",
+          "reduce/0.ready",
+          "reduce/1.done",
+          "reduce/1.ready",
+          "reduce/5.receive",
+          "reduce/0/merge",
+          "reduce/4.receive",
+          "reduce/1/merge",
+          "reduce/2.receive",
+          "reduce/2",
+          "reduce/2.done",
+          "reduce/2.ready",
+          "reduce/3.receive",
+          "reduce/2/merge",
+          "reduce/3",
+          "reduce/3.done",
+          "reduce/3.ready",
+          "reduce/5",
+          "reduce/4",
+          "reduce/5.done",
+          "reduce/5.ready",
+          "reduce/4.done",
+          "reduce/4.ready"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "reduce/input/a",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/input/b",
+            "agent": "b",
+            "reads": [
+              "reduce/slot/b"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/input/c",
+            "agent": "c",
+            "reads": [
+              "reduce/slot/c"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/input/d",
+            "agent": "d",
+            "reads": [
+              "reduce/slot/d"
+            ],
+            "writes": [],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/0.receive",
+            "agent": "a",
+            "reads": [],
+            "writes": [
+              "reduce/0/incoming"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/a"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0",
+            "agent": "b",
+            "reads": [
+              "reduce/slot/b"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/b"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/0",
+              "peer": "reduce/0.receive",
+              "reads": [
+                "reduce/slot/b"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1.receive",
+            "agent": "c",
+            "reads": [],
+            "writes": [
+              "reduce/1/incoming"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/c"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/0",
+              "peer": "reduce/0.receive",
+              "reads": [
+                "reduce/slot/b"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1",
+            "agent": "d",
+            "reads": [
+              "reduce/slot/d"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/input/d"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/0",
+              "peer": "reduce/0.receive",
+              "reads": [
+                "reduce/slot/b"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0.done",
+            "agent": "b",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/0"
+            ]
+          },
+          "needs": [
+            "reduce/0",
+            "reduce/0.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/0.receive",
+              "peer": "reduce/0",
+              "reads": [],
+              "writes": [
+                "reduce/0/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0.ready",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/0.receive"
+            ]
+          },
+          "needs": [
+            "reduce/0",
+            "reduce/0.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/1",
+              "peer": "reduce/1.receive",
+              "reads": [
+                "reduce/slot/d"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1.done",
+            "agent": "d",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/1"
+            ]
+          },
+          "needs": [
+            "reduce/1",
+            "reduce/1.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/1.receive",
+              "peer": "reduce/1",
+              "reads": [],
+              "writes": [
+                "reduce/1/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1.ready",
+            "agent": "c",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/1.receive"
+            ]
+          },
+          "needs": [
+            "reduce/1",
+            "reduce/1.receive"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "reduce/5.receive",
+            "agent": "b",
+            "reads": [],
+            "writes": [
+              "reduce/slot/b"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/0.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/0/merge",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a",
+              "reduce/0/incoming"
+            ],
+            "writes": [
+              "reduce/slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "reduce/0.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4.receive",
+            "agent": "d",
+            "reads": [],
+            "writes": [
+              "reduce/slot/d"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/1.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/1/merge",
+            "agent": "c",
+            "reads": [
+              "reduce/slot/c",
+              "reduce/1/incoming"
+            ],
+            "writes": [
+              "reduce/slot/c"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "reduce/1.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2.receive",
+            "agent": "a",
+            "reads": [],
+            "writes": [
+              "reduce/2/incoming"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/0/merge"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/2.receive",
+              "peer": "reduce/2",
+              "reads": [],
+              "writes": [
+                "reduce/2/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2",
+            "agent": "c",
+            "reads": [
+              "reduce/slot/c"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/1/merge"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/2.receive",
+              "peer": "reduce/2",
+              "reads": [],
+              "writes": [
+                "reduce/2/incoming"
+              ]
+            },
+            {
+              "issue": "reduce/2",
+              "peer": "reduce/2.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2.done",
+            "agent": "c",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/2"
+            ]
+          },
+          "needs": [
+            "reduce/2",
+            "reduce/2.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/2.receive",
+              "peer": "reduce/2",
+              "reads": [],
+              "writes": [
+                "reduce/2/incoming"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2.ready",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/2.receive"
+            ]
+          },
+          "needs": [
+            "reduce/2",
+            "reduce/2.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3.receive",
+            "agent": "c",
+            "reads": [],
+            "writes": [
+              "reduce/slot/c"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/2.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/2/merge",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a",
+              "reduce/2/incoming"
+            ],
+            "writes": [
+              "reduce/slot/a"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "reduce/2.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/2/merge"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            },
+            {
+              "issue": "reduce/3",
+              "peer": "reduce/3.receive",
+              "reads": [
+                "reduce/slot/a"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3.done",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/3"
+            ]
+          },
+          "needs": [
+            "reduce/3",
+            "reduce/3.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/3.receive",
+              "peer": "reduce/3",
+              "reads": [],
+              "writes": [
+                "reduce/slot/c"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/3.ready",
+            "agent": "c",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/3.receive"
+            ]
+          },
+          "needs": [
+            "reduce/3",
+            "reduce/3.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5",
+            "agent": "a",
+            "reads": [
+              "reduce/slot/a"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/3.done"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/5",
+              "peer": "reduce/5.receive",
+              "reads": [
+                "reduce/slot/a"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4",
+            "agent": "c",
+            "reads": [
+              "reduce/slot/c"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "reduce/3.ready"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/5",
+              "peer": "reduce/5.receive",
+              "reads": [
+                "reduce/slot/a"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "reduce/4",
+              "peer": "reduce/4.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5.done",
+            "agent": "a",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/5"
+            ]
+          },
+          "needs": [
+            "reduce/5",
+            "reduce/5.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/5.receive",
+              "peer": "reduce/5",
+              "reads": [],
+              "writes": [
+                "reduce/slot/b"
+              ]
+            },
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/4",
+              "peer": "reduce/4.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/5.ready",
+            "agent": "b",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/5.receive"
+            ]
+          },
+          "needs": [
+            "reduce/5",
+            "reduce/5.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            },
+            {
+              "issue": "reduce/4",
+              "peer": "reduce/4.receive",
+              "reads": [
+                "reduce/slot/c"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4.done",
+            "agent": "c",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/4"
+            ]
+          },
+          "needs": [
+            "reduce/4",
+            "reduce/4.receive"
+          ],
+          "held": [
+            {
+              "issue": "reduce/4.receive",
+              "peer": "reduce/4",
+              "reads": [],
+              "writes": [
+                "reduce/slot/d"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "reduce/4.ready",
+            "agent": "d",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "reduce/4.receive"
+            ]
+          },
+          "needs": [
+            "reduce/4",
+            "reduce/4.receive"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {
+    "Communicated values": "6 doubles, 48 bytes of payload.",
+    "Owners": "First a, then all four workers."
+  },
+  "sha256": "f5d404e077dcca2e518fd2edb4e3c1242236e2e1b2aaf64aa3b83a3b9b7347a2",
+  "traces": [
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "i": 0
+      },
+      "sizes": {
+        "m": 4,
+        "n": 5
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "realize(energy.y, tree=True)",
+          "coordinates": {
+            "i": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "exactness",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "i": 3
+      },
+      "sizes": {
+        "m": 4,
+        "n": 5
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 3
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "realize(energy.y, tree=True)",
+          "coordinates": {
+            "i": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "exactness",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

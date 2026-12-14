@@ -35,6 +35,8 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.stdlib.activations import relu
+from loopty.stdlib.resources import Amount, Resource, occupancy
+from loopty.stdlib.staging import Rotation
 
 
 # 1. Mathematics. Fin[m] means indices 0 through m-1. An Arr is an array.
@@ -84,6 +86,10 @@ class Tile:
     @property
     def slots(self):
         return self.stages + int(self.spare)
+
+    @property
+    def rotation(self):
+        return Rotation(stages=self.stages, slots=self.slots)
 
     @property
     def shared_bytes(self):
@@ -187,10 +193,17 @@ def check_layout(m, n, k, tile):
     # groups. Each slot's last reader must finish before the next write.
     # With a spare slot there is an intervening block barrier. Otherwise
     # we need a second barrier immediately after reading.
+    # The two disjoint rectangles in each copy group travel together.
+    # Count their pair as one panel. Check the entire finite sequence,
+    # including warmup and drain, against the declared barrier guarantees.
+    ring = tile.rotation
+    ring.plan(k // depth).check().require()
+
+    # Match the CUDA read address and barrier condition below to this plan.
+    assert ring.release_barrier == (tile.slots == tile.stages)
     for p in range(k // depth):
-        q = p + tile.stages - 1
-        assert (q + 1 + int(tile.spare)) % tile.slots == p % tile.slots
-        assert p + tile.slots == q + 1 + int(tile.spare)
+        q = p + ring.wait_depth
+        assert (q + 1 + tile.slots - tile.stages) % tile.slots == ring.read_slot(q)
 
 
 # 4. This is the hand-written lowering of our specific tiled linear kernel.
@@ -203,8 +216,8 @@ def cuda_source(n, k, tile):
         H=tile.rows,
         W=tile.cols,
         D=tile.depth,
-        S=tile.stages,
-        L=tile.slots,
+        S=tile.rotation.stages,
+        L=tile.rotation.slots,
         U=tile.unroll,
         BAND=tile.band,
     )
@@ -572,6 +585,68 @@ def controls(cp, stack, stream, a, b, bias, out, workspace):
             raise RuntimeError("missing cuBLASLt baseline, comparison incomplete")
 
 
+# How many copies of one block can fit on one processing unit (SM)?
+# Each block has 128 threads. Each resident block needs its own allocation
+# of registers and scratch storage. Divide each budget by that block's
+# demand, round down, then take the smallest of those counts. Missing
+# limits remain unknown. A real allocator can reserve or round up space.
+def residency(
+    tile,
+    registers,
+    *,
+    threads_per_unit,
+    registers_per_unit,
+    shared_per_unit,
+    static_bytes=0,
+):
+    threads = Resource("threads", "threads", "SM")
+    regs = Resource("registers", "32-bit registers", "SM")
+    shared = Resource("shared memory", "bytes", "SM")
+    demands = [
+        Amount(threads, 128, "block size"),
+        Amount(regs, 128 * registers, "registers per thread × block size"),
+        Amount(shared, static_bytes + tile.shared_bytes, "static + rotating slots"),
+    ]
+    capacities = [
+        (threads, threads_per_unit),
+        (regs, registers_per_unit),
+        (shared, shared_per_unit),
+    ]
+    limits = [Amount(r, n, "supplied per SM") for r, n in capacities if n is not None]
+    return occupancy(demands, limits, active=threads)
+
+
+def device_resources(cp, raw, tile):
+    # Inspect the exact compiled kernel outside the timed region. Keep
+    # the driver's residency query separate from the arithmetic ceiling.
+    attr = raw.attributes
+    device = {k.lower(): v for k, v in cp.cuda.Device().attributes.items()}
+    bound = residency(
+        tile,
+        attr["num_regs"],
+        threads_per_unit=device.get("maxthreadspermultiprocessor"),
+        registers_per_unit=device.get("maxregisterspermultiprocessor"),
+        shared_per_unit=device.get("maxsharedmemorypermultiprocessor"),
+        static_bytes=attr["shared_size_bytes"],
+    )
+    driver = getattr(cp.cuda, "driver", None)
+    query = getattr(driver, "occupancyMaxActiveBlocksPerMultiprocessor", None)
+    return dict(
+        registers=attr["num_regs"],
+        local_bytes=attr["local_size_bytes"],
+        shared_bytes=tile.shared_bytes,
+        static_shared_bytes=attr["shared_size_bytes"],
+        ceilings={r.name: n for r, n in bound.ceilings.items()},
+        limiting=[r.name for r in bound.limiting],
+        unknown=[r.name for r in bound.unknown],
+        blocks_per_sm_bound=bound.blocks,
+        thread_fraction_bound=bound.fraction,
+        driver_blocks_per_sm=(
+            query(raw.kernel.ptr, 128, tile.shared_bytes) if query else None
+        ),
+    )
+
+
 # 6. Verify first, then measure. Every method writes the same preallocated
 # output. A CUDA graph records its entire sequence, including the post kernel
 # when present. Replay avoids timing Python dispatch for individual kernels.
@@ -607,12 +682,7 @@ def compare(cp, stream, m, n, k, names, seed, rounds):
             stream.synchronize()
             first[name] = 1e6 * (perf_counter() - start)
             if name in names:
-                attr = call.func.attributes
-                resources[name] = dict(
-                    registers=attr["num_regs"],
-                    local_bytes=attr["local_size_bytes"],
-                    shared_bytes=OPTIONS[name].shared_bytes,
-                )
+                resources[name] = device_resources(cp, call.func, OPTIONS[name])
             out.fill(cp.nan)
             stream.begin_capture()
             call()
@@ -678,7 +748,10 @@ def main():
         check_layout(1024, 1024, 1024, tile)
     if not args.gpu:
         print("First row", answer[0])
-        plan = schedule(1024, 1024, 1024, OPTIONS["three"])
+        tile = OPTIONS["three"]
+        plan = schedule(1024, 1024, 1024, tile)
+        print(tile.slots, "slots using", tile.shared_bytes, "shared bytes per block")
+        print("Barrier after reading:", tile.rotation.release_barrier)
         print(*plan.history, sep="\n")
         for fact in plan.facts():
             print(fact.kind, fact.status.value)
@@ -695,6 +768,26 @@ def main():
             names = list(OPTIONS) if args.sweep else [pick]
             result = compare(cp, stream, size, size, k, names, args.seed, args.rounds)
             print(json.dumps(result, allow_nan=False), flush=True)
+
+
+def timelines():
+    # Just five panels expose the first slot reuse and the final drain.
+    from loopty.stdlib.progress import Protocol
+
+    for name in ("three", "spare"):
+        plan = OPTIONS[name].rotation.plan(5)
+        copies = tuple(e.name for e in plan.events if e.asynchronous)
+        yield f"Five panels · {name}", Protocol(plan, local=copies)
+
+
+def implementation():
+    tile = OPTIONS["three"]
+    return {
+        "Scratch allocation": f"{tile.shared_bytes} bytes across "
+        f"{tile.slots} slots per block.",
+        "Copy overlap": f"Start {tile.rotation.wait_depth} more copies "
+        "before reading the first panel.",
+    }
 
 
 def walkthrough():

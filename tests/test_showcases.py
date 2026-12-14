@@ -7,9 +7,10 @@ import pytest
 from lanky.check import import_path
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
+STEPS = sorted(p.stem[5:] for p in (DOCS.parent / "examples/steps").glob("step_*.py"))
 
 
-@pytest.mark.parametrize("step", ["01", "02", "03", "04", "05", "06"])
+@pytest.mark.parametrize("step", STEPS)
 def test_showcase_python(step, tmp_path):
     page = (DOCS / f"step-{step}.md").read_text()
     snippets = re.findall(r"^```python\n(.*?)^```$", page, flags=re.M | re.S)
@@ -54,7 +55,7 @@ def test_distributivity_proof():
     subprocess.run(["lean", "--stdin"], input=PROOF, text=True, check=True)
 
 
-@pytest.mark.parametrize("step", ["02", "03", "04"])
+@pytest.mark.parametrize("step", STEPS)
 def test_trace_matches_program(step):
     import json
 
@@ -63,7 +64,10 @@ def test_trace_matches_program(step):
     source = DOCS.parent / "examples" / "steps" / f"step_{step}.py"
     data = json.loads((DOCS / f"step-{step}.json").read_text())
     fresh = generate(source)
-    assert data["sha256"] == fresh["sha256"]
+    assert data == fresh
+    for timeline in data["timelines"]:
+        assert not timeline["progress"]["blocked"]
+        assert timeline["steps"][-1]["held"] == []
     for trace, actual in zip(data["traces"], fresh["traces"], strict=True):
         # Dict equality alone would miss a changed traversal order.
         assert trace == actual
@@ -85,3 +89,30 @@ def test_export_with_program(tmp_path):
         == program.read_text()
     )
     assert "script src=" not in data
+    assert "Recorded measurements" in data and "AVX-512" in data
+
+
+def test_hierarchy_guide(tmp_path):
+    source = tmp_path / "guide.py"
+    snippets = re.findall(
+        r"^```python\n(.*?)^```$", (DOCS / "hierarchy.md").read_text(), re.M | re.S
+    )
+    assert len(snippets) == 5
+    source.write_text("\n".join(snippets))
+    import_path(str(source))
+
+
+def test_walkthrough_catalogue():
+    catalogue = (DOCS / "showcases.md").read_text().split("## Measured")[0]
+    assert (
+        sorted(
+            re.findall(r"\(step-(\d+)\.md\)", catalogue.split("## Choose a task")[1])
+        )
+        == STEPS
+    )
+    for suffix in ["md", "json"]:
+        assert sorted(p.stem[5:] for p in DOCS.glob(f"step-*.{suffix}")) == STEPS
+    for step in STEPS:
+        assert (DOCS / f"step-{step}.md").read_text().count(
+            '<div id="trace"></div>'
+        ) == 1

@@ -13,6 +13,9 @@ In MPI, a worker is called a **rank**. Each rank starts a synchronous send (`Iss
 
 Try the first two events, then change the order. The second version can have four outstanding requests at once. Rank 0 can reuse its outgoing buffer after its send wait, even if rank 1 has yet to finish its receive wait.
 
+The [local copy and message guide](hierarchy.md) uses the same checker
+for a pipeline with both kinds of operation and a bounded queue.
+
 ## Check a schedule edit
 
 Run this in a [development checkout](setup.md). The edit moves both send waits earlier. All declared memory conflicts remain ordered. The progress check finds the missing opportunity to post a receive.

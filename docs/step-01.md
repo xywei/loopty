@@ -1,6 +1,6 @@
 # Step 01 · Exchange neighbors
 
-[All walkthroughs](showcases.md) · [Next · Factor a contraction](step-02.md)
+[All walkthroughs](showcases.md) · [Previous · Turn a table sideways](step-00.md) · [Next · Factor a contraction](step-02.md)
 
 Four people stand in a row. Each trades a number with the person beside them.
 Does everyone have to wait for everyone else?
@@ -19,6 +19,10 @@ In a flat array the pair begins at `2*p`. Changing its final bit with
 so no item gets dropped or copied twice.
 
 ## Count the required handoffs
+
+Choose **Execution · scratchpad** under **Follow**. Advance to the first receive. Compare its prerequisites with **Execution · direct**.
+
+<div id="trace"></div>
 
 From a checkout, try two plans. In the first, everyone puts a number on a shared shelf
 (a scratchpad) before anyone reads. In the second, each person only waits
@@ -49,6 +53,7 @@ Number workers from zero. Flipping the last bit with `i ^ 1` exchanges
 (a warp). We can use a register exchange called a shuffle. Since the original
 numbers are already in memory, we can also just read `input[i ^ 1]`.
 
+<!-- timing GPU exchange on SM70 · two strided copies as the library baseline -->
 | FP64 values | Shared shelf, block wait | Shuffle | Indexed read | Two cuBLAS copies |
 | ---: | ---: | ---: | ---: | ---: |
 | 65,536 | 3.328 µs | 3.328 µs | 3.264 µs | 6.880 µs |
