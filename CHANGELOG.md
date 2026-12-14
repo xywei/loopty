@@ -6,6 +6,16 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+- Tests for decode, one query row per head against a thousand cached keys in
+  blocks of 64, the last block partial, walked in order by `split`, `running`
+  and `offset`, against the dense float64 reference: with and without a sink,
+  a late maximum in the last block, and every score negative with no sink.
+  They walk one running state; the step that keeps partial states apart and
+  merges them by a tree (split-K proper) is not in this release, and no row
+  cites lanky's `merged_state` yet. A test reads that fact and its laws
+  (`merge_is_associative`, `merge_is_commutative`, `merge_with_nothing`,
+  `merged_parts`) where lanky has them.
+
 - `Scratch[...]`: an array parameter the kernel writes and reads as its own,
   which no caller passes. A native call makes it; the term keeps it among the
   arrays the kernel makes, so a compiled schedule declares it, `contract` may
