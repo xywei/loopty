@@ -153,3 +153,64 @@ def occupancy(
     can lower actual residency. No rates or timing estimates are inferred.
     """
     return Occupancy(compare_resources(demands, limits), active)
+
+
+@dataclass(frozen=True)
+class ByteBudget:
+    """Declared peak payload bytes at one level of a streaming computation.
+
+    Charge every simultaneously live copy (including prefetched records) in
+    per_record. Use reserved for fixed allocations. The caller models temporary
+    storage and runtime overhead as needed. This does not enforce an OS limit.
+    """
+
+    scope: str
+    capacity: int
+    per_record: int
+    reserved: int = 0
+
+    def __post_init__(self):
+        if not isinstance(self.scope, str) or not self.scope.strip():
+            raise ValueError("name the memory scope")
+        if (
+            any(
+                type(n) is not int or n < 0
+                for n in (self.capacity, self.per_record, self.reserved)
+            )
+            or not self.per_record
+        ):
+            raise ValueError("expected integer byte counts and a positive row cost")
+        if self.reserved > self.capacity:
+            raise ValueError(f"fixed storage exceeds {self.scope} budget")
+
+    @property
+    def rows(self) -> int:
+        return (self.capacity - self.reserved) // self.per_record
+
+
+def chunks(extent: int | slice, *limits: ByteBudget):
+    """Yield consecutive global slices meeting every supplied payload budget.
+
+    Pass the same limits together when they constrain the same chunk. Call
+    chunks on an outer slice to subdivide it for another stage. Each step
+    needs independent records, or explicit handling of boundary dependencies.
+    """
+    if type(extent) is int:
+        extent = slice(0, extent)
+    if (
+        not isinstance(extent, slice)
+        or extent.step is not None
+        or type(extent.start) is not int
+        or type(extent.stop) is not int
+        or not 0 <= extent.start <= extent.stop
+    ):
+        raise ValueError("expected a nonnegative count or ordered [start, stop) slice")
+    if not limits:
+        raise ValueError("supply at least one byte budget")
+    if extent.start == extent.stop:
+        return
+    tightest = min(limits, key=lambda b: b.rows)
+    if not tightest.rows:
+        raise ValueError(f"one record exceeds {tightest.scope} budget")
+    for start in range(extent.start, extent.stop, tightest.rows):
+        yield slice(start, min(start + tightest.rows, extent.stop))

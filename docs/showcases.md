@@ -44,6 +44,15 @@ you can step through. You can start anywhere.
 | [30 · Recover a lost batch](step-30.md) | Failure recovery, rescheduling | Only repeat missing work |
 | [31 · Sum opposing forces](step-31.md) | Distributed reduction, exact arithmetic | Handle cancellation and arrival order |
 | [32 · Optimize a camera response](step-32.md) | Agent optimization, rewrite, vectorization, placement | Compare 56 combinations |
+| [33 · Prepare a worker](step-33.md) | SSH, locked dependencies | Verify a native call |
+| [34 · Process color images](step-34.md) | Typed arrays, multiple results | Account for every byte |
+| [35 · Distribute a kernel](step-35.md) | Automatic partitioning, evaluate | Reuse a serial definition |
+| [36 · Keep a simulation resident](step-36.md) | Execution plan, worker storage | Keep intermediate arrays in place |
+| [37 · Exchange boundary temperatures](step-37.md) | Stencil, halo exchange | Send only the border |
+| [38 · Stream a recording from disk](step-38.md) | Memory budget, chunks | Fit an uneven last block |
+| [39 · Resume a simulation](step-39.md) | Checkpoint, replay | Recover after a disconnect |
+| [40 · Tune a lab workload](step-40.md) | Agent tuning, placement | Test a prediction on fresh data |
+| [41 · Choose GPUs under a deadline](step-41.md) | Cloud, GPU memory, streaming | Trade time for cost |
 
 For Steps 01 onward use the [development setup](setup.md). Run
 `python step_07.py` for example. The small checks run on a CPU.

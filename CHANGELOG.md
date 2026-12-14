@@ -18,6 +18,11 @@ All notable changes to loopty are recorded here. The format follows
   and every call checks it. For a complex Horner step of degree 26 this took
   112 ns per point to 57 ns, as fast as C with the degree as a constant
   (docs/recurrences.md).
+- Distribute row-wise kernels with `evaluate(..., workers=...)`, keep
+  intermediate arrays on a worker, and exchange stencil boundaries with
+  `advance`. The typed worker protocol (v2) needs matching installations.
+  Steps 33–41 cover setup, bounded streaming, checkpoints, lab tuning
+  and offline GPU rental planning.
 - Every kernel the C target builds has `-fno-math-errno` beside `-fwrapv`
   (`loopty.lower.C_FLAGS`): a math call sets no `errno`, so the compiler may
   make a call whose inputs do not change in a loop once before it, and `sqrt`

@@ -204,6 +204,9 @@ def evaluate(computation, /, **inputs) -> np.ndarray:
     Supply the inputs by name. The output shape follows from the inputs.
     Cells skipped by a guard stay zero. For a different initial state,
     updates, multiple outputs or repeated calls, use schedule.compiled().
+
+    For an equal-shaped row kernel pass workers=(None, peer), where None
+    means the coordinator and peer is a connected serve_kernel session.
     """
     from lanky.terms import evaluate as extent
     from lanky.terms import free_variables
@@ -212,6 +215,10 @@ def evaluate(computation, /, **inputs) -> np.ndarray:
     from loopty.term import ArrType
 
     s = computation if isinstance(computation, Schedule) else Schedule(computation)
+    if "workers" in inputs and "workers" not in dict(s.term.params):
+        from loopty.stdlib.distributed import _evaluate
+
+        return _evaluate(computation, inputs.pop("workers"), inputs)
     if s.target != "c":
         raise ValueError("evaluate needs a C schedule")
     effects = call_event("evaluate", "host", s)

@@ -62,8 +62,8 @@ still needs a compatible local installation and verification.
 
 These examples assume an existing SSH alias such as `lab` with
 noninteractive authentication and a known host key. An alias for a
-machine on your tailnet works the same way. The coordinator never
-scans your network or installs anything on a worker.
+machine on your tailnet works the same way. This example assumes a prepared worker. For an explicit
+installation from the coordinator see [Step 33](step-33.md).
 
 Use the same trusted revisions of Loopty and Lanky on both computers.
 On the worker, starting in a Loopty checkout next to `../lanky`,
@@ -104,9 +104,10 @@ host key checking. Keep worker stdout clear for the protocol.
 
 ## Worker contract
 
-A session accepts nonempty one-dimensional FP64 arrays. At most
-1,000,000 elements can be resident or submitted together. Operations
-preserve shape and dtype. Each connection serializes requests. Use
+The `call` and `apply` shortcuts preserve a nonempty FP64 vector's
+shape and type. For multiple numeric arrays, other types and different
+output shapes use [`invoke`](step-34.md). To retain several intermediate
+values see [Step 36](step-36.md). Each connection serializes requests. Use
 separate workers for concurrent calls and [bounded prefetch](step-28.md)
 to overlap work on the coordinator.
 
