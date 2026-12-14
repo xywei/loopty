@@ -1502,6 +1502,9 @@ def _scalar_dag(
     Stop at array reads. Count outgoing edges once per distinct parent, so
     sharing a whole subtree doesn't create a temporary for every child.
     Other operations, including guards and casts, keep their evaluation site.
+    An integer literal is a leaf too: a difference is lowered as a product
+    with ``-1``, which C converts to the other operand's ``double`` exactly,
+    so ``pr * xr - pi * xi`` is still a formula of reals.
     """
     uses: dict[int, list[Any]] = {}
     pending = [expr]
@@ -1525,7 +1528,7 @@ def _scalar_dag(
                     pending.extend((node.numerator, node.denominator))
                 else:
                     pending.extend(node.children)
-        elif type(node) not in (float, np.float64):
+        elif type(node) not in (float, np.float64, int):
             return ()
     return tuple(group for group in uses.values() if len(group) > 1)
 
