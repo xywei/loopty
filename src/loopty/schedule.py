@@ -6705,11 +6705,11 @@ class Schedule:
         piece of every call in one launch, and each work group runs pieces of
         one call only::
 
-            s.beside(k.quadrature_rows.r, k.identity_rows.r.outer, share=(5, 3))
+            s.beside(k.twice.i, k.bump.r, share=(5, 3))
 
-        reads "run the quadrature rows beside the identity rows in one launch,
-        five groups of quadrature rows for every three groups of identity
-        rows". ``share`` gives each call's number of groups in every round of
+        reads "run the rows of ``twice`` beside the rows of ``bump`` in one
+        launch, five groups of ``twice`` for every three groups of ``bump``".
+        ``share`` gives each call's number of groups in every round of
         ``sum(share)`` consecutive groups; one each when it is left out. The
         groups of one round are next to each other in the launch, so the calls'
         groups are mixed through the whole launch and run on the device side
@@ -6747,7 +6747,10 @@ class Schedule:
         has no work groups (C) are each refused with a ``ValueError``.
         The calls' work items are not changed: the launch's group is as
         large as the larger call's along each local axis, and the smaller
-        call's statements run on the work items their own loops cover.
+        call's statements run on the work items their own loops cover. Every
+        call needs a loop of its own on each local axis the launch uses;
+        loopy runs every instruction on every hardware axis of the kernel, so
+        a call with none there is reported unbuildable, with that reason.
         """
         given = tuple(share) if share is not None else (1,) * len(loops)
         options = [f"share={given!r}"] if share is not None else []

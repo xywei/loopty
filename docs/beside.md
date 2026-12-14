@@ -56,7 +56,8 @@ their handles. `on_items` takes one loop of each call in one step.
 
 ## What is checked
 
-The step records three facts besides the usual cast facts.
+The step records two facts of its own, `independent` and `placement`, and
+the cast fact `bijective` of its map.
 
 | Fact | Holds when |
 | --- | --- |
@@ -99,11 +100,18 @@ that is not a positive whole number per loop, and the C target.
 
 ## Limits
 
+- Every call needs a loop of its own on each local axis the launch uses.
+  loopy runs every instruction of a kernel on every hardware axis the kernel
+  uses, so a call whose statements run in no loop on `l.0` beside a call
+  that has one there is reported unbuildable, with that reason. Put one of
+  its loops on the axis too, as the example above does with `k.bump.c`
+  (split a loop first if the call has none to spare).
 - The launch's work group is as large as the larger call's along each
-  local axis. The smaller call's statements run on the work items their own
-  loops cover. Registers and local memory are those of the merged function,
-  so a call that needs few registers can lose occupancy beside one that
-  needs many. Measure both arrangements: launching the two calls on two
+  local axis. Where the calls' loops on an axis have different extents, the
+  smaller call's statements run on the work items their own loops cover,
+  and the other work items of its groups stay idle. Registers and local
+  memory are those of the merged function, so a call that needs few
+  registers can lose occupancy beside one that needs many. Measure both arrangements: launching the two calls on two
   streams keeps each call's own resources and leaves the mixing to the
   hardware's dispatch.
 - The number of rounds covers the longer call, so when one call runs out its
