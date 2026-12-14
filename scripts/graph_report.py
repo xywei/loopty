@@ -7,6 +7,8 @@ from scripts.inspect_recipes import evidence
 
 from loopty import Schedule
 from loopty.execution import ExecutionPlan
+from loopty.stdlib.placement import Placement
+from loopty.stdlib.progress import Protocol
 
 
 def _view(caption):
@@ -153,6 +155,69 @@ def _schedule(s, views):
     return s.key, None
 
 
+def _protocol(obj, views, costs):
+    """Keep an operation selected across all views, including its obligations."""
+    placement = obj if isinstance(obj, Placement) else None
+    protocol = placement.protocol if placement is not None else obj
+    plan = protocol.plan
+    _, conflict = _plan(plan, views, costs)
+    if conflict:
+        return "Protocol", conflict
+    progress = protocol.check()
+    values, execution, why = (
+        views[key] for key in ("values", "execution", "derivations")
+    )
+    execution["caption"] = (
+        "Agent order, synchronization and peer post prerequisites. "
+        "Queue capacity is checked separately."
+    )
+    values["caption"] = (
+        "Declared buffer accesses and payload links between matched posts."
+    )
+    release = protocol.completions()
+    for send, receive in protocol.matches:
+        values["edges"].append(["step/" + send, "step/" + receive, "payload"])
+        for a, b in ((send, receive), (receive, send)):
+            execution["edges"].append(
+                ["step/" + a, "step/" + release[b], "peer must post"]
+            )
+    why["caption"] = "Follow each operation to its checks and assumptions."
+    last = "reference"
+    if placement is not None:
+        for i, edit in enumerate(placement.schedule.history):
+            key = f"edit/{i}"
+            why["nodes"][key] = [f"Edit {i + 1}", edit]
+            why["edges"].append([last, key, "schedule"])
+            last = key
+        why["nodes"]["tiles"] = [
+            "Partition",
+            f"{len(placement.work)} tiles, "
+            f"{placement.scratch.capacity} scratch slots per worker",
+        ]
+        why["edges"].append([last, "tiles", "project accesses"])
+        why["edges"].append(["tiles", "candidate", "place"])
+    reason = " → ".join(progress.cycle) or "; ".join(progress.blocked)
+    detail = reason or (
+        f"Explored {progress.states} reachable states."
+        if progress.states
+        else "Acyclic prerequisites with fixed partners."
+    )
+    why["nodes"]["progress"] = ["Progress checked" if progress.ok else "Stall", detail]
+    why["edges"].append(["check", "progress", "then"])
+    for p in protocol.pools:
+        key = "pool/" + p.name
+        why["nodes"][key] = [p.name, f"{p.slots} available request slots"]
+        for name in p.issues:
+            why["edges"].append([key, "step/" + name, "limits"])
+    for e in plan.events:
+        key = "step/" + e.name
+        why["nodes"][key] = execution["nodes"][key].copy()
+        if e.asynchronous:
+            why["edges"].append([key, "step/" + release[e.name], "borrow ends"])
+        why["edges"].append([key, "check", "effects"])
+    return "Placed tiles" if placement is not None else "Protocol", reason or None
+
+
 def graph_report(obj, *, costs=None):
     """Return a JSON-compatible report for a kernel, schedule or execution plan."""
     views = {
@@ -161,7 +226,9 @@ def graph_report(obj, *, costs=None):
             "A resource can have many writers and readers."
         )
     }
-    if isinstance(obj, ExecutionPlan):
+    if isinstance(obj, (Protocol, Placement)):
+        title, conflict = _protocol(obj, views, costs)
+    elif isinstance(obj, ExecutionPlan):
         title, conflict = _plan(obj, views, costs)
     else:
         if costs is not None:

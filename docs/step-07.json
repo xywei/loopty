@@ -1,0 +1,3074 @@
+{
+  "timelines": [
+    {
+      "title": "Shared input",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Placed tiles",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/tile/0/copy/0": [
+                "tile/0/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker0[0]": [
+                "samples/worker0[0]",
+                "Variable or resource"
+              ],
+              "var/samples/worker0[1]": [
+                "samples/worker0[1]",
+                "Variable or resource"
+              ],
+              "var/samples/worker0[2]": [
+                "samples/worker0[2]",
+                "Variable or resource"
+              ],
+              "var/samples/worker0[3]": [
+                "samples/worker0[3]",
+                "Variable or resource"
+              ],
+              "var/x[0]": [
+                "x[0]",
+                "Variable or resource"
+              ],
+              "var/x[1]": [
+                "x[1]",
+                "Variable or resource"
+              ],
+              "var/x[2]": [
+                "x[2]",
+                "Variable or resource"
+              ],
+              "var/x[3]": [
+                "x[3]",
+                "Variable or resource"
+              ],
+              "step/tile/0/copy/0.done": [
+                "tile/0/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/0/copy/0"
+              ],
+              "step/tile/0/compute": [
+                "tile/0/compute",
+                "Agent worker0"
+              ],
+              "var/y[1]": [
+                "y[1]",
+                "Variable or resource"
+              ],
+              "var/y[2]": [
+                "y[2]",
+                "Variable or resource"
+              ],
+              "step/tile/1/copy/0": [
+                "tile/1/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker0[4]": [
+                "samples/worker0[4]",
+                "Variable or resource"
+              ],
+              "var/x[4]": [
+                "x[4]",
+                "Variable or resource"
+              ],
+              "var/x[5]": [
+                "x[5]",
+                "Variable or resource"
+              ],
+              "var/x[6]": [
+                "x[6]",
+                "Variable or resource"
+              ],
+              "step/tile/1/copy/0.done": [
+                "tile/1/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/1/copy/0"
+              ],
+              "step/tile/1/compute": [
+                "tile/1/compute",
+                "Agent worker0"
+              ],
+              "var/y[3]": [
+                "y[3]",
+                "Variable or resource"
+              ],
+              "var/y[4]": [
+                "y[4]",
+                "Variable or resource"
+              ],
+              "var/y[5]": [
+                "y[5]",
+                "Variable or resource"
+              ],
+              "step/tile/2/copy/1": [
+                "tile/2/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker1[0]": [
+                "samples/worker1[0]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[1]": [
+                "samples/worker1[1]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[2]": [
+                "samples/worker1[2]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[3]": [
+                "samples/worker1[3]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[4]": [
+                "samples/worker1[4]",
+                "Variable or resource"
+              ],
+              "var/x[7]": [
+                "x[7]",
+                "Variable or resource"
+              ],
+              "var/x[8]": [
+                "x[8]",
+                "Variable or resource"
+              ],
+              "var/x[9]": [
+                "x[9]",
+                "Variable or resource"
+              ],
+              "step/tile/2/copy/1.done": [
+                "tile/2/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/2/copy/1"
+              ],
+              "step/tile/2/compute": [
+                "tile/2/compute",
+                "Agent worker1"
+              ],
+              "var/y[6]": [
+                "y[6]",
+                "Variable or resource"
+              ],
+              "var/y[7]": [
+                "y[7]",
+                "Variable or resource"
+              ],
+              "var/y[8]": [
+                "y[8]",
+                "Variable or resource"
+              ],
+              "step/tile/3/copy/1": [
+                "tile/3/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "var/x[10]": [
+                "x[10]",
+                "Variable or resource"
+              ],
+              "var/x[11]": [
+                "x[11]",
+                "Variable or resource"
+              ],
+              "step/tile/3/copy/1.done": [
+                "tile/3/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/3/copy/1"
+              ],
+              "step/tile/3/compute": [
+                "tile/3/compute",
+                "Agent worker1"
+              ],
+              "var/y[10]": [
+                "y[10]",
+                "Variable or resource"
+              ],
+              "var/y[9]": [
+                "y[9]",
+                "Variable or resource"
+              ]
+            },
+            "edges": [
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[0]",
+                "write"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[1]",
+                "write"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[2]",
+                "write"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[3]",
+                "write"
+              ],
+              [
+                "var/x[0]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/x[1]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/x[2]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/x[3]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/samples/worker0[0]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[1]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[2]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[3]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "step/tile/0/compute",
+                "var/y[1]",
+                "write"
+              ],
+              [
+                "step/tile/0/compute",
+                "var/y[2]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[0]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[1]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[2]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[3]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[4]",
+                "write"
+              ],
+              [
+                "var/x[2]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[3]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[4]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[5]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[6]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/samples/worker0[0]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[1]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[2]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[3]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[4]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "step/tile/1/compute",
+                "var/y[3]",
+                "write"
+              ],
+              [
+                "step/tile/1/compute",
+                "var/y[4]",
+                "write"
+              ],
+              [
+                "step/tile/1/compute",
+                "var/y[5]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[0]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[1]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[2]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[3]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[4]",
+                "write"
+              ],
+              [
+                "var/x[5]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[6]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[7]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[8]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[9]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/samples/worker1[0]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[1]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[2]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[3]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[4]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "step/tile/2/compute",
+                "var/y[6]",
+                "write"
+              ],
+              [
+                "step/tile/2/compute",
+                "var/y[7]",
+                "write"
+              ],
+              [
+                "step/tile/2/compute",
+                "var/y[8]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[0]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[1]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[2]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[3]",
+                "write"
+              ],
+              [
+                "var/x[10]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/x[11]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/x[8]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/x[9]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/samples/worker1[0]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[1]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[2]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[3]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "step/tile/3/compute",
+                "var/y[10]",
+                "write"
+              ],
+              [
+                "step/tile/3/compute",
+                "var/y[9]",
+                "write"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/tile/0/copy/0": [
+                "tile/0/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/0/copy/0.done": [
+                "tile/0/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/0/copy/0"
+              ],
+              "step/tile/0/compute": [
+                "tile/0/compute",
+                "Agent worker0"
+              ],
+              "step/tile/1/copy/0": [
+                "tile/1/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/0.done": [
+                "tile/1/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/1/copy/0"
+              ],
+              "step/tile/1/compute": [
+                "tile/1/compute",
+                "Agent worker0"
+              ],
+              "step/tile/2/copy/1": [
+                "tile/2/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/1.done": [
+                "tile/2/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/2/copy/1"
+              ],
+              "step/tile/2/compute": [
+                "tile/2/compute",
+                "Agent worker1"
+              ],
+              "step/tile/3/copy/1": [
+                "tile/3/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/3/copy/1.done": [
+                "tile/3/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/3/copy/1"
+              ],
+              "step/tile/3/compute": [
+                "tile/3/compute",
+                "Agent worker1"
+              ]
+            },
+            "edges": [
+              [
+                "step/tile/0/copy/0",
+                "step/tile/0/copy/0.done",
+                "agent order"
+              ],
+              [
+                "step/tile/0/copy/0.done",
+                "step/tile/0/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/0/compute",
+                "step/tile/1/copy/0",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "step/tile/1/copy/0.done",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/0.done",
+                "step/tile/1/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "step/tile/2/copy/1.done",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/1.done",
+                "step/tile/2/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/2/compute",
+                "step/tile/3/copy/1",
+                "agent order"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "step/tile/3/copy/1.done",
+                "agent order"
+              ],
+              [
+                "step/tile/3/copy/1.done",
+                "step/tile/3/compute",
+                "agent order"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "tile/0/copy/0 \u2192 tile/0/copy/0.done \u2192 tile/0/compute \u2192 tile/1/copy/0 \u2192 tile/1/copy/0.done \u2192 tile/1/compute \u2192 tile/2/copy/1 \u2192 tile/2/copy/1.done \u2192 tile/2/compute \u2192 tile/3/copy/1 \u2192 tile/3/copy/1.done \u2192 tile/3/compute"
+              ],
+              "candidate": [
+                "Candidate",
+                "tile/0/copy/0 \u2192 tile/0/copy/0.done \u2192 tile/0/compute \u2192 tile/1/copy/0 \u2192 tile/1/copy/0.done \u2192 tile/1/compute \u2192 tile/2/copy/1 \u2192 tile/2/copy/1.done \u2192 tile/2/compute \u2192 tile/3/copy/1 \u2192 tile/3/copy/1.done \u2192 tile/3/compute"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "edit/0": [
+                "Edit 1",
+                "split(smooth.i, 6)"
+              ],
+              "edit/1": [
+                "Edit 2",
+                "split(smooth.i.inner, 3)"
+              ],
+              "tiles": [
+                "Partition",
+                "4 tiles, 5 scratch slots per worker"
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/tile/0/copy/0": [
+                "tile/0/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/0/copy/0.done": [
+                "tile/0/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/0/copy/0"
+              ],
+              "step/tile/0/compute": [
+                "tile/0/compute",
+                "Agent worker0"
+              ],
+              "step/tile/1/copy/0": [
+                "tile/1/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/0.done": [
+                "tile/1/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/1/copy/0"
+              ],
+              "step/tile/1/compute": [
+                "tile/1/compute",
+                "Agent worker0"
+              ],
+              "step/tile/2/copy/1": [
+                "tile/2/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/1.done": [
+                "tile/2/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/2/copy/1"
+              ],
+              "step/tile/2/compute": [
+                "tile/2/compute",
+                "Agent worker1"
+              ],
+              "step/tile/3/copy/1": [
+                "tile/3/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/3/copy/1.done": [
+                "tile/3/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/3/copy/1"
+              ],
+              "step/tile/3/compute": [
+                "tile/3/compute",
+                "Agent worker1"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "reference",
+                "edit/0",
+                "schedule"
+              ],
+              [
+                "edit/0",
+                "edit/1",
+                "schedule"
+              ],
+              [
+                "edit/1",
+                "tiles",
+                "project accesses"
+              ],
+              [
+                "tiles",
+                "candidate",
+                "place"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "step/tile/0/copy/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/0/copy/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/0/compute",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "step/tile/1/copy/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/compute",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "step/tile/2/copy/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/compute",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "step/tile/3/copy/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/3/copy/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/3/compute",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "tile/0/copy/0",
+          "tile/2/copy/1",
+          "tile/0/copy/0.done",
+          "tile/2/copy/1.done",
+          "tile/0/compute",
+          "tile/2/compute",
+          "tile/1/copy/0",
+          "tile/3/copy/1",
+          "tile/1/copy/0.done",
+          "tile/3/copy/1.done",
+          "tile/1/compute",
+          "tile/3/compute"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "tile/0/copy/0",
+            "agent": "worker0",
+            "reads": [
+              "x[0]",
+              "x[1]",
+              "x[2]",
+              "x[3]"
+            ],
+            "writes": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "tile/0/copy/0",
+              "peer": null,
+              "reads": [
+                "x[0]",
+                "x[1]",
+                "x[2]",
+                "x[3]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/1",
+            "agent": "worker1",
+            "reads": [
+              "x[5]",
+              "x[6]",
+              "x[7]",
+              "x[8]",
+              "x[9]"
+            ],
+            "writes": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]",
+              "samples/worker1[4]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "tile/0/copy/0",
+              "peer": null,
+              "reads": [
+                "x[0]",
+                "x[1]",
+                "x[2]",
+                "x[3]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]"
+              ]
+            },
+            {
+              "issue": "tile/2/copy/1",
+              "peer": null,
+              "reads": [
+                "x[5]",
+                "x[6]",
+                "x[7]",
+                "x[8]",
+                "x[9]"
+              ],
+              "writes": [
+                "samples/worker1[0]",
+                "samples/worker1[1]",
+                "samples/worker1[2]",
+                "samples/worker1[3]",
+                "samples/worker1[4]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/0/copy/0.done",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/0/copy/0"
+            ]
+          },
+          "needs": [
+            "tile/0/copy/0"
+          ],
+          "held": [
+            {
+              "issue": "tile/2/copy/1",
+              "peer": null,
+              "reads": [
+                "x[5]",
+                "x[6]",
+                "x[7]",
+                "x[8]",
+                "x[9]"
+              ],
+              "writes": [
+                "samples/worker1[0]",
+                "samples/worker1[1]",
+                "samples/worker1[2]",
+                "samples/worker1[3]",
+                "samples/worker1[4]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/1.done",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/2/copy/1"
+            ]
+          },
+          "needs": [
+            "tile/2/copy/1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/0/compute",
+            "agent": "worker0",
+            "reads": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]"
+            ],
+            "writes": [
+              "y[1]",
+              "y[2]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/0/copy/0.done"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/2/compute",
+            "agent": "worker1",
+            "reads": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]",
+              "samples/worker1[4]"
+            ],
+            "writes": [
+              "y[6]",
+              "y[7]",
+              "y[8]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/2/copy/1.done"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/0",
+            "agent": "worker0",
+            "reads": [
+              "x[2]",
+              "x[3]",
+              "x[4]",
+              "x[5]",
+              "x[6]"
+            ],
+            "writes": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]",
+              "samples/worker0[4]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/0/compute"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/0",
+              "peer": null,
+              "reads": [
+                "x[2]",
+                "x[3]",
+                "x[4]",
+                "x[5]",
+                "x[6]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]",
+                "samples/worker0[4]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/3/copy/1",
+            "agent": "worker1",
+            "reads": [
+              "x[8]",
+              "x[9]",
+              "x[10]",
+              "x[11]"
+            ],
+            "writes": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/2/compute"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/0",
+              "peer": null,
+              "reads": [
+                "x[2]",
+                "x[3]",
+                "x[4]",
+                "x[5]",
+                "x[6]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]",
+                "samples/worker0[4]"
+              ]
+            },
+            {
+              "issue": "tile/3/copy/1",
+              "peer": null,
+              "reads": [
+                "x[8]",
+                "x[9]",
+                "x[10]",
+                "x[11]"
+              ],
+              "writes": [
+                "samples/worker1[0]",
+                "samples/worker1[1]",
+                "samples/worker1[2]",
+                "samples/worker1[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/0.done",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/1/copy/0"
+            ]
+          },
+          "needs": [
+            "tile/1/copy/0"
+          ],
+          "held": [
+            {
+              "issue": "tile/3/copy/1",
+              "peer": null,
+              "reads": [
+                "x[8]",
+                "x[9]",
+                "x[10]",
+                "x[11]"
+              ],
+              "writes": [
+                "samples/worker1[0]",
+                "samples/worker1[1]",
+                "samples/worker1[2]",
+                "samples/worker1[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/3/copy/1.done",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/3/copy/1"
+            ]
+          },
+          "needs": [
+            "tile/3/copy/1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/1/compute",
+            "agent": "worker0",
+            "reads": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]",
+              "samples/worker0[4]"
+            ],
+            "writes": [
+              "y[3]",
+              "y[4]",
+              "y[5]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/1/copy/0.done"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/3/compute",
+            "agent": "worker1",
+            "reads": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]"
+            ],
+            "writes": [
+              "y[9]",
+              "y[10]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/3/copy/1.done"
+          ],
+          "held": []
+        }
+      ]
+    },
+    {
+      "title": "Distributed input",
+      "graph": {
+        "format": "loopty.graphs.v1",
+        "title": "Placed tiles",
+        "conflict": null,
+        "views": {
+          "values": {
+            "caption": "Declared buffer accesses and payload links between matched posts.",
+            "nodes": {
+              "step/tile/0/copy/0": [
+                "tile/0/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker0[0]": [
+                "samples/worker0[0]",
+                "Variable or resource"
+              ],
+              "var/samples/worker0[1]": [
+                "samples/worker0[1]",
+                "Variable or resource"
+              ],
+              "var/samples/worker0[2]": [
+                "samples/worker0[2]",
+                "Variable or resource"
+              ],
+              "var/samples/worker0[3]": [
+                "samples/worker0[3]",
+                "Variable or resource"
+              ],
+              "var/x[0]": [
+                "x[0]",
+                "Variable or resource"
+              ],
+              "var/x[1]": [
+                "x[1]",
+                "Variable or resource"
+              ],
+              "var/x[2]": [
+                "x[2]",
+                "Variable or resource"
+              ],
+              "var/x[3]": [
+                "x[3]",
+                "Variable or resource"
+              ],
+              "step/tile/0/copy/0.done": [
+                "tile/0/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/0/copy/0"
+              ],
+              "step/tile/0/compute": [
+                "tile/0/compute",
+                "Agent worker0"
+              ],
+              "var/y[1]": [
+                "y[1]",
+                "Variable or resource"
+              ],
+              "var/y[2]": [
+                "y[2]",
+                "Variable or resource"
+              ],
+              "step/tile/1/copy/0": [
+                "tile/1/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "var/x[4]": [
+                "x[4]",
+                "Variable or resource"
+              ],
+              "var/x[5]": [
+                "x[5]",
+                "Variable or resource"
+              ],
+              "step/tile/1/copy/0.done": [
+                "tile/1/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/1/copy/0"
+              ],
+              "step/tile/1/copy/1": [
+                "tile/1/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "var/x[6]": [
+                "x[6]",
+                "Variable or resource"
+              ],
+              "step/tile/1/copy/1.receive": [
+                "tile/1/copy/1.receive",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker0[4]": [
+                "samples/worker0[4]",
+                "Variable or resource"
+              ],
+              "step/tile/1/copy/1.done": [
+                "tile/1/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/1/copy/1"
+              ],
+              "step/tile/1/copy/1.ready": [
+                "tile/1/copy/1.ready",
+                "Agent worker0 \u00b7 completes tile/1/copy/1.receive"
+              ],
+              "step/tile/1/compute": [
+                "tile/1/compute",
+                "Agent worker0"
+              ],
+              "var/y[3]": [
+                "y[3]",
+                "Variable or resource"
+              ],
+              "var/y[4]": [
+                "y[4]",
+                "Variable or resource"
+              ],
+              "var/y[5]": [
+                "y[5]",
+                "Variable or resource"
+              ],
+              "step/tile/2/copy/0": [
+                "tile/2/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/0.receive": [
+                "tile/2/copy/0.receive",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker1[0]": [
+                "samples/worker1[0]",
+                "Variable or resource"
+              ],
+              "step/tile/2/copy/0.done": [
+                "tile/2/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/2/copy/0"
+              ],
+              "step/tile/2/copy/0.ready": [
+                "tile/2/copy/0.ready",
+                "Agent worker1 \u00b7 completes tile/2/copy/0.receive"
+              ],
+              "step/tile/2/copy/1": [
+                "tile/2/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "var/samples/worker1[1]": [
+                "samples/worker1[1]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[2]": [
+                "samples/worker1[2]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[3]": [
+                "samples/worker1[3]",
+                "Variable or resource"
+              ],
+              "var/samples/worker1[4]": [
+                "samples/worker1[4]",
+                "Variable or resource"
+              ],
+              "var/x[7]": [
+                "x[7]",
+                "Variable or resource"
+              ],
+              "var/x[8]": [
+                "x[8]",
+                "Variable or resource"
+              ],
+              "var/x[9]": [
+                "x[9]",
+                "Variable or resource"
+              ],
+              "step/tile/2/copy/1.done": [
+                "tile/2/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/2/copy/1"
+              ],
+              "step/tile/2/compute": [
+                "tile/2/compute",
+                "Agent worker1"
+              ],
+              "var/y[6]": [
+                "y[6]",
+                "Variable or resource"
+              ],
+              "var/y[7]": [
+                "y[7]",
+                "Variable or resource"
+              ],
+              "var/y[8]": [
+                "y[8]",
+                "Variable or resource"
+              ],
+              "step/tile/3/copy/1": [
+                "tile/3/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "var/x[10]": [
+                "x[10]",
+                "Variable or resource"
+              ],
+              "var/x[11]": [
+                "x[11]",
+                "Variable or resource"
+              ],
+              "step/tile/3/copy/1.done": [
+                "tile/3/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/3/copy/1"
+              ],
+              "step/tile/3/compute": [
+                "tile/3/compute",
+                "Agent worker1"
+              ],
+              "var/y[10]": [
+                "y[10]",
+                "Variable or resource"
+              ],
+              "var/y[9]": [
+                "y[9]",
+                "Variable or resource"
+              ]
+            },
+            "edges": [
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[0]",
+                "write"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[1]",
+                "write"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[2]",
+                "write"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "var/samples/worker0[3]",
+                "write"
+              ],
+              [
+                "var/x[0]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/x[1]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/x[2]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/x[3]",
+                "step/tile/0/copy/0",
+                "read"
+              ],
+              [
+                "var/samples/worker0[0]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[1]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[2]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[3]",
+                "step/tile/0/compute",
+                "read"
+              ],
+              [
+                "step/tile/0/compute",
+                "var/y[1]",
+                "write"
+              ],
+              [
+                "step/tile/0/compute",
+                "var/y[2]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[0]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[1]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[2]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "var/samples/worker0[3]",
+                "write"
+              ],
+              [
+                "var/x[2]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[3]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[4]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[5]",
+                "step/tile/1/copy/0",
+                "read"
+              ],
+              [
+                "var/x[6]",
+                "step/tile/1/copy/1",
+                "read"
+              ],
+              [
+                "step/tile/1/copy/1.receive",
+                "var/samples/worker0[4]",
+                "write"
+              ],
+              [
+                "var/samples/worker0[0]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[1]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[2]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[3]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker0[4]",
+                "step/tile/1/compute",
+                "read"
+              ],
+              [
+                "step/tile/1/compute",
+                "var/y[3]",
+                "write"
+              ],
+              [
+                "step/tile/1/compute",
+                "var/y[4]",
+                "write"
+              ],
+              [
+                "step/tile/1/compute",
+                "var/y[5]",
+                "write"
+              ],
+              [
+                "var/x[5]",
+                "step/tile/2/copy/0",
+                "read"
+              ],
+              [
+                "step/tile/2/copy/0.receive",
+                "var/samples/worker1[0]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[1]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[2]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[3]",
+                "write"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "var/samples/worker1[4]",
+                "write"
+              ],
+              [
+                "var/x[6]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[7]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[8]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/x[9]",
+                "step/tile/2/copy/1",
+                "read"
+              ],
+              [
+                "var/samples/worker1[0]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[1]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[2]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[3]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[4]",
+                "step/tile/2/compute",
+                "read"
+              ],
+              [
+                "step/tile/2/compute",
+                "var/y[6]",
+                "write"
+              ],
+              [
+                "step/tile/2/compute",
+                "var/y[7]",
+                "write"
+              ],
+              [
+                "step/tile/2/compute",
+                "var/y[8]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[0]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[1]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[2]",
+                "write"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "var/samples/worker1[3]",
+                "write"
+              ],
+              [
+                "var/x[10]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/x[11]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/x[8]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/x[9]",
+                "step/tile/3/copy/1",
+                "read"
+              ],
+              [
+                "var/samples/worker1[0]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[1]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[2]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "var/samples/worker1[3]",
+                "step/tile/3/compute",
+                "read"
+              ],
+              [
+                "step/tile/3/compute",
+                "var/y[10]",
+                "write"
+              ],
+              [
+                "step/tile/3/compute",
+                "var/y[9]",
+                "write"
+              ],
+              [
+                "step/tile/1/copy/1",
+                "step/tile/1/copy/1.receive",
+                "payload"
+              ],
+              [
+                "step/tile/2/copy/0",
+                "step/tile/2/copy/0.receive",
+                "payload"
+              ]
+            ]
+          },
+          "execution": {
+            "caption": "Agent order, synchronization and peer post prerequisites. Queue capacity is checked separately.",
+            "nodes": {
+              "step/tile/0/copy/0": [
+                "tile/0/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/0/copy/0.done": [
+                "tile/0/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/0/copy/0"
+              ],
+              "step/tile/0/compute": [
+                "tile/0/compute",
+                "Agent worker0"
+              ],
+              "step/tile/1/copy/0": [
+                "tile/1/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/0.done": [
+                "tile/1/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/1/copy/0"
+              ],
+              "step/tile/1/copy/1": [
+                "tile/1/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/1.receive": [
+                "tile/1/copy/1.receive",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/1.done": [
+                "tile/1/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/1/copy/1"
+              ],
+              "step/tile/1/copy/1.ready": [
+                "tile/1/copy/1.ready",
+                "Agent worker0 \u00b7 completes tile/1/copy/1.receive"
+              ],
+              "step/tile/1/compute": [
+                "tile/1/compute",
+                "Agent worker0"
+              ],
+              "step/tile/2/copy/0": [
+                "tile/2/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/0.receive": [
+                "tile/2/copy/0.receive",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/0.done": [
+                "tile/2/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/2/copy/0"
+              ],
+              "step/tile/2/copy/0.ready": [
+                "tile/2/copy/0.ready",
+                "Agent worker1 \u00b7 completes tile/2/copy/0.receive"
+              ],
+              "step/tile/2/copy/1": [
+                "tile/2/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/1.done": [
+                "tile/2/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/2/copy/1"
+              ],
+              "step/tile/2/compute": [
+                "tile/2/compute",
+                "Agent worker1"
+              ],
+              "step/tile/3/copy/1": [
+                "tile/3/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/3/copy/1.done": [
+                "tile/3/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/3/copy/1"
+              ],
+              "step/tile/3/compute": [
+                "tile/3/compute",
+                "Agent worker1"
+              ]
+            },
+            "edges": [
+              [
+                "step/tile/0/copy/0",
+                "step/tile/0/copy/0.done",
+                "agent order"
+              ],
+              [
+                "step/tile/0/copy/0.done",
+                "step/tile/0/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/0/compute",
+                "step/tile/1/copy/0",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "step/tile/1/copy/0.done",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/0.done",
+                "step/tile/1/copy/1.receive",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/1",
+                "step/tile/1/copy/1.done",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/1.receive",
+                "step/tile/1/copy/1.ready",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/1.ready",
+                "step/tile/1/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/1/compute",
+                "step/tile/2/copy/0",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/1.done",
+                "step/tile/2/copy/0.receive",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/0",
+                "step/tile/2/copy/0.done",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/0.receive",
+                "step/tile/2/copy/0.ready",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/0.ready",
+                "step/tile/2/copy/1",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "step/tile/2/copy/1.done",
+                "agent order"
+              ],
+              [
+                "step/tile/2/copy/1.done",
+                "step/tile/2/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/2/compute",
+                "step/tile/3/copy/1",
+                "agent order"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "step/tile/3/copy/1.done",
+                "agent order"
+              ],
+              [
+                "step/tile/3/copy/1.done",
+                "step/tile/3/compute",
+                "agent order"
+              ],
+              [
+                "step/tile/1/copy/1",
+                "step/tile/1/copy/1.ready",
+                "peer must post"
+              ],
+              [
+                "step/tile/1/copy/1.receive",
+                "step/tile/1/copy/1.done",
+                "peer must post"
+              ],
+              [
+                "step/tile/2/copy/0",
+                "step/tile/2/copy/0.ready",
+                "peer must post"
+              ],
+              [
+                "step/tile/2/copy/0.receive",
+                "step/tile/2/copy/0.done",
+                "peer must post"
+              ]
+            ]
+          },
+          "derivations": {
+            "caption": "Follow each operation to its checks and assumptions.",
+            "nodes": {
+              "reference": [
+                "Reference",
+                "tile/0/copy/0 \u2192 tile/0/copy/0.done \u2192 tile/0/compute \u2192 tile/1/copy/0 \u2192 tile/1/copy/0.done \u2192 tile/1/copy/1 \u2192 tile/1/copy/1.receive \u2192 tile/1/copy/1.done \u2192 tile/1/copy/1.ready \u2192 tile/1/compute \u2192 tile/2/copy/0 \u2192 tile/2/copy/0.receive \u2192 tile/2/copy/0.done \u2192 tile/2/copy/0.ready \u2192 tile/2/copy/1 \u2192 tile/2/copy/1.done \u2192 tile/2/compute \u2192 tile/3/copy/1 \u2192 tile/3/copy/1.done \u2192 tile/3/compute"
+              ],
+              "candidate": [
+                "Candidate",
+                "tile/0/copy/0 \u2192 tile/0/copy/0.done \u2192 tile/0/compute \u2192 tile/1/copy/0 \u2192 tile/1/copy/0.done \u2192 tile/1/copy/1 \u2192 tile/1/copy/1.receive \u2192 tile/1/copy/1.done \u2192 tile/1/copy/1.ready \u2192 tile/1/compute \u2192 tile/2/copy/0 \u2192 tile/2/copy/0.receive \u2192 tile/2/copy/0.done \u2192 tile/2/copy/0.ready \u2192 tile/2/copy/1 \u2192 tile/2/copy/1.done \u2192 tile/2/compute \u2192 tile/3/copy/1 \u2192 tile/3/copy/1.done \u2192 tile/3/compute"
+              ],
+              "check": [
+                "Order checked",
+                "Declared conflicts preserve reference order."
+              ],
+              "edit/0": [
+                "Edit 1",
+                "split(smooth.i, 6)"
+              ],
+              "edit/1": [
+                "Edit 2",
+                "split(smooth.i.inner, 3)"
+              ],
+              "tiles": [
+                "Partition",
+                "4 tiles, 5 scratch slots per worker"
+              ],
+              "progress": [
+                "Progress checked",
+                "Acyclic prerequisites with fixed partners."
+              ],
+              "step/tile/0/copy/0": [
+                "tile/0/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/0/copy/0.done": [
+                "tile/0/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/0/copy/0"
+              ],
+              "step/tile/0/compute": [
+                "tile/0/compute",
+                "Agent worker0"
+              ],
+              "step/tile/1/copy/0": [
+                "tile/1/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/0.done": [
+                "tile/1/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/1/copy/0"
+              ],
+              "step/tile/1/copy/1": [
+                "tile/1/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/1.receive": [
+                "tile/1/copy/1.receive",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/1/copy/1.done": [
+                "tile/1/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/1/copy/1"
+              ],
+              "step/tile/1/copy/1.ready": [
+                "tile/1/copy/1.ready",
+                "Agent worker0 \u00b7 completes tile/1/copy/1.receive"
+              ],
+              "step/tile/1/compute": [
+                "tile/1/compute",
+                "Agent worker0"
+              ],
+              "step/tile/2/copy/0": [
+                "tile/2/copy/0",
+                "Agent worker0 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/0.receive": [
+                "tile/2/copy/0.receive",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/0.done": [
+                "tile/2/copy/0.done",
+                "Agent worker0 \u00b7 completes tile/2/copy/0"
+              ],
+              "step/tile/2/copy/0.ready": [
+                "tile/2/copy/0.ready",
+                "Agent worker1 \u00b7 completes tile/2/copy/0.receive"
+              ],
+              "step/tile/2/copy/1": [
+                "tile/2/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/2/copy/1.done": [
+                "tile/2/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/2/copy/1"
+              ],
+              "step/tile/2/compute": [
+                "tile/2/compute",
+                "Agent worker1"
+              ],
+              "step/tile/3/copy/1": [
+                "tile/3/copy/1",
+                "Agent worker1 \u00b7 asynchronous issue"
+              ],
+              "step/tile/3/copy/1.done": [
+                "tile/3/copy/1.done",
+                "Agent worker1 \u00b7 completes tile/3/copy/1"
+              ],
+              "step/tile/3/compute": [
+                "tile/3/compute",
+                "Agent worker1"
+              ]
+            },
+            "edges": [
+              [
+                "reference",
+                "candidate",
+                "compared with"
+              ],
+              [
+                "candidate",
+                "check",
+                "result"
+              ],
+              [
+                "reference",
+                "edit/0",
+                "schedule"
+              ],
+              [
+                "edit/0",
+                "edit/1",
+                "schedule"
+              ],
+              [
+                "edit/1",
+                "tiles",
+                "project accesses"
+              ],
+              [
+                "tiles",
+                "candidate",
+                "place"
+              ],
+              [
+                "check",
+                "progress",
+                "then"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "step/tile/0/copy/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/0/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/0/copy/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/0/compute",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "step/tile/1/copy/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/1/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/1",
+                "step/tile/1/copy/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/1/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/1.receive",
+                "step/tile/1/copy/1.ready",
+                "borrow ends"
+              ],
+              [
+                "step/tile/1/copy/1.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/copy/1.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/1/compute",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/0",
+                "step/tile/2/copy/0.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/2/copy/0",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/0.receive",
+                "step/tile/2/copy/0.ready",
+                "borrow ends"
+              ],
+              [
+                "step/tile/2/copy/0.receive",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/0.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/0.ready",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "step/tile/2/copy/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/2/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/copy/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/2/compute",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "step/tile/3/copy/1.done",
+                "borrow ends"
+              ],
+              [
+                "step/tile/3/copy/1",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/3/copy/1.done",
+                "check",
+                "effects"
+              ],
+              [
+                "step/tile/3/compute",
+                "check",
+                "effects"
+              ]
+            ]
+          }
+        }
+      },
+      "progress": {
+        "prefix": [
+          "tile/0/copy/0",
+          "tile/1/copy/1",
+          "tile/0/copy/0.done",
+          "tile/0/compute",
+          "tile/1/copy/0",
+          "tile/1/copy/0.done",
+          "tile/1/copy/1.receive",
+          "tile/1/copy/1.done",
+          "tile/1/copy/1.ready",
+          "tile/2/copy/0.receive",
+          "tile/1/compute",
+          "tile/2/copy/0",
+          "tile/2/copy/0.done",
+          "tile/2/copy/0.ready",
+          "tile/2/copy/1",
+          "tile/2/copy/1.done",
+          "tile/2/compute",
+          "tile/3/copy/1",
+          "tile/3/copy/1.done",
+          "tile/3/compute"
+        ],
+        "cycle": [],
+        "blocked": [],
+        "states": null
+      },
+      "steps": [
+        {
+          "event": {
+            "name": "tile/0/copy/0",
+            "agent": "worker0",
+            "reads": [
+              "x[0]",
+              "x[1]",
+              "x[2]",
+              "x[3]"
+            ],
+            "writes": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "tile/0/copy/0",
+              "peer": null,
+              "reads": [
+                "x[0]",
+                "x[1]",
+                "x[2]",
+                "x[3]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/1",
+            "agent": "worker1",
+            "reads": [
+              "x[6]"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [],
+          "held": [
+            {
+              "issue": "tile/0/copy/0",
+              "peer": null,
+              "reads": [
+                "x[0]",
+                "x[1]",
+                "x[2]",
+                "x[3]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]"
+              ]
+            },
+            {
+              "issue": "tile/1/copy/1",
+              "peer": "tile/1/copy/1.receive",
+              "reads": [
+                "x[6]"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/0/copy/0.done",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/0/copy/0"
+            ]
+          },
+          "needs": [
+            "tile/0/copy/0"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/1",
+              "peer": "tile/1/copy/1.receive",
+              "reads": [
+                "x[6]"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/0/compute",
+            "agent": "worker0",
+            "reads": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]"
+            ],
+            "writes": [
+              "y[1]",
+              "y[2]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/0/copy/0.done"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/1",
+              "peer": "tile/1/copy/1.receive",
+              "reads": [
+                "x[6]"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/0",
+            "agent": "worker0",
+            "reads": [
+              "x[2]",
+              "x[3]",
+              "x[4]",
+              "x[5]"
+            ],
+            "writes": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/0/compute"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/1",
+              "peer": "tile/1/copy/1.receive",
+              "reads": [
+                "x[6]"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "tile/1/copy/0",
+              "peer": null,
+              "reads": [
+                "x[2]",
+                "x[3]",
+                "x[4]",
+                "x[5]"
+              ],
+              "writes": [
+                "samples/worker0[0]",
+                "samples/worker0[1]",
+                "samples/worker0[2]",
+                "samples/worker0[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/0.done",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/1/copy/0"
+            ]
+          },
+          "needs": [
+            "tile/1/copy/0"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/1",
+              "peer": "tile/1/copy/1.receive",
+              "reads": [
+                "x[6]"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/1.receive",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [
+              "samples/worker0[4]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/1/copy/0.done"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/1",
+              "peer": "tile/1/copy/1.receive",
+              "reads": [
+                "x[6]"
+              ],
+              "writes": []
+            },
+            {
+              "issue": "tile/1/copy/1.receive",
+              "peer": "tile/1/copy/1",
+              "reads": [],
+              "writes": [
+                "samples/worker0[4]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/1.done",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/1/copy/1"
+            ]
+          },
+          "needs": [
+            "tile/1/copy/1",
+            "tile/1/copy/1.receive"
+          ],
+          "held": [
+            {
+              "issue": "tile/1/copy/1.receive",
+              "peer": "tile/1/copy/1",
+              "reads": [],
+              "writes": [
+                "samples/worker0[4]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/copy/1.ready",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/1/copy/1.receive"
+            ]
+          },
+          "needs": [
+            "tile/1/copy/1",
+            "tile/1/copy/1.receive"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/0.receive",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [
+              "samples/worker1[0]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/1/copy/1.done"
+          ],
+          "held": [
+            {
+              "issue": "tile/2/copy/0.receive",
+              "peer": "tile/2/copy/0",
+              "reads": [],
+              "writes": [
+                "samples/worker1[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/1/compute",
+            "agent": "worker0",
+            "reads": [
+              "samples/worker0[0]",
+              "samples/worker0[1]",
+              "samples/worker0[2]",
+              "samples/worker0[3]",
+              "samples/worker0[4]"
+            ],
+            "writes": [
+              "y[3]",
+              "y[4]",
+              "y[5]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/1/copy/1.ready"
+          ],
+          "held": [
+            {
+              "issue": "tile/2/copy/0.receive",
+              "peer": "tile/2/copy/0",
+              "reads": [],
+              "writes": [
+                "samples/worker1[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/0",
+            "agent": "worker0",
+            "reads": [
+              "x[5]"
+            ],
+            "writes": [],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/1/compute"
+          ],
+          "held": [
+            {
+              "issue": "tile/2/copy/0.receive",
+              "peer": "tile/2/copy/0",
+              "reads": [],
+              "writes": [
+                "samples/worker1[0]"
+              ]
+            },
+            {
+              "issue": "tile/2/copy/0",
+              "peer": "tile/2/copy/0.receive",
+              "reads": [
+                "x[5]"
+              ],
+              "writes": []
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/0.done",
+            "agent": "worker0",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/2/copy/0"
+            ]
+          },
+          "needs": [
+            "tile/2/copy/0",
+            "tile/2/copy/0.receive"
+          ],
+          "held": [
+            {
+              "issue": "tile/2/copy/0.receive",
+              "peer": "tile/2/copy/0",
+              "reads": [],
+              "writes": [
+                "samples/worker1[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/0.ready",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/2/copy/0.receive"
+            ]
+          },
+          "needs": [
+            "tile/2/copy/0",
+            "tile/2/copy/0.receive"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/1",
+            "agent": "worker1",
+            "reads": [
+              "x[6]",
+              "x[7]",
+              "x[8]",
+              "x[9]"
+            ],
+            "writes": [
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]",
+              "samples/worker1[4]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/2/copy/0.ready"
+          ],
+          "held": [
+            {
+              "issue": "tile/2/copy/1",
+              "peer": null,
+              "reads": [
+                "x[6]",
+                "x[7]",
+                "x[8]",
+                "x[9]"
+              ],
+              "writes": [
+                "samples/worker1[1]",
+                "samples/worker1[2]",
+                "samples/worker1[3]",
+                "samples/worker1[4]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/2/copy/1.done",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/2/copy/1"
+            ]
+          },
+          "needs": [
+            "tile/2/copy/1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/2/compute",
+            "agent": "worker1",
+            "reads": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]",
+              "samples/worker1[4]"
+            ],
+            "writes": [
+              "y[6]",
+              "y[7]",
+              "y[8]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/2/copy/1.done"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/3/copy/1",
+            "agent": "worker1",
+            "reads": [
+              "x[8]",
+              "x[9]",
+              "x[10]",
+              "x[11]"
+            ],
+            "writes": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]"
+            ],
+            "asynchronous": true,
+            "completes": []
+          },
+          "needs": [
+            "tile/2/compute"
+          ],
+          "held": [
+            {
+              "issue": "tile/3/copy/1",
+              "peer": null,
+              "reads": [
+                "x[8]",
+                "x[9]",
+                "x[10]",
+                "x[11]"
+              ],
+              "writes": [
+                "samples/worker1[0]",
+                "samples/worker1[1]",
+                "samples/worker1[2]",
+                "samples/worker1[3]"
+              ]
+            }
+          ]
+        },
+        {
+          "event": {
+            "name": "tile/3/copy/1.done",
+            "agent": "worker1",
+            "reads": [],
+            "writes": [],
+            "asynchronous": false,
+            "completes": [
+              "tile/3/copy/1"
+            ]
+          },
+          "needs": [
+            "tile/3/copy/1"
+          ],
+          "held": []
+        },
+        {
+          "event": {
+            "name": "tile/3/compute",
+            "agent": "worker1",
+            "reads": [
+              "samples/worker1[0]",
+              "samples/worker1[1]",
+              "samples/worker1[2]",
+              "samples/worker1[3]"
+            ],
+            "writes": [
+              "y[9]",
+              "y[10]"
+            ],
+            "asynchronous": false,
+            "completes": []
+          },
+          "needs": [
+            "tile/3/copy/1.done"
+          ],
+          "held": []
+        }
+      ]
+    }
+  ],
+  "implementation": {
+    "Samples obtained from peers": "x[6], x[5]",
+    "Scratch per worker": "5 reusable doubles."
+  },
+  "sha256": "5743ffb8caba5a795a644cc9961bccac364758daf4172f26f9d6da72dc90bb42",
+  "traces": [
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "i": 5
+      },
+      "sizes": {
+        "n": 12
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 5
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(smooth.i, 6)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 5
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(smooth.i.inner, 3)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner.outer": 1,
+            "i.inner.inner": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "i": 6
+      },
+      "sizes": {
+        "n": 12
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 6
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(smooth.i, 6)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(smooth.i.inner, 3)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner.outer": 0,
+            "i.inner.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "y",
+      "statement": "S0",
+      "point": {
+        "i": 10
+      },
+      "sizes": {
+        "n": 12
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 10
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(smooth.i, 6)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 4
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "split(smooth.i.inner, 3)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner.outer": 1,
+            "i.inner.inner": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

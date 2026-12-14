@@ -450,7 +450,7 @@ class Kernel(_Decorated):
         missing = [name for name in scratch if name not in bound]
         if not missing:
             return kwargs
-        from loopty.contract import resolve_sizes
+        from loopty.contract import native_storage, resolve_sizes
 
         sizes = resolve_sizes(
             {k: v for k, v in self.arg_types.items() if k not in missing}, bound
@@ -458,14 +458,16 @@ class Kernel(_Decorated):
         out = dict(kwargs)
         for name in missing:
             typ = self.arg_types[name]
+            # Symbolic sorts such as Real are not NumPy dtype objects.
+            dtype = native_storage(typ.dtype) or typ.dtype
             if typ.domain is not None:
                 needed = {size: sizes[size] for size in typ.domain.size_names()}
-                out[name] = Arr.zeros(typ.domain, typ.dtype, **needed)
+                out[name] = Arr.zeros(typ.domain, dtype, **needed)
             else:
                 from lanky.terms import evaluate
 
                 shape = tuple(int(evaluate(term, sizes)) for term in typ.shape_terms)
-                out[name] = Arr.zeros(shape, typ.dtype)
+                out[name] = Arr.zeros(shape, dtype)
         return out
 
     def _native(self, args: tuple, kwargs: dict) -> Any:

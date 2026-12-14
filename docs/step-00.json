@@ -1,0 +1,199 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "bbefde96fb1e7259f08e5f24f5ef74b11952864e08b96d8d98827ea469f986db",
+  "traces": [
+    {
+      "array": "report",
+      "statement": "S0",
+      "point": {
+        "day": 1,
+        "drink": 2
+      },
+      "sizes": {
+        "n": 2,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "day": 1,
+            "drink": 2
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "interchange(by_drink.drink, by_drink.day)",
+          "coordinates": {
+            "drink": 2,
+            "day": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "split(by_drink.drink, 2)",
+          "coordinates": {
+            "drink.outer": 1,
+            "drink.inner": 0,
+            "day": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "report",
+      "statement": "S0",
+      "point": {
+        "day": 0,
+        "drink": 0
+      },
+      "sizes": {
+        "n": 2,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "day": 0,
+            "drink": 0
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "interchange(by_drink.drink, by_drink.day)",
+          "coordinates": {
+            "drink": 0,
+            "day": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "split(by_drink.drink, 2)",
+          "coordinates": {
+            "drink.outer": 0,
+            "drink.inner": 0,
+            "day": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "report",
+      "statement": "S0",
+      "point": {
+        "day": 1,
+        "drink": 1
+      },
+      "sizes": {
+        "n": 2,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "day": 1,
+            "drink": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "interchange(by_drink.drink, by_drink.day)",
+          "coordinates": {
+            "drink": 1,
+            "day": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The same loops now run in this nesting order."
+        },
+        {
+          "edit": "split(by_drink.drink, 2)",
+          "coordinates": {
+            "drink.outer": 0,
+            "drink.inner": 1,
+            "day": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

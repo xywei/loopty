@@ -78,3 +78,121 @@ def host(calls: Mapping[str, Schedule | LaunchPlan | Callable]):
         return run
 
     return compile_plan
+
+
+def sequence(*calls):
+    """Bind a fixed series of prepared C calls for one native dispatch.
+
+    Each prepare() has already run its kernel once. Building the sequence
+    does no additional computation. Calling it repeats the series in order
+    and returns the final call's output mapping. Each array object is
+    checked once before the first write. Never resize or change permissions
+    while a sequence is running.
+
+    Only simple direct host calls with dense FP64 array arguments and
+    inferred integer sizes are supported. Runtime safety checks, temporary
+    heaps and data-dependent contracts must stay on the ordinary path.
+    """
+    import ctypes as ct
+
+    from loopty.compiled import Prepared, _check_buffers, _Direct
+    from loopty.lower import _process_compiler
+
+    if not calls or any(not isinstance(c, Prepared) for c in calls):
+        raise TypeError("supply one or more prepared host calls")
+    guards = {}
+    functions, values, body = [], [], []
+    for i, call in enumerate(calls):
+        bind = call._bound
+        if not (call._plain and call._layout_only and isinstance(bind, _Direct)):
+            raise ValueError(f"{call!r} needs a direct, layout-only host binding")
+        for guard in bind.buffers:
+            key = id(guard[0])
+            if guards.setdefault(key, guard)[1:] != guard[1:]:
+                raise ValueError("incompatible prepared layouts, prepare again")
+        signature, args = _parameters(bind, len(values))
+        # Cast back to the exact C function type before calling. Neither
+        # function addresses nor user identifiers enter the compiled source.
+        body.append(f"    ((void (*)({signature}))fn[{i}])({args});")
+        functions.append(bind.fn)
+        values.extend(bind.pointers)
+
+    source = f"""#include <stddef.h>
+#include <stdint.h>
+typedef void (*kernel)(void);
+void loopty_sequence(size_t count, kernel const *fn, void *const *v)
+{{
+  for (size_t iteration = 0; iteration < count; ++iteration) {{
+{"\n".join(body)}
+  }}
+}}
+"""
+    lib = _process_compiler().build("loopty_sequence", source)
+    run = lib.loopty_sequence
+    indirect = ct.CFUNCTYPE(None)
+    run.argtypes = (ct.c_size_t, ct.POINTER(indirect), ct.POINTER(ct.c_void_p))
+    run.restype = None
+    entries = (indirect * len(functions))(*(ct.cast(f, indirect) for f in functions))
+    cells = (ct.c_void_p * len(values))(
+        *(
+            ct.addressof(v)
+            if isinstance(v, (ct.c_int32, ct.c_int64))
+            else ct.cast(v, ct.c_void_p)
+            for v in values
+        )
+    )
+    buffers = tuple(guards.values())
+
+    def invoke(*, repeat=1):
+        if (
+            type(repeat) is not int
+            or repeat <= 0
+            or ct.c_size_t(repeat).value != repeat
+        ):
+            raise ValueError("repeat must be a positive integer fitting size_t")
+        _check_buffers(buffers)
+        run(repeat, entries, cells)
+        # Keep all pointer owners (including size scalar objects) alive.
+        return calls[-1].results
+
+    return invoke
+
+
+def _parameters(binding, start):
+    """Accept only known generated C signatures that agree with ctypes."""
+    import ctypes as ct
+    import re
+
+    fn = binding.fn
+    decl = re.findall(
+        rf"^void {re.escape(fn.__name__)}\(([^()]*)\)\s*\{{",
+        binding.source,
+        re.MULTILINE,
+    )
+    unknown = "sequence supports direct FP64 arrays and integer sizes only"
+    if len(decl) != 1 or len(decl[0].split(",")) != len(fn.argtypes):
+        raise ValueError(unknown)
+    types, args = [], []
+    for j, (param, kind) in enumerate(
+        zip(decl[0].split(","), fn.argtypes, strict=True)
+    ):
+        access = f"v[{start + j}]"
+        parts = param.strip().rsplit(None, 1)
+        if len(parts) != 2 or not parts[1].isidentifier():
+            raise ValueError(unknown)
+        prefix = parts[0]
+        if prefix in ("int32_t const", "int64_t const"):
+            scalar = prefix.split()[0]
+            expected = ct.c_int32 if scalar == "int32_t" else ct.c_int64
+            if kind is not expected:
+                raise ValueError(unknown)
+            types.append(scalar)
+            args.append(f"*({scalar} const *){access}")
+        elif prefix in ("double *__restrict__", "double const *__restrict__"):
+            if kind is not ct.POINTER(ct.c_double):
+                raise ValueError(unknown)
+            types.append(prefix.removesuffix("__restrict__"))
+            args.append(access)
+        else:
+            raise ValueError(unknown)
+    return ", ".join(types), ", ".join(args)
