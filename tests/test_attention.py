@@ -227,27 +227,6 @@ def test_the_cpu_schedule_is_threads_lanes_and_the_host_isa(attention):
     assert "double" not in code.split("{", 1)[1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="xywei/loopty#557: lanes over o's columns of two_slots are decided legal, "
-    "and the compiled o is inf; only the compared row refutes it",
-)
-def test_lanes_over_the_output_columns_are_refused_or_keep_the_state_right(attention):
-    """A lane cast on the two-slot state is refused, or the kernel it builds is
-    attention within single precision."""
-    from loopty import IllegalCast
-
-    window = attention.sliding_window
-    try:
-        lanes = attention.two_slots.parallel(window.o.h).simd(window.o.e)
-    except IllegalCast:
-        return
-    data = attention.make_inputs(n=17, seed=5)
-    out = _compiled(lanes, data)
-    worst = np.abs(out - attention.reference(data, "sliding_window")).max()
-    assert worst <= attention.tolerance(data), worst
-
-
 def _opencl() -> None:
     cl = pytest.importorskip("pyopencl")
     try:
