@@ -4,7 +4,7 @@ import io
 
 import numpy as np
 import pytest
-from examples.steps import step_34, step_36
+from benchmarks.fixtures import color_planes, resident_steps
 
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
@@ -110,7 +110,7 @@ def test_typed_transport_and_independence(program):
 def test_mixed_inputs_and_multiple_results():
     x = np.arange(2 * 3 * 5 * 3, dtype=np.uint8).reshape(2, 3, 5, 3)
     weights = np.array([0.25, 0.5, 0.25])
-    with Worker(step_34.__file__).connect() as w:
+    with Worker(color_planes.__file__).connect() as w:
         ref = w.put(weights)
         brightness, balance = w.invoke("process", x, ref)
         np.testing.assert_array_equal(brightness, x @ weights)
@@ -164,7 +164,7 @@ def test_bad_wiring_releases_temporaries(program):
 def test_heat_sequence():
     source = np.zeros((7, 9))
     source[3, 4] = 1
-    with Worker(step_36.__file__).connect() as w:
-        plate = step_36.evolve(w, np.zeros_like(source), source, 5)
+    with Worker(resident_steps.__file__).connect() as w:
+        plate = resident_steps.evolve(w, np.zeros_like(source), source, 5)
         assert plate[3, 4] == 1.32763671875
         assert (w.sent_bytes, w.received_bytes) == (1008, 504)

@@ -143,7 +143,7 @@ operation at the same event. The model assumes enabled steps eventually run.
 | Can the workers finish? | `Protocol` | Prerequisites, fixed partners and optional finite capacities |
 
 These checks compose. A serial kernel can stay in Loopy. A local GPU
-[copy pipeline](staging.md) and a [two-rank exchange](step-05.md) can
+[copy pipeline](staging.md) and a [two-rank exchange](progress.md) can
 both use `Protocol`. Pass `local=` explicitly for asynchronous operations
 that can complete without another post. An unclassified request is an
 error. The earlier `Rendezvous` name remains available.
@@ -161,9 +161,6 @@ legal routes. The current checks cover finite programs with declared
 resources. They do not infer MPI matching from source code or model
 wildcards, failed workers, arbitrary loops or hardware forward progress.
 
-Try [Step 07](step-07.md) to derive transfers from a tiled loop and
-[Step 08](step-08.md) to combine results across workers.
-
-To plan larger workloads, [Step 18](step-18.md) computes boundary sets
-symbolically. [Step 22](step-22.md) assigns unequal batches to computers
-with different throughput, memory limits and communication costs.
+[Step 3](step-3.md) divides a temperature field across workers and
+exchanges the rows on either side of each boundary. See [tile
+footprints](footprints.md) for the calculation of boundary sets.

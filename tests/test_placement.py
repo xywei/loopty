@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from examples.steps.step_07 import place, smooth
-from examples.steps.step_12 import exchange, mixed
+from benchmarks.fixtures.packet_decoder import exchange, mixed
+from benchmarks.fixtures.smooth_signal import place, smooth
 from examples.typed_gemm import matmul
 from lanky.prelude import Real
 from scripts.graphs import graph_report
@@ -19,7 +19,7 @@ from loopty.transfers import Space
     "n,workers,width", [(1, 2, 3), (2, 3, 1), (5, 2, 1), (13, 3, 4), (17, 4, 3)]
 )
 def test_two_level_ownership(n, workers, width):
-    from examples.steps.step_07 import check
+    from benchmarks.fixtures.smooth_signal import check
 
     check(n, workers, width)
     p = place(n, workers, width, distributed=True)

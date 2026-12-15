@@ -112,6 +112,5 @@ reconstruction therefore uses zero throughout that cycle.
   one column per cycle and gathers the answers in output order. For short
   sums, reconstruction can cost more than computing every column.
 
-For a simpler reversal of two antisymmetric grids, [Step 06](step-06.md)
-uses `reflect`. That specialization shares the sign checker and can
-reconstruct the answer with two contiguous slices.
+The [mirrored quadrature fixture](../benchmarks/fixtures/mirrored_rays.py)
+uses `reflect` to reconstruct the answer with two contiguous slices.

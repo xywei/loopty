@@ -4,7 +4,7 @@ from threading import Event
 
 import numpy as np
 import pytest
-from examples.steps import step_28, step_29, step_30
+from benchmarks.fixtures import batch_recovery, nested_placement, strip_stream
 
 from loopty.instructions import Group
 from loopty.stdlib.batches import Batch
@@ -127,14 +127,14 @@ def test_recovery_refuses_application_failures_and_invalid_assignments():
         batch.run(data, {"a": lambda x: x[:0], "b": np.copy}, reschedule=backup)
 
 
-@pytest.mark.parametrize("source", [step_28, step_29, step_30])
+@pytest.mark.parametrize("source", [strip_stream, nested_placement, batch_recovery])
 def test_persistent_process(source):
     with Worker(source.__file__).connect() as session:
 
         def run(x):
             return session.call("run", x)
 
-        if source is step_29:
+        if source is nested_placement:
             source.check(run, source.cpu())
         else:
             source.check(run)

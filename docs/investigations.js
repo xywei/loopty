@@ -18,8 +18,8 @@
     native: "CPU · direct", native_factor: "CPU · product",
     gpu: "GPU · direct", gpu_factor: "GPU · product",
     numpy: "NumPy · direct", numpy_factor: "NumPy · product",
-    inverse: "One cutoff", table: "Table with fallback",
-    native_decide: "Sum and classify", evaluate_bounds: "Bounds per ray",
+    inverse: "Precomputed cutoff", table: "Table with fallback",
+    native_decide: "Direct sum and classify", evaluate_bounds: "Rate bounds per ray",
     cut_bounds: "Two cutoffs with fallback", factor_decide: "Product and classify"
   };
   const policies = {
@@ -35,7 +35,7 @@
     summary.textContent = decide ?
       scan.ambiguous.toLocaleString("en-US") + " rate-bound fallbacks · " +
       scan.table_ambiguous.toLocaleString("en-US") + " table fallbacks" :
-      "Full mean transmission · " + trial.rows.toLocaleString("en-US") + " depths";
+      "Mean transmission · " + trial.rows.toLocaleString("en-US") + " depths";
     return Object.entries(scan.trials).filter(([, t]) => ("wrong" in t) === decide)
       .map(([name, t]) => ({
         name: terms[name], ns:t.median_ns,
@@ -48,7 +48,7 @@
     const delay = Number(controls.delay.value);
     const interval = Number(controls.interval.value);
     const sample = trial.rows.find(r => r.method === "sample" && r.interval === interval);
-    summary.textContent = "First cool tick " + trial.reference + " · periodic observation " + sample.first +
+    summary.textContent = "First tick at target " + trial.reference + " · first scheduled check at target " + sample.first +
       " · modeled delay " + delay + " µs per decision";
     return trial.rows.filter(r => r.method === "every" || (r.method !== "sample" && r.interval === interval))
       .map(r => ({
@@ -59,14 +59,14 @@
   const spectral = Array.isArray(data);
   if (spectral) {
     select("Output", "contract", [["map","Full map"],["decision","Pass or fail"]]);
-    select("Calibration","material", [["grid","Even spacing"],["jitter","Perturbed"],["water","Pure water"]]);
+    select("Calibration","material", [["grid","Equally spaced rates"],["jitter","Perturbed rates"],["water","Pure water"]]);
     select("Depths","region", [["uniform","Wide range"],["boundary","Near cutoff"]]);
     select("Batch","batch", [[1,"262,144"],[0,"1,024"]]);
   } else {
     select("Plate and target","field", data.pilot.results.map((r,i) =>
       [i,r.size+"² · "+(r.case === "center" ? "one patch" : "two patches")+" · "+r.threshold+"°"]));
     select("Interval cap","interval", [[16,"16 ticks"],[4,"4 ticks"],[64,"64 ticks"]]);
-    select("Extra delay","delay", [0,10,50,200,1000].map(d=>[d,d+" µs"]));
+    select("Modeled delay per check","delay", [0,10,50,200,1000].map(d=>[d,d+" µs"]));
   }
   box.append(summary,chart);
   function render() {

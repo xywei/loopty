@@ -13,25 +13,25 @@ instructions before contacting workers or measuring performance.
    a verified local reference and a held-out input. Separate warm and cold
    timings. Keep the reference eligible even if every worker is available.
 2. Identify independent outputs. For dense row-wise kernels try
-   [evaluate](../../../examples/steps/step_35.py). Check the uneven last
+   [evaluate](../../../benchmarks/fixtures/row_partition.py). Check the uneven last
    partition. For repeated neighbor reads, derive the
-   [boundary exchange](../../../examples/steps/step_37.py) and check every
+   [boundary exchange](../../../benchmarks/fixtures/stencil_halo.py) and check every
    iteration against a small reference. Respect rejected transformations.
-3. Reduce traffic with [resident operations](../../../examples/steps/step_36.py).
+3. Reduce traffic with [resident operations](../../../benchmarks/fixtures/resident_steps.py).
    Count input, output, scratch, concurrent slots and protocol copies when
-   choosing [chunks](../../../examples/steps/step_38.py). Reserve headroom.
-   Test [recovery](../../../examples/steps/step_39.py) for restartable jobs.
-4. Use authorized SSH aliases only. Preview `python examples/steps/step_33.py
-   --host lab --include examples/steps/step_40.py` offline. Review trusted
+   choosing [chunks](../../../benchmarks/fixtures/audio_chunks.py). Reserve headroom.
+   Test [recovery](../../../benchmarks/fixtures/checkpoint.py) for restartable jobs.
+4. Use authorized SSH aliases only. Preview `python benchmarks/fixtures/worker_install.py
+   --host lab --include benchmarks/fixtures/lab_tuning.py` offline. Review trusted
    scripts and destination. Use `--apply` only for authorized installations,
    then `--check`. Match revisions and compile on each target.
-5. Adapt [Step 40](../../../examples/steps/step_40.py) to the kernel.
+5. Adapt [lab tuning](../../../benchmarks/fixtures/lab_tuning.py) to the kernel.
    Compare schedules and slice sizes per machine. Include idle choices,
    startup, copies and synchronization. Validate the combined assignment
    with alternating wall-clock trials on fresh data. Save the raw samples,
    proof assumptions and choice. Redact infrastructure identifiers.
    Recalibrate when the hardware, load, network or shapes change.
-6. For rentals use [Step 41](../../../examples/steps/step_41.py) offline.
+6. For rentals use [GPU deadline planner](../../../benchmarks/fixtures/gpu_deadline.py) offline.
    Export offers and replace assumptions with dated quotes and measured
    concurrent rates. Check quota, per-device memory, storage, bandwidth,
    billing increments, retry cost and deadline reserve. Compare against the
@@ -45,18 +45,18 @@ in the experiment. Feed promising schedules back to the
 
 ## Rehearse a paid job on authorized hardware
 
-- Use [Step 43](../../../examples/steps/step_43.py) for explicit device
+- Use [device choice](../../../benchmarks/fixtures/device_choice.py) for explicit device
   selection. Verify backend, precision, memory and driver on the destination.
-  [Step 44](../../../examples/steps/step_44.py) can split a trailing sum
+  [Tile partitioning](../../../benchmarks/fixtures/tile_partition.py) can split a trailing sum
   only when the numerical contract allows a change in grouping.
-- Account for [moving existing data](../../../examples/steps/step_42.py)
-  and [competing transfers](../../../examples/steps/step_45.py). Use
-  [whole-run samples](../../../examples/steps/step_46.py) for deadline risk.
+- Account for [moving existing data](../../../benchmarks/fixtures/data_placement.py)
+  and [competing transfers](../../../benchmarks/fixtures/link_order.py). Use
+  [whole-run samples](../../../benchmarks/fixtures/deadline_risk.py) for deadline risk.
   Keep cold setup and warm execution separate.
-- Normalize independent alternatives with [Step 48](../../../examples/steps/step_48.py).
+- Normalize independent alternatives with [rental preview](../../../benchmarks/fixtures/rental_preview.py).
   Check shared quota, capacity, validity and budget for simultaneous
-  reservations with [Step 47](../../../examples/steps/step_47.py).
-- Follow [Step 49](../../../examples/steps/step_49.py) to measure a baseline,
+  reservations with [fleet quote](../../../benchmarks/fixtures/fleet_quote.py).
+- Follow [metered run](../../../benchmarks/fixtures/metered_run.py) to measure a baseline,
   rewrite, device change and joint candidate. Use comparable dated hourly
   quotes. Count host costs once. Meter each reservation including idle
   periods and any billing minimum. Report the cost of exploration separately
@@ -64,12 +64,12 @@ in the experiment. Feed promising schedules back to the
 
 ## Measure and replay a placement decision
 
-Use the [dispatch project](../../../examples/steps/step_50.py) as a
+Use the [dispatch project](../../../examples/steps/step_1.py) as a
 standalone template. Supply a private offer per reservation with the
 observed rate, usable memory, units, quota and expiry. With
 `Market.reserve`, bracket setup, use and cleanup. Charge failed attempts.
 Simulate an interruption at a completed block boundary and verify the
 replayed result against the uninterrupted computation. Reprice the
 receipts at the same minimum and deadline, including idle time.
-Check both [resident and host-to-host](../../../examples/steps/step_53.py)
+Check both [resident and host-to-host](../../../examples/steps/step_4.py)
 paths before attributing savings to the kernel.

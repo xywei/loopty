@@ -109,4 +109,4 @@ dense, disjoint FP64 arrays. Write to `[i, j]` and read direct indices
 Choose 1–16 rows, 1–4 vectors per row and 2, 4 or 8 lanes per vector.
 The combined panel allocation is limited to 512 KiB. Larger panels trade
 more stack space for fewer partial writes. Wider tiles can overwhelm
-the available registers. [Step 03](step-03.md) compares several shapes.
+the available registers. [The packed product](../benchmarks/fixtures/packed_product.py) compares several shapes.

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import islpy as isl
 import pytest
-from examples.steps.step_07 import smooth
-from examples.steps.step_18 import blur, large, plan
+from benchmarks.fixtures.smooth_signal import smooth
+from benchmarks.fixtures.symbolic_strip import blur, large, plan
 from examples.typed_gemm import matmul
 
 from loopty import Schedule

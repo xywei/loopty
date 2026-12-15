@@ -1,4 +1,4 @@
-"""Warm CPU stencil work vs hypothetical global decisions for Step 52.
+"""Warm CPU stencil work vs hypothetical global decisions for Step 3.
 
 python -m benchmarks.plate_crossing --sizes 128 512 --thresholds 24 12 6 \
     --intervals 4 16 64 --steps 512 --repeat 3 --output plate.json
@@ -19,7 +19,7 @@ from statistics import median
 from time import perf_counter_ns
 
 import numpy as np
-from examples.steps.step_52 import plan, reference
+from examples.steps.step_3 import plan, reference
 
 POLICIES = (
     "sample",

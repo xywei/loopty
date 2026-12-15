@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from examples.steps import step_02 as step
+from examples.steps import step_6 as step
 
 from loopty import Schedule
 from loopty.stdlib.fragments import fragment

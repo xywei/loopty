@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from examples.steps import step_38, step_39
+from benchmarks.fixtures import audio_chunks, checkpoint
 
 from loopty.stdlib.checkpoints import Checkpoint
 from loopty.stdlib.resources import ByteBudget, chunks
@@ -30,7 +30,7 @@ def test_no_memory_or_malformed_budget():
             ByteBudget("host", *args)
     for bad in [-1, True, slice(None, 4), slice(4, 2), slice(0, 2, 2)]:
         with pytest.raises(ValueError):
-            list(chunks(bad, step_38.READ))
+            list(chunks(bad, audio_chunks.READ))
     with pytest.raises(ValueError):
         list(chunks(5))
 
@@ -46,14 +46,14 @@ def test_stream_little_endian_on_disk(tmp_path):
 
     samples = np.arange(17, dtype="<f8")
     samples.tofile(source)
-    step_38.stream(source, dest, work)
+    audio_chunks.stream(source, dest, work)
     np.testing.assert_array_equal(np.fromfile(dest, dtype="<f8"), samples * 2)
     assert sizes == [3, 3, 1, 3, 3, 1, 3]
     with pytest.raises(FileExistsError):
-        step_38.stream(source, source, work)
+        audio_chunks.stream(source, source, work)
     source.write_bytes(b"short")
     with pytest.raises(ValueError, match="incomplete"):
-        step_38.stream(source, dest, work)
+        audio_chunks.stream(source, dest, work)
 
 
 @pytest.mark.parametrize("dtype", [">f8", "int32", "complex128"])
@@ -106,16 +106,16 @@ def test_failed_publication_keeps_old_snapshot(tmp_path, monkeypatch):
 def test_rejoin_at_last_published_state(tmp_path):
     from loopty.stdlib.workers import Worker
 
-    worker = Worker(step_39.__file__)
-    initial = step_39.start()
-    saved = step_39.snapshot(tmp_path / "restart", initial)
+    worker = Worker(checkpoint.__file__)
+    initial = checkpoint.start()
+    saved = checkpoint.snapshot(tmp_path / "restart", initial)
     saved.save(0, initial)
     with pytest.raises(ConnectionError, match="simulated"):
         with worker.connect() as first:
-            step_39.advance(first, saved, fail=True)
+            checkpoint.advance(first, saved, fail=True)
     assert saved.restore(like=initial)[0] == 4
     with worker.connect() as second:
-        actual = step_39.advance(second, saved)
+        actual = checkpoint.advance(second, saved)
     assert saved.restore(like=initial)[0] == 10
     for _ in range(10):
         initial[1:-1] = (initial[:-2] + 2 * initial[1:-1] + initial[2:]) / 4

@@ -105,18 +105,18 @@ candidate wins on the fresh seeds it is a hypothesis for the next round.
 
 ## Replay one named recipe
 
-See [Step 24](../../../examples/steps/step_24.py) for a standalone driver.
+See [filter replay](../../../benchmarks/fixtures/filter_replay.py) for a standalone driver.
 Use `loopty.stdlib.transforms.record(name, schedule)` for each candidate.
 Replay with `replay(base, trusted_recipes, saved)` and inspect any drift
 in the schedule, fact summaries or emitted source. Keep the mapping of
 allowed Python callables in the local driver. Recheck on independent inputs.
-For a small numerical sample use [Step 23](../../../examples/steps/step_23.py)
+For a small numerical sample use [thin wall](../../../benchmarks/fixtures/thin_wall.py)
 to check every edit against one fixed reference and application tolerance.
 
 ## Search local recipes and placement together
 
-Use [Step 32](../../../examples/steps/step_32.py) as a bounded example.
-Run `python examples/steps/step_32.py --try lanes --save first.json`,
+Use [camera search](../../../benchmarks/fixtures/camera_search.py) as a bounded example.
+Run `python benchmarks/fixtures/camera_search.py --try lanes --save first.json`,
 then compare with `--try factor lanes both --save combined.json`.
 The default prices are illustrative. Inspect `choices` for shifts in the
 best partition and `checks` for the weakest rewrite evidence. Compare
@@ -126,7 +126,7 @@ kernel. Keep the search policy in the driver.
 
 With an approved worker, use `--ssh ALIAS` for real measurements.
 Count all active worker, recipe and size combinations against the budget.
-Step 32's full menu uses 32 combinations with four calls each, then
+The full camera search uses 32 combinations with four calls each, then
 eight paired rounds for the frozen winner and direct local baseline.
 Compare `held_out` in seconds, including remote transfer and assembly.
 Keep SSH aliases and addresses out of shared evidence. Replay with
@@ -191,8 +191,8 @@ python -m research_record replay manual.json --budget 2 > seeds.json
 ## Turn a measured schedule into a walkthrough
 
 For a worked example, keep the proposal engine outside the downloaded
-program. Start from examples/steps/step_02.py for a finite-sum rewrite
-or step_05.py for a message protocol. Recheck proposed orders with
+program. Start from examples/steps/step_6.py for a finite-sum rewrite
+or benchmarks/fixtures/halo_exchange.py for a message protocol. Recheck proposed orders with
 Rendezvous.transform, including attached capacity limits. A state limit
 is inconclusive. For an example of an external solver proposing a
 permutation see examples/distributed/order.pl and propose.py.
@@ -206,12 +206,12 @@ permutation see examples/distributed/order.pl and propose.py.
    requires a new evaluation set. Retain losses and inconclusive ties.
 3. Put the typed kernel, comments explaining each changed index and
    dependence, derivation, evidence checks, implementation and timing
-   harness in one examples/steps/step_NN.py. Import installed libraries
+   harness in one examples/steps/step_N.py. Import installed libraries
    only. Name the assumptions at every handwritten lowering boundary.
 4. Run the copied file from a clean temporary directory. Its default
    command should check a small example without specialized hardware.
-   Add docs/step-NN.md, register the slug in scripts/build_docs.py and
-   link the result from docs/showcases.md. The site builder publishes
+   Add docs/step-N.md, register the slug in scripts/build_docs.py and
+   link the result from docs/steps.md. The site builder publishes
    the file and highlights its contents automatically.
 
 For heterogeneous placement, see [Plan a workload](../loopty-cluster/SKILL.md).

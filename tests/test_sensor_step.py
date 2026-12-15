@@ -1,8 +1,15 @@
-"""Step 15 compares an explicit target operation and optional array tracing."""
+"""Check sensor calibration with a target operation and optional array tracing."""
 
 import numpy as np
 import pytest
-from examples.steps.step_15 import calibrate, check, fused, readings, schedule, trace
+from benchmarks.fixtures.sensor_calibration import (
+    calibrate,
+    check,
+    fused,
+    readings,
+    schedule,
+    trace,
+)
 from lanky.ledger import Status
 
 from loopty import Schedule

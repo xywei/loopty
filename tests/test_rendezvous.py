@@ -1,7 +1,7 @@
 from dataclasses import replace
 
 import pytest
-from examples.steps.step_05 import check, schedules
+from benchmarks.fixtures.halo_exchange import check, schedules
 
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan

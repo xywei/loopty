@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import numpy as np
-from examples.steps.step_13 import ENERGY, VALUE, average, compact, reference
+from benchmarks.fixtures.stable_average import (
+    ENERGY,
+    VALUE,
+    average,
+    compact,
+    reference,
+)
 from lanky.prelude import Nat, Real
 
 from loopty import Arr, Fin, Scratch, Where, kernel

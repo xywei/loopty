@@ -5,7 +5,7 @@ from operator import add
 
 import numpy as np
 import pytest
-from examples.steps import step_26, step_31
+from benchmarks.fixtures import force_sum, offload
 
 from loopty.instructions import Group
 from loopty.stdlib.batches import Profile
@@ -16,15 +16,15 @@ from loopty.stdlib.workers import Worker
 
 
 def test_independent_stage_costs_and_outliers():
-    here, there = step_26.example()
-    assert step_26.first_win(here, there) == 2267
-    assert step_26.first_win(there, here) == 1
-    assert step_26.first_win(here, here) is None
-    assert step_26.first_win(here, Profile(10, 0)) is None
+    here, there = offload.example()
+    assert offload.first_win(here, there) == 2267
+    assert offload.first_win(there, here) == 1
+    assert offload.first_win(here, here) is None
+    assert offload.first_win(here, Profile(10, 0)) is None
     assert there.rate == pytest.approx(1e6)
     assert there.upload.bandwidth == pytest.approx(8e6)
     assert there.download.bandwidth == pytest.approx(16e6)
-    assert step_26.seconds(there, 4000) == pytest.approx(0.0134)
+    assert offload.seconds(there, 4000) == pytest.approx(0.0134)
     p = fit(
         [Sample(10, 0.2), Sample(10, 0.2), Sample(10, 80.0), Sample(20, 0.3)],
         limit=500,
@@ -52,11 +52,11 @@ def test_malformed_measurements():
 
 
 def test_independent_process_and_measurement_boundaries():
-    with Worker(step_26.__file__).connect() as peer:
+    with Worker(offload.__file__).connect() as peer:
         x = np.linspace(0, 10, 5)
         sample, result = measure(peer, "run", x, clock=iter([1, 3, 6, 10]).__next__)
         assert sample == Sample(5, 3, 2, 4)
-        np.testing.assert_allclose(result, step_26.reference(x), atol=1e-13)
+        np.testing.assert_allclose(result, offload.reference(x), atol=1e-13)
 
 
 def test_worker_failure_retains_first_error():
@@ -77,8 +77,8 @@ def test_worker_failure_retains_first_error():
 
 
 def test_offloaded_force():
-    with Worker(step_31.__file__).connect() as peer:
-        assert step_31.check(peer) == Fraction(1, 2**53)
+    with Worker(force_sum.__file__).connect() as peer:
+        assert force_sum.check(peer) == Fraction(1, 2**53)
 
 
 def test_gather_rejects_duplicate_or_missing_members():
@@ -97,7 +97,7 @@ def test_gather_rejects_duplicate_or_missing_members():
 
 def test_gather_uses_logical_order_and_checks_tree_against_original():
     parts = [("a", 1.0), ("b", 2.0**-54), ("c", -1.0), ("d", 2.0**-54)]
-    limits = dict(reference=step_31.REFERENCE, budget=ErrorBudget(atol=2.0**-54))
-    assert step_31.order().gather(reversed(parts), **limits) == 2.0**-54
+    limits = dict(reference=force_sum.REFERENCE, budget=ErrorBudget(atol=2.0**-54))
+    assert force_sum.order().gather(reversed(parts), **limits) == 2.0**-54
     with pytest.raises(ValueError, match="error budget"):
-        step_31.order(tree=True).gather(parts, **limits)
+        force_sum.order(tree=True).gather(parts, **limits)

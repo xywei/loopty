@@ -6,7 +6,7 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
-from examples.steps import step_53
+from examples.steps import step_4
 
 from loopty.stdlib.staging import Pipeline
 
@@ -170,15 +170,15 @@ def test_layout_checks(simulated):
 def test_csv(tmp_path):
     file = tmp_path / "depth.csv"
     file.write_text("depth_mm\n0\n1.5\n")
-    x = step_53.column(file, "depth_mm")
+    x = step_4.column(file, "depth_mm")
     with pytest.raises(ValueError, match="column"):
-        step_53.column(file, "rate_per_mm")
+        step_4.column(file, "rate_per_mm")
     rates = np.ones(16)
     with pytest.raises(ValueError, match="nonnegative"):
-        step_53.validate(-x, rates)
+        step_4.validate(-x, rates)
     with pytest.raises(ValueError, match="16 rates"):
-        step_53.validate(x, rates[:15])
-    result, _ = step_53.experiment(x, rates)
+        step_4.validate(x, rates[:15])
+    result, _ = step_4.experiment(x, rates)
     np.testing.assert_allclose(result, np.exp(-x))
 
 
@@ -189,9 +189,9 @@ def test_opencl_uneven_batches():
     if not queue.device.double_fp_config or queue.device.max_work_group_size < 64:
         pytest.skip("requires FP64 and groups of 64")
     rates = np.arange(1, 17) / 16
-    pipe = step_53.staged(queue, rates, 9, 2)
+    pipe = step_4.staged(queue, rates, 9, 2)
     x = np.linspace(0.0, 1.0, 37)
-    np.testing.assert_allclose(pipe(depth=x)["out"], step_53.reference(x, rates))
+    np.testing.assert_allclose(pipe(depth=x)["out"], step_4.reference(x, rates))
     pipe.upload(depth=x[:4])
     pipe.launch().wait()
-    np.testing.assert_allclose(pipe.download()["out"], step_53.reference(x[:4], rates))
+    np.testing.assert_allclose(pipe.download()["out"], step_4.reference(x[:4], rates))

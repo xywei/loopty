@@ -7,7 +7,9 @@ import pytest
 from lanky.check import import_path
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
-STEPS = sorted(p.stem[5:] for p in (DOCS.parent / "examples/steps").glob("step_*.py"))
+STEPS = sorted(
+    (p.stem[5:] for p in (DOCS.parent / "examples/steps").glob("step_*.py")), key=int
+)
 
 
 @pytest.mark.parametrize("step", STEPS)
@@ -21,10 +23,12 @@ def test_showcase_python(step, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "path", sorted((DOCS.parent / "examples" / "steps").glob("step_*.py"))
+    "path",
+    sorted((DOCS.parent / "examples" / "steps").glob("step_*.py"))
+    + sorted((DOCS.parent / "benchmarks" / "fixtures").glob("*.py")),
 )
 def test_one_file(path, tmp_path):
-    """The downloadable file must work without importing sibling programs."""
+    """Each step and benchmark fixture must work without importing sibling programs."""
     import ast
     import subprocess
     import sys
@@ -48,7 +52,7 @@ def test_distributivity_proof():
     import shutil
     import subprocess
 
-    from examples.steps.step_02 import PROOF
+    from examples.steps.step_6 import PROOF
 
     if not shutil.which("lean"):
         pytest.skip("Lean unavailable")
@@ -80,7 +84,7 @@ def test_export_with_program(tmp_path):
 
     from scripts.walkthroughs import export
 
-    program = DOCS.parent / "examples" / "steps" / "step_03.py"
+    program = DOCS.parent / "examples" / "steps" / "step_6.py"
     dest = tmp_path / "lesson.html"
     export(program, dest)
     data = dest.read_text()
@@ -89,7 +93,7 @@ def test_export_with_program(tmp_path):
         == program.read_text()
     )
     assert "script src=" not in data
-    assert "Recorded measurements" in data and "AVX-512" in data
+    assert "Recorded measurements" in data and "cuBLAS" in data
 
 
 def test_hierarchy_guide(tmp_path):
@@ -103,19 +107,13 @@ def test_hierarchy_guide(tmp_path):
 
 
 def test_walkthrough_catalogue():
-    catalogue = (DOCS / "recipes.md").read_text().split("## Measured")[0]
-    assert sorted(
-        re.findall(
-            r"\(step-(\d+)\.md\)",
-            catalogue.split("## Choose a task")[1].split("\n## ")[0],
-        )
-    ) == [step for step in STEPS if int(step) < 50]
-    projects = (DOCS / "showcases.md").read_text()
-    assert sorted(re.findall(r'href="step-(\d+)\.md"', projects)) == [
-        step for step in STEPS if int(step) >= 50
-    ]
+    index = (DOCS / "steps.md").read_text()
+    assert re.findall(r'href="step-(\d+)\.md"', index) == STEPS
     for suffix in ["md", "json"]:
-        assert sorted(p.stem[5:] for p in DOCS.glob(f"step-*.{suffix}")) == STEPS
+        assert (
+            sorted((p.stem[5:] for p in DOCS.glob(f"step-*.{suffix}")), key=int)
+            == STEPS
+        )
     for step in STEPS:
         assert (DOCS / f"step-{step}.md").read_text().count(
             '<div id="trace"></div>'

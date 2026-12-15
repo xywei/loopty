@@ -103,7 +103,7 @@ each row. Name the row loop in each call and the array that carries the
 products between them.
 
 ```python
-from examples.steps.step_50 import load
+from examples.steps.step_1 import load
 from loopty.stdlib.transforms import fuse_producer
 
 combined = fuse_producer(

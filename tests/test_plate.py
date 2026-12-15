@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from examples.steps.step_52 import cool, reference, sample, simulate
+from examples.steps.step_3 import cool, reference, sample, simulate
 
 from loopty.stdlib.distributed import advance
 

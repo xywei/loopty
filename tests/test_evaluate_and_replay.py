@@ -8,7 +8,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from examples.steps import step_17, step_23, step_24
+from benchmarks.fixtures import filter_replay, image_edges, thin_wall
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
@@ -44,7 +44,7 @@ def pair(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):
 
 
 def test_inferred_and_explicit_sizes():
-    for s in (step_17.edges, step_17.blocks()):
+    for s in (image_edges.edges, image_edges.blocks()):
         for cols in (1, 6, 10):
             x = np.arange(3 * cols, dtype=float).reshape(3, cols)
             np.testing.assert_array_equal(evaluate(s, image=x), np.diff(x, axis=1))
@@ -87,25 +87,25 @@ def test_budget_composition_anchors_to_fixed_reference():
     ref[0] = 2
     assert check([1], [2]).equal
     assert not check([2], [3]).equal
-    np.testing.assert_array_equal(step_23.check(), [16.0, 2**28 + 1.0, 0.0])
+    np.testing.assert_array_equal(thin_wall.check(), [16.0, 2**28 + 1.0, 0.0])
 
 
 def test_replay_roundtrip_and_source_drift():
-    report = json.loads(json.dumps(step_24.trial()))
-    plan = step_24.verify(report)
-    assert plan.source is step_24.filter_row
+    report = json.loads(json.dumps(filter_replay.trial()))
+    plan = filter_replay.verify(report)
+    assert plan.source is filter_replay.filter_row
     saved = report["candidates"]["blocks"]
     assert saved["facts"]
-    base = Schedule(step_24.filter_row)
+    base = Schedule(filter_replay.filter_row)
     with pytest.raises(ValueError, match="schedule"):
         replay(base, {"blocks": lambda s: s}, saved)
     with pytest.raises(ValueError, match="unknown recipe name"):
-        replay(base, step_24.RECIPES, dict(saved, recipe="__import__"))
+        replay(base, filter_replay.RECIPES, dict(saved, recipe="__import__"))
     with pytest.raises(ValueError, match="source_sha256"):
-        replay(base, step_24.RECIPES, dict(saved, source_sha256="0" * 64))
+        replay(base, filter_replay.RECIPES, dict(saved, source_sha256="0" * 64))
     with pytest.raises(ValueError, match="facts"):
-        replay(base, step_24.RECIPES, dict(saved, facts=[]))
+        replay(base, filter_replay.RECIPES, dict(saved, facts=[]))
     with pytest.raises(ValueError, match="unexpected"):
-        replay(base, step_24.RECIPES, dict(saved, commands=[]))
+        replay(base, filter_replay.RECIPES, dict(saved, commands=[]))
     with pytest.raises(ValueError, match="nonempty"):
         record("", base)

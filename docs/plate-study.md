@@ -1,25 +1,30 @@
-# How much work is one global check worth?
+# Finding the first threshold crossing
 
-[Cool a hot plate](step-52.md) finds the first **observed** time a plate
-is cool enough. If we check every eight ticks and get a positive result
-at tick 40, when did it actually cross? The answer matters when the
-crossing time itself is the quantity we want to estimate.
+In [Step 3](step-3.md), the simulated plate first meets its cooling
+target at tick 36. Checking every eight ticks detects this at tick 40.
+The four-tick delay matters if the quantity of interest is the first
+crossing time.
 
-This study asks how to recover that exact tick while reducing the number
-of times all workers must agree on a result. It reports two costs that can
-move in opposite directions. A **check** combines the workers’ summaries
-into one decision. An **extra tick** is a full grid update performed past
-the crossing or repeated to locate it. A third cost, scanning local grids,
-distinguishes two algorithms with identical communication counts.
+There are two ways to recover the exact tick while checking less often.
+**Replay** saves the last grid above the threshold and recomputes part
+of the interval. **Local history** records the last tick on which each
+worker saw a value above the threshold. Both exploit the fact that
+the maximum temperature cannot increase.
 
-## What survived a fresh test?
+Three costs affect this choice. A *check* combines workers' summaries
+into one decision. An *extra tick* updates the entire grid beyond the
+crossing or repeats an update during replay. A *scan* reads the grid to
+evaluate the stopping condition. Local history scans each strip every
+tick, even when the workers exchange summaries infrequently.
 
-We chose a maximum interval of four ticks for adaptive replay on a
-12-case pilot. Then we found a numerical bug on the first randomized
-set, repaired the update and repeated the experiment. We kept the
-interval fixed and ran a **second set of 24 previously unused fields**.
+## Timing comparison on 24 temperature fields
 
-| Comparator on fresh fields | Median paired speedup of adaptive replay | 95% bootstrap interval | Faster on |
+A pilot with 12 cases selected an adaptive replay policy capped at four
+ticks between checks. The first randomized test exposed a rounding
+error in the temperature update. After correcting the update, we kept
+the cap fixed and evaluated the policy on 24 previously unused fields.
+
+| Baseline | Median paired speedup of adaptive replay | 95% bootstrap interval | Fields with faster replay |
 | --- | ---: | ---: | ---: |
 | Check every tick | 1.137× | 1.116–1.141× | 24/24 |
 | Fixed four-tick replay | 1.045× | 1.020–1.066× | 24/24 |
@@ -33,11 +38,10 @@ method needed 483 decisions and 72 replay ticks. The adaptive benefit
 here comes from reducing repeated work, even though the fixed method
 made three fewer decisions.
 
-These are single-CPU times with two logical strips. The checks count
-opportunities for communication. They do not measure a network.
-Use the pilot below to see how the preferred policy changes when
-you add a hypothetical delay to each decision. The delay is a sensitivity
-parameter. The model adds it to the measured median, with no overlap.
+The benchmark used one CPU and two logical strips. A check represents
+a potential communication point. The chart uses the pilot data and
+adds a configurable delay per check to the measured median. It assumes
+no overlap and includes no network measurements.
 
 <div id="study" class="application"></div>
 
@@ -47,16 +51,16 @@ and five decisions. Fixed replay took 211.08 ms and eight decisions.
 Checking every tick took 145.00 ms. A large check interval can make
 the calculation slower even as it reduces communication.
 
-## The counterexample that changed the kernel
+## Preserve the maximum under rounding
 
-Five of the first 24 randomized fields violated the premise of this
-experiment on the first update. A flat patch at `61.8899362418794`
+In five of the first 24 randomized fields, the peak increased on the
+first update. A uniform patch at `61.8899362418794`
 rose to `61.889936241879404`. A left-to-right sum of four times the
 center and four neighbors can round above the old maximum. The
-difference is one representable increment. A monotonicity proof
-cannot simply ignore that increment.
+difference is one representable increment. Even this small increase
+invalidates the assumption that a cool plate stays below the threshold.
 
-The [corrected implementation](../examples/steps/step_52.py) first averages
+The [corrected implementation](../examples/steps/step_3.py) first averages
 opposite neighbors, then averages those two values, then averages
 the result with the center. To see why this works, let `M` be the maximum.
 In correctly rounded binary arithmetic a pair sum of nonnegative
@@ -73,9 +77,9 @@ failure on fields 0, 7, 11, 13 and 18, then checks the compiled replacement
 against NumPy on all 24. The change also updates the checkpoint key.
 Restart a run from the original field if its checkpoint predates the fix.
 
-## A worked counterexample
+## Recover tick 36 from eight-tick observations
 
-The tutorial starts with a 17 × 29 grid and a 3 × 3 patch at +80°.
+Step 3 starts with a 17 × 29 grid and a 3 × 3 patch at +80°.
 With a +12° target, the first crossing is tick 36. These counts follow
 from the algorithms and are checked in the [tests](../tests/test_plate_crossing.py).
 They exclude the common observation at tick zero.
@@ -87,14 +91,21 @@ They exclude the common observation at tick zero.
 | Every eight with replay | 36 | 8 | 8 | 47 | 11 |
 | Every eight with local histories | 36 | 5 | 40 | 40 | 4 |
 
-Periodic replay saves tick 32, the last hot checkpoint. After observing
-a cool plate at 40, replay four ticks from 32 to test 36. It is cool.
-Replay two ticks from 32 to test 34. It is hot. Advance one tick from
-34 to test 35. It is hot. This identifies tick 36 with seven replay
-updates. The local histories method spends 32 more scans than replay
-but saves seven updates and three decisions.
+The first observation below the threshold at tick 40 places the
+crossing in the interval `(32, 40]`. Periodic replay narrows the interval
+by bisection.
 
-## Why one number per worker can suffice
+| Start from | Advance by | Observation | Remaining interval |
+| ---: | ---: | --- | --- |
+| 32 | 4 | Cool at 36 | `(32, 36]` |
+| 32 | 2 | Hot at 34 | `(34, 36]` |
+| 34 | 1 | Hot at 35 | `(35, 36]` |
+
+The search identifies tick 36 with seven replay updates. Local history
+uses 32 more scans than replay but saves seven updates and three
+decisions.
+
+## Record the last local violation
 
 Let `P(t)` be the maximum temperature above the bath at tick `t`. The
 update gives the center weight 1/2 and each of four neighbors weight
@@ -119,7 +130,7 @@ answer. Each strip records its most recent violation instead. The
 adaptive version also supplies its current local peak. Both fields can
 be combined by one componentwise maximum operation.
 
-## Choosing when to ask
+## Select the check interval
 
 The [experiment](../benchmarks/plate_crossing.py) compares six policies
 using the same prepared CPU kernel and the same starting grid.
@@ -201,7 +212,7 @@ per decision, assuming equal delay and no overlap. This calculation
 cannot predict an actual cluster time without measuring halo traffic,
 collective latency, overlap and load imbalance.
 
-## How the comparison was chosen
+## Policy selection and uncertainty
 
 The pilot crossed two grid sizes, two initial patterns and three targets.
 We ranked exact settings by the median of their per-case speedups over
@@ -232,8 +243,8 @@ A full-grid NumPy recurrence checks each compiled grid through the first
 crossing or horizon. All exact policies must recover the same discrete
 tick. The approximate policy must recover the first scheduled observation
 at or after it. The code also detects a rising floating-point reference
-peak on the checked prefix. The comparisons exercise the generated inputs and the chosen arithmetic
-order. Other backends may round close decisions differently.
+peak on the checked prefix. These comparisons cover the generated inputs
+and the chosen arithmetic order. Other backends may round close decisions differently.
 
 On grids up to 128 × 128 a second calculation uses the zero boundary
 conditions to diagonalize the update. For an `h × w` grid including
@@ -255,12 +266,12 @@ between ticks and seconds.
 
 The benchmark runs on one CPU with two logical strips. All methods use
 three reusable buffers. The replay checkpoint is an in-memory grid,
-separate from the tutorial’s durable restart file. The measured times
+separate from the restart file in Step 3. The measured times
 include no network, device transfer or disk I/O. Counting fewer global
 decisions leaves neighbor exchanges necessary each tick in a distributed
 stencil.
 
-## Research context
+## Related methods
 
 [Protocol-free asynchronous iterations termination](https://www.sciencedirect.com/science/article/pii/S0965997819311123)
 studies detecting convergence when workers can hold inconsistent iterates.
@@ -269,5 +280,3 @@ before advancing. Only the stopping decision can be delayed.
 [Wang, Moin and Iaccarino’s dynamic checkpointing study](https://web.mit.edu/qiqi/www/paper/checkpointing.pdf)
 examines recomputation for adjoint calculations with an unknown step
 count. Here a single saved state suffices to search one crossing bracket.
-The comparison establishes neither optimal scheduling across all possible
-policies nor a new convergence criterion.

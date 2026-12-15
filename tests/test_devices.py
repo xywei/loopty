@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from examples.steps import step_43
+from benchmarks.fixtures import device_choice
 
 from loopty.stdlib import devices
 from loopty.stdlib.workers import Worker
@@ -17,19 +17,19 @@ def test_native_only(monkeypatch):
     (cpu,) = devices.discover()
     assert cpu.key == "cpu" and cpu.queue() is None
     x = np.linspace(0, 1, 13)
-    run = devices.bind(cpu, step_43.build)
-    np.testing.assert_allclose(run(x), sum(np.exp(-x * k) for k in step_43.RATES))
+    run = devices.bind(cpu, device_choice.build)
+    np.testing.assert_allclose(run(x), sum(np.exp(-x * k) for k in device_choice.RATES))
 
 
 def test_peer_chunks(monkeypatch):
-    monkeypatch.setattr(step_43, "CHUNK", 4)
+    monkeypatch.setattr(device_choice, "CHUNK", 4)
     x = np.linspace(0, 1, 17)
-    with Worker(step_43.__file__).connect() as peer:
+    with Worker(device_choice.__file__).connect() as peer:
         (cpu,) = devices.discover(peer=peer)
         for cut in (0, 6, len(x)):
-            run = step_43.prepare(len(x), cut, cpu, peer)
+            run = device_choice.prepare(len(x), cut, cpu, peer)
             np.testing.assert_allclose(
-                run(x), sum(np.exp(-x * k) for k in step_43.RATES)
+                run(x), sum(np.exp(-x * k) for k in device_choice.RATES)
             )
 
 
@@ -74,9 +74,9 @@ def test_select_and_cache(monkeypatch):
     assert builds == [a, b]
 
     with pytest.raises(ValueError, match="requires FP64"):
-        step_43.build(replace(a, fp64=False))
+        device_choice.build(replace(a, fp64=False))
     with pytest.raises(ValueError, match="requires FP64"):
-        step_43.build(replace(a, max_group=32))
+        device_choice.build(replace(a, max_group=32))
     hardware.reverse()
     with pytest.raises(ValueError, match="changed"):
         a.queue()

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 import pytest
-from examples.steps.step_02 import dense, gpu_layout, split_source, two_passes
+from examples.steps.step_6 import dense, gpu_layout, split_source, two_passes
 from lanky.check import import_path
 from lanky.prelude import Real
 

@@ -1,33 +1,36 @@
-# How much of a spectrum do we need to compute?
+# Computing a transmission map or a pass decision
 
-A coating lab wants a transmission map. A sorting line wants one bit
-per location. Does more than half the light get absorbed? Both start
-from the [same 16-channel spectrometer](step-53.md). They have different
-contracts, so they admit different optimizations.
+The model in [Step 4](step-4.md) can serve two purposes. A coating
+laboratory may need the fraction of light transmitted at each location.
+A sorting line may need only the locations where transmission falls
+below 50%. The output determines which calculations can be omitted.
 
-**For a full map**, reducing 16 exponentials to one helped on a CPU
-when the absorption rates formed an exact grid. On a GPU the time for
-a scan including transfers barely moved. **For a fixed pass criterion**,
-precomputing one cutoff worked even when the grid identity broke down.
+For a **transmission map**, equally spaced absorption rates allow a
+single exponential evaluation per sample. For a **pass decision**, a
+fixed calibration and target allow one calculation of the cutoff
+thickness for an entire batch, even with irregular rates.
 
-## Explore the measurements
+## Compare setup and execution costs
 
-Choose the required output before comparing methods. The bars show
-warm medians from nine shuffled rounds on the same inputs. Expand the
-range from a small batch to a full 512 × 512 image. Try the water
-calibration and focus on depths close to the decision boundary.
+Choose the output and calibration below. The bars show median times
+from nine rounds in randomized order on the same inputs. The two batch
+sizes represent 1,024 samples and a 512 × 512 image. The narrow depth
+range tests decisions near the cutoff.
 
 <div class="application" id="study"></div>
 
-The inverse method pays to solve the cutoff once. For water and the
-larger scan this took 4.43 ms, compared with 0.10 ms for a warm batch
-of comparisons. For 1,024 depths, the direct native decision took
-0.474 ms warm. Paying the full 4.23 ms inversion cost to answer that
-one small query would be expensive, even though the comparison itself
-took under 4 µs. Include compilation and calibration frequency when
-choosing how to deploy a method.
+With the water calibration and 262,144 uniformly distributed depths,
+solving for the cutoff took 4.43 ms. Applying it to one batch took
+0.101 ms, compared with 32.145 ms for a direct native CPU calculation
+of all 16 bands and the decision.
 
-## The two output contracts
+For 1,024 depths, the corresponding setup cost was 4.23 ms and the
+warm batch times were 3.72 µs for comparison and 474 µs for direct
+calculation. If the direct kernel is already compiled, recovering
+the setup cost takes about nine batches at those medians. Changing
+the calibration or target incurs the setup cost again.
+
+## Calibration data
 
 For nonnegative depth `x` and positive absorption rates `rⱼ` the model
 is the equal-weight mean of `exp(−rⱼ x)` for 16 distinct channels.
@@ -42,7 +45,7 @@ which attributes these measurements to Pope and Fry. Depth here is
 in meters. Only the coefficients are empirical. Depth maps are synthetic,
 and the equal band weights do not represent a particular instrument.
 
-### A numerical value at each pixel
+## Compute the full map
 
 For the grid, set `q = exp(−x/16)`. Then
 
@@ -70,17 +73,21 @@ For the large grid scan, divide direct time by factored time within each
 round. The CPU ratios range from 9.64 to 10.88. The GPU ratios range
 from 0.91 to 1.14, including slowdowns. These are observed ranges on
 one system. A different host or device can reverse a small difference.
-The [buffer experiment](step-53.md) separates reusable storage from
+The [buffer experiment](step-4.md) separates reusable storage from
 the effect of leaving data on the GPU.
 
-### A Boolean decision at each pixel
+## Classify samples against a fixed target
 
-When calibration and target are fixed, every term decreases with depth,
-so the mean crosses the target exactly once. Bracket that point, bisect
-and refine to adjacent binary64 depths on opposite sides. Accept every
-depth at least as large as the first passing one. The threshold for the
-water example is approximately 9.648 m. A new target or calibration
-requires a new inversion.
+With positive absorption rates, every term decreases continuously
+from one toward zero as depth increases. The mean therefore crosses
+each target strictly between zero and one exactly once.
+
+The implementation brackets that point and bisects the interval.
+It refines the endpoints to adjacent double-precision depths for which
+the higher-precision comparison gives different decisions. The smaller
+depth has transmission at least equal to the target. The larger depth
+is the first passing value. Each subsequent decision reduces to
+`depth >= cutoff`. For the water example the cutoff is about 9.648 m.
 
 Two alternative approaches retain a direct path when uncertain.
 
@@ -101,18 +108,18 @@ Two alternative approaches retain a direct path when uncertain.
 | Linear table with fallback | 5.519 ms | 6.292 ms |
 | Single inverse and comparisons, warm | 0.101 ms | 0.099 ms |
 
-For water the precomputed bounds sent 215,218 of 262,144 uniform depths
-back to the direct calculation. For the narrow range every depth needed
-it. The table sent back one and 4,856 respectively. With a single fixed
-threshold the inverse avoids both kinds of fallback. That shortcut
-cannot supply the full numerical map. Comparing it to a map generator
-as if they returned the same output would overstate the result.
+For water the precomputed bounds required direct evaluation at
+215,218 of 262,144 uniform depths and at every depth near the cutoff.
+Interpolation required direct evaluation at one uniform depth and
+4,856 depths near the cutoff. A single precomputed cutoff avoids both
+fallbacks, but supplies only the decision. The timings in this table
+therefore compare methods returning the same Boolean output.
 
-## Reproduce and challenge the result
+## Reproduce the timings
 
 From a development checkout run the [benchmark](../benchmarks/spectral_filter.py)
 for each batch size. Omit `--gpu 0:0` for CPU-only trials, or replace
-the indices with the [selected OpenCL GPU](step-43.md).
+the indices with those of the OpenCL GPU selected in [Step 4](step-4.md).
 
 ```sh
 python benchmarks/spectral_filter.py --rows 1024 --repeats 9 --gpu 0:0 --save small.json
@@ -127,9 +134,9 @@ native CPU thread and an FP64 OpenCL GPU used the same input arrays.
 The host was capped at two logical threads. The first process had fresh
 application caches. The GPU driver version was 470.256.02. Warm GPU
 times include uploading depths and downloading outputs. The rate table
-and buffers persist. Across the two runs coarse 150 ms samples recorded
-632 MiB peak GPU memory and under 1% mean utilization including all CPU
-trials. These samples cannot resolve individual kernels.
+and buffers persist.
+
+## Check the numerical results
 
 The numerical reference evaluates the 16 terms in blocks with NumPy.
 Every method producing a map passed relative and absolute tolerances of
@@ -143,7 +150,7 @@ code with the reference. Neither establishes correct rounding everywhere.
 
 [Band transmission methods](https://agupubs.onlinelibrary.wiley.com/doi/10.1029/90JD01945)
 also use weighted exponentials to represent complex spectra. Here the
-16 rates are supplied. The study does not fit a band model or establish
-novelty of the geometric identity. A physical filter-design claim would
-require independent measurements, wavelength-dependent detector response,
-manufacturing tolerances and false-pass rates under calibration drift.
+16 rates are supplied directly. Using these calculations to specify
+a physical filter would require independent measurements, wavelength-
+dependent detector response, manufacturing tolerances and an estimate
+of false acceptance rates under calibration drift.

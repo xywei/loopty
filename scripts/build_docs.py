@@ -31,71 +31,14 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
-    "Investigations": {
-        "research": "Research questions",
-        "plate-study": "The first cool tick",
-        "spectral-study": "Spectral decisions",
-    },
-    "Applications": {
-        "showcases": "Choose a project",
-        "step-50": "Clear the last shipment",
-        "step-51": "Inspect a production line",
-        "step-52": "Cool a hot plate",
-        "step-53": "Simulate a spectrometer",
-        "step-54": "Find a sound in a recording",
-        "recipes": "Technique reference",
-    },
-    "Reference files": {
-        "step-00": "00 · Turn a table sideways",
-        "step-01": "01 · Exchange neighbors",
-        "step-02": "02 · Factor a contraction",
-        "step-03": "03 · Pack a CPU matrix",
-        "step-04": "04 · Fuse GPU outputs",
-        "step-05": "05 · Exchange fewer messages",
-        "step-06": "06 · Integrate rays",
-        "step-07": "07 · Smooth sensor readings",
-        "step-08": "08 · Decide when to stop",
-        "step-09": "09 · Follow a heat pulse",
-        "step-10": "10 · Propagate a signal",
-        "step-11": "11 · Reuse camera calibration",
-        "step-12": "12 · Decode packets",
-        "step-13": "13 · Average measurements",
-        "step-14": "14 · Price a batch",
-        "step-15": "15 · Calibrate sensors",
-        "step-16": "16 · Record a heat pulse",
-        "step-17": "17 · Find image edges",
-        "step-18": "18 · Divide a satellite image",
-        "step-19": "19 · Transpose a detector tile",
-        "step-20": "20 · Stream image strips",
-        "step-21": "21 · Match signal templates",
-        "step-22": "22 · Simulate light absorption",
-        "step-23": "23 · Measure a thin pipe wall",
-        "step-24": "24 · Replay a filter schedule",
-        "step-25": "25 · Run on another machine",
-        "step-26": "26 · Estimate when to offload",
-        "step-27": "27 · Keep data on workers",
-        "step-28": "28 · Stream satellite strips",
-        "step-29": "29 · Place work on devices",
-        "step-30": "30 · Recover a lost batch",
-        "step-31": "31 · Sum opposing forces",
-        "step-32": "32 · Optimize a camera response",
-        "step-33": "33 · Prepare a worker",
-        "step-34": "34 · Process color images",
-        "step-35": "35 · Distribute a kernel",
-        "step-36": "36 · Keep a simulation resident",
-        "step-37": "37 · Exchange boundary temperatures",
-        "step-38": "38 · Stream a recording from disk",
-        "step-39": "39 · Resume a simulation",
-        "step-40": "40 · Tune a lab workload",
-        "step-41": "41 · Choose GPUs under a deadline",
-        "step-42": "42 · Place data",
-        "step-43": "43 · Choose a device",
-        "step-44": "44 · Partition a dataset",
-        "step-45": "45 · Share a link",
-        "step-46": "46 · Estimate deadline risk",
-        "step-47": "47 · Price a fleet",
-        "step-48": "48 · Rehearse a rental",
-        "step-49": "49 · Meter a real workload",
+    "Steps": {
+        "steps": "All steps",
+        "step-1": "1. Warehouse staffing",
+        "step-2": "2. Scratch detection",
+        "step-3": "3. Plate cooling",
+        "step-4": "4. Optical transmission",
+        "step-5": "5. Audio matching",
+        "step-6": "6. Separable GPU transforms",
     },
     "Explore": {
         "elements": "Elements ↗",
@@ -163,6 +106,9 @@ GROUPS = {
 }
 
 
+STEP_SCRIPTS = {p.stem for p in DOCS.glob("step-*.js")}
+
+
 def resolve_link(match):
     url = match[1]
     parts = urlsplit(url)
@@ -228,13 +174,11 @@ def render(slug, title):
     body = re.sub(r'href="([^"]+)"', resolve_link, body)
     if slug.startswith("step-"):
         name = program(slug).name
-        application = slug in GROUPS["Applications"]
-        run_tip = "with the built-in data" if application else "for the small check"
         tools = (
             '<div class="step-tools">'
             f'<a href="{name}" download>Download {name}</a>'
             '<a href="#listing">Read the full file ↓</a>'
-            f"<span>Run <code>python {name}</code> {run_tip}.</span>"
+            f"<span>Run <code>python {name}</code> with the built-in data.</span>"
             "</div>"
         )
         body = body.replace("</h1>", "</h1>" + tools, 1)
@@ -250,8 +194,6 @@ def render(slug, title):
         body += '<script src="trace.js"></script>'
     nav = ""
     for group, pages in GROUPS.items():
-        if group == "Reference files":
-            continue
         nav += f"<strong>{group}</strong>"
         for key, label in pages.items():
             current = ' aria-current="page"' if key == slug else ""
@@ -260,24 +202,14 @@ def render(slug, title):
         "causality": "cases",
         "graphs": "graph-data",
         "progress": "protocol",
-        "step-49": "meter",
         "spectral-study": "observations",
         "plate-study": "observations",
     }
     if slug in embedded:
-        source = "meter" if slug == "step-49" else slug
-        data = (DOCS / f"{source}.json").read_text().replace("<", r"\u003c")
+        data = (DOCS / f"{slug}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
     if slug in (
-        "recipes",
-        "step-50",
-        "step-51",
-        "step-52",
-        "step-53",
-        "step-54",
-        "step-22",
-        "step-41",
-        "step-49",
+        *STEP_SCRIPTS,
         "first",
         "causality",
         "graphs",
@@ -303,8 +235,8 @@ def render(slug, title):
     style = '<link rel="stylesheet" href="trace.css">' if 'id="visits"' in body else ""
     if 'src="graphs.js"' in body and slug != "graphs":
         style += '<link rel="stylesheet" href="graphs.css">'
-    if slug == "step-53":
-        style += '<link rel="stylesheet" href="step-53.css">'
+    if slug == "step-4":
+        style += '<link rel="stylesheet" href="step-4.css">'
     if slug in ("causality", "graphs", "lab"):
         style = f'<link rel="stylesheet" href="{slug}.css">'
     return f"""<!doctype html>
@@ -330,18 +262,10 @@ def main():
     for name in (
         "inspect.js",
         "code.js",
-        "recipes.js",
         "investigations.js",
         *(p.name for p in DOCS.glob("preview-*.svg")),
-        "step-53.css",
-        "step-50.js",
-        "step-51.js",
-        "step-52.js",
-        "step-53.js",
-        "step-54.js",
-        "step-22.js",
-        "step-41.js",
-        "step-49.js",
+        "step-4.css",
+        *(f"{slug}.js" for slug in STEP_SCRIPTS),
         "first.js",
         "coordinates.js",
         "progress.js",
@@ -360,6 +284,12 @@ def main():
         for group in GROUPS.values()
         for slug, label in group.items()
     }
+    # These derivations are linked from their respective steps.
+    for slug, title in (
+        ("plate-study", "Finding the first threshold crossing"),
+        ("spectral-study", "Transmission and threshold decisions"),
+    ):
+        pages[f"{slug}.html"] = render(slug, title)
     programs = {}
     for page in pages:
         if page.startswith("step-"):
@@ -381,6 +311,19 @@ def main():
             if link.fragment and f'id="{link.fragment}"' not in target:
                 raise ValueError(f"{name}: missing anchor {href}")
         (SITE / name).write_text(page)
+    # Keep old bookmarks usable without reusing a number for unrelated material.
+    redirects = dict.fromkeys(("showcases", "recipes", "research"), "steps")
+    for n in range(55):
+        target = {0: "first", 1: "step-6", 2: "step-6", 4: "step-6"}.get(n, "steps")
+        redirects[f"step-{n:02}"] = f"step-{n - 49}" if n >= 50 else target
+    for old, new in redirects.items():
+        if f"{old}.html" in pages:
+            continue
+        (SITE / f"{old}.html").write_text(
+            '<!doctype html><html lang="en"><meta charset="utf-8">'
+            f'<meta http-equiv="refresh" content="0;url={new}.html">'
+            f'<title>Loopty</title><a href="{new}.html">Continue to Loopty</a></html>'
+        )
     print(f"Built {len(pages)} pages in {SITE}")
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from examples.fusion import burgers_rhs, fused
 from examples.reshape_layouts import transpose
-from examples.steps.step_02 import dense, panels, two_passes
+from examples.steps.step_6 import dense, panels, two_passes
 from examples.typed_gemm import matmul
 
 from loopty import Schedule

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from benchmarks.plate_crossing import POLICIES, Engine, initial, spectral, validate
-from examples.steps.step_52 import plan, reference, sample
+from examples.steps.step_3 import plan, reference, sample
 
 
 @pytest.mark.parametrize("tick", [0, 1, 7, 36])

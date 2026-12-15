@@ -1,10 +1,10 @@
-"""Bounded proposal searches and workload replay for Step 32."""
+"""Bounded proposal searches and workload replay for camera search."""
 
 import json
 
 import numpy as np
 import pytest
-from examples.steps import step_32 as camera
+from benchmarks.fixtures import camera_search as camera
 
 
 def test_algebra_and_placement_change_together():
