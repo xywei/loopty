@@ -2092,17 +2092,25 @@ def _replicate_row_lengths(kernel: Any, initializers: Mapping[str, str]) -> Any:
         shared = frozenset.intersection(*(insn.within_inames for insn in users))
         owned = {hardware[n] for n in writer.within_inames if n in hardware}
         add = set()
-        for name in sorted((shared & hardware.keys()) - writer.within_inames):
-            domain = as_isl(entry.domains[entry.get_home_domain_index(name)])
-            enclosing = set(domain.get_var_names(isl.dim_type.param))
-            if (
-                hardware[name] in owned
-                or enclosing & temp.keys()
-                or not writer.within_inames <= enclosing
-            ):
-                continue
-            add.add(name)
-            owned.add(hardware[name])
+        candidates = sorted((shared & hardware.keys()) - writer.within_inames)
+        while True:
+            grew = False
+            for name in candidates:
+                if name in add or hardware[name] in owned:
+                    continue
+                domain = as_isl(entry.domains[entry.get_home_domain_index(name)])
+                enclosing = set(domain.get_var_names(isl.dim_type.param))
+                if (
+                    enclosing & temp.keys()
+                    or not (enclosing & entry.inames.keys())
+                    <= (writer.within_inames | add)
+                ):
+                    continue
+                add.add(name)
+                owned.add(hardware[name])
+                grew = True
+            if not grew:
+                break
         if add:
             replacements[iid] = writer.copy(within_inames=writer.within_inames | add)
             temp[param] = variable.copy(address_space=lp.AddressSpace.PRIVATE)

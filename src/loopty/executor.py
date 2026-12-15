@@ -708,20 +708,78 @@ def _loses_guarded_loops(device: Any) -> bool:
     return known
 
 
+def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
+    """Whether ``kernel`` hits a PoCL 7.0/7.1 CPU optimizer miscompilation.
+
+    Two patterns fail under PoCL 7.0/7.1's LLVM CPU optimizer:
+
+    * a guarded reduction loses the inner loop on the first active row after
+      a skipped row (#331);
+    * a pure-overwrite store of a ragged reduction inside a sequential loop
+      miscompiles when a row is empty (``nl == 0``) and wraps its subscript
+      arithmetic, crashing at runtime.
+    """
+    import islpy as isl
+    import loopy as lp
+    import pymbolic.primitives as prim
+
+    from loopty.named import domains_of
+
+    entry = lowering.kernel.default_entrypoint
+    if any(insn.predicates and insn.reduction_inames() for insn in entry.instructions):
+        return True
+    if not lowering.row_length_inits:
+        return False
+    row_lengths = set(lowering.row_length_inits)
+    ragged_inames = {
+        name
+        for domain in domains_of(entry)
+        if row_lengths.intersection(domain.get_var_names(isl.dim_type.param))
+        for name in domain.get_var_names(isl.dim_type.set)
+    }
+    if not ragged_inames:
+        return False
+    sched = kernel.default_entrypoint
+    from loopy.kernel.data import GroupInameTag, LocalInameTag
+
+    hw_inames = {
+        name
+        for name, iname in sched.inames.items()
+        if any(isinstance(tag, (GroupInameTag, LocalInameTag)) for tag in iname.tags)
+    }
+    for insn in entry.instructions:
+        if not (
+            isinstance(insn, lp.Assignment)
+            and isinstance(insn.assignee, prim.Subscript)
+            and insn.reduction_inames() & ragged_inames
+        ):
+            continue
+        if insn.assignee.aggregate.name in insn.read_dependency_names():
+            continue
+        sched_insn = sched.id_to_insn.get(insn.id)
+        within = (
+            sched_insn.within_inames
+            if sched_insn is not None
+            else insn.within_inames
+        )
+        if within - hw_inames:
+            return True
+    return False
+
+
 def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
     """``kernel`` as it is built for ``device``.
 
-    The CPU optimizers of PoCL 7.0 and 7.1 lose the inner loop on the first
-    active row after a skipped row (#331), so a kernel with a guarded
-    reduction is built there with ``-cl-opt-disable``. The original
-    reduction is inspected, even when scheduling has since realized it into
-    assignments. The device is asked once (:func:`_loses_guarded_loops`); a
-    compiled call asks when it is built, and :meth:`LoopyExecutor.run` at
-    each run.
+    The CPU optimizers of PoCL 7.0 and 7.1 miscompile guarded reductions
+    (#331) and pure-overwrite ragged reductions inside a sequential loop when
+    a row is empty, so those kernels are built there with ``-cl-opt-disable``.
+    The original lowering is inspected, even when scheduling has since
+    realized a reduction into assignments. The device is asked once
+    (:func:`_loses_guarded_loops`); a compiled call asks when it is built,
+    and :meth:`LoopyExecutor.run` at each run.
     """
-    if not _loses_guarded_loops(device) or not any(
-        insn.predicates and insn.reduction_inames()
-        for insn in lowering.kernel.default_entrypoint.instructions
+    if not _loses_guarded_loops(device) or not _pocl_needs_opt_disable(
+        kernel, lowering
     ):
         return kernel
     import loopy as lp

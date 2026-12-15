@@ -165,6 +165,7 @@ def _probe() -> bool:
             "{ [i] : 0 <= i < 1 }",
             "out[i] = 0",
             [lp.GlobalArg("out", np.int32, shape=(1,))],
+            target=lp.CTarget(),
             lang_version=(2018, 2),
         )
     (domain,) = knl.default_entrypoint.domains
