@@ -174,6 +174,21 @@ def row_sums_by_column8(
             z[r, i] = x[i] * reduce_sum(val[r, j] for j in val.dom[r])
 
 
+@kernel
+def row_sums_and_by_column8(
+    x: Arr[Fin[8], Real],
+    cnt: Arr[Fin[8], Nat],
+    val: Arr[Fin[8], Fin[cnt], Real],  # noqa: F821
+    y: Arr[Fin[8], Real],
+    z: Arr[Fin[8], Fin[8], Real],
+):
+    """A ragged row used both on the row alone and inside a dense inner loop."""
+    for r in z.dom:
+        y[r] = reduce_sum(val[r, j] for j in val.dom[r])
+        for i in x.dom:
+            z[r, i] = x[i] * reduce_sum(val[r, j] for j in val.dom[r])
+
+
 # }}}
 
 
@@ -406,9 +421,12 @@ CASES = {
         "does not use all local hw axes",
     ),
     "a-row-length-off-the-local-axis": (
-        row_sums_by_column8, "opencl", [tag(i="l.0")],
+        row_sums_and_by_column8, "opencl", [tag(i="l.0")],
         "which reads the length of a ragged row, runs in no loop on l.0",
         "does not use all local hw axes",
+    ),
+    "a-row-length-replicated-onto-co-located-local-axis": (
+        row_sums_by_column8, "opencl", [tag(i="l.0")], None, None
     ),
     "an-outer-sum-on-a-local-axis": (
         lower_total8, "opencl", [tag(i="l.0")], None, None

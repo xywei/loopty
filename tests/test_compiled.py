@@ -797,13 +797,16 @@ def test_the_device_refuses_two_outputs_in_one_buffer(queue) -> None:
     device = refusal(call, x=cla.to_device(queue, x), lo=out, hi=out)
     assert device == host
     assert "the arguments lo and hi share storage" in host
-    # two views of one buffer that do not overlap are two buffers
+    # two views of one buffer that overlap are still refused
     both = cla.zeros(queue, 8, np.float64)
+    overlap = refusal(call, x=cla.to_device(queue, x), lo=both[:4], hi=both[2:6])
+    assert "the arguments lo and hi share storage" in overlap
+    # two views of one buffer that do not overlap are disjoint buffers and run zero-copy
     lo, hi = both[:4], both[4:]
-    assert hi.offset  # and so refused for its offset, by name
-    assert "hi starts 32 bytes into its buffer" in refusal(
-        call, x=cla.to_device(queue, x), lo=lo, hi=hi
-    )
+    assert hi.offset == 32
+    got = call(x=cla.to_device(queue, x), lo=lo, hi=hi)
+    assert got["lo"] is lo and got["hi"] is hi
+    np.testing.assert_allclose(both.get(), [0.0, 0.5, 1.0, 1.5, 0.0, 2.0, 4.0, 6.0])
 
 
 def test_a_checked_point_on_the_device_raises_runs_error(queue) -> None:

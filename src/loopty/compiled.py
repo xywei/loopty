@@ -202,6 +202,43 @@ _SIZED_KEPT = 1024
 _NEEDS_VALUES = _Missing()
 
 
+def _with_auto_offsets(kernel: Any, lowering: Any) -> Any:
+    """Give every OpenCL ``GlobalArg`` ``offset=lp.auto`` for zero-copy views.
+
+    Compiled OpenCL calls accept contiguous ``pyopencl.array.Array`` slices
+    starting at an element-aligned byte offset in their buffer without copying.
+    Internal checked-point flags (always allocated fresh at offset 0 by
+    :class:`Compiled`) keep ``offset=0``.
+    """
+    import loopy as lp
+
+    flags = set(lowering.checks)
+    updated = False
+    callables = dict(kernel.callables_table)
+    for name, clbl in callables.items():
+        if not isinstance(clbl, lp.CallableKernel):
+            continue
+        sub = clbl.subkernel
+        new_args = []
+        changed = False
+        for arg in sub.args:
+            if (
+                isinstance(arg, lp.ArrayArg)
+                and arg.address_space == lp.AddressSpace.GLOBAL
+                and arg.offset == 0
+                and arg.name not in flags
+            ):
+                arg = arg.copy(offset=lp.auto)
+                changed = True
+            new_args.append(arg)
+        if changed:
+            callables[name] = clbl.copy(subkernel=sub.copy(args=new_args))
+            updated = True
+    if not updated:
+        return kernel
+    return kernel.copy(callables_table=type(kernel.callables_table)(callables))
+
+
 class Compiled:
     """A kernel built once, called on arrays where they are.
 
@@ -262,7 +299,9 @@ class Compiled:
                 )
             self._queue = queue
             self._context = queue.context
-            self._kernel = for_device(kernel, lowering, queue.device)
+            self._kernel = for_device(
+                _with_auto_offsets(kernel, lowering), lowering, queue.device
+            )
             self._executor = self._kernel.executor(queue.context)
             self._build(self._executor)
         else:
@@ -680,10 +719,11 @@ class Compiled:
         """Refuse an argument the kernel would need converted or copied to read.
 
         Each array has to be where the call runs, of the dtype its parameter
-        is lowered to, and one contiguous block from the start of its buffer;
-        a ragged one is a :class:`Rows` (or, on the host, a ragged
-        :class:`~loopty.arr.Arr`), whose offsets are of the dtype the kernel
-        reads a row's start as.
+        is lowered to, and one contiguous block (on OpenCL, contiguous views
+        starting at an element-aligned offset in their buffer are supported
+        without copying); a ragged one is a :class:`Rows` (or, on the host, a
+        ragged :class:`~loopty.arr.Arr`), whose offsets are of the dtype the
+        kernel reads a row's start as.
         """
         from loopty.arr import Arr
         from loopty.term import ArrType
@@ -768,18 +808,34 @@ class Compiled:
                 f"written into a copy would not reach {name})"
             )
         if device:
-            if getattr(array, "offset", 0):
-                raise TypeError(
-                    f"the argument {name} starts {array.offset} bytes into its "
-                    f"buffer, and the kernel reads {name} from the start of one. "
-                    "A compiled call does not copy its arguments: pass an array "
-                    "that starts its buffer"
-                )
+            self._require_device_offset(name, array, got)
             if array.context != self._context:
                 raise TypeError(
                     f"the argument {name} is in another OpenCL context than the "
                     "queue this call was compiled for: make it with that queue"
                 )
+
+    @staticmethod
+    def _require_device_offset(label: str, array: Any, dtype: np.dtype) -> None:
+        """Refuse an OpenCL array offset that cannot be passed as an element index."""
+        offset = int(getattr(array, "offset", 0))
+        if not offset:
+            return
+        if offset % dtype.itemsize:
+            raise TypeError(
+                f"the argument {label} starts {offset} bytes into its buffer, "
+                f"which is not aligned to its {dtype} element size "
+                f"({dtype.itemsize} bytes). A compiled call does not copy its "
+                "arguments: pass an array aligned to its element size"
+            )
+        elements = offset // dtype.itemsize
+        if elements >= 2**31:
+            raise TypeError(
+                f"the argument {label} starts {elements} elements into its buffer, "
+                "past the 32-bit offset range the kernel indexes with. A compiled "
+                "call does not copy its arguments: pass an array within 32-bit "
+                "element offset range"
+            )
 
     @staticmethod
     def _what(array: Any) -> str:
@@ -817,17 +873,19 @@ class Compiled:
                 f"its arguments, which would be a copy: pass the offsets as "
                 f"{want}, offsets.astype(np.{want.name}), made once and kept"
             )
-        if not offsets.flags.c_contiguous or getattr(offsets, "offset", 0):
+        if not offsets.flags.c_contiguous:
             raise TypeError(
-                f"the offsets of {name} are strided or start inside their buffer; "
+                f"the offsets of {name} are strided, not one contiguous block; "
                 "a compiled call does not copy its arguments: pass a contiguous "
-                "array of their own"
+                "array"
             )
-        if self._queue is not None and offsets.context != self._context:
-            raise TypeError(
-                f"the offsets of {name} are in another OpenCL context than the "
-                "queue this call was compiled for: make them with that queue"
-            )
+        if self._queue is not None:
+            self._require_device_offset(f"offsets of {name}", offsets, got)
+            if offsets.context != self._context:
+                raise TypeError(
+                    f"the offsets of {name} are in another OpenCL context than the "
+                    "queue this call was compiled for: make them with that queue"
+                )
 
     def _require_domain(self, name: str, typ: Any, value: Any) -> None:
         from loopty.arr import Arr

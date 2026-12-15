@@ -412,6 +412,10 @@ def _extent(array: Any) -> tuple[Any, int, int] | None:
     if base is None or not array.nbytes:
         return None
     start = int(getattr(array, "offset", 0))
+    parent = getattr(base, "associated_memobject", None)
+    if parent is not None:
+        start += int(getattr(base, "offset", 0))
+        base = parent
     return getattr(base, "int_ptr", id(base)), start, start + int(array.nbytes)
 
 
