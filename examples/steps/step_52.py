@@ -32,13 +32,16 @@ from loopty.stdlib.workers import Worker
 def cool(old: Arr[Fin[h], Fin[w], Real], new: Arr[Fin[h], Fin[w], Real]):
     for i, j in new.dom:
         if i > 0 and i + 1 < new.dom.size and j > 0 and j + 1 < new.dom[i].size:
+            # A balanced tree of pair averages preserves a flat field
+            # exactly. Left-to-right weighted addition can raise its peak.
             new[i, j] = (
-                4.0 * old[i, j]
-                + old[i - 1, j]
-                + old[i + 1, j]
-                + old[i, j - 1]
-                + old[i, j + 1]
-            ) / 8.0
+                old[i, j]
+                + (
+                    (old[i - 1, j] + old[i + 1, j]) * 0.5
+                    + (old[i, j - 1] + old[i, j + 1]) * 0.5
+                )
+                * 0.5
+            ) * 0.5
 
 
 def plan():
@@ -65,9 +68,9 @@ def reference(field, ticks):
     # the right side completely before changing any input cell.
     a = field.copy()
     for _ in range(ticks):
-        a[1:-1, 1:-1] = (
-            4 * a[1:-1, 1:-1] + a[:-2, 1:-1] + a[2:, 1:-1] + a[1:-1, :-2] + a[1:-1, 2:]
-        ) / 8
+        vertical = (a[:-2, 1:-1] + a[2:, 1:-1]) * 0.5
+        horizontal = (a[1:-1, :-2] + a[1:-1, 2:]) * 0.5
+        a[1:-1, 1:-1] = (a[1:-1, 1:-1] + (vertical + horizontal) * 0.5) * 0.5
     return a
 
 
@@ -82,6 +85,8 @@ def simulate(
         raise ValueError("need a rectangular grid with at least three rows and columns")
     if not np.isfinite(field).all() or field.min() < 0:
         raise ValueError("use finite nonnegative degrees above the bath")
+    if field.max() > np.finfo(np.float64).max / 2:
+        raise ValueError("pair averages require headroom for two temperatures")
     if field[[0, -1]].any() or field[:, [0, -1]].any():
         raise ValueError("the outer rim must be zero")
     if not np.isfinite(threshold) or threshold < 0 or steps < 0 or every < 1:

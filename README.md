@@ -106,6 +106,8 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 
 | If you want to… | Start here |
 | --- | --- |
+| Investigate an optimization claim | [Cooling and spectral decisions](https://xywei.github.io/loopty/research.html) |
+
 | Inspect a camera frame for scratches | [Write a mask and review queue](https://xywei.github.io/loopty/step-51.html) |
 | Compare CPU and GPU execution with real data | [Run a spectrometer scan](https://xywei.github.io/loopty/step-53.html) |
 | Run a typed kernel with automatic output allocation | [Image edges](https://xywei.github.io/loopty/step-17.html) |

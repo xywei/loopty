@@ -31,6 +31,11 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
+    "Investigations": {
+        "research": "Research questions",
+        "plate-study": "The first cool tick",
+        "spectral-study": "Spectral decisions",
+    },
     "Applications": {
         "showcases": "Choose a project",
         "step-50": "Clear the last shipment",
@@ -256,6 +261,8 @@ def render(slug, title):
         "graphs": "graph-data",
         "progress": "protocol",
         "step-49": "meter",
+        "spectral-study": "observations",
+        "plate-study": "observations",
     }
     if slug in embedded:
         source = "meter" if slug == "step-49" else slug
@@ -279,6 +286,8 @@ def render(slug, title):
         "progress",
     ):
         body += f'<script src="{slug}.js"></script>'
+    if slug in ("spectral-study", "plate-study"):
+        body += '<script src="investigations.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="demo">{data}</script>'
@@ -322,6 +331,7 @@ def main():
         "inspect.js",
         "code.js",
         "recipes.js",
+        "investigations.js",
         *(p.name for p in DOCS.glob("preview-*.svg")),
         "step-53.css",
         "step-50.js",

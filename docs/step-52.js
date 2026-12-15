@@ -10,7 +10,7 @@
     for (let i = 1; i < rows - 1; i++) {
       for (let j = 1; j < cols - 1; j++) {
         const k = i * cols + j;
-        b[k] = (4*a[k] + a[k-cols] + a[k+cols] + a[k-1] + a[k+1]) / 8;
+        b[k] = (a[k] + ((a[k-cols]+a[k+cols])/2 + (a[k-1]+a[k+1])/2)/2)/2;
       }
     }
     frames.push(b);

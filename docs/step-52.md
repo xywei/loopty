@@ -87,6 +87,10 @@ Reordering cells within a tick is safe because no update reads the
 grid being written. Overwriting the old grid as you go would let some
 neighbors see the new values too soon.
 
+## Can we skip checks without missing the crossing?
+
+The [first-passage study](plate-study.md) compares replay with retaining one integer per strip. It also explains why the kernel computes the weighted average as a tree of pair averages. With a left-to-right sum, a uniform hot patch can warm by one floating-point increment.
+
 ## Move the dividing line
 
 The split run keeps strips on the workers for each interval. Each side

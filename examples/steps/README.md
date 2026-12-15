@@ -26,3 +26,12 @@ identifiers. Navigation uses the problem name.
   `scripts/build_docs.py`. Include a runnable Python snippet and trace.
   Regenerate with `python -m scripts.walkthroughs` and test the standalone
   download, the docs snippets, and the exported data.
+
+## Research standard
+
+Reserve a new Step for a question that could support a serious paper in
+the relevant field. Explain the potential contribution independently of
+the Loopty API. Follow the [research case criteria](../../docs/research.md).
+Keep teaching fixtures in the reference and useful workflows in application
+labs until their claims and evidence justify a research treatment. Never
+promote by feature count, a single speedup, or an attractive demo alone.

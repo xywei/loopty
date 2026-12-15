@@ -12,6 +12,12 @@ from a working calculation to a decision you can check.
 <a href="step-50.md"><img src="preview-50.svg" alt=""><small>Operations · CSV → capacity report</small><b>Can the last truck leave on time?</b><span>Test a shift against a week of orders. Scale to thousands of scenarios and compare the cost of running them on different hardware.</span><strong>Plan the last pickup →</strong></a>
 </div>
 
+## Investigate the result
+
+Can we [skip synchronization without missing a stopping time](plate-study.md)?
+What changes when [a sensor only needs a pass or fail decision](spectral-study.md)?
+These companion studies include competing algorithms, counterexamples and raw measurements.
+
 ## Working on a kernel already?
 
 The [technique reference](recipes.md) lets you search for a specific operation,

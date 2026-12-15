@@ -139,6 +139,10 @@ in B. This excludes both transfers. In the example, `upload` sets the
 resident input, `launch().wait()` computes it and `download` collects a
 snapshot for verification outside that timer.
 
+## When the detector needs only a decision
+
+Try the [spectral investigation](spectral-study.md) with measured water absorption coefficients. It compares a full scan with solving a fixed threshold once, including cases where the setup cost outweighs any savings.
+
 ## Reuse the pipeline in Python
 
 The same `Pipeline` accepts other schedules. Give it an in-order OpenCL
