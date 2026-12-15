@@ -45,7 +45,7 @@ import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 #: When this process imported loopty, on the clock file times are kept in.
 #: A source file changed after it may not be the code the process runs,
