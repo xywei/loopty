@@ -6,6 +6,21 @@ download it from its page. Each program includes a small input for the
 default run. Hardware-specific measurements require the options and
 dependencies described in that step.
 
+## Writing the walkthrough
+
+Begin with a blank file. Every fenced Python block in the article is
+appended to `solver_N.py` in order. Give the reader a small input, show
+the expected result, explain each edit to the schedule and check the
+result after it changes. The solver must run outside the checkout with
+the installed packages and a CPU. Keep timing and device-specific runs
+in the full `step_N.py` file.
+
+To show a function from the full example, add a line such as
+`<!-- include: multiply -->` followed by a blank line. Run
+`python -m scripts.step_source` to fill in or refresh the fenced code.
+Keep the generated block in Markdown so the GitHub view includes it.
+The tests compare it to the function and run the assembled solver.
+
 ## Contributing
 
 Extend an existing step when a change helps solve the same problem.

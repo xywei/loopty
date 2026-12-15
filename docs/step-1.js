@@ -31,3 +31,48 @@
   box.addEventListener("input",render);
   render();
 })();
+
+// Track values that still have a reader, independent of storage allocation.
+(() => {
+  const panel = document.getElementById("row-order");
+  panel.innerHTML = `
+    <label>Schedule
+      <select><option>Original</option><option>Fused</option><option>Substituted</option></select>
+    </label>
+    <label>Completed row actions <input type="range" min="0" max="10" value="5"></label>
+    <div class="row-order"></div>
+    <output aria-live="polite"></output>`;
+  const mode = panel.querySelector("select");
+  const tick = panel.querySelector("input");
+  const grid = panel.querySelector(".row-order");
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+  function draw() {
+    const version = mode.selectedIndex;
+    tick.max = version === 2 ? 5 : 10;
+    const t = tick.valueAsNumber;
+    const produced = [Math.min(t,5), Math.ceil(t/2), t][version];
+    const consumed = [Math.max(0,t-5), Math.floor(t/2), t][version];
+    grid.replaceChildren();
+    for (const label of ["", "Products still needed", "Total"]) {
+      const header = document.createElement("b");
+      header.textContent = label;
+      grid.append(header);
+    }
+    days.forEach((day,i) => {
+      const name = document.createElement("span");
+      name.textContent = day;
+      const row = document.createElement("span");
+      const live = i < produced && i >= consumed;
+      row.textContent = version === 2 ? "Inline" : live ? "3 products" : i < consumed ? "Consumed" : "Pending";
+      row.classList.toggle("live", live);
+      const total = document.createElement("span");
+      total.textContent = i < consumed ? "Ready" : "Pending";
+      total.classList.toggle("done", i < consumed);
+      grid.append(name, row, total);
+    });
+    panel.querySelector("output").textContent =
+      `Action ${t} of ${tick.max} · ${3*(produced-consumed)} intermediate values still needed · ${consumed} of 5 totals ready`;
+  }
+  panel.addEventListener("input",draw);
+  draw();
+})();

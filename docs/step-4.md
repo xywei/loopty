@@ -16,7 +16,223 @@ the light. The first thickness that passes is **1.48 mm**. Doubling
 the absorption strength halves the required thickness because the
 transmission depends on the product of thickness and absorption rate.
 
-## Run a calibrated scan
+## 1. Set up a thickness grid and a reference answer
+
+Start with a new file named `solver_4.py`. Append the Python blocks in
+order. You need [Loopty, NumPy and a C compiler](setup.md). You can
+complete the selection on a CPU and inspect the GPU schedule without
+installing a GPU driver.
+
+A band with absorption rate `r` per millimeter transmits a fraction
+`exp(−x × r)` at thickness `x` millimeters. We assume equal incident
+intensity, uniform material and no scattering or reflection. Each band
+has four identical sensors. Start with a direct calculation over all
+64 sensors so we have a reference for subsequent changes.
+
+```python
+from __future__ import annotations
+
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.math import exp
+
+depths = np.arange(801, dtype=np.float64) / 100
+rates = np.arange(1, 17, dtype=np.float64) / 16
+```
+
+Integer step numbers give exactly 801 positions, including 0 and 8 mm.
+At position 100 the thickness is 1 mm. The first band transmits
+`exp(−1/16) ≈ 0.9394`, while the last transmits `exp(−1) ≈ 0.3679`.
+We need the mean of all the readings in that row.
+
+```text
+                sensor bank 1        bank 2       bank 3       bank 4
+depth 0.00      1   …   1            1 … 1        1 … 1        1 … 1    →  1.0000
+depth 1.00      .94 …  .37           same         same         same     →  0.6126
+                └ 16 bands ┘                                            row mean
+```
+
+In NumPy, `x[part, None]` adds a column axis. Multiplying that column by
+the row of 64 rates produces a table with one row per depth. The
+reference limits the temporary to 4,096 rows for larger inputs.
+
+<!-- include: reference -->
+```python
+def reference(x, rates):
+    # Keep all 64 terms for the independent NumPy check. Work in small
+    # pieces so a million samples never require a million-by-64 table.
+    full = np.tile(rates, 4)
+    result = np.empty_like(x)
+    for start in range(0, len(x), 4096):
+        part = slice(start, start + 4096)
+        result[part] = np.exp(-x[part, None] * full).mean(axis=1)
+    return result
+```
+
+```python
+expected = reference(depths, rates)
+np.testing.assert_allclose(expected[[0, 100, 200]], [1, .612573, .405874],
+                           rtol=0, atol=5e-7)
+print(expected[[0, 100, 200]])
+```
+
+Run `python solver_4.py`. The three entries correspond to a blank,
+1 mm and 2 mm. The blank should transmit all the light.
+
+## 2. Write one reduction per sample
+
+Call the sum over 16 bands `S`. The four banks give `(4 × S) / 64 = S / 16`
+over the reals. This saves 48 exponential evaluations per sample. Different
+sensor gains or independent noise would invalidate the substitution.
+We will check the effect of floating-point rounding against the full table.
+
+First compute just the sum. A **kernel** specifies what to compute over
+indexed arrays. In `Arr[Fin[n], Real]`, `Fin[n]` gives the legal indices
+`0` through `n−1`. Repeating `n` ties the output length to the number of
+depths. The rate array has its own length `m`. Postponed annotations let
+Loopty read these symbolic sizes from the function signature.
+
+<!-- include: total -->
+```python
+@kernel
+def total(depth: Arr[Fin[n], Real], rates: Arr[Fin[m], Real], out: Arr[Fin[n], Real]):
+    for i in depth.dom:
+        out[i] = reduce_sum(exp(-depth[i] * rates[j]) for j in rates.dom)
+```
+
+`depth.dom` visits each input position `i`. For that fixed position,
+`reduce_sum` accumulates the terms indexed by `j` and produces one
+number. No other position writes `out[i]`. Loopty reads this expression
+when constructing the kernel, so use `loopty.math.exp` inside it and
+NumPy's `np.exp` in the reference.
+
+```python
+sums = np.full_like(depths, np.nan)
+sum_bands = Schedule(total).compiled()
+sum_bands(depth=depths, rates=rates, out=sums)
+np.testing.assert_allclose(sums / 16, expected, rtol=1e-13, atol=1e-15)
+assert sums[0] == 16
+```
+
+The default schedule generates CPU code. `compiled()` returns a callable
+that writes into the array supplied as `out`. Starting with NaNs makes
+an unwritten entry visible in the comparison.
+
+## 3. Normalize in the kernel and select the filter
+
+The preceding version makes a second pass over the sums in Python.
+Move the division to the expression that writes the output. Fix the
+rate array length at 16 so the denominator matches the number of bands.
+
+<!-- include: transmission -->
+```python
+@kernel
+def transmission(
+    depth: Arr[Fin[n], Real], rates: Arr[Fin[16], Real], out: Arr[Fin[n], Real]
+):
+    for i in depth.dom:
+        out[i] = reduce_sum(exp(-depth[i] * rates[j]) for j in rates.dom) / 16.0
+```
+
+<!-- include: validate -->
+```python
+def validate(depth, rates):
+    if depth.ndim != 1 or not len(depth) or rates.shape != (16,):
+        raise ValueError("expected one or more depths and exactly 16 rates")
+    if any(not np.isfinite(a).all() or np.any(a < 0) for a in (depth, rates)):
+        raise ValueError("expected finite, nonnegative depths and rates")
+```
+
+```python
+validate(depths, rates)
+signal = np.empty_like(depths)
+scan = Schedule(transmission).compiled()
+scan(depth=depths, rates=rates, out=signal)
+np.testing.assert_allclose(signal, expected, rtol=1e-13, atol=1e-15)
+
+passing = np.flatnonzero(signal < 0.5)
+if not passing.size:
+    raise ValueError("No thickness on this grid meets the limit")
+first = passing[0]
+for i in range(max(0, first - 1), first + 1):
+    print(f"{depths[i]:.2f} mm   {signal[i]:.4%}")
+```
+
+The grid is in increasing order, so the first passing entry is the
+thinnest available filter. Check both sides of the transition.
+
+```text
+1.47 mm   50.0164%
+1.48 mm   49.8102%
+```
+
+Change the rate scale to `2` by multiplying `rates` by two **before**
+computing `expected`. The continuous cutoff halves, and the discrete
+answer rounds up to the next passing grid point. Recompute the three
+reference values in section 1 or remove that calibration-specific check.
+For production use, include cut tolerances and measurement uncertainty.
+
+The browser also shows how rounding each band and partial sum to 32 bits
+affects a decision near the threshold. The tolerances above apply to
+the tested double-precision inputs.
+
+## 4. Assign samples to GPU work items
+
+A 512 × 512 thickness map contains 262,144 samples. We can process
+independent samples in parallel. Keep each sum within one work item
+so no partial sums have to cross a work group boundary.
+
+<!-- include: plan -->
+```python
+def plan(kernel=transmission, width=0):
+    if not width:
+        return Schedule(kernel)
+    # i = group * width + item is unique by integer division. Each item
+    # sums a complete ray in order. Split guards inactive items at the end.
+    i = kernel.i
+    return (
+        Schedule(kernel, target="opencl")
+        .split(i, width)
+        .on_groups(i.outer)
+        .on_items(i.inner)
+    )
+```
+
+Read the schedule from top to bottom. `width=0` keeps the CPU schedule.
+A positive width requests OpenCL. `split` replaces the index `i` with
+two coordinates. `on_groups` assigns the outer coordinate to a work
+group and `on_items` assigns the inner one to a work item in that group.
+
+```text
+sample i       0     1     …    63   │  64     —      …     —
+group          0     0     …     0   │   1     1      …     1
+item           0     1     …    63   │   0     1      …    63
+action        sum   sum    …   sum   │  sum   skip    …   skip
+```
+
+Each rectangle below represents one work item. Green items evaluate
+the kernel and gray items skip it. Change the count from 64 to 65 to
+see the cost of a partially occupied group. Then reduce the width to 16.
+
+<div class="application" id="ray-map"></div>
+
+For 65 samples and width 64, division with remainder gives the unique
+coordinates `(i // 64, i % 64)`. The guard excludes positions past the
+end. Inspect the first item of the second group without launching it.
+
+```python
+gpu_plan = plan(width=64)
+report = gpu_plan.explain(point={"i": 64}, sizes={"n": 65})
+print(report.to_dict()["steps"][-1]["coordinates"])
+```
+
+Select samples 63 and 64 in the trace. Compare the coordinates before
+and after the split. The band index remains within the same sum.
+
+<div id="trace"></div>
+
+## 5. Run a calibrated scan with the full program
 
 Download both CSV files above. With [Loopty and a C compiler](setup.md)
 installed, use the first command to evaluate the selected thickness and
@@ -44,58 +260,7 @@ one per band. Both columns take finite, nonnegative numbers. The result
 preserves the input order. Read `transmission` as a fraction from zero to
 one. The command checks the scan and prints timing and error statistics.
 
-This simplified model assumes equal incident intensity per band, a
-uniform material and no scattering or reflection. It predicts a mean
-signal. To choose a production thickness you would also need measured
-calibration, cut tolerances and a margin for measurement uncertainty.
-
-## Reduce the number of exponential evaluations
-
-For a band with absorption rate `r` per millimeter, the transmitted
-fraction at thickness `x` millimeters is `exp(−x × r)`. In the model,
-four identical sensors measure each of the 16 bands. If `S` is the sum
-of the 16 transmitted fractions, the mean over all 64 sensors is
-`(4 × S) / 64 = S / 16`.
-
-The kernel therefore evaluates 16 exponentials per sample, saving
-48 evaluations. This simplification relies on identical sensor responses.
-If the readings have independent noise or different gains, replacing
-all four readings with one changes the calculation. The NumPy reference
-evaluates all 64 terms to check the simplified model.
-
-To check the calibration in a checkout, set all rates to one. Every
-band then has the same transmission, so the mean must equal `exp(−x)`.
-
-```python
-import numpy as np
-from examples.steps.step_4 import cpu
-
-scan = cpu(np.ones(16))
-signal = scan(np.array([0.0, 1.0, 2.0]))
-np.testing.assert_allclose(signal, [1.0, np.exp(-1), np.exp(-2)])
-```
-
-The browser shows how rounding each band and partial sum to 32 bits
-affects the mean. Even a small difference can change a decision near
-the cutoff. The Python program uses 64-bit arithmetic and compares the
-result against NumPy with relative tolerance 10⁻¹³ and absolute
-tolerance 10⁻¹⁵. These tolerances apply to the tested data.
-
-## Map samples to GPU work items
-
-A 512 × 512 thickness map contains 262,144 samples. Each GPU work item
-computes a complete sum for one sample, also called a ray. The schedule
-splits the ray index `i` into `group = i // 64` and `item = i % 64`.
-The calls `on_groups` and `on_items` assign those indices to the OpenCL
-work group and its local work item.
-
-For 65 rays, ray 64 belongs to group 1, item 0. The remaining 63 items
-in the group skip the computation. Each active item owns one output, so
-it can divide its sum by 16 without waiting for another item.
-
-<div id="trace"></div>
-
-## Account for allocations and transfers
+## 6. Account for allocations and transfers
 
 The first GPU implementation returned the sums to the CPU for division
 and allocated input and output buffers on every scan. The next two
@@ -115,7 +280,7 @@ For this scan, moving the division and reusing a full pair of buffers
 reduced the median time in run A by 28%. Both timings include the
 return transfer to the host.
 
-## Process a scan in smaller blocks
+## 7. Process a scan in smaller blocks
 
 A full pair needs 4 MiB of GPU storage for the two arrays. One slot for
 65,536 samples needs 1 MiB. Two slots can run this same scan with half
@@ -142,7 +307,7 @@ completion took 0.430 ms in A and 0.422 ms in B. In the example,
 `upload` supplies the input, `launch().wait()` performs the timed work
 and `download` collects a snapshot for verification outside the timer.
 
-## Reuse the pipeline in Python
+## 8. Reuse the pipeline in Python
 
 The same `Pipeline` accepts other schedules. Give it an in-order OpenCL
 queue, read-only arrays in `fixed` and the shape and type of each output
@@ -151,8 +316,6 @@ The first batch establishes the input type and row shape. Later batches
 can have a different row count.
 
 ```python
-import numpy as np
-from examples.steps.step_4 import plan
 from loopty.stdlib.staging import Pipeline
 
 def process_scans(queue, rates, batches):
@@ -170,7 +333,7 @@ chunk is an independent problem that writes every output. This works for
 a scan. A blur that reads across the chunk boundary would need
 [neighboring rows](step-3.md).
 
-## Repeat the comparison
+## 9. Repeat the comparison
 
 Install PyOpenCL and select a GPU supporting double precision. To list
 devices, run the following in a shell. For a key such as `opencl:0:0`,
@@ -201,7 +364,7 @@ last. Across both scans the largest observed absolute difference from
 the 64-term reference was 4.45 × 10⁻¹⁶ or less.
 [Inspect the raw measurements](https://github.com/xywei/loopty/blob/main/docs/application-runs.json).
 
-## Select the output needed by the application
+## 10. Select the output needed by the application
 
 The timings above cover a full transmission map. A sorting line may
 need only a pass decision for each sample. With fixed absorption rates,

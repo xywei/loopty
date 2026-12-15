@@ -74,3 +74,38 @@
   panel.addEventListener("input",draw);
   draw();
 })();
+
+(() => {
+  const map = document.getElementById("ray-map");
+  map.innerHTML = `<label>Samples <strong></strong>
+    <input type="range" min="1" max="128" value="65"></label>
+    <label>Group width <select><option>16</option><option>32</option><option selected>64</option></select></label>
+    <div></div><output aria-live="polite"></output>`;
+  const count = map.querySelector("input");
+  const width = map.querySelector("select");
+  const grid = map.querySelector("div");
+  function draw() {
+    const n = count.valueAsNumber, w = Number(width.value);
+    const groups = Math.ceil(n / w);
+    map.querySelector("strong").textContent = n;
+    grid.replaceChildren();
+    for (let g = 0; g < groups; g++) {
+      const row = document.createElement("div");
+      const active = Math.min(n - g*w, w);
+      row.textContent = `Group ${g} · samples ${g*w}–${g*w+active-1}`;
+      const strip = document.createElement("div");
+      strip.style.gridTemplateColumns = `repeat(${w}, 1fr)`;
+      for (let item = 0; item < w; item++) {
+        const cell = document.createElement("i");
+        cell.classList.toggle("active", item < active);
+        strip.append(cell);
+      }
+      row.append(strip);
+      grid.append(row);
+    }
+    map.querySelector("output").textContent =
+      `${n} active · ${w*groups-n} skipped · last sample at group ${groups-1}, item ${(n-1)%w}`;
+  }
+  map.addEventListener("input", draw);
+  draw();
+})();
