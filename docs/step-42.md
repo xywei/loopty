@@ -1,6 +1,6 @@
-# Step 42 · Place data
+# Place data
 
-[All walkthroughs](showcases.md) · [Previous · Choose GPUs under a deadline](step-41.md) · [Next · Choose a device](step-43.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 A detector measures every sample twice. Two workers share the job of
 averaging each pair. East can now handle two more samples. Which rows

@@ -1,6 +1,6 @@
-# Step 31 · Sum opposing forces
+# Sum opposing forces
 
-[All walkthroughs](showcases.md) · [Previous · Recover a lost batch](step-30.md) · [Next · Optimize a camera response](step-32.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 Four patches on an object experience signed pressures. Some push left,
 others push right. Two large forces balance. Can we still detect the

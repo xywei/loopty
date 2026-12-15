@@ -1,6 +1,6 @@
-# Step 48 · Rehearse a rental
+# Rehearse a rental
 
-[All walkthroughs](showcases.md) · [Previous · Price a fleet](step-47.md) · [Next · Meter a real workload](step-49.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 One supplier prices a GPU by the second and lists CPU and RAM
 separately. Another quotes a whole machine by the hour. Compare

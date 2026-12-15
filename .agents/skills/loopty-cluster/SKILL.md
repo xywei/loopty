@@ -61,3 +61,15 @@ in the experiment. Feed promising schedules back to the
   quotes. Count host costs once. Meter each reservation including idle
   periods and any billing minimum. Report the cost of exploration separately
   from replay. Record uncertainty when borrowing another machine’s rate.
+
+## Measure and replay a placement decision
+
+Use the [dispatch project](../../../examples/steps/step_50.py) as a
+standalone template. Supply a private offer per reservation with the
+observed rate, usable memory, units, quota and expiry. With
+`Market.reserve`, bracket setup, use and cleanup. Charge failed attempts.
+Simulate an interruption at a completed block boundary and verify the
+replayed result against the uninterrupted computation. Reprice the
+receipts at the same minimum and deadline, including idle time.
+Check both [resident and host-to-host](../../../examples/steps/step_53.py)
+paths before attributing savings to the kernel.

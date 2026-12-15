@@ -1,6 +1,6 @@
-# Step 11 · Reuse a camera calibration
+# Reuse a camera calibration
 
-[All walkthroughs](showcases.md) · [Previous · Weighted graph](step-10.md) · [Next · Packet processing](step-12.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 A camera splits incoming light equally between two filtered paths.
 Each pixel sees different filters. Over a series of exposures the

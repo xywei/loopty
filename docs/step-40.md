@@ -1,6 +1,6 @@
-# Step 40 · Tune a lab workload
+# Tune a lab workload
 
-[All walkthroughs](showcases.md) · [Previous · Resume a simulation](step-39.md) · [Next · Choose GPUs under a deadline](step-41.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 A detector sends 32 counts per row. We want one number per row, the
 sum of its squared counts. A laptop can help, but sending it a few rows

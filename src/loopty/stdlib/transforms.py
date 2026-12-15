@@ -237,3 +237,23 @@ def replay(base: Schedule, recipes: Mapping[str, Transform], saved: dict) -> Sch
         ):
             raise ValueError(f"recipe replay differs in {key}")
     return result
+
+
+def fuse_producer(
+    schedule: Schedule,
+    producer: Handle,
+    consumer: Handle,
+    *,
+    inline: Handle,
+    shift: int = 0,
+) -> Schedule:
+    """Fuse two loop prefixes, then compute a temporary at its reads.
+
+    Name a loop in each call and the internal array to eliminate. Fusion
+    checks the changed iteration order against dependences. Substitution
+    requires a pointwise definition covering every read, with no changes
+    to its inputs before use. All reads of the array must qualify, even
+    in other calls. The ordinary history, facts and refusal witnesses
+    survive both steps. Multiple uses can duplicate computation.
+    """
+    return schedule.fuse(producer, consumer, shift=shift).substitute(inline)

@@ -10,6 +10,7 @@ from itertools import chain
 
 from loopty.effects import Event, Sync
 from loopty.execution import ExecutionPlan
+from loopty.stdlib.opencl_staging import Pipeline as Pipeline
 from loopty.stdlib.physical import View
 
 

@@ -1,6 +1,6 @@
-# Step 46 · Estimate deadline risk
+# Estimate deadline risk
 
-[All walkthroughs](showcases.md) · [Previous · Share a link](step-45.md) · [Next · Price a fleet](step-47.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 Every ten seconds a production line needs a fresh position reading from
 every sensor. Two workers usually finish sooner than one. How often

@@ -1,6 +1,6 @@
-# Step 23 · Measure a thin pipe wall
+# Measure a thin pipe wall
 
-[All walkthroughs](showcases.md) · [Previous · Simulate light absorption](step-22.md) · [Next · Replay a filter schedule](step-24.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 How much of a pipe's cross section is metal? Subtract the area of
 the hole from the area of the outer disk. Divide by π for now, so

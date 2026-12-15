@@ -1,6 +1,6 @@
-# Step 04 · Fuse GPU outputs
+# Fuse GPU outputs
 
-[All walkthroughs](showcases.md) · [Previous · Pack a CPU matrix](step-03.md) · [Next · Exchange fewer messages](step-05.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 
 Suppose every column of a matrix product needs its own adjustment. Add

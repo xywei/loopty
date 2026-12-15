@@ -1,6 +1,6 @@
-# Step 43 · Choose a device
+# Choose a device
 
-[All walkthroughs](showcases.md) · [Previous · Place data](step-42.md) · [Next · Partition a dataset](step-44.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 How much light reaches the sea floor? Each ray travels through a
 different depth of water. Red, green and other bands of light fade at

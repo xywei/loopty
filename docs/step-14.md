@@ -1,6 +1,6 @@
-# Step 14 · Price a batch of orders
+# Price a batch of orders
 
-[All walkthroughs](showcases.md) · [Previous · Average measurements](step-13.md) · [Next · Calibrate sensors](step-15.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 For each product, quote several order sizes. Material costs `a` per unit
 and labor costs `b`. For `x` units you can compute `a*x + b*x` or

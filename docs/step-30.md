@@ -1,6 +1,6 @@
-# Step 30 · Recover a lost batch
+# Recover a lost batch
 
-[All walkthroughs](showcases.md) · [Previous · Place work on devices](step-29.md) · [Next · Sum opposing forces](step-31.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 A freezer logs temperature in sixteenths of a degree Celsius. The
 desk computer sends five readings to a laptop for conversion. The

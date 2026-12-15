@@ -103,16 +103,17 @@ def test_hierarchy_guide(tmp_path):
 
 
 def test_walkthrough_catalogue():
-    catalogue = (DOCS / "showcases.md").read_text().split("## Measured")[0]
-    assert (
-        sorted(
-            re.findall(
-                r"\(step-(\d+)\.md\)",
-                catalogue.split("## Choose a task")[1].split("\n## ")[0],
-            )
+    catalogue = (DOCS / "recipes.md").read_text().split("## Measured")[0]
+    assert sorted(
+        re.findall(
+            r"\(step-(\d+)\.md\)",
+            catalogue.split("## Choose a task")[1].split("\n## ")[0],
         )
-        == STEPS
-    )
+    ) == [step for step in STEPS if int(step) < 50]
+    projects = (DOCS / "showcases.md").read_text()
+    assert sorted(re.findall(r'href="step-(\d+)\.md"', projects)) == [
+        step for step in STEPS if int(step) >= 50
+    ]
     for suffix in ["md", "json"]:
         assert sorted(p.stem[5:] for p in DOCS.glob(f"step-*.{suffix}")) == STEPS
     for step in STEPS:

@@ -1,0 +1,42 @@
+#spectrometer {
+  background:white;
+  border:1px solid #abc9c1;
+  border-radius:.65rem;
+  padding:clamp(.8rem,3vw,1.5rem);
+  font-variant-numeric:tabular-nums;
+}
+#spectrometer :is(.sp-head,.sp-controls,.sp-files,.sp-scale) {
+  display:flex;
+  gap:.75rem;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  align-items:center;
+}
+#spectrometer output {
+  display:block;
+  font:2.65rem Georgia,serif;
+  color:#006557;
+}
+#spectrometer .sp-pass {background:#edf5ef;padding:.35rem .7rem;border-radius:.3rem}
+#spectrometer .sp-bars {
+  margin-top:1rem;
+  background:linear-gradient(#eff5f0 49.5%, #a6beb8 49.5% 50.5%,#eff5f0 50.5%);
+  display:flex;
+  gap:1%;
+  height:9rem;
+  align-items:end;
+}
+#spectrometer .sp-bars span {flex:1;background:linear-gradient(#31a491,#006557)}
+#spectrometer .sp-scale {
+  font-size:.8rem;
+  flex-wrap:nowrap;
+  color:#38564d;
+  margin:.25rem 0 1.2rem;
+}
+#spectrometer .sp-scale span:last-child {text-align:right}
+#spectrometer label {flex:1 1 14rem}
+#spectrometer b {float:right}
+#spectrometer input {display:block;width:100%;margin:.5rem 0;accent-color:#006557}
+#spectrometer button:hover {background:#eaf4ef}
+#spectrometer p {font-size:.88rem}
+#spectrometer .sp-files {justify-content:start;border-top:1px solid #ccd9d2;padding-top:.8rem}

@@ -1,6 +1,6 @@
-# Step 08 · Decide when to stop
+# Decide when to stop
 
-[All walkthroughs](showcases.md) · [Previous · Smooth readings](step-07.md) · [Next · Heat diffusion](step-09.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 An iterative solver improves a guess until its errors are small enough.
 Four workers each see one row of errors. Each thinks it is done. Can the

@@ -1,6 +1,6 @@
-# Step 19 · Transpose a detector tile
+# Transpose a detector tile
 
-[All walkthroughs](showcases.md) · [Previous · Divide a satellite image](step-18.md) · [Next · Stream image strips](step-20.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 A detector sends a square image one row at a time. The next instrument
 wants columns. To keep reads and writes to device memory contiguous,

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 270 84" fill="none">
+<rect x="0" y="0" width="270" height="6" fill="rgb(137,165,162)"/>
+<rect x="0" y="6" width="270" height="6" fill="rgb(142,170,167)"/>
+<rect x="0" y="12" width="270" height="6" fill="rgb(147,175,172)"/>
+<rect x="0" y="18" width="270" height="6" fill="rgb(152,180,177)"/>
+<rect x="0" y="24" width="270" height="6" fill="rgb(157,185,182)"/>
+<rect x="0" y="30" width="270" height="6" fill="rgb(162,190,187)"/>
+<rect x="0" y="36" width="270" height="6" fill="rgb(167,195,192)"/>
+<rect x="0" y="42" width="270" height="6" fill="rgb(172,200,197)"/>
+<rect x="0" y="48" width="270" height="6" fill="rgb(177,205,202)"/>
+<rect x="0" y="54" width="270" height="6" fill="rgb(182,210,207)"/>
+<rect x="0" y="60" width="270" height="6" fill="rgb(187,215,212)"/>
+<rect x="0" y="66" width="270" height="6" fill="rgb(192,220,217)"/>
+<rect x="0" y="72" width="270" height="6" fill="rgb(197,225,222)"/>
+<rect x="0" y="78" width="270" height="6" fill="rgb(202,230,227)"/>
+<path d="M19 23L139 23" stroke="#193329" stroke-width="3"/>
+<path d="M78 60L245 60" stroke="#7d9695" stroke-width="2"/>
+<path d="M160 36L165 36" stroke="#374747" stroke-width="3"/>
+<path stroke="#f9fff6" stroke-width="2" d="M14 14H144V32H14Z M73 51H250V69H73Z"/>
+</svg>

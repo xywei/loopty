@@ -1,6 +1,6 @@
-# Step 00 · Turn a sales table sideways
+# Turn a sales table sideways
 
-[All walkthroughs](showcases.md) · [Next · Exchange neighbors](step-01.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 A café records one row per day. To order supplies, the owner wants one row
 per drink. Try [moving the six numbers in your browser](first.md), or

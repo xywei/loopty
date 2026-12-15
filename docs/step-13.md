@@ -1,6 +1,6 @@
-# Step 13 · Average measurements without overflowing weights
+# Average measurements without overflowing weights
 
-[All walkthroughs](showcases.md) · [Previous · Packet processing](step-12.md) · [Next · Price breakdown](step-14.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 A system can settle into one of five states. Each state has a different
 measurement. Lower-energy states are more likely. What measurement

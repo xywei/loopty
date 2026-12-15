@@ -29,7 +29,7 @@ from loopty.stdlib.workers import serve
 from loopty.term import ArrType, Reduction
 
 
-def _formula(expr, axes, names, *, offsets=True):
+def _formula(expr, axes, names, *, projections=None):
     """Accept translated subscripts, never the index or global size as data."""
     if isinstance(expr, p.Subscript):
         if (
@@ -38,20 +38,26 @@ def _formula(expr, axes, names, *, offsets=True):
         ):
             raise ValueError("expected a direct input read")
         indices = expr.index_tuple
-        if len(indices) != len(axes) or not structurally_equal(indices[1:], axes[1:]):
-            raise ValueError("expected matching trailing indices")
-        row = indices[0]
-        if structurally_equal(row, axes[0]):
+        if projections is not None:
+            if not structurally_equal(indices, projections[expr.aggregate.name]):
+                raise ValueError("expected matching axes in the input read")
             return
-        if offsets and isinstance(row, p.Sum) and len(row.children) == 2:
-            a, b = row.children
-            if structurally_equal(a, axes[0]) and type(b) is int:
-                return
-        raise ValueError("expected row index plus a constant offset")
+        if len(indices) != len(axes):
+            raise ValueError("expected matching input rank")
+        for d, (index, axis) in enumerate(zip(indices, axes, strict=True)):
+            if structurally_equal(index, axis):
+                continue
+            if isinstance(index, p.Sum) and len(index.children) == 2:
+                a, b = index.children
+                if structurally_equal(a, axis) and type(b) is int:
+                    continue
+            label = "row" if d == 0 else "column"
+            raise ValueError(f"expected {label} index plus a constant offset")
+        return
     if isinstance(expr, p.Variable | Reduction | p.Call):
         raise ValueError("cannot translate index or extent values, calls or reductions")
     for child in _children(expr):
-        _formula(child, axes, names, offsets=offsets)
+        _formula(child, axes, names, projections=projections)
 
 
 def _assignment(kernel):
@@ -121,15 +127,12 @@ def _update(run, local, where, *halo):
     return run(np.concatenate(rows))[start : start + len(local)].copy()
 
 
-def _native(schedule, names, output, *, reduce_last=False):
+def _native(schedule, names, output):
     call = schedule.compiled()
     lock = Lock()
 
     def run(*arrays):
-        shape = arrays[0].shape
-        result = np.zeros(
-            shape[:-1] if reduce_last else shape, dtype=call.dtypes[output]
-        )
+        result = np.zeros(arrays[0].shape, dtype=call.dtypes[output])
         with lock:
             call(**dict(zip(names, arrays, strict=True)), **{output: result})
         return result
@@ -157,7 +160,7 @@ class _Piece:
     halo: tuple[tuple[int, int, int], ...]
 
 
-def _pieces(s, output, count, cuts, sizes, shape, names):
+def _pieces(s, output, count, cuts, sizes, shape, names, whole_rows):
     k = s.source
     axis = getattr(k, s.term.stmts[0].inames[0])
     group = Group("rows", tuple(f"part{i}" for i in range(len(cuts) - 1)))
@@ -174,12 +177,12 @@ def _pieces(s, output, count, cuts, sizes, shape, names):
         if a == b:
             continue
         # A sender may be more than one worker away for short strips.
-        # Transfer whole contiguous rows only. Never widen a sparse request.
+        # Transfer whole contiguous rows only. Only widen by explicit request.
         spans = set()
         for move in part.copies:
             first = move.cells.dim_min_val(0).to_python()
             stop = move.cells.dim_max_val(0).to_python() + 1
-            if move.count != (stop - first) * prod(shape[1:]):
+            if not whole_rows and move.count != (stop - first) * prod(shape[1:]):
                 raise ValueError("expected complete contiguous boundary rows")
             spans.add((first, stop, move.source.index))
         rows = sorted(spans | {(a, b, part.worker.index)})
@@ -206,7 +209,7 @@ def _pieces(s, output, count, cuts, sizes, shape, names):
         )
 
 
-def _plan(description, inputs, workers, cuts):
+def _plan(description, inputs, workers, cuts, *, whole_rows=False):
     s, names, output, key, count = description
     if inputs.keys() != set(names):
         raise TypeError(f"expected inputs {names}")
@@ -225,7 +228,9 @@ def _plan(description, inputs, workers, cuts):
         )
     if len(cuts) != len(workers) + 1 or cuts[0] != 0 or cuts[-1] != n:
         raise ValueError("cuts must partition the first axis, one interval per worker")
-    parts = tuple(_pieces(s, output, count, cuts, sizes, arrays[0].shape, names))
+    parts = tuple(
+        _pieces(s, output, count, cuts, sizes, arrays[0].shape, names, whole_rows)
+    )
     run = _native(s, names, output) if None in workers else None
     return arrays, parts, key, run
 
@@ -249,13 +254,17 @@ def _evaluate(kernel, workers, inputs):
         return np.concatenate(list(pool.map(job, parts)))
 
 
-def advance(kernel, initial, *, workers, steps, cuts=None):
+def advance(kernel, initial, *, workers, steps, cuts=None, whole_rows=False):
     """Iterate a single-field kernel, relaying boundary rows via the coordinator.
 
     Workers are ordered connected sessions. None selects the local CPU.
     Each step starts from a zero-filled output, including untouched cells.
     Cuts are optional nondecreasing row boundaries including 0 and len(initial).
+    Set whole_rows=True to allow sending the entire row interval that
+    covers each request, including cells the recipient does not read.
     """
+    if type(whole_rows) is not bool:
+        raise TypeError("whole_rows must be boolean")
     if type(steps) is not int or steps < 1:
         raise ValueError("steps must be positive")
     description = _describe(kernel)
@@ -266,7 +275,9 @@ def advance(kernel, initial, *, workers, steps, cuts=None):
         != dict(kernel.term.params)[output].dtype
     ):
         raise ValueError("advance needs one same-type input and output")
-    _, parts, key, run = _plan(description, {names[0]: initial}, workers, cuts)
+    _, parts, key, run = _plan(
+        description, {names[0]: initial}, workers, cuts, whole_rows=whole_rows
+    )
     state = {}
     # Each thread records its own new handle immediately. If a sibling
     # fails, pool.map may never return this handle to the coordinator.

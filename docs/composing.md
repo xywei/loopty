@@ -95,3 +95,25 @@ A recipe must return a schedule for the same source. Use the incoming
 schedule's checked methods so earlier steps and their evidence survive.
 These helpers neither establish equivalence of arbitrary Python functions
 nor upgrade tested claims to proofs.
+
+## Compute an intermediate at its reads
+
+The dispatch example multiplies item counts by pick times and then sums
+each row. Name the row loop in each call and the array that carries the
+products between them.
+
+```python
+from examples.steps.step_50 import load
+from loopty.stdlib.transforms import fuse_producer
+
+combined = fuse_producer(
+    Schedule(load), load.multiply.i, load.row_sum.r, inline=load.weighted,
+)
+assert combined.substituted == ("weighted",)
+```
+
+The recipe first calls `fuse` to check whether bringing the two visits
+to each row together respects dependencies. Then `substitute` checks
+that a pointwise definition covers every read and its inputs still
+have the same values when read. Inspect `combined.facts()` to see the
+separate obligations. A repeated read may now repeat computation.

@@ -1,6 +1,6 @@
-# Step 27 · Keep data on workers
+# Keep data on workers
 
-[All walkthroughs](showcases.md) · [Previous · Estimate when to offload](step-26.md) · [Next · Stream satellite strips](step-28.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 Return to the hot rod from [Step 09](step-09.md). This time the
 simulation runs on another computer. We want the final temperature

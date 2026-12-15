@@ -1,6 +1,6 @@
-# Step 36 · Keep a simulation resident
+# Keep a simulation resident
 
-[All walkthroughs](showcases.md) · [Previous · Distribute a kernel](step-35.md) · [Next · Exchange boundary temperatures](step-37.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 A heater warms the center of a metal plate. At each update we inject
 heat, then spread it to the neighbors. The heater stays in the same

@@ -1,6 +1,6 @@
-# Step 12 · Decode two kinds of packets
+# Decode two kinds of packets
 
-[All walkthroughs](showcases.md) · [Previous · Camera](step-11.md) · [Next · Average measurements](step-13.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 A logger delivers eight temperature readings in reverse order and four
 pressure readings in forward order. The decoder reverses the first row

@@ -31,8 +31,21 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "coming-from": "From Loopy & Triton",
     },
-    "Worked examples": {
-        "showcases": "Find an example",
+    "Investigations": {
+        "research": "Research questions",
+        "plate-study": "The first cool tick",
+        "spectral-study": "Spectral decisions",
+    },
+    "Applications": {
+        "showcases": "Choose a project",
+        "step-50": "Clear the last shipment",
+        "step-51": "Inspect a production line",
+        "step-52": "Cool a hot plate",
+        "step-53": "Simulate a spectrometer",
+        "step-54": "Find a sound in a recording",
+        "recipes": "Technique reference",
+    },
+    "Reference files": {
         "step-00": "00 · Turn a table sideways",
         "step-01": "01 · Exchange neighbors",
         "step-02": "02 · Factor a contraction",
@@ -215,11 +228,13 @@ def render(slug, title):
     body = re.sub(r'href="([^"]+)"', resolve_link, body)
     if slug.startswith("step-"):
         name = program(slug).name
+        application = slug in GROUPS["Applications"]
+        run_tip = "with the built-in data" if application else "for the small check"
         tools = (
             '<div class="step-tools">'
             f'<a href="{name}" download>Download {name}</a>'
             '<a href="#listing">Read the full file ↓</a>'
-            f"<span>Run <code>python {name}</code> for the small check.</span>"
+            f"<span>Run <code>python {name}</code> {run_tip}.</span>"
             "</div>"
         )
         body = body.replace("</h1>", "</h1>" + tools, 1)
@@ -235,6 +250,8 @@ def render(slug, title):
         body += '<script src="trace.js"></script>'
     nav = ""
     for group, pages in GROUPS.items():
+        if group == "Reference files":
+            continue
         nav += f"<strong>{group}</strong>"
         for key, label in pages.items():
             current = ' aria-current="page"' if key == slug else ""
@@ -244,13 +261,20 @@ def render(slug, title):
         "graphs": "graph-data",
         "progress": "protocol",
         "step-49": "meter",
+        "spectral-study": "observations",
+        "plate-study": "observations",
     }
     if slug in embedded:
         source = "meter" if slug == "step-49" else slug
         data = (DOCS / f"{source}.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="{embedded[slug]}">{data}</script>'
     if slug in (
-        "showcases",
+        "recipes",
+        "step-50",
+        "step-51",
+        "step-52",
+        "step-53",
+        "step-54",
         "step-22",
         "step-41",
         "step-49",
@@ -262,6 +286,8 @@ def render(slug, title):
         "progress",
     ):
         body += f'<script src="{slug}.js"></script>'
+    if slug in ("spectral-study", "plate-study"):
+        body += '<script src="investigations.js"></script>'
     if slug == "inspect":
         data = (DOCS / "stencil.json").read_text().replace("<", r"\u003c")
         body += f'<script type="application/json" id="demo">{data}</script>'
@@ -277,6 +303,8 @@ def render(slug, title):
     style = '<link rel="stylesheet" href="trace.css">' if 'id="visits"' in body else ""
     if 'src="graphs.js"' in body and slug != "graphs":
         style += '<link rel="stylesheet" href="graphs.css">'
+    if slug == "step-53":
+        style += '<link rel="stylesheet" href="step-53.css">'
     if slug in ("causality", "graphs", "lab"):
         style = f'<link rel="stylesheet" href="{slug}.css">'
     return f"""<!doctype html>
@@ -302,7 +330,15 @@ def main():
     for name in (
         "inspect.js",
         "code.js",
-        "showcases.js",
+        "recipes.js",
+        "investigations.js",
+        *(p.name for p in DOCS.glob("preview-*.svg")),
+        "step-53.css",
+        "step-50.js",
+        "step-51.js",
+        "step-52.js",
+        "step-53.js",
+        "step-54.js",
         "step-22.js",
         "step-41.js",
         "step-49.js",

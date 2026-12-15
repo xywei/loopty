@@ -1,6 +1,6 @@
-# Step 45 · Share a link
+# Share a link
 
-[All walkthroughs](showcases.md) · [Previous · Partition a dataset](step-44.md) · [Next · Estimate deadline risk](step-46.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 Two workers convert rainfall rates to totals for a quarter hour. Each
 needs a 4 MB upload over the same 1 MB/s connection. Only one upload

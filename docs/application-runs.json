@@ -1,0 +1,520 @@
+{
+  "tune": {
+    "shape": [
+      32769,
+      128
+    ],
+    "trials": [
+      {
+        "name": "materialized",
+        "hourly": 63144000,
+        "setup_ns": 164542086,
+        "training_ns": [
+          14567727,
+          14603851,
+          14543040
+        ],
+        "validation_ns": [
+          14796233,
+          14690846,
+          14563718,
+          14818903,
+          14679749,
+          14911426,
+          14608382
+        ],
+        "receipt": {
+          "offer": {
+            "name": "materialized",
+            "rate": {
+              "nano_usd_per_hour": 63144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 315473726,
+          "failed": false
+        },
+        "search_nano_usd": 5534
+      },
+      {
+        "name": "fused",
+        "hourly": 63144000,
+        "setup_ns": 57852145,
+        "training_ns": [
+          4784275,
+          4723404,
+          4711415
+        ],
+        "validation_ns": [
+          5019493,
+          4745988,
+          4714993,
+          4706275,
+          4673626,
+          4657724,
+          4650331
+        ],
+        "receipt": {
+          "offer": {
+            "name": "fused",
+            "rate": {
+              "nano_usd_per_hour": 63144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 108646299,
+          "failed": false
+        },
+        "search_nano_usd": 1906
+      },
+      {
+        "name": "direct",
+        "hourly": 63144000,
+        "setup_ns": 128727791,
+        "training_ns": [
+          4797044,
+          4718208,
+          4717443
+        ],
+        "validation_ns": [
+          5064091,
+          4746737,
+          4755832,
+          4774568,
+          4810937,
+          4732194,
+          4745464
+        ],
+        "receipt": {
+          "offer": {
+            "name": "direct",
+            "rate": {
+              "nano_usd_per_hour": 63144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 179785931,
+          "failed": false
+        },
+        "search_nano_usd": 3154
+      },
+      {
+        "name": "opencl-4097-1",
+        "hourly": 233144000,
+        "setup_ns": 720383601,
+        "training_ns": [
+          8564272,
+          8487426,
+          8439520
+        ],
+        "validation_ns": [
+          8519923,
+          8386111,
+          8427037,
+          8101070,
+          7844362,
+          7402941,
+          7184703
+        ],
+        "receipt": {
+          "offer": {
+            "name": "opencl-4097-1",
+            "rate": {
+              "nano_usd_per_hour": 233144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 833286822,
+          "failed": false
+        },
+        "search_nano_usd": 53966
+      },
+      {
+        "name": "opencl-4097-2",
+        "hourly": 233144000,
+        "setup_ns": 234424211,
+        "training_ns": [
+          5559333,
+          5526789,
+          5513612
+        ],
+        "validation_ns": [
+          5694722,
+          5596392,
+          5612127,
+          5559971,
+          5644313,
+          5765902,
+          5629886
+        ],
+        "receipt": {
+          "offer": {
+            "name": "opencl-4097-2",
+            "rate": {
+              "nano_usd_per_hour": 233144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 322716339,
+          "failed": false
+        },
+        "search_nano_usd": 20900
+      },
+      {
+        "name": "opencl-8193-1",
+        "hourly": 233144000,
+        "setup_ns": 219667565,
+        "training_ns": [
+          5373175,
+          5293063,
+          5265351
+        ],
+        "validation_ns": [
+          5399401,
+          5359914,
+          5345120,
+          5309196,
+          5361200,
+          5374007,
+          5221904
+        ],
+        "receipt": {
+          "offer": {
+            "name": "opencl-8193-1",
+            "rate": {
+              "nano_usd_per_hour": 233144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 305112764,
+          "failed": false
+        },
+        "search_nano_usd": 19760
+      },
+      {
+        "name": "opencl-8193-2",
+        "hourly": 233144000,
+        "setup_ns": 232429323,
+        "training_ns": [
+          5297253,
+          5132707,
+          5124237
+        ],
+        "validation_ns": [
+          5203404,
+          5190379,
+          5193722,
+          5302126,
+          5202186,
+          5345874,
+          5114007
+        ],
+        "receipt": {
+          "offer": {
+            "name": "opencl-8193-2",
+            "rate": {
+              "nano_usd_per_hour": 233144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 317456541,
+          "failed": false
+        },
+        "search_nano_usd": 20560
+      },
+      {
+        "name": "opencl-8193-3",
+        "hourly": 233144000,
+        "setup_ns": 223808516,
+        "training_ns": [
+          5210711,
+          5327083,
+          5083578
+        ],
+        "validation_ns": [
+          5328038,
+          5194246,
+          4661676,
+          4786302,
+          4666288,
+          4621013,
+          4597323
+        ],
+        "receipt": {
+          "offer": {
+            "name": "opencl-8193-3",
+            "rate": {
+              "nano_usd_per_hour": 233144000,
+              "quantum_ns": 1,
+              "minimum_ns": 0,
+              "fixed_nano_usd": 0
+            },
+            "available": 1,
+            "pool": "lab",
+            "units": 1,
+            "usable_bytes": 2147483648,
+            "observed": 1797298860,
+            "expires": 1797299760
+          },
+          "elapsed_ns": 306211929,
+          "failed": false
+        },
+        "search_nano_usd": 19831
+      }
+    ]
+  },
+  "scan2": {
+    "rows": 262144,
+    "chunk": 65536,
+    "slots": 2,
+    "trials": {
+      "native": {
+        "samples_ns": [
+          32104865,
+          32312693,
+          31565713,
+          31669902,
+          31806461,
+          31612681,
+          31584225
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 31669902
+      },
+      "host_normalize": {
+        "samples_ns": [
+          2032914,
+          2141323,
+          2102841,
+          2074048,
+          2065101,
+          2070231,
+          2077802
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 2074048
+      },
+      "device_normalize": {
+        "samples_ns": [
+          1805033,
+          1719166,
+          1672078,
+          1674992,
+          1712473,
+          1650525,
+          1836955
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 1712473
+      },
+      "reuse": {
+        "samples_ns": [
+          1514167,
+          1501659,
+          1417254,
+          1465904,
+          1482549,
+          1503390,
+          1525580
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 1501659
+      },
+      "serial_chunks": {
+        "samples_ns": [
+          2782204,
+          2710013,
+          2756588,
+          2668554,
+          2869557,
+          2848031,
+          2740815
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 2756588
+      },
+      "pipeline": {
+        "samples_ns": [
+          2025076,
+          2220367,
+          2148194,
+          2134103,
+          2318210,
+          2339277,
+          2312171
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 2220367
+      },
+      "resident": {
+        "samples_ns": [
+          463135,
+          444044,
+          437403,
+          420438,
+          430134,
+          422069,
+          426161
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 430134
+      }
+    },
+    "driver": "470.256.02"
+  },
+  "scan3": {
+    "rows": 262144,
+    "chunk": 65536,
+    "slots": 3,
+    "trials": {
+      "native": {
+        "samples_ns": [
+          31500144,
+          31429183,
+          31530872,
+          31359020,
+          31468949,
+          31493487,
+          31509842
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 31493487
+      },
+      "host_normalize": {
+        "samples_ns": [
+          2192322,
+          1993629,
+          3385369,
+          2018379,
+          1951577,
+          1957853,
+          2073861
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 2018379
+      },
+      "device_normalize": {
+        "samples_ns": [
+          1648208,
+          1603310,
+          1580330,
+          1598238,
+          1637673,
+          1565963,
+          1594508
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 1598238
+      },
+      "reuse": {
+        "samples_ns": [
+          1462589,
+          1404601,
+          1398688,
+          1508076,
+          1424877,
+          1543737,
+          1418386
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 1424877
+      },
+      "serial_chunks": {
+        "samples_ns": [
+          2843790,
+          2679268,
+          3077273,
+          2812352,
+          2766917,
+          2740232,
+          2783029
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 2783029
+      },
+      "pipeline": {
+        "samples_ns": [
+          1989481,
+          2149792,
+          2475412,
+          2110725,
+          2118186,
+          2095021,
+          2218200
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 2118186
+      },
+      "resident": {
+        "samples_ns": [
+          432457,
+          438242,
+          418078,
+          422306,
+          422259,
+          418376,
+          425325
+        ],
+        "max_abs_error": 4.440892098500626e-16,
+        "median_ns": 422306
+      }
+    },
+    "driver": "470.256.02"
+  }
+}

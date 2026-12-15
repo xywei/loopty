@@ -1,6 +1,6 @@
-# Step 17 · Find image edges
+# Find image edges
 
-[All walkthroughs](showcases.md) · [Previous · Record a heat pulse](step-16.md) · [Next · Divide a satellite image](step-18.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 Where does a dark object end and the bright sky begin? In a grayscale
 photograph, each pixel is a brightness reading. Subtract the left pixel
