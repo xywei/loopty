@@ -947,4 +947,33 @@ def test_a_device_call_needs_its_queue_and_its_device_arrays(queue) -> None:
     assert "pyopencl.array.to_device(queue, cnt)" in refusal(call, **host)
 
 
+def test_pocl_7x_cpu_guard_matches_72_and_skips_gpus() -> None:
+    cl = pytest.importorskip("pyopencl")
+    from types import SimpleNamespace
+
+    from loopty.executor import _LOSES_GUARDED_LOOPS, _loses_guarded_loops
+
+    def fake_dev(dev_type: int, version: str, ptr: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            type=dev_type,
+            platform=SimpleNamespace(version=version),
+            int_ptr=ptr,
+        )
+
+    cases = [
+        (cl.device_type.CPU, "OpenCL 3.0 PoCL 7.0  Linux", -7001, True),
+        (cl.device_type.CPU, "OpenCL 3.0 PoCL 7.1  Linux", -7002, True),
+        (cl.device_type.CPU, "OpenCL 3.0 PoCL 7.2  Linux", -7003, True),
+        (cl.device_type.CPU, "OpenCL 3.0 PoCL 6.0  Linux", -7004, False),
+        (cl.device_type.CPU, "OpenCL 3.0 PoCL 8.0  Linux", -7005, False),
+        (cl.device_type.GPU, "OpenCL 3.0 PoCL 7.2  Linux", -7006, False),
+    ]
+    try:
+        for dev_type, version, ptr, expected in cases:
+            assert _loses_guarded_loops(fake_dev(dev_type, version, ptr)) is expected
+    finally:
+        for _, _, ptr, _ in cases:
+            _LOSES_GUARDED_LOOPS.pop(ptr, None)
+
+
 # }}}

@@ -694,7 +694,7 @@ _LOSES_GUARDED_LOOPS: dict[Any, bool] = {}
 
 
 def _loses_guarded_loops(device: Any) -> bool:
-    """Whether ``device`` is a PoCL 7.0 or 7.1 CPU device, asked once per device."""
+    """Whether ``device`` is a PoCL 7.x CPU device, asked once per device."""
     key = getattr(device, "int_ptr", device)
     known = _LOSES_GUARDED_LOOPS.get(key)
     if known is None:
@@ -702,16 +702,16 @@ def _loses_guarded_loops(device: Any) -> bool:
 
         known = bool(
             device.type & cl.device_type.CPU
-            and re.search(r"\bPoCL 7\.[01]\b", device.platform.version)
+            and re.search(r"\bPoCL 7\.\d+\b", device.platform.version)
         )
         _LOSES_GUARDED_LOOPS[key] = known
     return known
 
 
 def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
-    """Whether ``kernel`` hits a PoCL 7.0/7.1 CPU optimizer miscompilation.
+    """Whether ``kernel`` hits a PoCL 7.x CPU optimizer miscompilation.
 
-    Two patterns fail under PoCL 7.0/7.1's LLVM CPU optimizer:
+    Two patterns fail under PoCL 7.x's LLVM CPU optimizer:
 
     * a guarded reduction loses the inner loop on the first active row after
       a skipped row (#331);
@@ -770,7 +770,7 @@ def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
 def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
     """``kernel`` as it is built for ``device``.
 
-    The CPU optimizers of PoCL 7.0 and 7.1 miscompile guarded reductions
+    The CPU optimizers of PoCL 7.x miscompile guarded reductions
     (#331) and pure-overwrite ragged reductions inside a sequential loop when
     a row is empty, so those kernels are built there with ``-cl-opt-disable``.
     The original lowering is inspected, even when scheduling has since
