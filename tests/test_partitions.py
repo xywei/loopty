@@ -94,3 +94,73 @@ def test_bad_partial():
 
     with pytest.raises(ValueError, match="unexpected block"):
         program.run(np.ones((3, 2)), block=(2, 2), workers=(WrongShape(),))
+
+
+@kernel
+def scale(
+    w: Arr[Fin[n], Real], x: Arr[Fin[m], Fin[n], Real], z: Arr[Fin[m], Fin[n], Real]
+):
+    for i, j in z.dom:
+        z[i, j] = x[i, j] * w[j]
+
+
+@kernel
+def summarize(z: Arr[Fin[m], Fin[n], Real], total: Arr[Fin[m], Real]):
+    for i in total.dom:
+        total[i] = reduce_sum(z[i, j] for j in z.dom[i])
+
+
+@kernel
+def moments(
+    z: Arr[Fin[m], Fin[n], Real],
+    squares: Arr[Fin[m], Fin[n], Real],
+    second: Arr[Fin[m], Real],
+):
+    for i, j in squares.dom:
+        squares[i, j] = z[i, j] * z[i, j]
+    for r in second.dom:
+        second[r] = reduce_sum(z[r, k] * z[r, k] for k in z.dom[r])
+
+
+def test_named_weighted_sum_and_branch():
+    x = np.arange(15.0).reshape(3, 5)
+    w = np.arange(5.0)
+    y = TileProgram(scale, summarize).run(x=x, w=w, block=(2, 3), reassociate=True)
+    np.testing.assert_array_equal(y, (x * w).sum(axis=1))
+    pair = TileProgram(scale, summarize, moments)
+    assert pair.input_names == ("w", "x")
+    assert pair.output_names == ("total", "squares", "second")
+    got = pair.run(x=x, w=w, block=(2, 3), reassociate=True)
+    np.testing.assert_array_equal(got["total"], y)
+    np.testing.assert_array_equal(got["squares"], (x * w) ** 2)
+    np.testing.assert_array_equal(got["second"], ((x * w) ** 2).sum(axis=1))
+    with pytest.raises(ValueError, match="shapes"):
+        pair.run(x=x, w=w[:-1], block=(2, 3))
+    with pytest.raises(ValueError, match="inputs"):
+        pair.run(x=x, block=(2, 3))
+
+
+def test_named_results_over_worker(tmp_path):
+    import inspect
+
+    script = tmp_path / "weighted.py"
+    script.write_text(
+        """from __future__ import annotations
+from lanky.prelude import Real
+from loopty import Arr, Fin, kernel, reduce_sum
+from loopty.stdlib.partitions import TileProgram
+"""
+        + "\n".join(inspect.getsource(k.fn) for k in (scale, summarize, moments))
+        + "\nTileProgram(scale,summarize,moments).serve(__file__)\n"
+    )
+    pair = TileProgram(scale, summarize, moments)
+    x = np.arange(15.0).reshape(3, 5)
+    w = np.arange(5.0)
+    with Worker(str(script)).connect() as peer:
+        y = pair.run(w=w, x=x, block=(2, 3), workers=(peer,), reassociate=True)
+        # Weight vector split into matching column intervals and sent once
+        # per group of rows. Two partial sums accompany each block result.
+        assert peer.sent_bytes == x.nbytes + 2 * w.nbytes
+        assert peer.received_bytes == x.nbytes + 2 * 2 * 3 * 8
+    np.testing.assert_array_equal(y["total"], (x * w).sum(axis=1))
+    np.testing.assert_array_equal(y["second"], ((x * w) ** 2).sum(axis=1))

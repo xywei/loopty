@@ -1,6 +1,6 @@
-# Step 49 · Meter a real workload
+# Meter a real workload
 
-[All walkthroughs](showcases.md) · [Previous · Rehearse a rental](step-48.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 A lab needs the mean transmission of light through a material for
 262,144 rays. Can a cheaper algorithm change which device you would rent?
@@ -91,8 +91,9 @@ median of nine individual stage times after warmup.
 The rewrite saved time inside the compute stage. The other three stages
 took about 1.48 ms together in either case. Extra synchronization changes
 the measurement, so the columns need not sum to the earlier timings.
-A useful next experiment is to normalize on the GPU and leave the result
-there for its next consumer.
+The [spectrometer experiment](step-53.md) moves the division onto the GPU,
+reuses the buffers and measures the cost of keeping results there. It
+also tests overlapping transfers when memory limits the batch size.
 
 We also timed the entire search process from Python startup to exit
 in a fresh application cache. Its 4.662 seconds included compilation,

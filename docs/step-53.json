@@ -1,0 +1,259 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "6c20cc82826c7fd880ea32ea57cabef1a17e2ec68369d1d3056a1b0760839914",
+  "traces": [
+    {
+      "array": "out",
+      "statement": "S0",
+      "point": {
+        "i": 0
+      },
+      "sizes": {
+        "n": 65
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(transmission.i, 64)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "on_groups(transmission.i.outer)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0
+          },
+          "tags": {
+            "i.outer": "g.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "on_items(transmission.i.inner)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0
+          },
+          "tags": {
+            "i.outer": "g.0",
+            "i.inner": "l.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "S0",
+      "point": {
+        "i": 63
+      },
+      "sizes": {
+        "n": 65
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 63
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(transmission.i, 64)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 63
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "on_groups(transmission.i.outer)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 63
+          },
+          "tags": {
+            "i.outer": "g.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "on_items(transmission.i.inner)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 63
+          },
+          "tags": {
+            "i.outer": "g.0",
+            "i.inner": "l.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "out",
+      "statement": "S0",
+      "point": {
+        "i": 64
+      },
+      "sizes": {
+        "n": 65
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 64
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(transmission.i, 64)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        },
+        {
+          "edit": "on_groups(transmission.i.outer)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0
+          },
+          "tags": {
+            "i.outer": "g.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        },
+        {
+          "edit": "on_items(transmission.i.inner)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0
+          },
+          "tags": {
+            "i.outer": "g.0",
+            "i.inner": "l.0"
+          },
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The selected coordinates are unchanged."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

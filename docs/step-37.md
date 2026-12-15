@@ -1,6 +1,6 @@
-# Step 37 · Exchange boundary temperatures
+# Exchange boundary temperatures
 
-[All walkthroughs](showcases.md) · [Previous · Keep a simulation resident](step-36.md) · [Next · Stream a recording from disk](step-38.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 Two rods sit side by side. Both ends of each rod touch a cold bath at
 zero degrees. Heat a spot near the middle and watch the heat spread.

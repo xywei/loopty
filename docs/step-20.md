@@ -1,6 +1,6 @@
-# Step 20 · Stream image strips
+# Stream image strips
 
-[All walkthroughs](showcases.md) · [Previous · Transpose a detector tile](step-19.md) · [Next · Match signal templates](step-21.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 A camera delivers a long image in strips. Even in the dark, some columns
 consistently report a small signal. Subtract that column's dark reading

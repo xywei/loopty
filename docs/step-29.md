@@ -1,6 +1,6 @@
-# Step 29 · Place work on devices
+# Place work on devices
 
-[All walkthroughs](showcases.md) · [Previous · Stream satellite strips](step-28.md) · [Next · Recover a lost batch](step-30.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 Solar panels report average power every 15 minutes. We want the
 energy delivered in each interval. A lab computer can help the desk

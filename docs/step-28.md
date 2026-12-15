@@ -1,6 +1,6 @@
-# Step 28 · Stream satellite strips
+# Stream satellite strips
 
-[All walkthroughs](showcases.md) · [Previous · Keep data on workers](step-27.md) · [Next · Place work on devices](step-29.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 A satellite sends an image in strips. One computer corrects the detector
 offset. The other converts the corrected readings to brightness. Can we

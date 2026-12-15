@@ -1,6 +1,6 @@
-# Step 16 · Record a heat pulse
+# Record a heat pulse
 
-[All walkthroughs](showcases.md) · [Previous · Calibrate sensors](step-15.md) · [Next · Find image edges](step-17.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 The pulse in [Step 09](step-09.md) moved through a rod. This time
 keep every snapshot so a plotting tool can show how each sensor cooled.

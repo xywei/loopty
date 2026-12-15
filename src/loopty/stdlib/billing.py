@@ -115,3 +115,81 @@ def quote(reservations, *, now, quotas, deadline_ns, cap_nano_usd):
     if not offers or total > cap_nano_usd:
         raise ValueError("empty plan or spend cap exceeded")
     return total
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """Measured lifetime of a reservation, including failed attempts."""
+
+    offer: Offer
+    elapsed_ns: int
+    failed: bool
+
+    def __post_init__(self):
+        if not isinstance(self.offer, Offer) or type(self.failed) is not bool:
+            raise ValueError("expected an offer and outcome")
+        _count(self.elapsed_ns)
+
+    def cost(self, rate: Rate | None = None):
+        """Replay the same lifetime at another price or billing granularity."""
+        return (rate or self.offer.rate).charge(self.elapsed_ns)
+
+
+class Market:
+    """Meter local experiments as simulated rentals. Single coordinator.
+
+    Use a fresh market per budget. A booking checks predicted time, storage
+    and cost first. The clock spans setup through cleanup inside the context.
+    An overrun is charged in full and reduces remaining budget. This simulator
+    has no infrastructure access and imposes no physical spending limit.
+    """
+
+    def __init__(self, *, quotas, cap_nano_usd, clock=None, wall=None):
+        from time import perf_counter_ns, time
+
+        self._clock = clock or perf_counter_ns
+        self._wall = wall or (lambda: int(time()))
+        self._quotas = dict(quotas)
+        self._cap = _count(cap_nano_usd)
+        self._receipts = []
+        self._active = False
+
+    @property
+    def receipts(self):
+        return tuple(self._receipts)
+
+    @property
+    def remaining(self):
+        return self._cap - sum(r.cost() for r in self._receipts)
+
+    def reserve(self, *requests, deadline_ns):
+        """Start a concurrent group, billed until the group is released."""
+        from contextlib import contextmanager
+
+        @contextmanager
+        def group():
+            if self._active or self.remaining < 0:
+                raise ValueError("another reservation active or cap exceeded")
+            # All instances stay booked for the full predicted makespan.
+            longest = max((r.duration_ns for r in requests), default=0)
+            quote(
+                [Reservation(r.offer, longest, r.peak_bytes) for r in requests],
+                now=self._wall(),
+                quotas=self._quotas,
+                deadline_ns=deadline_ns,
+                cap_nano_usd=self.remaining,
+            )
+            start = self._clock()
+            self._active = True
+            failed = True
+            try:
+                yield
+                failed = False
+            finally:
+                self._active = False
+                elapsed = self._clock() - start
+                self._receipts.extend(
+                    Receipt(r.offer, elapsed, failed) for r in requests
+                )
+
+        return group()

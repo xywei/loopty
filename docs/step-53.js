@@ -1,0 +1,76 @@
+(() => {
+  const panel = document.getElementById("spectrometer");
+  panel.innerHTML = `
+    <div class="sp-head">
+      <div><small>Light reaching the detector</small><output aria-live="polite"></output></div>
+      <div class="sp-pass"></div>
+    </div>
+    <div class="sp-bars" role="img"></div>
+    <div class="sp-scale"><span>Band 1 · least absorbed</span><span>Band 16 · most absorbed</span></div>
+    <div class="sp-controls">
+      <label>Thickness <b></b><input type="range" min="0" max="8" step="0.01" value="1"></label>
+      <label>Absorption strength <b></b><input type="range" min="0.25" max="2" step="0.05" value="1"></label>
+    </div>
+    <button type="button">Find the first thickness below 50%</button>
+    <button type="button">Reset</button>
+    <p></p>
+    <div class="sp-files">Save this setup <a download="depths.csv">Sample CSV</a>
+      <a download="calibration.csv">Calibration CSV</a></div>`;
+  const [depth, strength] = panel.querySelectorAll("input");
+  const [mm, factor] = panel.querySelectorAll("b");
+  const [sample, calibration] = panel.querySelectorAll("a");
+  const plot = panel.querySelector(".sp-bars");
+  const bars = Array.from({length:16}, () => {
+    const bar = document.createElement("span");
+    plot.append(bar);
+    return bar;
+  });
+  const rates = () => bars.map((_, i) => (i+1) / 16 * strength.valueAsNumber);
+  const bands = x => rates().map(rate => Math.exp(-x * rate));
+  const mean = values => values.reduce((a,b) => a+b,0) / values.length;
+  const percent = value => (100*value).toFixed(2) + "%";
+  const csv = (name, values) => "data:text/csv;charset=utf-8," +
+    encodeURIComponent([name, ...values, ""].join("\n"));
+  function draw() {
+    const x = depth.valueAsNumber;
+    const values = bands(x);
+    const answer = mean(values);
+    mm.textContent = x.toFixed(2) + " mm";
+    factor.textContent = strength.valueAsNumber.toFixed(2) + "×";
+    depth.setAttribute("aria-valuetext", mm.textContent);
+    strength.setAttribute("aria-valuetext", factor.textContent);
+    panel.querySelector("output").textContent = percent(answer);
+    panel.querySelector(".sp-pass").textContent = answer < 0.5 ?
+      "Blocks more than half" : "Lets at least half through";
+    plot.setAttribute("aria-label", "Light retained per band, from " +
+      percent(values[0]) + " down to " + percent(values[15]));
+    bars.forEach((bar, i) => {
+      bar.style.height = (100*values[i]) + "%";
+      bar.title = "Band " + (i+1) + " · " + percent(values[i]);
+    });
+    // Isolate the effect of rounding each contribution and running sum.
+    const f = Math.fround;
+    const single = values.reduce((a,b) => f(a+f(b)),0) / 16;
+    panel.querySelector("p").textContent = "Rounding each band and addition to 32 bits changes the mean by " +
+      Math.abs(single-answer).toExponential(2) + " in absolute value.";
+    sample.href = csv("depth_mm", [0,x,2*x]);
+    calibration.href = csv("rate_per_mm", rates());
+  }
+  const [solve, reset] = panel.querySelectorAll("button");
+  solve.onclick = () => {
+    // Evaluate the same hundredths of a millimetre that the slider offers.
+    for (let i=1; i<=800; i++) {
+      if (mean(bands(i/100)) < 0.5) {
+        depth.value = i/100;
+        break;
+      }
+    }
+    draw();
+  };
+  reset.onclick = () => {
+    depth.value = strength.value = "1";
+    draw();
+  };
+  panel.addEventListener("input",draw);
+  draw();
+})();

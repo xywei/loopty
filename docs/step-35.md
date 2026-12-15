@@ -1,6 +1,6 @@
-# Step 35 · Distribute a kernel
+# Distribute a kernel
 
-[All walkthroughs](showcases.md) · [Previous · Process color images](step-34.md) · [Next · Keep a simulation resident](step-36.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 Each apartment has an electricity meter. Subtract yesterday’s reading from
 today’s to find out how much each household used. A row holds all three

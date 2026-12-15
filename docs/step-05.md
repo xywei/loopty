@@ -1,6 +1,6 @@
-# Step 05 · Exchange rows once for two updates
+# Exchange rows once for two updates
 
-[All walkthroughs](showcases.md) · [Previous · Fuse GPU outputs](step-04.md) · [Next · Integrate rays](step-06.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 Two workers smooth a grid. Each owns half the rows. Along the dividing
 line, one worker needs a row from the other. Can they keep working for

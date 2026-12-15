@@ -1,6 +1,6 @@
-# Step 07 · Smooth a line of sensors
+# Smooth a line of sensors
 
-[All walkthroughs](showcases.md) · [Previous · Integrate rays](step-06.md) · [Next · Decide when to stop](step-08.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 To quiet a noisy reading, average it with its neighbors. Give the
 middle reading twice the weight of either neighbor. Copy the two ends

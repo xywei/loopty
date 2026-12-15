@@ -1,6 +1,6 @@
-# Step 03 · Pack a CPU matrix
+# Pack a CPU matrix
 
-[All walkthroughs](showcases.md) · [Previous · Factor a contraction](step-02.md) · [Next · Fuse GPU outputs](step-04.md)
+[Technique reference](recipes.md) · Related project · [Find a sound in a recording](step-54.md)
 
 A matrix product `C = A @ B` computes many dot products. Follow one row
 of `A`. Its first number contributes to **every column** of the first

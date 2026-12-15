@@ -92,3 +92,36 @@ synchronization checks. Unsupported controls appear in
 `plan.inspect()["lowering_limit"]` and block materialization.
 
 See [memory spaces](hardware.md) for a scratchpad example and [storage plans](storage-plans.md) for computed values and routing.
+
+## From device to network to storage
+
+A worker stages a 4096-byte tile on the host, sends it to a second
+machine, then saves it on disk. Use a pair of names for each stop.
+The first identifies a serial agent and the second a physical allocation.
+
+```python
+from loopty.stdlib.physical import route, peak_storage
+from loopty.stdlib.resources import Amount, Resource, compare_resources
+
+path = route("tile", ("a", "device"), ("a", "staged"),
+             ("b", "received"), ("b", "saved"))
+sizes = {
+    name: Amount(Resource(kind, "bytes", owner), 4096, "one tile")
+    for name, kind, owner in [
+        ("device", "GPU", "a"), ("staged", "RAM", "a"),
+        ("received", "RAM", "b"), ("saved", "disk", "b"),
+    ]
+}
+limits = [Amount(Resource("RAM", "bytes", "b"), 8192, "budget")]
+bounds = peak_storage(path, sizes, retain=("saved",))
+assert [c.fits for c in compare_resources(bounds, limits)] == [None, None, True, None]
+```
+
+Each change of agent creates a matched send and receive. The other hops
+are local copies. Use `path.then(other)` to append another protocol before
+computing the bound. An input stays live through its last use, including
+any pending transfer. Each other buffer starts at its first write.
+Shared allocations count for the whole run and per-agent peaks add
+conservatively. Name each physical allocation once, with an owner-specific
+name. The protocol checks declared effects. An adapter must implement
+each hop and account separately for runtime and transport overhead.

@@ -1,6 +1,6 @@
-# Step 21 · Match signal templates
+# Match signal templates
 
-[All walkthroughs](showcases.md) · [Previous · Stream image strips](step-20.md) · [Next · Simulate light absorption](step-22.md)
+[Technique reference](recipes.md) · Related project · [Find a sound in a recording](step-54.md)
 
 A detector records several signals. Compare each one with a collection
 of reference patterns. Multiply corresponding samples and add the

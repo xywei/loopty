@@ -1,6 +1,6 @@
-# Step 44 · Partition a dataset
+# Partition a dataset
 
-[All walkthroughs](showcases.md) · [Previous · Choose a device](step-43.md) · [Next · Share a link](step-45.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 Five vibration sensors record seven samples each. A quiet sensor reads 8.
 Which sensor saw the most vibration? Subtract 8 from each reading, square
@@ -44,6 +44,8 @@ the output of `center` directly to `energy`. You can inspect the chosen
 slices independently with `blocks`.
 
 ```python
+from __future__ import annotations
+
 import numpy as np
 from examples.steps import step_44
 from loopty.stdlib.partitions import TileProgram, blocks
@@ -80,9 +82,47 @@ To keep the original sum order, use `block=(3, 7)` and omit
 `reassociate`. Each worker now receives complete sensor rows. A kernel
 declared exact always requires an unsplit reduction.
 
-`TileProgram` accepts a chain of single-input, single-output pointwise
-kernels, optionally ending in a sum over the last axis. Each dimension
-needs its own symbolic extent. Split sums use double-precision outputs.
+## Apply one calibration per sample
+
+Suppose a calibration file gives one gain for each sample. The gain
+vector has seven entries. Its index `j` links it to the column axis of
+the readings. Each worker receives just the gains for its columns. It
+can return the sum and the energy together.
+
+```python
+from lanky.prelude import Real
+from loopty import Arr, Fin, kernel, reduce_sum
+
+@kernel
+def calibrate(raw: Arr[Fin[m], Fin[n], Real], gain: Arr[Fin[n], Real],
+              signal: Arr[Fin[m], Fin[n], Real]):
+    for i, j in signal.dom:
+        signal[i, j] = (raw[i, j] - 8) * gain[j]
+
+@kernel
+def summarize(signal: Arr[Fin[m], Fin[n], Real], level: Arr[Fin[m], Real]):
+    for i in level.dom:
+        level[i] = reduce_sum(signal[i, j] for j in signal.dom[i])
+
+gain = np.array([1., 1., 2., 2., 1., 1., 1.])
+both = TileProgram(calibrate, summarize, step_44.energy)
+answer = both.run(raw=x, gain=gain, block=(3, 4), reassociate=True)
+signal = (x - 8) * gain
+np.testing.assert_array_equal(answer["total"], (signal**2).sum(axis=1))
+np.testing.assert_array_equal(answer["level"], signal.sum(axis=1))
+```
+
+The last two kernels both read `signal`, so each uses the same local
+array from `calibrate`. In a chain of single-input, single-output maps
+each result feeds the next kernel by position. In a branching program,
+match array names. Use `input_names` and `output_names` to inspect the
+interface. A single result comes back as an array. Multiple results come
+back as a dictionary keyed by the unconsumed output names.
+
+Each kernel needs a dense full-sized input with a distinct symbolic extent
+per axis. Other inputs may omit axes, keeping the rest in order. Outputs
+are pointwise maps or sums over the last axis. Sums end a branch. Split
+sums use double-precision outputs.
 Blocks run in row-major order, one per worker per round. Replies are
 combined in that order regardless of completion time. Both the original
 array and the final output must fit on the coordinator. For dependencies

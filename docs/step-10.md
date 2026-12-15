@@ -1,6 +1,6 @@
-# Step 10 · Propagate a signal on a graph
+# Propagate a signal on a graph
 
-[All walkthroughs](showcases.md) · [Previous · Heat diffusion](step-09.md) · [Next · Reuse](step-11.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 Imagine four stations receiving measurements from their neighbors.
 Each station mixes the signals it receives and sends the new value

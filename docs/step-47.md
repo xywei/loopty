@@ -1,6 +1,6 @@
-# Step 47 · Price a fleet
+# Price a fleet
 
-[All walkthroughs](showcases.md) · [Previous · Estimate deadline risk](step-46.md) · [Next · Rehearse a rental](step-48.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 You have three units of quota. One small machine uses one unit.
 A large machine uses two. Launch both at once to correct nine sensor

@@ -1,6 +1,6 @@
-# Step 38 · Stream a recording from disk
+# Stream a recording from disk
 
-[All walkthroughs](showcases.md) · [Previous · Exchange boundary temperatures](step-37.md) · [Next · Resume a simulation](step-39.md)
+[Technique reference](recipes.md) · Related project · [Find a sound in a recording](step-54.md)
 
 A microphone records continuously. An hour of data may fit on your
 computer while a year of recordings only fits on disk. To measure

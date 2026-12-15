@@ -18,6 +18,10 @@ All notable changes to loopty are recorded here. The format follows
   and every call checks it. For a complex Horner step of degree 26 this took
   112 ns per point to 57 ns, as fast as C with the degree as a constant
   (docs/recurrences.md).
+- The application collection replaces the numbered learning path. Original
+  examples remain available in the technique reference. Compose producer
+  fusion, named partition inputs and outputs, OpenCL buffer pipelines,
+  transfer lifetime checks and simulated reservation receipts.
 - Steps 42–49 cover data placement, device selection, multidimensional
   partitions with explicit reduction permissions, link contention, timing
   samples and offline billing. Use `--opencl` with the Step 33 installer

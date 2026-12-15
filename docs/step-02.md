@@ -1,6 +1,6 @@
-# Step 02 · Factor a contraction
+# Factor a contraction
 
-[All walkthroughs](showcases.md) · [Previous · Exchange neighbors](step-01.md) · [Next · Pack a CPU matrix](step-03.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 Compute `Y = A @ U @ B.T`, where `@` multiplies matrices and `.T` exchanges
 rows and columns. Written out directly, each entry of `Y` sums products

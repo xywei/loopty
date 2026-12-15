@@ -1,6 +1,6 @@
-# Step 39 · Resume a simulation
+# Resume a simulation
 
-[All walkthroughs](showcases.md) · [Previous · Stream a recording from disk](step-38.md) · [Next · Tune a lab workload](step-40.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 A simulation runs on a spare laptop that might go to sleep. How much
 work would you lose if it disconnected just after step 6 of 10?

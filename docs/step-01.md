@@ -1,6 +1,6 @@
-# Step 01 · Exchange neighbors
+# Exchange neighbors
 
-[All walkthroughs](showcases.md) · [Previous · Turn a table sideways](step-00.md) · [Next · Factor a contraction](step-02.md)
+[Technique reference](recipes.md) · Related project · [Find a sound in a recording](step-54.md)
 
 Four people stand in a row. Each trades a number with the person beside them.
 Does everyone have to wait for everyone else?

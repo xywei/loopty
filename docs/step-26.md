@@ -1,6 +1,6 @@
-# Step 26 · Estimate when to offload
+# Estimate when to offload
 
-[All walkthroughs](showcases.md) · [Previous · Run on another machine](step-25.md) · [Next · Keep data on workers](step-27.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 A laboratory needs to predict the signal at many frequencies. A second
 computer can calculate each value faster, but sending a request takes time.

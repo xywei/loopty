@@ -1,6 +1,6 @@
-# Step 18 · Divide a satellite image
+# Divide a satellite image
 
-[All walkthroughs](showcases.md) · [Previous · Find image edges](step-17.md) · [Next · Transpose a detector tile](step-19.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 Suppose an imaging satellite sends a million scan lines, each a million
 pixels across. The sensor leaves faint horizontal bands. To smooth them

@@ -1,6 +1,6 @@
-# Step 34 · Process color images
+# Process color images
 
-[All walkthroughs](showcases.md) · [Previous · Prepare a worker](step-33.md) · [Next · Distribute a kernel](step-35.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 An inspection camera delivers two photos. For every pixel we want a
 brightness and a color balance. Send the original bytes to the worker,

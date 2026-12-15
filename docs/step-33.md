@@ -1,6 +1,6 @@
-# Step 33 · Prepare a worker
+# Prepare a worker
 
-[All walkthroughs](showcases.md) · [Previous · Optimize a camera response](step-32.md) · [Next · Process color images](step-34.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 Start small. Give a second Python process nine timestamps in milliseconds.
 It builds the conversion on its own CPU and sends back seconds. Every

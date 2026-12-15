@@ -1,6 +1,6 @@
-# Step 24 · Replay a filter schedule
+# Replay a filter schedule
 
-[All walkthroughs](showcases.md) · [Previous · Measure a thin pipe wall](step-23.md) · [Next · Run on another machine](step-25.md)
+[Technique reference](recipes.md) · Related project · [Inspect a production line](step-51.md)
 
 Suppose an agent reports a faster image filter. Can you see what it
 changed, rerun the checks and try its suggestion on a different image?

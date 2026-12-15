@@ -1,6 +1,6 @@
-# Step 09 · Follow a pulse of heat
+# Follow a pulse of heat
 
-[All walkthroughs](showcases.md) · [Previous · Collectives](step-08.md) · [Next · Weighted graph](step-10.md)
+[Technique reference](recipes.md) · Related project · [Cool a hot plate](step-52.md)
 
 Heat the middle of a rod for an instant. Hold both ends at zero.
 Where is the heat four steps later?

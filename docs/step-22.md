@@ -1,6 +1,6 @@
-# Step 22 · Simulate light absorption
+# Simulate light absorption
 
-[All walkthroughs](showcases.md) · [Previous · Match signal templates](step-21.md) · [Next · Measure a pipe wall](step-23.md)
+[Technique reference](recipes.md) · Related project · [Simulate a spectrometer](step-53.md)
 
 Suppose you have a desktop, a nearby machine and a faster computer
 across town. A lab needs the fraction of light absorbed by material of

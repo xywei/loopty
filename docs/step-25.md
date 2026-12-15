@@ -1,6 +1,6 @@
-# Step 25 · Run on another machine
+# Run on another machine
 
-[All walkthroughs](showcases.md) · [Previous · Replay a filter schedule](step-24.md) · [Next · Estimate when to offload](step-26.md)
+[Technique reference](recipes.md) · Related project · [Can the last truck leave on time?](step-50.md)
 
 ## Hardware is expensive. Use what you have.
 
