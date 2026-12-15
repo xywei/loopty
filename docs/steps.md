@@ -1,9 +1,14 @@
 # Steps
 
-Each step develops one computation from its mathematical definition to a
-checked implementation. The steps are independent. You can explore the
-calculation in your browser or download the annotated Python file and run
-it on the supplied data.
+Start with an empty Python file. Each article builds a solver one block
+at a time, with diagrams and small checks you can run before moving on.
+**Copy** takes one block. **Copy through here** takes the whole program
+up to that point, including the imports.
+
+If you're new to Loopty, [start with Step 1](step-1.md). It introduces
+`@kernel`, connects two kernels with `@program` and changes their execution
+order with a schedule. For a mathematical rewrite using `@claim`, see
+[Step 6](step-6.md). Each step can also be read on its own.
 
 <div class="step-list">
 <a href="step-1.md"><img src="preview-1.svg" alt=""><span><b>1. Estimating warehouse staffing</b>Use order histories to estimate the staffing required before a shipping deadline. Compare execution costs and recover from a worker failure.</span></a>

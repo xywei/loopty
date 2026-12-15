@@ -1,6 +1,8 @@
 """Run the walkthroughs without timing, a GPU or vendor libraries."""
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,12 +16,13 @@ STEPS = sorted(
 
 @pytest.mark.parametrize("step", STEPS)
 def test_showcase_python(step, tmp_path):
-    page = (DOCS / f"step-{step}.md").read_text()
-    snippets = re.findall(r"^```python\n(.*?)^```$", page, flags=re.M | re.S)
-    assert snippets
-    source = tmp_path / f"step_{step}.py"
-    source.write_text("\n".join(snippets))
-    import_path(str(source))
+    from scripts.step_source import solver
+
+    code = solver(DOCS / f"step-{step}.md")
+    assert "examples.steps" not in code
+    source = tmp_path / f"solver_{step}.py"
+    source.write_text(code)
+    subprocess.run([sys.executable, source.name], cwd=tmp_path, check=True, timeout=120)
 
 
 @pytest.mark.parametrize(

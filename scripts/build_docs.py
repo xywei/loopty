@@ -14,6 +14,11 @@ from urllib.parse import urlsplit
 import markdown
 from pygments.formatters import HtmlFormatter
 
+if __package__:
+    from . import step_source
+else:
+    import step_source
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 SITE = ROOT / "_site"
@@ -144,7 +149,9 @@ def render(slug, title):
             .replace("<nav>", '<nav><a href="index.html">Documentation</a>', 1)
         )
     source = (DOCS / f"{slug}.md").read_text()
+    block = lesson_blocks = 0
     if slug.startswith("step-"):
+        lesson_blocks = len(step_source.blocks(source))
         code = program(slug).read_text()
         source += (
             '\n\n<details class="listing" id="listing"><summary>'
@@ -161,24 +168,45 @@ def render(slug, title):
     )
 
     def toolbar(match):
+        nonlocal block
         language = next(languages, "")
         label = {"sh": "Shell", "bash": "Shell", "c": "C", "python": "Python"}
+        caption = escape(label.get(language, language.capitalize() or "Text"))
+        extra = ""
+        if language == "python" and block < lesson_blocks:
+            block += 1
+            caption = f"Python · {block}/{lesson_blocks}"
+            extra = (
+                '<button type="button" class="through" hidden>'
+                'Copy through here</button>'
+            )
         return (
             match[0]
             + '<div class="codebar">'
-            + escape(label.get(language, language.capitalize() or "Text"))
+            + caption
+            + extra
             + '<button type="button" hidden>Copy</button></div>'
         )
 
     body = re.sub('<div class="codehilite">', toolbar, body)
+    if block != lesson_blocks:
+        raise ValueError(f"{slug} rendered {block} of {lesson_blocks} Python blocks")
     body = re.sub(r'href="([^"]+)"', resolve_link, body)
     if slug.startswith("step-"):
         name = program(slug).name
+        solver = name.replace("step_", "solver_")
+        sections = "".join(
+            f'<a href="#{anchor}">{heading}</a>'
+            for anchor, heading in re.findall(r'<h2 id="([^"]+)">(.+?)</h2>', body)
+        )
         tools = (
             '<div class="step-tools">'
-            f'<a href="{name}" download>Download {name}</a>'
-            '<a href="#listing">Read the full file ↓</a>'
-            f"<span>Run <code>python {name}</code> with the built-in data.</span>"
+            f'<a href="{solver}" download>Download {solver}</a>'
+            f'<a href="{name}" download>Full example · {name}</a>'
+            '<a href="#listing">View source</a>'
+            f"<span>Build <code>{solver}</code> by appending the numbered Python "
+            "blocks in order. The full example adds command-line options.</span>"
+            f"<details><summary>In this step</summary>{sections}</details>"
             "</div>"
         )
         body = body.replace("</h1>", "</h1>" + tools, 1)
@@ -299,6 +327,13 @@ def main():
     available = {p.name for p in (ROOT / "examples/steps").glob("step_*.py")}
     if available != programs.keys():
         raise ValueError(f"Missing walkthroughs: {available ^ programs.keys()}")
+    for name in available:
+        page = DOCS / name.replace("_", "-").replace(".py", ".md")
+        solver = name.replace("step_", "solver_")
+        code = step_source.solver(page)
+        compile(code, solver, "exec")
+        programs[solver] = code.encode()
+        (SITE / solver).write_bytes(programs[solver])
     cards = catalogue()
     for name, page in pages.items():
         for href in re.findall(r'<a [^>]*?href="([^"]+)"', page):

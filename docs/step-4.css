@@ -40,3 +40,8 @@
 #spectrometer button:hover {background:#eaf4ef}
 #spectrometer p {font-size:.88rem}
 #spectrometer .sp-files {justify-content:start;border-top:1px solid #ccd9d2;padding-top:.8rem}
+#ray-map select{padding:.3em;font:inherit}
+#ray-map>div{font-size:.9em;margin:1em 0}
+#ray-map>div>div>div{display:grid;gap:1px;margin:.2em 0 .6em}
+#ray-map i{height:1.25rem;background:#e1e5e1}
+#ray-map .active{background:#006557}
