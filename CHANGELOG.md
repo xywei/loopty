@@ -6,6 +6,16 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
+- **Requires lanky 0.7.0** (for `lanky.derivation`, `lanky.known.one_more_block`,
+  and the online-softmax / blocked-reduction proof library).
+- Zero-copy OpenCL device array slices in `Schedule.compiled(queue)` and
+  `LaunchPlan.compiled(queue)` (`offset=lp.auto` for user global arguments),
+  sub-buffer-aware aliasing checks in `loopty.device_contract`, co-located
+  ragged row-length replication for GPU schedules, PoCL 7.0/7.1 CPU guard for
+  pure-overwrite ragged reductions with empty rows, and lazy `pyopencl`
+  hygiene in `loopty.named._probe` (#588).
 - A formula of reals in which a subtraction appears is shared in the generated
   code like any other: a difference is a product with the integer `-1`, which
   stopped the search for repeated arithmetic. A complex Horner step unrolled in
