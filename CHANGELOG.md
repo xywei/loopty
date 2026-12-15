@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-15
+
+- Extend the PoCL 7.x CPU optimizer workaround in `loopty.executor` to cover
+  PoCL 7.2+ (`PoCL 7.\d+`), fixing runtime segfaults on PoCL 7.2 CPU devices
+  for pure-overwrite ragged reductions inside sequential loops with empty rows.
+
 ## [0.7.0] - 2026-12-15
 
 - **Requires lanky 0.7.0** (for `lanky.derivation`, `lanky.known.one_more_block`,
