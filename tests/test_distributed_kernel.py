@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from examples.steps import step_35, step_37
-from examples.steps.step_07 import smooth
+from benchmarks.fixtures import row_partition, stencil_halo
+from benchmarks.fixtures.smooth_signal import smooth
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
@@ -41,13 +41,13 @@ def test_translate_requires_same_formula_and_guard():
     with pytest.raises(ValueError, match="cuts"):
         advance(smooth, x, workers=(None, None), steps=1, cuts=(0, 6, 9))
     with pytest.raises(ValueError, match="same-type"):
-        advance(step_35.usage, x, workers=(None,), steps=1)
+        advance(row_partition.usage, x, workers=(None,), steps=1)
 
 
 def test_two_inputs_with_uneven_rows():
-    start, end = step_35.readings()
-    with Worker(step_35.__file__).connect() as peer:
-        y = evaluate(step_35.usage, end=end, start=start, workers=(None, peer))
+    start, end = row_partition.readings()
+    with Worker(row_partition.__file__).connect() as peer:
+        y = evaluate(row_partition.usage, end=end, start=start, workers=(None, peer))
         assert (peer.sent_bytes, peer.received_bytes) == (96, 48)
     np.testing.assert_array_equal(y, end - start)
 
@@ -65,10 +65,10 @@ def test_short_and_idle_strips(cuts):
 
 def test_old_generation_shared_across_processes():
     x = np.arange(22.0).reshape(11, 2)
-    k = step_37.diffuse
+    k = stencil_halo.diffuse
     with (
-        Worker(step_37.__file__).connect() as a,
-        Worker(step_37.__file__).connect() as b,
+        Worker(stencil_halo.__file__).connect() as a,
+        Worker(stencil_halo.__file__).connect() as b,
     ):
         y = advance(k, x, workers=(a, b), steps=3)
         # Each peer sends one row per step and its strip once at the end.
@@ -83,7 +83,7 @@ def test_old_generation_shared_across_processes():
 
 def test_release_successful_sibling_on_error():
     # Both strips use the same connection here. Only the first update succeeds.
-    with Worker(step_37.__file__).connect() as peer:
+    with Worker(stencil_halo.__file__).connect() as peer:
         # Use an explicit second worker proxy to trigger the error reliably.
         class Broken:
             put = peer.put
@@ -96,6 +96,9 @@ def test_release_successful_sibling_on_error():
 
         with pytest.raises(RuntimeError, match="interrupted"):
             advance(
-                step_37.diffuse, np.ones((11, 2)), workers=(peer, Broken()), steps=1
+                stencil_halo.diffuse,
+                np.ones((11, 2)),
+                workers=(peer, Broken()),
+                steps=1,
             )
         assert not peer._slots

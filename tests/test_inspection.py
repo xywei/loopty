@@ -5,7 +5,7 @@ import sys
 
 import numpy as np
 import pytest
-from examples.steps import step_51 as line
+from examples.steps import step_2 as line
 
 
 def test_thresholds_and_dust():
@@ -50,12 +50,12 @@ def test_binary_header_and_malformed_bytes(tmp_path):
 
 def test_save_and_rescan(tmp_path, monkeypatch):
     demo = tmp_path / "demo"
-    monkeypatch.setattr(sys, "argv", ["step_51.py", "--out", str(demo)])
+    monkeypatch.setattr(sys, "argv", ["step_2.py", "--out", str(demo)])
     assert line.main() == 0
     assert (demo / "0001.ppm").read_bytes().count(bytes([255, 55, 35])) == 90
     report = json.loads((demo / "0001.json").read_text())
     assert report["marks"][0]["length"] == 90
     monkeypatch.setattr(
-        sys, "argv", ["step_51.py", str(demo / "sample.pgm"), "--fail-on-review"]
+        sys, "argv", ["step_2.py", str(demo / "sample.pgm"), "--fail-on-review"]
     )
     assert line.main() == 1

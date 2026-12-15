@@ -126,24 +126,18 @@ header{gap:8px}
 .listing summary{cursor:pointer;padding:1em;background:#e3efe8;color:var(--green);font-weight:bold}
 .listing pre{max-height:75vh;overflow:auto}
 .listing .codebar select{min-width:0;max-width:55%;margin:0 .5em;padding:.3em;background:#282a36;color:white;font:inherit;border:1px solid #71788c;border-radius:.3em}
-.projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(295px,100%),1fr));gap:1rem;margin:2rem 0}
-.projects a{display:flex;flex-direction:column;gap:.85rem;border-top:4px solid #006557;padding:1.3rem;background:#e6efec;color:var(--ink);text-decoration:none}
-.projects a:nth-child(2n){background:#f7eddd;border-color:#a75e20}
-.projects a:nth-child(3n){background:#e7ecf6;border-color:#424f85}
-.projects a:hover,.projects a:focus-visible{outline:2px solid var(--ink)}
-.projects small{font: .82rem/1.5 monospace}
-.projects b{font:normal 1.7rem/1.14 Georgia,serif;letter-spacing:-.025em}
-.projects span{font-size:.95rem}
-.projects strong{margin-top:auto;color:var(--green);font-size:.9rem}
+.step-list a{display:grid;grid-template-columns:minmax(125px,24%) 1fr;align-items:center;gap:1.5rem;padding:1.35rem 0;text-decoration:none;border-top:1px solid var(--rule)}
+.step-list img{width:100%;max-height:90px}
+.step-list span{color:var(--ink)}
+.step-list b{display:block;color:var(--green);font-size:1.14rem;margin-bottom:.25rem}
+.step-list a:is(:hover,:focus-visible) b{text-decoration:underline}
+@media(max-width:550px){.step-list a{display:block}.step-list img{width:48%;margin-bottom:.6rem}}
 .application{margin:1.5rem 0;padding:1.25rem;border:1px solid var(--rule);background:white;border-radius:.5rem}
 .application label{display:inline-grid;gap:.25rem;margin:0 1rem .8rem 0;max-width:100%}
 .application input{accent-color:var(--green);max-width:100%}
 .application output{display:block;font-weight:600}
 .application canvas,.application audio{display:block;width:100%;margin:1rem 0}
 .application button{font:inherit;padding:.45rem .7rem;border:1px solid var(--rule);border-radius:.25rem;background:#e3efe8;color:var(--green);cursor:pointer}
-.projects img{display:block;width:100%;height:88px}
-.projects a{transition:box-shadow .15s}
-.projects a:hover{box-shadow:0 5px 15px #193c3212}
 #study select{font:inherit;background:white;padding:.35rem;border:1px solid #8aada3;color:var(--ink);max-width:100%;border-radius:.3rem}
 #study output{margin:.4rem 0 1.2rem}
 #study div div{margin:.75rem 0;font-size:.9rem;font-variant-numeric:tabular-nums}

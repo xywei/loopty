@@ -6,8 +6,8 @@ import sys
 from dataclasses import replace
 
 import pytest
-from examples.steps import step_33, step_40
-from examples.steps.step_41 import OFFERS, choose
+from benchmarks.fixtures import lab_tuning, worker_install
+from benchmarks.fixtures.gpu_deadline import OFFERS, choose
 
 from loopty.stdlib.workers import Worker
 
@@ -17,14 +17,14 @@ def test_preview(monkeypatch, tmp_path, capsys):
         pytest.fail("preview launched a command")
 
     monkeypatch.setattr(subprocess, "run", forbid)
-    worker = Worker(step_33.__file__, host="lab")
-    step_33.prepare(worker, tmp_path, [])
-    assert "step_33.py" in capsys.readouterr().out
+    worker = Worker(worker_install.__file__, host="lab")
+    worker_install.prepare(worker, tmp_path, [])
+    assert "worker_install.py" in capsys.readouterr().out
 
 
 def test_install_refuses_corruption_and_existing_directory(tmp_path):
     dest = tmp_path / "worker"
-    cmd = [sys.executable, "-c", step_33.INSTALL, str(dest)]
+    cmd = [sys.executable, "-c", worker_install.INSTALL, str(dest)]
     result = subprocess.run(cmd, input=b'{"x.py":["bad","YQ=="]}', capture_output=True)
     assert result.returncode and b"digest mismatch" in result.stderr
     assert not dest.exists()
@@ -38,7 +38,7 @@ def test_install_refuses_corruption_and_existing_directory(tmp_path):
 
 def test_allocations():
     costs = [dict(a=[3, 7, 10], b=[6, 6, 9]), dict(c=[4, 8, 13]), dict(d=[20] * 3)]
-    predicted, path = step_40.allocation(costs, parts=3)
+    predicted, path = lab_tuning.allocation(costs, parts=3)
     best = min(
         max(x, y, z)
         for a in costs[0].values()

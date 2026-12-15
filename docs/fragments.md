@@ -110,10 +110,10 @@ The three uses of input cell (3, 2) share the same lane and slot.
 `reuse` counts the logical uses per value. The actual load count depends on
 how the backend keeps those values live.
 
-## How Step 02 uses both maps
+## How Step 6 uses both maps
 
-The [downloadable program](../examples/steps/step_02.py) applies
-`split_sum` to both passes in [Step 02](step-02.md). At side 128,
+The [downloadable program](../examples/steps/step_6.py) applies
+`split_sum` to both passes in [Step 6](step-6.md). At side 128,
 eight warps each get two chunks of eight terms. A warp is a group of 32
 CUDA threads. Each thread holds four left values, two right values per
 instruction and four running totals per instruction. Two horizontally

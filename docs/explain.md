@@ -7,12 +7,12 @@ schedule was built.
 
 ## Follow an answer
 
-Take the matrix product from [Step 02](step-02.md). Run the following
+Take the matrix product from [Step 6](step-6.md). Run the following
 from a [development checkout](setup.md). The matrices have four output
 rows and 24 output columns. Indices start at zero.
 
 ```python
-from examples.steps.step_02 import dense, panels, two_passes
+from examples.steps.step_6 import dense, panels, two_passes
 from loopty import Schedule
 
 both = Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",))
@@ -49,7 +49,7 @@ The intermediate matrix `V` is only needed eight columns at a time.
 Try following one of those values instead.
 
 ```python
-from examples.steps.step_02 import dense, panels, two_passes
+from examples.steps.step_6 import dense, panels, two_passes
 from loopty import Schedule
 
 both = Schedule(dense).rewrite(dense.Y, by=two_passes, keep=("V",))
@@ -108,17 +108,17 @@ The machine may allocate registers differently or eliminate the temporary.
 
 ## Turn the report into a walkthrough
 
-[Step 02](step-02.md) lets you scrub through the schedule of three
+[Step 6](step-6.md) lets you scrub through the schedule of three
 values that occupy one slot. Select `V` at column 13 and choose
 **Result**. Its first reader uses row 0 and its last reader uses row 3.
 Change the column to 21. The same slot now holds the next value.
 
 To make your own from a checkout, put a `walkthrough()` function in
 your runnable Python file. Yield one explanation per interesting point.
-Here is the pattern used in Step 03.
+Here is the pattern used for a packed matrix product.
 
 ```python
-from examples.steps.step_03 import packed_product
+from benchmarks.fixtures.packed_product import packed_product
 
 def walkthrough():
     plan = packed_product(7, 35, 9, 4, 8, 4, 3).schedule
@@ -132,7 +132,7 @@ for a standalone download. The exporter loads Python, so give it only
 programs you trust. Try the complete example first.
 
 ```sh
-python -m scripts.walkthroughs examples/steps/step_03.py -o lesson.html
+python -m scripts.walkthroughs benchmarks/fixtures/packed_product.py -o lesson.html
 ```
 
 Open `lesson.html` locally. It includes the coordinate diagram, the
@@ -155,7 +155,7 @@ and the buffers still held after it. A possible order illustrates the
 check. It is not a recording of the device.
 
 ```python
-from examples.steps.step_05 import schedules
+from benchmarks.fixtures.halo_exchange import schedules
 
 def timelines():
     serial, overlap = schedules(2)
@@ -164,12 +164,12 @@ def timelines():
 ```
 
 An optional `implementation()` returns a dictionary of labels and
-explanations derived from the program. See [Step 02](step-02.md) for
-fragment reuse and [Step 06](step-06.md) for mirror pairs. The HTML
+explanations derived from the program. See [Step 6](step-6.md) for
+fragment reuse and [mirrored rays](../benchmarks/fixtures/mirrored_rays.py) for mirror pairs. The HTML
 export of a repository example also includes the table marked with
 `<!-- timing caption -->` in its guide. Timings are historical observations.
 Building a lesson never launches a benchmark.
 
-[Step 07](step-07.md) pairs a schedule with two placements. Its
+[The smoothing fixture](../benchmarks/fixtures/smooth_signal.py) pairs a schedule with two placements. Its
 `timelines()` yields each label and placement. Exporting the file
 keeps the event inspector available offline.

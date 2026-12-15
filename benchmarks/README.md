@@ -6,7 +6,7 @@ launchers that execute files by path, add the checkout root to `PYTHONPATH`.
 See [the layer guide](../docs/layers.md) for the available modules.
 
 These drivers check the answer before comparing execution times. The
-[performance walkthroughs](../docs/showcases.md) include selected measurements,
+[steps](../docs/steps.md) include selected measurements,
 their baselines and the commands to repeat them. CI runs the small walkthrough
 examples without timing them. Performance varies by machine.
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from examples.steps import step_22, step_25, step_27
+from benchmarks.fixtures import ray_batch, resident_batch, ssh_call
 
 from loopty.stdlib.workers import Resident, Worker, _array, _read, _receive
 
@@ -30,33 +30,33 @@ def test_wire():
 def test_worker_uses_only_preconfigured_alias():
     for host in ["-oProxyCommand", "two words", "a;b", ""]:
         with pytest.raises(ValueError):
-            Worker("step_25.py", host)
+            Worker("ssh_call.py", host)
     for name in ["../other", "/home", "a;exit", "foo bar", "one/../../two"]:
         with pytest.raises(ValueError):
-            Worker("step_25.py", "lab", name)
+            Worker("ssh_call.py", "lab", name)
     with pytest.raises(ValueError):
         Worker("x.py;exit", "lab")
-    cmd = Worker("/path/step_25.py", "lab")._command()
+    cmd = Worker("/path/ssh_call.py", "lab")._command()
     assert "-oStrictHostKeyChecking=yes" in cmd and "-oBatchMode=yes" in cmd
     assert cmd[-2:] == [
         "lab",
-        "cd loopty-worker && exec .venv/bin/python step_25.py --worker",
+        "cd loopty-worker && exec .venv/bin/python ssh_call.py --worker",
     ]
 
 
 def test_session_repeated_requests():
-    with Worker(step_22.__file__).connect() as worker:
+    with Worker(ray_batch.__file__).connect() as worker:
         for n in [3, 17]:
             data = np.linspace(0, 3, n)
             np.testing.assert_allclose(
-                worker.call("run", data), step_22.reference(data), atol=1e-13
+                worker.call("run", data), ray_batch.reference(data), atol=1e-13
             )
 
 
 def test_residence_and_ownership():
     x = np.zeros(17)
     x[8] = 1
-    with Worker(step_27.__file__).connect() as w:
+    with Worker(resident_batch.__file__).connect() as w:
         w.ping()
         a = w.put(x)
         b = w.put(x)
@@ -77,7 +77,7 @@ def test_residence_and_ownership():
         w.release(b)
     with pytest.raises(ConnectionError):
         w.get(b)
-    with Worker(step_25.__file__).connect() as other:
+    with Worker(ssh_call.__file__).connect() as other:
         with pytest.raises(ValueError, match="foreign"):
             other.get(b)
         for invalid in [x.reshape(1, -1), x.astype(np.float32), None]:
@@ -100,7 +100,7 @@ def test_deadline_and_version_mismatch(tmp_path, monkeypatch):
     def fake(code):
         monkeypatch.setattr(Worker, "_command", lambda _: [sys.executable, "-c", code])
 
-    script = Path(step_25.__file__)
+    script = Path(ssh_call.__file__)
     fake("import time; time.sleep(10)")
     with pytest.raises(TimeoutError):
         with Worker(script, timeout=0.15).connect():

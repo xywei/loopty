@@ -73,13 +73,13 @@ safety depends on inspecting the actual computation for each input.
 Preparation is for host calls. On a device, see [device runs](device-runs.md).
 
 For tiny kernels, even the remaining checks can be a substantial part
-of a call. [Step 03](step-03.md) reports both setup and warm timings.
+of a call. [The packed product](../benchmarks/fixtures/packed_product.py) reports both setup and warm timings.
 Compare timings for the same shapes, buffers, generated code and thread
 count. Include preparation in the total if you need only a few results.
 
 ## What did the shorter path save?
 
-We ran the [packed product from Step 03](step-03.md) on one AVX2
+We ran the [packed product](../benchmarks/fixtures/packed_product.py) on one AVX2
 core. The [comparison script](../benchmarks/prepared.py) uses the
 [earlier binding](https://github.com/xywei/loopty/blob/4329849/src/loopty/compiled.py)
 and the current binding with the same compiled kernel and resident

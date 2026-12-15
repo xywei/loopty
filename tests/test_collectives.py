@@ -1,7 +1,7 @@
 from operator import add, sub
 
 import pytest
-from examples.steps import step_08
+from benchmarks.fixtures import stop_collective
 
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
@@ -66,8 +66,8 @@ def test_tree_needs_explicit_permission():
 
 
 def test_stopping_rule_and_progress():
-    assert step_08.simulate() == step_08.simulate(vector=True)
-    plan = step_08.decision().protocol
+    assert stop_collective.simulate() == stop_collective.simulate(vector=True)
+    plan = stop_collective.decision().protocol
     posts = tuple(e.name for e in plan.plan.events if e.asynchronous)
     # A synchronous send and its matching receive must both be posted.
     assert not plan.limited(Credits("shared", 1, posts)).check().ok

@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import median
 
 import pytest
-from examples.steps import step_47, step_48, step_49
+from benchmarks.fixtures import fleet_quote, metered_run, rental_preview
 
 from loopty.stdlib.billing import SECOND, Offer, Rate, Reservation, quote
 
@@ -24,11 +24,11 @@ def test_round_once_per_reservation():
 
 
 def test_fleet():
-    report = step_47.manifest()
+    report = fleet_quote.manifest()
     assert report["nano_usd"] == 19_400_000
     for opts in (dict(quota=2), dict(now=89), dict(now=120), dict(cap=19_399_999)):
         with pytest.raises(ValueError):
-            step_47.manifest(**opts)
+            fleet_quote.manifest(**opts)
     offer = Offer("a", Rate(1), 1, "lab", 1, 128, 90, 120)
     a = Reservation(offer, SECOND, 128)
     for jobs in [
@@ -43,9 +43,9 @@ def test_fleet():
 
 
 def test_previews_and_cleanup():
-    modal, vast = step_48.SNAPSHOTS
-    assert step_48.preview(modal, now=100)["nano_usd"] == 15_647_800
-    assert step_48.preview(vast, now=100)["nano_usd"] == 12_666_667
+    modal, vast = rental_preview.SNAPSHOTS
+    assert rental_preview.preview(modal, now=100)["nano_usd"] == 15_647_800
+    assert rental_preview.preview(vast, now=100)["nano_usd"] == 12_666_667
     for invalid in (
         dict(rented=True),
         dict(rentable=False),
@@ -55,14 +55,14 @@ def test_previews_and_cleanup():
         dict(seconds=101),
     ):
         with pytest.raises(ValueError):
-            step_48.preview(vast | invalid, now=100)
+            rental_preview.preview(vast | invalid, now=100)
     cleaned = []
 
     def fail():
         raise RuntimeError
 
     with pytest.raises(RuntimeError):
-        step_48.rehearse(fail, lambda: cleaned.append(True))
+        rental_preview.rehearse(fail, lambda: cleaned.append(True))
     assert cleaned == [True]
 
 
@@ -72,7 +72,7 @@ def test_bills_match_published_samples():
     )
     assert (
         data["script_sha256"]
-        == hashlib.sha256(Path(step_49.__file__).read_bytes()).hexdigest()
+        == hashlib.sha256(Path(metered_run.__file__).read_bytes()).hexdigest()
     )
     for report in (data["measured"], data["second_cpu"], data["repetition"]):
         for row in report["trials"].values():

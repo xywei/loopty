@@ -5,7 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from examples.steps.step_04 import OPTIONS, cuda_source, device_resources, residency
+from benchmarks.fixtures.fused_output import (
+    OPTIONS,
+    cuda_source,
+    device_resources,
+    residency,
+)
 
 from loopty.stdlib.physical import View
 from loopty.stdlib.resources import Amount, Resource, occupancy

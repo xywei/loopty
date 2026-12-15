@@ -4,7 +4,7 @@
 
 **Pythonic HPC**
 
-[Run your first kernel](https://xywei.github.io/loopty/step-00.html) · [Applications](https://xywei.github.io/loopty/showcases.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
+[Run your first kernel](https://xywei.github.io/loopty/quickstart.html) · [Steps](https://xywei.github.io/loopty/steps.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
 
 Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
 
@@ -106,27 +106,12 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 
 | If you want to… | Start here |
 | --- | --- |
-| Investigate an optimization claim | [Cooling and spectral decisions](https://xywei.github.io/loopty/research.html) |
-
-| Inspect a camera frame for scratches | [Write a mask and review queue](https://xywei.github.io/loopty/step-51.html) |
-| Compare CPU and GPU execution with real data | [Run a spectrometer scan](https://xywei.github.io/loopty/step-53.html) |
-| Run a typed kernel with automatic output allocation | [Image edges](https://xywei.github.io/loopty/step-17.html) |
-| Divide work across unequal computers | [Interactive network model](https://xywei.github.io/loopty/step-22.html) |
-| Use spare hardware over SSH | [Hardware is expensive. Use what you have.](https://xywei.github.io/loopty/step-25.html) |
-| Plan a workload | [Tune a lab cluster](https://xywei.github.io/loopty/step-40.html) or [compare GPU costs under a deadline](https://xywei.github.io/loopty/step-41.html) |
-| Measure the cost of an optimization | [Try different billing rules on real CPU and GPU measurements](https://xywei.github.io/loopty/step-49.html) |
-| Repeat an agent’s optimization and inspect its evidence | [Recipe replay](https://xywei.github.io/loopty/step-24.html) |
-| See a loop interchange refused and inspect the conflicting iterations | [Stencil walkthrough](https://github.com/xywei/loopty/blob/main/docs/quickstart.md#the-stencil-and-a-transformation-that-is-refused) |
-| Follow a Taylor reconstruction from its mathematical claim to its compiled schedule | [Laplace local-to-particle example](https://github.com/xywei/loopty/blob/main/examples/l2p.py) |
-| Write attention with sinks as the math says it and derive FlashAttention's streaming loop from it by three schedule steps: split the sum into blocks, keep it running, offset it by the running max | [Attention example](https://github.com/xywei/loopty/blob/main/examples/attention.py) |
-| Trace a NumPy-style expression into an inspectable program | [Array expressions](https://github.com/xywei/loopty/blob/main/docs/array-expressions.md) |
-| Choose where an intermediate lives and check which write each read observes | [Storage plans](https://github.com/xywei/loopty/blob/main/docs/storage-plans.md) |
-| Explore equivalent expressions with named claims and check the resulting schedules | [Experimental equality saturation](docs/egraphs.md) |
-| Write a typed kernel and run agent-led experiments | [Kernel skills](.agents/skills/loopty-kernels/SKILL.md) · [Evolution driver](.agents/skills/loopty-evolution/SKILL.md) |
-| Inspect CPU and CUDA prototypes on stock Loopy | [Benchmark kernels](docs/loopy-extensions.md) |
-| Decide per machine whether to precompute a table, recompute a value or tabulate a special function | [Precompute and search](https://github.com/xywei/loopty/blob/main/docs/precompute-search.md) · [Gaussian pair example](https://github.com/xywei/loopty/blob/main/examples/gaussian_pairs.py) |
-| Call a Hopper tensor core from a loopy kernel, with its contract checked (experimental, not fast yet) | [CUDA target](https://github.com/xywei/loopty/blob/main/docs/cuda.md) · [BF16 matrix product](https://github.com/xywei/loopty/blob/main/examples/cuda/gemm_bf16.py) |
-| Understand which checks use isl, Lean, or a numerical comparison | [Lean and proof coverage](https://github.com/xywei/loopty/blob/main/docs/lean-checks.md) · [Device runs](https://github.com/xywei/loopty/blob/main/docs/device-runs.md) |
+| Inspect a camera frame for scratches | [Write a mask and review queue](https://xywei.github.io/loopty/step-2.html) |
+| Compare CPU and GPU execution with real data | [Run a spectrometer scan](https://xywei.github.io/loopty/step-4.html) |
+| Estimate staffing and compare execution costs | [Warehouse orders](https://xywei.github.io/loopty/step-1.html) |
+| Divide work across computers | [Plate cooling](https://xywei.github.io/loopty/step-3.html) |
+| Detect a signal in a noisy recording | [Audio matching](https://xywei.github.io/loopty/step-5.html) |
+| Compare GPU schedules with cuBLAS | [Separable transforms](https://xywei.github.io/loopty/step-6.html) |
 
 The [example catalogue](https://github.com/xywei/loopty/blob/main/examples/README.md) gives commands and output for
 the other kernels. For toolchains and compatibility, see [installation and

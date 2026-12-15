@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from examples.steps.step_52 import plan
+from examples.steps.step_3 import plan
 
 from benchmarks.plate_crossing import Engine, experiment
 

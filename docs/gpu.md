@@ -250,4 +250,4 @@ for seed in 1753 2111 3539; do
 done
 ```
 
-[Performance walkthroughs](showcases.md) include a neighbor exchange and a fused GPU output.
+[Step 6](step-6.md) compares separable transforms, output fusion and pairwise exchange with cuBLAS.

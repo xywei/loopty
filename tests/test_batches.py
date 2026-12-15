@@ -4,7 +4,7 @@ from itertools import product
 
 import numpy as np
 import pytest
-from examples.steps import step_22 as rays
+from benchmarks.fixtures import ray_batch as rays
 
 from loopty.instructions import Group
 from loopty.stdlib.batches import Batch, Link, Profile

@@ -183,6 +183,7 @@ select = ["E", "F", "I", "UP", "W"]
 "examples/attention.py" = ["F821", "E741"]
 # The kernels a platform is measured with (benchmarks.experiments.platform.measure).
 "benchmarks/experiments/microbench.py" = ["F821"]
+"benchmarks/fixtures/halo_exchange.py" = ["F821"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

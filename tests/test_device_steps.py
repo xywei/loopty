@@ -4,7 +4,7 @@ from concurrent.futures import Future
 
 import numpy as np
 import pytest
-from examples.steps import step_19, step_20, step_21
+from benchmarks.fixtures import detector_tile, image_stream, warp_match
 
 from loopty.stdlib.fragments import fragment
 from loopty.stdlib.physical import Banks, PitchedRows
@@ -22,7 +22,7 @@ def test_scratch_layout_and_bank_mapping():
     assert banks.reads([1, 3], element_bytes=8) == (0, 0, 2, 2)
     swizzled = Banks(4, 4, bank_of=lambda w: (w ^ (w >> 2)) % 4)
     assert swizzled.reads([0, 4, 8, 12], element_bytes=4) == (1, 1, 1, 1)
-    assert step_19.peak(PitchedRows(32, 2)) == 2
+    assert detector_tile.peak(PitchedRows(32, 2)) == 2
 
 
 def test_malformed_hardware_descriptions():
@@ -97,27 +97,27 @@ def test_drain_after_failure_preserves_first_error(fail):
 def test_stream_one_short_panel():
     raw = np.arange(3.0).reshape(1, 3)
     bias = np.ones(3)
-    np.testing.assert_array_equal(step_20.stream(raw, bias, stages=3), raw - bias)
+    np.testing.assert_array_equal(image_stream.stream(raw, bias, stages=3), raw - bias)
 
 
 def test_register_codegen_respects_ownership_and_chunk_count():
-    one = step_21.source(8, 1)
-    two = step_21.source(8, 2)
+    one = warp_match.source(8, 1)
+    two = warp_match.source(8, 2)
     assert "#define ROUNDS 2" in one and "__syncthreads" not in one
     assert "#define ROUNDS 1" in two and "__syncthreads" in two
     assert "mma.sync.aligned.m8n8k4" in two
     assert "src0[0]" in two and "src1[0]" in two
     with pytest.raises(ValueError, match="complete chunks"):
-        step_21.source(8, 4)
+        warp_match.source(8, 4)
     with pytest.raises(ValueError, match="multiple of 8"):
-        step_21.source(10)
+        warp_match.source(10)
 
 
 @pytest.mark.parametrize("lanes,grid", [(16, (1, 1)), (32, (1, 2))])
 def test_instruction_grid_must_match(lanes, grid):
-    warp, _, _ = step_21.layout()
+    warp, _, _ = warp_match.layout()
     operand = fragment(
         (lanes, 1), lanes=lanes, slots=1, at=lambda lane, slot: (lane, slot)
     ).repeat(grid, axes=(0, 1))
     with pytest.raises(ValueError, match="lanes and grid"):
-        warp.emit_registers((operand, lambda i, j: "0."), update=step_21.mma)
+        warp.emit_registers((operand, lambda i, j: "0."), update=warp_match.mma)

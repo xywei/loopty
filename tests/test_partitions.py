@@ -7,9 +7,9 @@ from itertools import islice
 
 import numpy as np
 import pytest
-from examples.steps import step_44
-from examples.steps.step_07 import smooth
-from examples.steps.step_44 import center, energy, program
+from benchmarks.fixtures import tile_partition
+from benchmarks.fixtures.smooth_signal import smooth
+from benchmarks.fixtures.tile_partition import center, energy, program
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel, reduce_sum
@@ -68,7 +68,7 @@ def test_whole_or_partial_reductions():
 
 def test_worker_receives_only_input_and_returns_only_partials():
     x = np.arange(35.0).reshape(5, 7)
-    with Worker(step_44.__file__).connect() as peer:
+    with Worker(tile_partition.__file__).connect() as peer:
         y = program.run(x, block=(3, 4), workers=(None, peer), reassociate=True)
         assert (peer.sent_bytes, peer.received_bytes) == (120, 40)
     np.testing.assert_array_equal(y, np.sum((x - 8) ** 2, axis=1))

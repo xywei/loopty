@@ -1,7 +1,7 @@
 """Regenerate guided schedule traces or export a trusted example as one HTML file.
 
 python -m scripts.walkthroughs
-python -m scripts.walkthroughs examples/steps/step_02.py -o lesson.html
+python -m scripts.walkthroughs examples/steps/step_6.py -o lesson.html
 
 Loading a program executes its top-level Python. Use only trusted files.
 """

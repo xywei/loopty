@@ -7,8 +7,8 @@ from statistics import median
 
 import numpy as np
 import pytest
-from examples.steps import step_50 as orders
-from examples.steps import step_54 as audio
+from examples.steps import step_1 as orders
+from examples.steps import step_5 as audio
 
 from loopty.stdlib.billing import SECOND, Market, Offer, Rate, Reservation
 

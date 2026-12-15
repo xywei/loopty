@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from examples.steps.step_06 import rays, reference, scheduled
+from benchmarks.fixtures.mirrored_rays import rays, reference, scheduled
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel

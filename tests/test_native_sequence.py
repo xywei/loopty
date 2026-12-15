@@ -8,7 +8,7 @@ import gc
 
 import numpy as np
 import pytest
-from examples.steps import step_09, step_11
+from benchmarks.fixtures import camera_filter, heat_pulse
 from lanky.prelude import Real
 
 import loopty.compiled as compiled_module
@@ -128,13 +128,13 @@ def test_reject_unsupported_calls_and_counts():
 
 
 def test_fixed_boundaries_and_repeated_diffusion():
-    np.testing.assert_array_equal(step_09.run(3, 1), [0, 0.25, 0])
-    np.testing.assert_array_equal(step_09.run(9, 2)[[0, -1]], [0, 0])
+    np.testing.assert_array_equal(heat_pulse.run(3, 1), [0, 0.25, 0])
+    np.testing.assert_array_equal(heat_pulse.run(9, 2)[[0, -1]], [0, 0])
 
 
 def test_camera_reuses_exactly_one_slot_after_the_final_reader():
-    step_11.run(5, 7)
-    first, last = step_11.walkthrough()
+    camera_filter.run(5, 7)
+    first, last = camera_filter.walkthrough()
     assert first.lifetime.slot == [0]
     assert first.lifetime.readers == 4
     assert first.lifetime.next == [2]

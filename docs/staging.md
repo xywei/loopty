@@ -5,7 +5,7 @@ someone else serves from an earlier one. Each tray needs two handoffs.
 The food must be ready before it is served, and service must finish
 before the cook refills the tray.
 
-In [Step 04](step-04.md), a team of GPU threads copies input data into
+In [the fused product](../benchmarks/fixtures/fused_output.py), a team of GPU threads copies input data into
 a small shared **scratchpad**. The team uses the data for arithmetic,
 then reuses the space. One **panel** is the data needed for one step.
 A **slot** is the space for one panel. Each thread contributes a part of
@@ -89,7 +89,7 @@ edge = next(e for e in other.syncs if e.before == "ring/read/0")
 assert edge.after == "ring/copy/4"
 ```
 
-Both rotations use one issue group per tick. The Step 04 CUDA loop
+Both rotations use one issue group per tick. The fused CUDA loop
 commits empty groups while draining, which lets the final waits complete
 the remaining copies. The model records the real copies and their
 completion events. It assumes each barrier has the declared participants
@@ -100,7 +100,7 @@ or measure whether copies actually overlap arithmetic.
 
 ## How much work fits at once?
 
-Extra slots occupy scratch space. The 64 × 64 example in Step 04 uses
+Extra slots occupy scratch space. The 64 × 64 example in the fused product uses
 two rectangles per panel, each with 512 doubles. One extra slot costs
 8,192 bytes per block. A **block** is the unit of work the GPU assigns
 to one processing unit, called a streaming multiprocessor (SM).
@@ -110,7 +110,7 @@ saving a barrier might still cost time.
 Estimate an upper bound by dividing each per-unit capacity by what one
 block needs and rounding down. The smallest answer wins. For instance,
 try these hypothetical capacities with the measured register counts
-from [Step 04](device-runs/step04-gpu.csv).
+from [the GPU measurements](device-runs/step04-gpu.csv).
 
 | Choice | Threads per block | Registers per thread | Scratch per block | Blocks by threads | By registers | By scratch | Upper bound |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -121,7 +121,7 @@ from [Step 04](device-runs/step04-gpu.csv).
 From a checkout, reproduce the last row.
 
 ```python
-from examples.steps.step_04 import OPTIONS, residency
+from benchmarks.fixtures.fused_output import OPTIONS, residency
 
 report = residency(
     OPTIONS["wide_three"],
@@ -140,7 +140,7 @@ This gives a 12.5% **occupancy** ceiling under these assumptions. Each
 block can still perform substantial work. The number gives no direct
 prediction of throughput.
 
-When running Step 04 with `--gpu`, inspect `resources` for each candidate.
+When running `fused_output.py` with `--gpu`, inspect `resources` for each candidate.
 The example reads the loaded kernel's register count and adds static
 and dynamic shared memory. `blocks_per_sm_bound` uses the available
 device limits. `unknown` lists missing capacities. When available,

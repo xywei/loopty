@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from examples.steps.step_10 import (
+from benchmarks.fixtures.sparse_scan import (
     COUNT,
     SIGNAL,
     SOURCE,

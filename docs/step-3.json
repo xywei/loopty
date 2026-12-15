@@ -1,0 +1,145 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "e3ccda5d3d658c8119b335146558e8e9834cab8eb7554d3455481b88e46f9028",
+  "traces": [
+    {
+      "array": "new",
+      "statement": "S0",
+      "point": {
+        "i": 7,
+        "j": 14
+      },
+      "sizes": {
+        "h": 17,
+        "w": 29
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 7,
+            "j": 14
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "tile(cool.i, cool.j, 2, 4)",
+          "coordinates": {
+            "i.outer": 3,
+            "j.outer": 3,
+            "i.inner": 1,
+            "j.inner": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "new",
+      "statement": "S0",
+      "point": {
+        "i": 8,
+        "j": 14
+      },
+      "sizes": {
+        "h": 17,
+        "w": 29
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 8,
+            "j": 14
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "tile(cool.i, cool.j, 2, 4)",
+          "coordinates": {
+            "i.outer": 4,
+            "j.outer": 3,
+            "i.inner": 0,
+            "j.inner": 2
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "new",
+      "statement": "S0",
+      "point": {
+        "i": 15,
+        "j": 27
+      },
+      "sizes": {
+        "h": 17,
+        "w": 29
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 15,
+            "j": 27
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "tile(cool.i, cool.j, 2, 4)",
+          "coordinates": {
+            "i.outer": 7,
+            "j.outer": 6,
+            "i.inner": 1,
+            "j.inner": 3
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""Compare the two checked binding paths using one Step 03 machine kernel.
+"""Compare the two checked binding paths using one packed matrix kernel.
 
 From a checkout with the development dependencies installed, extract the
 trusted baseline module and pass its path. Loading that file executes Python.
@@ -17,9 +17,9 @@ from time import perf_counter_ns as clock
 from unittest.mock import patch
 
 import numpy as np
-from examples.steps.step_03 import packed_product
 
 import loopty.compiled as current
+from benchmarks.fixtures.packed_product import packed_product
 
 
 def compare(baseline):

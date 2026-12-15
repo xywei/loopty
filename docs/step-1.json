@@ -1,0 +1,142 @@
+{
+  "timelines": [],
+  "implementation": {},
+  "sha256": "d5c3e9fa343e4debafb270023c104113616792c9fdfb29615a40e0a7a73d1425",
+  "traces": [
+    {
+      "array": "weighted",
+      "statement": "S0",
+      "point": {
+        "i": 0,
+        "j": 1
+      },
+      "sizes": {
+        "n": 5,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 0,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(multiply.i, 4)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 0,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "weighted",
+      "statement": "S0",
+      "point": {
+        "i": 3,
+        "j": 1
+      },
+      "sizes": {
+        "n": 5,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 3,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(multiply.i, 4)",
+          "coordinates": {
+            "i.outer": 0,
+            "i.inner": 3,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    },
+    {
+      "array": "weighted",
+      "statement": "S0",
+      "point": {
+        "i": 4,
+        "j": 1
+      },
+      "sizes": {
+        "n": 5,
+        "m": 3
+      },
+      "steps": [
+        {
+          "edit": "original",
+          "coordinates": {
+            "i": 4,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [],
+          "description": "Read the original loop indices from left to right."
+        },
+        {
+          "edit": "split(multiply.i, 4)",
+          "coordinates": {
+            "i.outer": 1,
+            "i.inner": 0,
+            "j": 1
+          },
+          "tags": {},
+          "evidence": [
+            [
+              "bijective",
+              "decided"
+            ],
+            [
+              "monotone",
+              "decided"
+            ]
+          ],
+          "description": "The outer index selects a block. The inner index counts within it."
+        }
+      ],
+      "lifetime": null
+    }
+  ]
+}
