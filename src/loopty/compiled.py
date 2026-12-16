@@ -271,12 +271,13 @@ def _resolve_opencl_binding(ctx_or_queue: Any) -> tuple[Any, Any, Any]:
 
 def _with_variant(
     kernel: Any,
-    strided_mask: frozenset[str],
+    strided_ranks: tuple[tuple[str, int], ...],
     offset_dtypes: tuple[tuple[str, np.dtype], ...],
 ) -> Any:
     """Build a loopy kernel variant for strided dense arrays and/or int64 offsets."""
     import loopy as lp
 
+    strided_map = dict(strided_ranks)
     offset_map = dict(offset_dtypes)
     updated = False
     callables = dict(kernel.callables_table)
@@ -288,8 +289,13 @@ def _with_variant(
         changed = False
         for arg in sub.args:
             if isinstance(arg, lp.ArrayArg):
-                if arg.name in strided_mask and isinstance(arg.shape, tuple):
-                    dim_tags = tuple("stride:auto" for _ in arg.shape)
+                if arg.name in strided_map:
+                    ndim = (
+                        len(arg.shape)
+                        if isinstance(arg.shape, tuple)
+                        else strided_map[arg.name]
+                    )
+                    dim_tags = tuple("stride:auto" for _ in range(ndim))
                     arg = arg.copy(dim_tags=dim_tags, offset=lp.auto)
                     changed = True
                 if (
@@ -908,19 +914,19 @@ class Compiled:
 
     def _variant_executor(
         self,
-        strided_mask: frozenset[str],
+        strided_ranks: tuple[tuple[str, int], ...],
         offset_dtypes: tuple[tuple[str, np.dtype], ...],
         base_executor: Any,
         base_kernel: Any,
     ) -> Any:
-        """Return the cached executor for ``(strided_mask, offset_dtypes)``."""
-        if not strided_mask and not offset_dtypes:
+        """Return the cached executor for ``(strided_ranks, offset_dtypes)``."""
+        if not strided_ranks and not offset_dtypes:
             return base_executor
-        vkey = (strided_mask, offset_dtypes)
+        vkey = (strided_ranks, offset_dtypes)
         found = self._variants.get(vkey)
         if found is not None:
             return found
-        variant_kernel = _with_variant(base_kernel, strided_mask, offset_dtypes)
+        variant_kernel = _with_variant(base_kernel, strided_ranks, offset_dtypes)
         if self._context is not None:
             ex = variant_kernel.executor(_inner_context(self._context))
         else:
@@ -960,13 +966,13 @@ class Compiled:
         supplied = self._supplied(arguments, q, launch_wait)
         key = None if skip_contract else self._layout_key(supplied)
         checked = self._checked
-        strided_mask: frozenset[str] = frozenset()
+        strided_ranks: tuple[tuple[str, int], ...] = ()
         offset_dtypes: tuple[tuple[str, np.dtype], ...] = ()
         if key is not None and checked is not None and checked[0] == key:
             # The checks read nothing but what the key holds, and passed on it.
-            sizes = checked[1]
+            sizes, strided_ranks, offset_dtypes = checked[1], checked[2], checked[3]
         else:
-            strided_mask, offset_dtypes = self._require_layout(supplied)
+            strided_ranks, offset_dtypes = self._require_layout(supplied)
             if not skip_contract:
                 check_arguments(
                     dict(term.params),
@@ -980,7 +986,7 @@ class Compiled:
                 )
             sizes = resolve_sizes(dict(term.params), supplied)
             if key is not None:
-                self._checked = (key, sizes)
+                self._checked = (key, sizes, strided_ranks, offset_dtypes)
         sized = self._sized_at(sizes, supplied, q)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)
@@ -989,7 +995,7 @@ class Compiled:
         base_executor = sized.get("executor") or self._executor
         base_kernel = sized.get("kernel") or self._kernel
         executor = self._variant_executor(
-            strided_mask, offset_dtypes, base_executor, base_kernel
+            strided_ranks, offset_dtypes, base_executor, base_kernel
         )
         with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
             if self._context is not None:
@@ -1160,8 +1166,8 @@ class Compiled:
 
     def _require_layout(
         self, supplied: Mapping[str, Any]
-    ) -> tuple[frozenset[str], tuple[tuple[str, np.dtype], ...]]:
-        """Validate argument layouts and return ``(strided_mask, offset_dtypes)``.
+    ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, np.dtype], ...]]:
+        """Validate argument layouts and return ``(strided_ranks, offset_dtypes)``.
 
         On OpenCL, dense ``pyopencl.array.Array`` views with element-aligned
         offsets and strides (positive or negative) are accepted via lazy
@@ -1173,7 +1179,7 @@ class Compiled:
 
         plan = self._plan
         device = self._context is not None
-        strided: set[str] = set()
+        strided: dict[str, int] = {}
         offset_overrides: dict[str, np.dtype] = {}
         for name, typ in plan.types.items():
             if name not in supplied or plan.set_aside(name):
@@ -1232,8 +1238,8 @@ class Compiled:
                     )
                 value = value.numpy()
             if self._require_array(name, value, typ, allow_strided=device):
-                strided.add(name)
-        return frozenset(strided), tuple(sorted(offset_overrides.items()))
+                strided[name] = len(typ.axes)
+        return tuple(sorted(strided.items())), tuple(sorted(offset_overrides.items()))
 
     def _here(self) -> str:
         if self._context is not None:

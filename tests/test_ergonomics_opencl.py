@@ -466,6 +466,20 @@ def test_opencl_strided_and_negative_stride_views_and_aliasing(cl_ctx) -> None:
     with pytest.raises(ValueError, match="Distinct"):
         call_sc(x=d_in[:4], idx=dup_idx[::-1], y=d_out)
 
+    # Indirectly indexed (loopy shape=None) strided & reversed reads and writes
+    vals_rev_src = cla.to_device(q, np.array([50.0, 40.0, 30.0, 20.0, 10.0]))
+    out_g2 = cla.zeros(q, 3, np.float64)
+    call_g(x=vals_rev_src[::-1], idx=idx_d[::2], y=out_g2)
+    np.testing.assert_allclose(out_g2.get(), [10.0, 30.0, 50.0])
+
+    d_out_rev_buf = cla.zeros(q, 5, np.float64)
+    call_sc(x=d_in, idx=d_idx, y=d_out_rev_buf[::-1])
+    want_rev = np.zeros(5, dtype=np.float64)
+    for pos, dst in enumerate([3, 1, 4, 0, 2]):
+        want_rev[dst] = pos + 1.0
+    np.testing.assert_allclose(d_out_rev_buf.get()[::-1], want_rev)
+
+
 
 def test_work_group_size_safeguard_on_opencl(cl_ctx, monkeypatch) -> None:
     import pyopencl as cl
