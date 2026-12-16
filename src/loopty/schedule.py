@@ -3907,6 +3907,7 @@ class Schedule:
         _layouts: dict[str, str] | None = None,
         _term: Term | None = None,
         _names_from: Any = None,
+        _parent_source: Any = None,
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
@@ -3915,6 +3916,7 @@ class Schedule:
         if target is None:
             target = "c"
         self._source = kernel
+        self._parent_source = _parent_source
         self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
@@ -4309,31 +4311,130 @@ class Schedule:
             self._hoisted = made
         return made[1]
 
-    def compiled(self, queue: Any = None) -> Compiled:
+    def compiled(self, queue: Any = None) -> Compiled | Any:
         """The schedule built once, as a call on arrays where they are.
 
-        ``schedule.compiled(queue)`` for a device schedule: the code is
-        generated and built for the context of the caller's pyopencl
-        ``queue``, once, and the call takes the kernel's arguments by name as
-        device arrays, enqueues the kernel on that queue and writes its
-        outputs into the arrays passed, with nothing copied to the host. A
-        ragged argument is a :class:`~loopty.compiled.Rows`. The argument
-        contract is checked on the device, and ``.checking_once(...)`` checks
-        named arguments on first use of each buffer only::
+        ``schedule.compiled(ctx_or_queue)`` for a device schedule accepts
+        either a ``pyopencl.Context`` or a ``pyopencl.CommandQueue``: the code
+        is generated and built once per context (cached weakly per context),
+        and the call takes the kernel's arguments by name as device arrays,
+        enqueues the kernel and writes its outputs into the arrays passed, with
+        nothing copied to the host. A ragged argument is a
+        :class:`~loopty.compiled.Rows`. The argument contract is checked on the
+        device, and ``.checking_once(...)`` checks named arguments on first use
+        of each buffer only.
 
-            schedule = Schedule(p2p, target="opencl").on_groups(p2p.t)
-            p2p_on_device = schedule.compiled(queue)
-            p2p_on_device(x=x_d, ..., lst=Rows(lst_d, offsets=offsets_d), pot=pot_d)
+        On a schedule whose source kernel or program has unbound ``DType`` or
+        ``Const`` parameters, returns a :class:`~loopty.compiled.PolymorphicCompiled`
+        dispatcher with the same interface that specializes and caches lazily.
 
         ``schedule.compiled()`` for a C schedule: numpy arrays in, used as
-        they are, the build kept between calls. An argument that is not of
-        the dtype the kernel reads, or not contiguous, is refused by name,
-        where :meth:`loopty.executor.LoopyExecutor.run` converts it. See
-        :mod:`loopty.compiled`.
+        they are, the build kept between calls.
         """
-        from loopty.compiled import Compiled
+        from loopty.compiled import Compiled, PolymorphicCompiled
 
+        if getattr(self._source, "is_generic", False):
+            return PolymorphicCompiled(self, queue)
         return Compiled(self, queue)
+
+    def specialize(
+        self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
+    ) -> Schedule:
+        """Replay this schedule onto a specialized source kernel or program.
+
+        Accepts ``DType`` names or ``DType`` instances (via a mapping) and
+        ``Const`` parameter values as keyword arguments. Every transformation
+        step is replayed and re-verified by isl on the specialized term.
+        """
+        if not hasattr(self._source, "specialize"):
+            raise TypeError(
+                f"{self!r}: its source ({type(self._source).__name__}) "
+                "cannot be specialized"
+            )
+        specialized_source = self._source.specialize(mapping, **bindings)
+        if specialized_source is self._source:
+            return self
+        out = Schedule(
+            specialized_source,
+            target=self._target,
+            sizes=dict(self._sizes),
+            _layouts=dict(self._layouts) if self._layouts else None,
+        )
+        out._made_at = self._made_at
+        out = _replaying(out, self._steps, self._steps_at)
+        if self._examples is not None:
+            out = out.example(**self._examples)
+        return out
+
+    def __getitem__(self, item: Any) -> Schedule:
+        """Positional ``DType`` specialization: ``sched[np.complex128]``."""
+        if not hasattr(self._source, "unbound_type_params"):
+            raise TypeError(
+                f"{self!r}: its source ({type(self._source).__name__}) "
+                "has no DType parameters"
+            )
+        items = item if isinstance(item, tuple) else (item,)
+        unbound = self._source.unbound_type_params
+        if not unbound:
+            raise TypeError(f"{self!r} has no unbound DType parameters to specialize")
+        if len(items) > len(unbound):
+            names = ", ".join(dt.name for dt in unbound)
+            raise TypeError(
+                f"{self!r} takes at most {len(unbound)} DType binding(s) "
+                f"({names}), got {len(items)}"
+            )
+        return self.specialize(
+            {dt: val for dt, val in zip(unbound, items, strict=False)}
+        )
+
+    def parallel_for(
+        self,
+        loop: Any,
+        *,
+        device: Any = None,
+        local_size: int | None = None,
+    ) -> Schedule:
+        """Schedule ``loop`` adaptively for ``device`` (CPU vs GPU work-group size).
+
+        * On a CPU device, when ``local_size == 1``, or when neither ``device``
+          nor ``local_size`` is given, applies ``on_groups(loop)``.
+        * On a GPU device (or when ``local_size > 1``), clamps ``wg`` to
+          ``device.max_work_group_size`` (largest power of two fitting) and
+          applies ``split(loop, wg).on_groups(loop.outer).on_items(loop.inner)``.
+        ``device`` may be a ``pyopencl.Device``, ``CommandQueue``, or ``Context``.
+        """
+        if local_size is not None and (
+            not isinstance(local_size, int)
+            or isinstance(local_size, bool)
+            or local_size < 1
+        ):
+            raise ValueError(
+                f"local_size must be a positive integer, got {local_size!r}"
+            )
+        resolved_device = device
+        if resolved_device is not None:
+            if hasattr(resolved_device, "device"):
+                resolved_device = resolved_device.device
+            elif hasattr(resolved_device, "devices") and resolved_device.devices:
+                resolved_device = resolved_device.devices[0]
+        is_cpu = False
+        if resolved_device is not None:
+            dev_type = getattr(resolved_device, "type", 0)
+            # OpenCL CL_DEVICE_TYPE_CPU == 1 << 1 == 2
+            is_cpu = bool(dev_type & 2)
+        if local_size is not None:
+            wg = local_size
+        elif is_cpu or resolved_device is None:
+            wg = 1
+        else:
+            wg = 64
+        if resolved_device is not None and wg > 1:
+            max_wg = getattr(resolved_device, "max_work_group_size", None)
+            if isinstance(max_wg, int) and max_wg >= 1 and wg > max_wg:
+                wg = 1 << (max_wg.bit_length() - 1)
+        if wg <= 1:
+            return self.on_groups(loop)
+        return self.split(loop, wg).on_groups(loop.outer).on_items(loop.inner)
 
     @property
     def cached(self) -> bool:
@@ -4637,6 +4738,34 @@ class Schedule:
         root = handle.root
         if root is self._source or _term_of(root) is self._term:
             return
+        # Accept handles from the unspecialized origin kernel/program, or from
+        # an enclosing LaunchPlan's source program.
+        source_origin = getattr(self._source, "_origin", None)
+        root_origin = getattr(root, "_origin", None)
+        if (
+            (source_origin is not None and root is source_origin)
+            or (root_origin is not None and root_origin is self._source)
+            or (
+                source_origin is not None
+                and root_origin is not None
+                and source_origin is root_origin
+            )
+        ):
+            return
+        parent = getattr(self, "_parent_source", None)
+        if parent is not None:
+            parent_origin = getattr(parent, "_origin", None)
+            if (
+                root is parent
+                or (parent_origin is not None and root is parent_origin)
+                or (root_origin is not None and root_origin is parent)
+                or (
+                    parent_origin is not None
+                    and root_origin is not None
+                    and parent_origin is root_origin
+                )
+            ):
+                return
         mine = self._handles.name
         suggestion = ""
         if isinstance(handle, Loop) and handle.binder is not None:
@@ -6203,14 +6332,20 @@ class Schedule:
             if not isinstance(assignee, prim.Subscript):
                 return ()
             index = assignee.index_tuple
-            # Overlapping or indirect store coordinates need an inverse of
-            # their own. A direct dense row has exactly one axis per loop.
-            if any(not isinstance(e, prim.Variable) for e in index):
-                return ()
-            names = tuple(e.name for e in index)
-            if len(set(names)) != len(names) or not set(inputs) <= set(names):
-                return ()
-            return tuple(names.index(i) for i in inputs)
+            # Require each transformed input loop to appear uniquely as a
+            # direct coordinate axis; allow indirect indices (e.g. idx[k]) on
+            # unrelated axes of scatter-add intermediates.
+            direct: dict[str, list[int]] = {}
+            for pos, expr in enumerate(index):
+                if isinstance(expr, prim.Variable):
+                    direct.setdefault(expr.name, []).append(pos)
+            slots: list[int] = []
+            for inp in inputs:
+                found = direct.get(inp)
+                if not found or len(found) != 1:
+                    return ()
+                slots.append(found[0])
+            return tuple(slots)
 
         changed = False
         for sid, array in _zeros_ids(self._term).items():
@@ -6624,7 +6759,14 @@ class Schedule:
         ``fuse(p.reverse_quiet.i, p.gather.checks.idx)``, checking each cell
         as it is written; it is named when the checker accepts it.
         """
-        if not witness:
+        if (
+            not witness
+            or not isinstance(witness, tuple)
+            or len(witness) != 3
+            or not isinstance(witness[0], tuple)
+            or len(witness[0]) != 2
+            or not isinstance(witness[0][0], str)
+        ):
             return None
         (source_id, _coords), _sink, _sizes = witness
         found = self._handles.check_stmts.get(source_id)

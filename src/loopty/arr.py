@@ -48,7 +48,7 @@ from loopty.term import ArrType
 if TYPE_CHECKING:
     from loopty.layout import Layout
 
-__all__ = ["Arr", "ArrSpec", "Dom", "LayoutError"]
+__all__ = ["Arr", "ArrSpec", "Dom", "LayoutError", "Ragged", "RaggedSpec"]
 
 
 #: The refusal of offsets that go down somewhere, in the words a ragged array
@@ -94,6 +94,54 @@ class LayoutError(IndexError):
     def __init__(self, message: str, array: str | None = None) -> None:
         super().__init__(message)
         self.array = array
+
+
+@dataclass(frozen=True)
+class RaggedSpec:
+    """The written form ``Ragged``, ``Ragged["family"]``, or ``Ragged[starts]``.
+
+    Declares a count-free ragged (CSR) fiber axis without requiring a separate
+    per-row counts array parameter. ``family`` names a shared offset family
+    (or an explicit offsets parameter when it matches a parameter of the
+    kernel); ``None`` marks an anonymous family unique to the array parameter.
+    """
+
+    family: str | None = None
+    explicit: bool = False
+
+    def __repr__(self) -> str:
+        if self.family is None:
+            return "Ragged"
+        if self.explicit:
+            return f"Ragged[{self.family}]"
+        return f"Ragged[{self.family!r}]"
+
+
+class Ragged:
+    """A count-free CSR ragged fiber axis: ``Arr[Fin[n], Ragged, Real]``.
+
+    * ``Ragged``: an anonymous ragged axis whose row starts are carried by
+      :class:`~loopty.compiled.Rows` or :meth:`Arr.ragged`.
+    * ``Ragged["family"]``: a named ragged family shared across multiple
+      ragged arguments (e.g. ``col`` and ``val`` sharing one CSR ``offsets``).
+    * ``Ragged[starts]``: a ragged axis tied to a named family or an explicit
+      offsets parameter ``starts: Arr[Fin[n + 1], Nat]``.
+    """
+
+    def __class_getitem__(cls, item: Any) -> RaggedSpec:
+        if isinstance(item, str):
+            if not item.isidentifier():
+                raise ValueError(
+                    f"Ragged[...] family name must be a valid identifier, got {item!r}"
+                )
+            return RaggedSpec(family=item, explicit=False)
+        name = getattr(item, "name", None)
+        if isinstance(name, str) and name.isidentifier():
+            return RaggedSpec(family=name, explicit=True)
+        raise TypeError(
+            "Ragged[...] expects a family name (str) or offsets parameter name, "
+            f"got {item!r}"
+        )
 
 
 @dataclass(frozen=True)
@@ -318,6 +366,14 @@ class Arr:
         ``Arr.zeros(TRIANGLE, n=x.dom.size)``, which is ``x``'s length
         natively too (see :mod:`loopty.compose`).
         """
+        from loopty.specialize import DType, resolve_dtype
+
+        if isinstance(dtype, DType):
+            from loopty.contract import native_storage
+
+            resolved = resolve_dtype(dtype)
+            dtype = native_storage(resolved) or resolved
+
         from loopty.compose import current_recorder
 
         recorder = current_recorder()
@@ -459,32 +515,54 @@ class Arr:
 
     @classmethod
     def ragged(
-        cls, cnt: Sequence[int] | np.ndarray, values: Any = None, dtype: Any = None
+        cls,
+        cnt: Sequence[int] | np.ndarray | None = None,
+        values: Any = None,
+        dtype: Any = None,
+        *,
+        offsets: Sequence[int] | np.ndarray | None = None,
     ) -> Arr:
-        """A ragged array with ``cnt[r]`` entries in row ``r``.
+        """A ragged array from per-row counts ``cnt`` or CSR row ``offsets``.
 
-        The offsets are the exclusive prefix sums of ``cnt``, which is the CSR
-        convention: ``offsets[0] == 0`` and ``offsets[r+1] == offsets[r] +
-        cnt[r]``. ``values`` is the flat buffer; omit it for zeros.
+        With ``cnt``: ``offsets`` are the exclusive prefix sums of ``cnt``
+        (``offsets[0] == 0`` and ``offsets[r+1] == offsets[r] + cnt[r]``).
+        With ``offsets=...``: the CSR offsets are used directly without needing
+        a counts array. ``values`` is the flat buffer; omit it for zeros.
         """
-        counts = np.asarray(cnt, dtype=np.int64)
-        if counts.ndim != 1:
-            raise ValueError("cnt must be a 1-D sequence of counts")
-        if np.any(counts < 0):
-            raise ValueError("counts must be non-negative")
-        offsets = np.zeros(counts.size + 1, dtype=np.int64)
-        np.cumsum(counts, out=offsets[1:])
-        total = int(offsets[-1])
+        if cnt is not None and offsets is not None:
+            raise TypeError("Arr.ragged takes either cnt or offsets, not both")
+        if cnt is None and offsets is None:
+            raise TypeError("Arr.ragged requires cnt or offsets")
+        if offsets is not None:
+            row_offsets = np.asarray(offsets, dtype=np.int64)
+            if row_offsets.ndim != 1 or row_offsets.size < 1:
+                raise ValueError("offsets must be a 1-D array with at least one entry")
+            if np.any(np.diff(row_offsets) < 0):
+                raise ValueError(DECREASING_OFFSETS)
+            if int(row_offsets[0]) != 0:
+                raise ValueError(offsets_start_message(int(row_offsets[0])))
+            total = int(row_offsets[-1])
+        else:
+            counts = np.asarray(cnt, dtype=np.int64)
+            if counts.ndim != 1:
+                raise ValueError("cnt must be a 1-D sequence of counts")
+            if np.any(counts < 0):
+                raise ValueError("counts must be non-negative")
+            row_offsets = np.zeros(counts.size + 1, dtype=np.int64)
+            np.cumsum(counts, out=row_offsets[1:])
+            total = int(row_offsets[-1])
         if values is None:
             flat = np.zeros(total, dtype=np.float64 if dtype is None else dtype)
         else:
-            flat = np.asarray(values) if dtype is None else np.asarray(
-                values, dtype=dtype
+            flat = (
+                np.asarray(values)
+                if dtype is None
+                else np.asarray(values, dtype=dtype)
             )
             flat = flat.reshape(-1)
             if flat.size != total:
                 raise ValueError(f"{flat.size} values for {total} ragged slots")
-        return cls(flat, offsets)
+        return cls(flat, row_offsets)
 
     @staticmethod
     def _concrete_shape(shape: Any) -> tuple[int, ...]:

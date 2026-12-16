@@ -6,6 +6,52 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
+- **Polymorphic `DType` + compile-time `Const` + unified `.specialize(...)`**:
+  - Added top-level lazy exports `DType(name, *, default=Real, kind=None)` and
+    `Const[bool]` / `Const[int]` / `Const[str]` (`loopty.specialize`), keeping
+    `import loopty` free of `loopy`, `islpy`, and `pyopencl`.
+  - `@kernel` and `@program` expose `.type_params`, `.const_params`,
+    `.specialize(...)`, and positional `__getitem__` (`kern[np.complex128]`),
+    caching specializations without duplicate `lanky.registry` entries and
+    without closures (`build_cache.digest` stays clean). `Const` parameters
+    fold statically during tracing and are excluded from `Term.params`.
+  - `Schedule.specialize(...)` and `Schedule[...]` replay transformations with
+    full isl re-verification. `@program` propagates active `DType` / `Const`
+    bindings to callees and `Arr.zeros(..., dtype=T)` via a scoped `ContextVar`.
+- **Count-free CSR via `Ragged` and `int32`/`int64` `Rows.offsets`**:
+  - Added top-level lazy export `Ragged`, `Ragged["family"]`, and
+    `Ragged[starts]` (`loopty.arr`), plus `Arr.ragged(offsets=...)`.
+  - Supported both `int32` and `int64` `Rows.offsets` on OpenCL (and on C for
+    count-free `Ragged`) with `nrows` inferred from `len(offsets) - 1`.
+- **Context-scoped, cached, queue-flexible, auto-dispatching `Compiled` & zero-copy strided OpenCL views**:
+  - `Schedule.compiled(ctx_or_queue)` and `LaunchPlan.compiled(ctx_or_queue)`
+    accept either `pyopencl.Context` or `pyopencl.CommandQueue`, share builds
+    weakly per context (fixing OpenCL context leaks in `Compiled` and
+    `device_contract._Kernels`), support per-call `queue=` overrides without
+    mutating contract state, and chain helper/check events for out-of-order
+    OpenCL queues.
+  - Fixed `checking_once()` slice identity in `loopty.device_contract` so
+    repeated zero-copy device slices (`buf[:n]`) do not re-trigger reductions.
+  - Added `PolymorphicCompiled` auto-dispatching for generic schedules with
+    lazy specialization caching and read-only integer input promotion (never
+    silently copying written outputs).
+  - Added lazy zero-copy strided and negative-stride (reversed) 1-D and N-D
+    `pyopencl.array.Array` support (`dim_tags="stride:auto"`, `offset=lp.auto`),
+    true byte-span aliasing checks in `device_contract._extent`, and strided
+    device contract checks for `Fin`/`Nat`/`Distinct`/`Bool`.
+- **Device-adaptive scheduling, `WORK_GROUP_SIZE` safeguard, and multi-phase OpenCL `LaunchPlan`**:
+  - Added `Schedule.parallel_for(loop, *, device=None, local_size=None)` and
+    runtime `CL_KERNEL_WORK_GROUP_SIZE` clamping/fallback in OpenCL builds.
+  - Added per-phase OpenCL scheduling (`LaunchPlan.schedule_phase(i, fn)` and
+    `launch_plan(sched, after=..., schedules=...)`), independent per-phase isl
+    verification, pooled/zeroed intermediate device buffers, and full OpenCL
+    event chaining.
+  - Tightened per-axis affine precision in `flow.access_relation` and fixed
+    visible `.zeros` splitting in `schedule._move_visible_zeros` so scatter-add
+    intermediates (`tmp[b, idx[b, k]] += ...`) schedule cleanly on OpenCL.
+
 ## [0.7.1] - 2026-12-15
 
 - Extend the PoCL 7.x CPU optimizer workaround in `loopty.executor` to cover

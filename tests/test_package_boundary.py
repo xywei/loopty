@@ -43,7 +43,7 @@ def test_schedule_has_no_workload_frontend():
 import loopty
 assert "loopy" not in sys.modules
 from loopty import Schedule, kernel
-assert not {"specialize", "gemms", "register_tile"}.intersection(vars(Schedule))
+assert not {"gemms", "register_tile"}.intersection(vars(Schedule))
 assert not {"loopty.stdlib", "benchmarks", "egglog"}.intersection(sys.modules)
 """,
         ],

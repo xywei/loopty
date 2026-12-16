@@ -59,6 +59,17 @@ from loopty.contract import (
     read_storage,
     written_storage,
 )
+from loopty.specialize import (
+    ConstSpec,
+    DType,
+    active_specialization,
+    extract_const_params,
+    extract_type_params,
+    format_specialization,
+    infer_type_bindings,
+    push_specialization,
+    substitute_annotations,
+)
 from loopty.term import (
     ArrType,
     Term,
@@ -70,6 +81,7 @@ from loopty.trace import (
     TraceError,
     array_type,
     current_tracer,
+    explicit_ragged_offsets,
     mask_writes,
     read_elements_as,
     result_name,
@@ -133,6 +145,7 @@ class _Decorated:
         self.fn = fn
         functools.update_wrapper(self, fn)
         code = fn.__code__
+        self._base_name = fn.__name__
         self.path = code.co_filename
         self.line = code.co_firstlineno
         self.where = f"{os.path.basename(code.co_filename)}:{code.co_firstlineno}"
@@ -140,6 +153,7 @@ class _Decorated:
         self.module = (
             module_name(code.co_filename) or getattr(fn, "__module__", "") or ""
         )
+        self._raw_annotations_cache: dict[str, Any] | None = None
 
     # {{{ handles
 
@@ -208,13 +222,10 @@ class _Decorated:
         return f"{name}@{self.line}"
 
     @property
-    def annotations(self) -> dict[str, Any]:
-        """The annotations, evaluated in a scope that invents unknown names.
-
-        The return annotation, the postcondition, is in the spelling of the
-        body's trace: a call of :mod:`loopty.math` in it is the call the body
-        makes (:func:`loopty.math.as_traced`).
-        """
+    def _raw_annotations(self) -> dict[str, Any]:
+        """The raw evaluated annotations before ``DType`` / ``Const`` resolution."""
+        if self._raw_annotations_cache is not None:
+            return dict(self._raw_annotations_cache)
         from loopty.math import as_traced
         from loopty.table import annotation_tables
 
@@ -240,7 +251,32 @@ class _Decorated:
                 )
         if "return" in evaluated:
             evaluated["return"] = as_traced(evaluated["return"])
-        return evaluated
+        self._raw_annotations_cache = dict(evaluated)
+        return dict(evaluated)
+
+    @property
+    def annotations(self) -> dict[str, Any]:
+        """The annotations, evaluated and specialized for any ``DType`` / ``Const``.
+
+        The return annotation, the postcondition, is in the spelling of the
+        body's trace: a call of :mod:`loopty.math` in it is the call the body
+        makes (:func:`loopty.math.as_traced`).
+        """
+        raw = self._raw_annotations
+        type_bindings = getattr(self, "_type_bindings", {})
+        const_values = self._effective_const_values_for_annotations()
+        return substitute_annotations(raw, type_bindings, const_values)
+
+    def _effective_const_values_for_annotations(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        own_consts = getattr(self, "_const_values", {})
+        const_params = getattr(self, "const_params", {})
+        for cname, (_spec, default) in const_params.items():
+            if cname in own_consts:
+                out[cname] = own_consts[cname]
+            elif default is not inspect.Parameter.empty:
+                out[cname] = default
+        return out
 
     @property
     def term(self) -> Term:
@@ -265,16 +301,222 @@ class Kernel(_Decorated):
         fn: The original function, which is the reference implementation.
     """
 
-    def __init__(self, fn: Any, *, uses: Any = ()) -> None:
+    def __init__(
+        self,
+        fn: Any,
+        *,
+        uses: Any = (),
+        _origin: Kernel | None = None,
+        _type_bindings: dict[DType, Any] | None = None,
+        _const_values: dict[str, Any] | None = None,
+        _warn: bool = True,
+    ) -> None:
         super().__init__(fn)
+        self._origin: Kernel | None = _origin
+        self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
+        self._const_values: dict[str, Any] = dict(_const_values or {})
+        self._specializations: dict[tuple[Any, ...], Kernel] = {}
+        self._type_params_cache: tuple[DType, ...] | None = None
+        self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
         self._term: Term | None = None
         self._facts: tuple[Fact, ...] | None = None
         self._arg_types: dict[str, Any] | None = None
+        if self._type_bindings or self._const_values:
+            base = _origin if _origin is not None else self
+            label, suffix = format_specialization(
+                self._type_bindings, self._const_values
+            )
+            self.__name__ = f"{base._base_name}__{suffix}"
+            self.qualname = f"{base.qualname}[{label}]"
         #: The theorems the kernel cites (``@kernel(uses=[...])``), offered as
         #: hypotheses where its postcondition is decided, and applied to it
         #: (:mod:`loopty.dataflow`).
-        self.uses = _theorems(uses, self.qualname)
-        _warn_shadowed(self)
+        self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
+        if _warn:
+            _warn_shadowed(self)
+
+    # {{{ specialization: DType & Const
+
+    @property
+    def type_params(self) -> tuple[DType, ...]:
+        """The ``DType`` parameters declared on this kernel, in order of appearance."""
+        if self._type_params_cache is None:
+            if self._origin is not None:
+                self._type_params_cache = self._origin.type_params
+            else:
+                self._type_params_cache = extract_type_params(self._raw_annotations)
+        return self._type_params_cache
+
+    @property
+    def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        """``{name: (ConstSpec, default)}`` for every ``Const[...]`` parameter."""
+        if self._const_params_cache is None:
+            if self._origin is not None:
+                self._const_params_cache = dict(self._origin.const_params)
+            else:
+                self._const_params_cache = extract_const_params(
+                    self.fn, self._raw_annotations
+                )
+        return dict(self._const_params_cache)
+
+    @property
+    def unbound_type_params(self) -> tuple[DType, ...]:
+        """``DType`` parameters not yet bound by :meth:`specialize`."""
+        return tuple(dt for dt in self.type_params if dt not in self._type_bindings)
+
+    @property
+    def unbound_const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        """``Const[...]`` parameters not yet bound by :meth:`specialize`."""
+        return {
+            name: entry
+            for name, entry in self.const_params.items()
+            if name not in self._const_values
+        }
+
+    @property
+    def is_generic(self) -> bool:
+        """Whether this kernel still has unbound ``DType`` or ``Const`` parameters."""
+        return bool(self.unbound_type_params or self.unbound_const_params)
+
+    @property
+    def is_specialized(self) -> bool:
+        """Whether any ``DType`` or ``Const`` binding has been applied."""
+        return bool(self._type_bindings or self._const_values)
+
+    @property
+    def _param_dtypes(self) -> dict[str, DType]:
+        """Map each parameter whose annotation uses a ``DType`` to that ``DType``."""
+        out: dict[str, DType] = {}
+        for name, ann in self._raw_annotations.items():
+            if name == "return":
+                continue
+            if isinstance(ann, DType):
+                out[name] = ann
+            elif isinstance(ann, ArrSpec) and isinstance(ann.dtype, DType):
+                out[name] = ann.dtype
+        return out
+
+    def _effective_const_values(self) -> dict[str, Any]:
+        """Concrete values for all ``Const`` parameters (bound values + defaults)."""
+        out: dict[str, Any] = {}
+        for name, (_spec, default) in self.const_params.items():
+            if name in self._const_values:
+                out[name] = self._const_values[name]
+            elif default is not inspect.Parameter.empty:
+                out[name] = default
+            else:
+                raise TraceError(
+                    f"{self.qualname}: Const parameter {name} has no default; "
+                    f"bind it with .specialize({name}=...)"
+                )
+        return out
+
+    def specialize(
+        self, mapping: dict[Any, Any] | None = None, /, **bindings: Any
+    ) -> Kernel:
+        """Return a cached specialized ``Kernel`` with concrete bindings.
+
+        Accepts ``DType`` names or ``DType`` instances (via a mapping) and
+        ``Const`` parameter names as keyword arguments. Specialized kernels are
+        cached on the original kernel and are NOT re-registered in
+        ``lanky.registry``.
+        """
+        combined: list[tuple[Any, Any]] = []
+        if mapping is not None:
+            if not hasattr(mapping, "items"):
+                raise TypeError(
+                    "specialize() positional argument must be a mapping, "
+                    f"got {type(mapping).__name__}"
+                )
+            combined.extend(mapping.items())
+        combined.extend(bindings.items())
+        if not combined:
+            return self
+
+        origin = self._origin if self._origin is not None else self
+        by_name: dict[str, DType] = {dt.name: dt for dt in origin.type_params}
+        consts = origin.const_params
+        merged_types = dict(self._type_bindings)
+        merged_consts = dict(self._const_values)
+
+        for key, value in combined:
+            if isinstance(key, DType):
+                dt = by_name.get(key.name)
+                if dt is None or dt != key:
+                    known = ", ".join(
+                        [*(d.name for d in origin.type_params), *consts]
+                    ) or "none"
+                    raise TypeError(
+                        f"{origin.qualname} has no DType parameter {key!r}; "
+                        f"specializable parameters are: {known}"
+                    )
+                merged_types[dt] = dt.check(value)
+            elif isinstance(key, str):
+                if key in by_name:
+                    dt = by_name[key]
+                    merged_types[dt] = dt.check(value)
+                elif key in consts:
+                    spec, _default = consts[key]
+                    merged_consts[key] = spec.check(value, key)
+                else:
+                    known = ", ".join(
+                        [*(d.name for d in origin.type_params), *consts]
+                    ) or "none"
+                    raise TypeError(
+                        f"{origin.qualname} has no DType or Const parameter {key!r}; "
+                        f"specializable parameters are: {known}"
+                    )
+            else:
+                raise TypeError(
+                    f"specialize() keys must be DType or str, got {key!r}"
+                )
+
+        if (
+            merged_types == self._type_bindings
+            and merged_consts == self._const_values
+        ):
+            return self
+
+        ordered_types = {
+            dt: merged_types[dt] for dt in origin.type_params if dt in merged_types
+        }
+        ordered_consts = {
+            name: merged_consts[name] for name in consts if name in merged_consts
+        }
+        cache_key = (tuple(ordered_types.items()), tuple(ordered_consts.items()))
+        cached = origin._specializations.get(cache_key)
+        if cached is not None:
+            return cached
+        specialized = Kernel(
+            origin.fn,
+            uses=origin.uses,
+            _origin=origin,
+            _type_bindings=ordered_types,
+            _const_values=ordered_consts,
+            _warn=False,
+        )
+        origin._specializations[cache_key] = specialized
+        return specialized
+
+    def __getitem__(self, item: Any) -> Kernel:
+        """Positional specialization of unbound ``DType``s: ``kern[np.complex128]``."""
+        items = item if isinstance(item, tuple) else (item,)
+        unbound = self.unbound_type_params
+        if not unbound:
+            raise TypeError(
+                f"{self.qualname} has no unbound DType parameters to specialize"
+            )
+        if len(items) > len(unbound):
+            names = ", ".join(dt.name for dt in unbound)
+            raise TypeError(
+                f"{self.qualname} takes at most {len(unbound)} DType binding(s) "
+                f"({names}), got {len(items)}"
+            )
+        return self.specialize(
+            {dt: val for dt, val in zip(unbound, items, strict=False)}
+        )
+
+    # }}}
 
     # {{{ running
 
@@ -299,12 +541,68 @@ class Kernel(_Decorated):
         return self._arg_types
 
     def _bound(self, args: tuple, kwargs: dict) -> dict[str, Any]:
-        """The arguments of one call, by parameter name."""
-        code = self.fn.__code__
-        names = code.co_varnames[: code.co_argcount]
-        bound = dict(zip(names, args, strict=False))
+        """The non-``Const`` arguments of one call, by parameter name."""
+        consts = self.const_params
+        if not consts:
+            sig = inspect.signature(self.fn)
+            names = [
+                p.name
+                for p in sig.parameters.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            bound = dict(zip(names, args, strict=False))
+            bound.update(kwargs)
+            return bound
+        non_const, _ = self._split_call_args(args, kwargs)
+        return non_const
+
+    def _split_call_args(
+        self, args: tuple, kwargs: dict
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Bind ``(args, kwargs)`` via signature, splitting runtime vs ``Const``."""
+        sig = inspect.signature(self.fn)
+        consts = self.const_params
+        pos_names = [
+            p.name
+            for p in sig.parameters.values()
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        # On a specialized kernel with positional Const params, callers may omit
+        # already-bound positional Const params.
+        non_const_pos = [name for name in pos_names if name not in consts]
+        if (
+            self._const_values
+            and len(args) <= len(non_const_pos)
+            and any(name in consts for name in pos_names[: len(args)])
+        ):
+            bound: dict[str, Any] = dict(zip(non_const_pos, args, strict=False))
+        else:
+            bound = dict(zip(pos_names, args, strict=False))
         bound.update(kwargs)
-        return bound
+
+        runtime: dict[str, Any] = {}
+        const_bound: dict[str, Any] = {}
+        for name, value in bound.items():
+            if name in consts:
+                spec, _default = consts[name]
+                checked = spec.check(value, name)
+                if name in self._const_values and self._const_values[name] != checked:
+                    raise TypeError(
+                        f"{self.qualname}: Const parameter {name} is already "
+                        f"specialized to {self._const_values[name]!r}, got {value!r}"
+                    )
+                const_bound[name] = checked
+            else:
+                runtime[name] = value
+        return runtime, const_bound
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Run the body on real arrays: the reference implementation.
@@ -401,7 +699,60 @@ class Kernel(_Decorated):
         if tracer is not None:
             from loopty.calls import inline
 
-            return inline(self, tracer, args, kwargs, sys._getframe(1))
+            target = self
+            call_args, call_kwargs = args, kwargs
+            if self.is_generic:
+                active_types, active_consts = active_specialization()
+                spec_types: dict[DType, Any] = {}
+                spec_consts: dict[str, Any] = {}
+                if self.const_params:
+                    runtime, passed_consts = self._split_call_args(args, kwargs)
+                    spec_consts.update(passed_consts)
+                    for cname in self.unbound_const_params:
+                        if cname not in spec_consts and cname in active_consts:
+                            spec_consts[cname] = active_consts[cname]
+                    call_args = ()
+                    call_kwargs = runtime
+                for dt in self.unbound_type_params:
+                    if dt in active_types:
+                        spec_types[dt] = active_types[dt]
+                    else:
+                        matched = next(
+                            (v for k, v in active_types.items() if k.name == dt.name),
+                            None,
+                        )
+                        if matched is not None:
+                            spec_types[dt] = matched
+                if spec_types or spec_consts:
+                    target = self.specialize(spec_types, **spec_consts)
+            elif self.const_params:
+                runtime, _passed = self._split_call_args(args, kwargs)
+                call_args = ()
+                call_kwargs = runtime
+            return inline(target, tracer, call_args, call_kwargs, sys._getframe(1))
+        if self.is_generic:
+            active_types, active_consts = active_specialization()
+            runtime, passed_consts = self._split_call_args(args, kwargs)
+            const_bindings: dict[str, Any] = {}
+            for cname, (_spec, default) in self.unbound_const_params.items():
+                if cname in passed_consts:
+                    const_bindings[cname] = passed_consts[cname]
+                elif cname in active_consts:
+                    const_bindings[cname] = active_consts[cname]
+                elif default is not inspect.Parameter.empty:
+                    const_bindings[cname] = default
+                else:
+                    raise TypeError(
+                        f"{self.qualname} requires Const argument {cname}"
+                    )
+            type_bindings = infer_type_bindings(
+                self.unbound_type_params,
+                self._param_dtypes,
+                runtime,
+                active_types=active_types,
+            )
+            specialized = self.specialize(type_bindings, **const_bindings)
+            return specialized(**runtime)
         filled = None
         if self.returns is not None:
             name = result_name(self.arg_types)
@@ -473,8 +824,14 @@ class Kernel(_Decorated):
     def _native(self, args: tuple, kwargs: dict) -> Any:
         """The native run of the body: the contract, the copies, the call."""
         kwargs = self._with_scratch(args, kwargs)
-        bound = self._bound(args, kwargs)
-        layout = declared_layout(tuple(self.arg_types.items()))
+        if self.const_params:
+            bound, passed_consts = self._split_call_args(args, kwargs)
+            const_vals = {**self._effective_const_values(), **passed_consts}
+        else:
+            bound = self._bound(args, kwargs)
+            const_vals = {}
+        explicit_offsets = explicit_ragged_offsets(self.annotations)
+        layout = declared_layout(tuple(self.arg_types.items()), explicit_offsets)
         check_arguments(
             self.arg_types,
             bound,
@@ -485,37 +842,68 @@ class Kernel(_Decorated):
         declared = self._over_declared_domains(bound, stored)
         written = self._written_parameters() if declared else set()
         copies = {**stored, **declared, **self._scalar_copies(bound)}
-        code = self.fn.__code__
-        names = code.co_varnames[: code.co_argcount]
-        positional = [
-            self._prepare(copies.get(names[k], arg) if k < len(names) else arg)
-            for k, arg in enumerate(args)
-        ]
-        keywords = {
-            name: self._prepare(copies.get(name, value))
-            for name, value in kwargs.items()
-        }
-        prepared = {**dict(zip(names, positional, strict=False)), **keywords}
-        for name, (counts, offsets) in layout.items():
-            value = prepared.get(name)
-            if not (isinstance(value, Arr) and value.is_ragged):
-                continue
-            view = value.through(
-                prepared.get(counts) if counts else None,
-                prepared.get(offsets) if offsets else None,
-                name,
-            )
-            if name in keywords:
-                keywords[name] = view
-            else:
-                positional[names.index(name)] = view
-        for name, dtype in widened.items():
-            if name in keywords:
-                read_elements_as(keywords[name], dtype)
-            elif name in names[: len(positional)]:
-                read_elements_as(positional[names.index(name)], dtype)
+        if self.const_params:
+            sig = inspect.signature(self.fn)
+            prepared: dict[str, Any] = {}
+            for pname in sig.parameters:
+                if pname in const_vals:
+                    prepared[pname] = const_vals[pname]
+                elif pname in bound:
+                    prepared[pname] = self._prepare(copies.get(pname, bound[pname]))
+            for name, (counts, offsets) in layout.items():
+                value = prepared.get(name)
+                if not (isinstance(value, Arr) and value.is_ragged):
+                    continue
+                prepared[name] = value.through(
+                    prepared.get(counts) if counts else None,
+                    prepared.get(offsets) if offsets else None,
+                    name,
+                )
+            for name, dtype in widened.items():
+                if name in prepared:
+                    read_elements_as(prepared[name], dtype)
+            positional = []
+            keywords = {}
+            for pname, sparam in sig.parameters.items():
+                if pname not in prepared:
+                    continue
+                if sparam.kind is inspect.Parameter.KEYWORD_ONLY:
+                    keywords[pname] = prepared[pname]
+                else:
+                    positional.append(prepared[pname])
+        else:
+            code = self.fn.__code__
+            names = code.co_varnames[: code.co_argcount]
+            positional = [
+                self._prepare(copies.get(names[k], arg) if k < len(names) else arg)
+                for k, arg in enumerate(args)
+            ]
+            keywords = {
+                name: self._prepare(copies.get(name, value))
+                for name, value in kwargs.items()
+            }
+            prepared = {**dict(zip(names, positional, strict=False)), **keywords}
+            for name, (counts, offsets) in layout.items():
+                value = prepared.get(name)
+                if not (isinstance(value, Arr) and value.is_ragged):
+                    continue
+                view = value.through(
+                    prepared.get(counts) if counts else None,
+                    prepared.get(offsets) if offsets else None,
+                    name,
+                )
+                if name in keywords:
+                    keywords[name] = view
+                else:
+                    positional[names.index(name)] = view
+            for name, dtype in widened.items():
+                if name in keywords:
+                    read_elements_as(keywords[name], dtype)
+                elif name in names[: len(positional)]:
+                    read_elements_as(positional[names.index(name)], dtype)
         try:
-            return self.fn(*positional, **keywords)
+            with push_specialization(self._type_bindings, const_vals):
+                return self.fn(*positional, **keywords)
         finally:
             for name, copy in declared.items():
                 # A storage copy is of an array the body only reads.
@@ -687,11 +1075,18 @@ class Kernel(_Decorated):
         found = free_name_sorts(params)
         if found:
             raise TraceError(free_name_sorts_message(self.qualname, params, found))
+        effective_consts = self._effective_const_values()
+        effective_types = {
+            dt: self._type_bindings.get(dt, dt.default) for dt in self.type_params
+        }
         # A body that calls this kernel is refused, not traced without end
         # (loopty.calls).
         self._tracing = True
         try:
-            self._term = trace(self, self.annotations)
+            with push_specialization(effective_types, effective_consts):
+                self._term = trace(
+                    self, self.annotations, const_values=effective_consts
+                )
         finally:
             self._tracing = False
         self._facts = None
@@ -1085,12 +1480,248 @@ class Program(_Decorated):
     a claim without stating it, is refused.
     """
 
-    def __init__(self, fn: Any, *, uses: Any = ()) -> None:
+    def __init__(
+        self,
+        fn: Any,
+        *,
+        uses: Any = (),
+        _origin: Program | None = None,
+        _type_bindings: dict[DType, Any] | None = None,
+        _const_values: dict[str, Any] | None = None,
+        _warn: bool = True,
+    ) -> None:
         super().__init__(fn)
+        self._origin: Program | None = _origin
+        self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
+        self._const_values: dict[str, Any] = dict(_const_values or {})
+        self._specializations: dict[tuple[Any, ...], Program] = {}
+        self._type_params_cache: tuple[DType, ...] | None = None
+        self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
+        self._param_dtypes_cache: dict[str, DType] | None = None
         self._term: Term | None = None
         self._facts: tuple[Fact, ...] | None = None
-        self.uses = _theorems(uses, self.qualname)
-        _warn_shadowed(self)
+        if self._type_bindings or self._const_values:
+            base = _origin if _origin is not None else self
+            label, suffix = format_specialization(
+                self._type_bindings, self._const_values
+            )
+            self.__name__ = f"{base._base_name}__{suffix}"
+            self.qualname = f"{base.qualname}[{label}]"
+        self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
+        if _warn:
+            _warn_shadowed(self)
+
+    @property
+    def type_params(self) -> tuple[DType, ...]:
+        """The ``DType`` parameters of this program and its polymorphic callees."""
+        if self._type_params_cache is None:
+            if self._origin is not None:
+                self._type_params_cache = self._origin.type_params
+            else:
+                found: list[DType] = []
+                by_name: dict[str, DType] = {}
+
+                def add(dt: DType) -> None:
+                    existing = by_name.get(dt.name)
+                    if existing is None:
+                        by_name[dt.name] = dt
+                        found.append(dt)
+
+                try:
+                    raw = self._raw_annotations
+                except Exception:  # noqa: BLE001
+                    raw = {}
+                for dt in extract_type_params(raw):
+                    add(dt)
+                for callee in self.callees():
+                    for dt in callee.unbound_type_params:
+                        add(dt)
+                self._type_params_cache = tuple(found)
+        return self._type_params_cache
+
+    @property
+    def _own_const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        """``Const[...]`` parameters declared directly on this program's signature."""
+        try:
+            raw = self._raw_annotations
+        except Exception:  # noqa: BLE001
+            raw = {}
+        return extract_const_params(self.fn, raw)
+
+    @property
+    def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        """``{name: (ConstSpec, default)}`` for this program's ``Const`` parameters."""
+        if self._const_params_cache is None:
+            if self._origin is not None:
+                self._const_params_cache = dict(self._origin.const_params)
+            else:
+                out = self._own_const_params
+                sig_names = set(inspect.signature(self.fn).parameters)
+                for callee in self.callees():
+                    for cname, entry in callee.unbound_const_params.items():
+                        if cname not in out and cname not in sig_names:
+                            out[cname] = entry
+                self._const_params_cache = out
+        return dict(self._const_params_cache)
+
+    @property
+    def unbound_type_params(self) -> tuple[DType, ...]:
+        return tuple(dt for dt in self.type_params if dt not in self._type_bindings)
+
+    @property
+    def unbound_const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        return {
+            name: entry
+            for name, entry in self.const_params.items()
+            if name not in self._const_values
+        }
+
+    @property
+    def is_generic(self) -> bool:
+        return bool(self.unbound_type_params or self.unbound_const_params)
+
+    @property
+    def is_specialized(self) -> bool:
+        return bool(self._type_bindings or self._const_values)
+
+    @property
+    def _param_dtypes(self) -> dict[str, DType]:
+        """Infer which program parameters carry which ``DType``."""
+        if self._param_dtypes_cache is not None:
+            return dict(self._param_dtypes_cache)
+        out: dict[str, DType] = {}
+        try:
+            raw = self._raw_annotations
+        except Exception:  # noqa: BLE001
+            raw = {}
+        for pname, ann in raw.items():
+            if pname == "return":
+                continue
+            if isinstance(ann, DType):
+                out[pname] = ann
+            elif isinstance(ann, ArrSpec) and isinstance(ann.dtype, DType):
+                out[pname] = ann.dtype
+        if self.type_params:
+            from loopty.compose import record_program_param_dtypes
+
+            inferred = record_program_param_dtypes(self)
+            for pname, dt in inferred.items():
+                out.setdefault(pname, dt)
+        self._param_dtypes_cache = out
+        return dict(out)
+
+    def _effective_const_values(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for name, (_spec, default) in self.const_params.items():
+            if name in self._const_values:
+                out[name] = self._const_values[name]
+            elif default is not inspect.Parameter.empty:
+                out[name] = default
+            elif name in self._own_const_params:
+                raise TraceError(
+                    f"{self.qualname}: Const parameter {name} has no default; "
+                    f"bind it with .specialize({name}=...)"
+                )
+        return out
+
+    def specialize(
+        self, mapping: dict[Any, Any] | None = None, /, **bindings: Any
+    ) -> Program:
+        """Return a cached specialized ``Program`` with concrete bindings."""
+        combined: list[tuple[Any, Any]] = []
+        if mapping is not None:
+            if not hasattr(mapping, "items"):
+                raise TypeError(
+                    "specialize() positional argument must be a mapping, "
+                    f"got {type(mapping).__name__}"
+                )
+            combined.extend(mapping.items())
+        combined.extend(bindings.items())
+        if not combined:
+            return self
+
+        origin = self._origin if self._origin is not None else self
+        by_name: dict[str, DType] = {dt.name: dt for dt in origin.type_params}
+        consts = origin.const_params
+        merged_types = dict(self._type_bindings)
+        merged_consts = dict(self._const_values)
+
+        for key, value in combined:
+            if isinstance(key, DType):
+                dt = by_name.get(key.name)
+                if dt is None or dt != key:
+                    known = ", ".join(
+                        [*(d.name for d in origin.type_params), *consts]
+                    ) or "none"
+                    raise TypeError(
+                        f"{origin.qualname} has no DType parameter {key!r}; "
+                        f"specializable parameters are: {known}"
+                    )
+                merged_types[dt] = dt.check(value)
+            elif isinstance(key, str):
+                if key in by_name:
+                    dt = by_name[key]
+                    merged_types[dt] = dt.check(value)
+                elif key in consts:
+                    spec, _default = consts[key]
+                    merged_consts[key] = spec.check(value, key)
+                else:
+                    known = ", ".join(
+                        [*(d.name for d in origin.type_params), *consts]
+                    ) or "none"
+                    raise TypeError(
+                        f"{origin.qualname} has no DType or Const parameter {key!r}; "
+                        f"specializable parameters are: {known}"
+                    )
+            else:
+                raise TypeError(
+                    f"specialize() keys must be DType or str, got {key!r}"
+                )
+
+        if (
+            merged_types == self._type_bindings
+            and merged_consts == self._const_values
+        ):
+            return self
+
+        ordered_types = {
+            dt: merged_types[dt] for dt in origin.type_params if dt in merged_types
+        }
+        ordered_consts = {
+            name: merged_consts[name] for name in consts if name in merged_consts
+        }
+        cache_key = (tuple(ordered_types.items()), tuple(ordered_consts.items()))
+        cached = origin._specializations.get(cache_key)
+        if cached is not None:
+            return cached
+        specialized = Program(
+            origin.fn,
+            uses=origin.uses,
+            _origin=origin,
+            _type_bindings=ordered_types,
+            _const_values=ordered_consts,
+            _warn=False,
+        )
+        origin._specializations[cache_key] = specialized
+        return specialized
+
+    def __getitem__(self, item: Any) -> Program:
+        """Positional specialization of unbound ``DType``s: ``prog[np.complex128]``."""
+        items = item if isinstance(item, tuple) else (item,)
+        unbound = self.unbound_type_params
+        if not unbound:
+            raise TypeError(
+                f"{self.qualname} has no unbound DType parameters to specialize"
+            )
+        if len(items) > len(unbound):
+            names = ", ".join(dt.name for dt in unbound)
+            raise TypeError(
+                f"{self.qualname} takes at most {len(unbound)} DType binding(s) "
+                f"({names}), got {len(items)}"
+            )
+        return self.specialize(
+            {dt: val for dt, val in zip(unbound, items, strict=False)}
+        )
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Run the body natively; its kernel calls run natively too.
@@ -1113,7 +1744,61 @@ class Program(_Decorated):
                 "inlined where it is called; call the kernels of "
                 f"{self.__name__} instead, or call {self.__name__} from a program"
             )
-        return self.fn(*args, **kwargs)
+        own_consts = self._own_const_params
+        effective_consts = dict(self._const_values)
+        call_args = args
+        call_kwargs = dict(kwargs)
+        if own_consts:
+            sig = inspect.signature(self.fn)
+            pos_names = [
+                p.name
+                for p in sig.parameters.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            for cname, (spec, default) in own_consts.items():
+                if cname in call_kwargs:
+                    val = spec.check(call_kwargs[cname], cname)
+                    if cname in self._const_values and self._const_values[cname] != val:
+                        raise TypeError(
+                            f"{self.qualname}: Const parameter {cname} is already "
+                            f"specialized to {self._const_values[cname]!r}, got {val!r}"
+                        )
+                    call_kwargs[cname] = val
+                    effective_consts[cname] = val
+                elif cname in self._const_values:
+                    # Only inject if not passed positionally
+                    if cname not in pos_names[: len(call_args)]:
+                        call_kwargs[cname] = self._const_values[cname]
+                elif default is not inspect.Parameter.empty:
+                    effective_consts.setdefault(cname, default)
+        effective_types = dict(self._type_bindings)
+        if self.unbound_type_params:
+            sig = inspect.signature(self.fn)
+            pos_names = [
+                p.name
+                for p in sig.parameters.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            bound_for_infer = dict(zip(pos_names, call_args, strict=False))
+            bound_for_infer.update(call_kwargs)
+            active_types, _ = active_specialization()
+            inferred = infer_type_bindings(
+                self.unbound_type_params,
+                self._param_dtypes,
+                bound_for_infer,
+                active_types=active_types,
+            )
+            effective_types.update(inferred)
+        with push_specialization(effective_types, effective_consts):
+            return self.fn(*call_args, **call_kwargs)
 
     def trace(self) -> Term:
         """Run the body against placeholders and compose the calls it makes.
@@ -1122,26 +1807,35 @@ class Program(_Decorated):
         refuses raises :class:`~loopty.trace.TraceError` naming the fix; the
         native run does not need a term and is not refused.
         """
-        self._term = trace_program(self)
+        effective_consts = self._effective_const_values()
+        with push_specialization(self._type_bindings, effective_consts):
+            self._term = trace_program(self)
         self._facts = None
         return self._term
 
     def callees(self) -> tuple[Kernel, ...]:
         """The kernels this program's body names, and those of the programs it names.
 
-        Read off the code object's global references, which is enough for the
-        straight-line composition a program is, and needs no AST pass. A
-        program the body calls has its calls recorded in place in this
-        program's term (:mod:`loopty.compose`), so its kernels are this
-        program's callees too, and their postconditions are restated here.
+        Read off the code object's global references (and closure cells if
+        nested), which is enough for the straight-line composition a program is,
+        and needs no AST pass. A program the body calls has its calls recorded
+        in place in this program's term (:mod:`loopty.compose`), so its kernels
+        are this program's callees too, and their postconditions are restated here.
         """
         out: list[Kernel] = []
         seen = {id(self)}
 
         def visit(program: Program) -> None:
             globals_ = getattr(program.fn, "__globals__", {})
-            for name in program.fn.__code__.co_names:
-                value = globals_.get(name)
+            candidates: list[Any] = [
+                globals_.get(name) for name in program.fn.__code__.co_names
+            ]
+            for cell in program.fn.__closure__ or ():
+                try:
+                    candidates.append(cell.cell_contents)
+                except ValueError:
+                    pass
+            for value in candidates:
                 if isinstance(value, Kernel) and value not in out:
                     out.append(value)
                 elif isinstance(value, Program) and id(value) not in seen:

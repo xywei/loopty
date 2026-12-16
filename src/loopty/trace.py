@@ -139,7 +139,7 @@ from lanky.terms import (
     structurally_equal,
 )
 
-from loopty.arr import Arr, ArrSpec
+from loopty.arr import Arr, ArrSpec, Ragged, RaggedSpec
 from loopty.bytecode import UNKNOWN_CALL, called_function, for_targets, loops_back
 from loopty.description import describe, description_of
 from loopty.domain import Polyhedron, Union, index_domain
@@ -7582,6 +7582,64 @@ def _builtin_name(value: Any) -> str | None:
     return None
 
 
+def _ragged_spec(axis: Any) -> RaggedSpec | None:
+    """Return a :class:`~loopty.arr.RaggedSpec` when ``axis`` writes ``Ragged[...]``."""
+    if axis is Ragged:
+        return RaggedSpec(family=None, explicit=False)
+    if isinstance(axis, RaggedSpec):
+        return axis
+    return None
+
+
+def _ragged_family_name(
+    spec: RaggedSpec,
+    parameters: Mapping[str, Any],
+    param_name: str,
+) -> tuple[str, str | None]:
+    """Resolve ``spec`` to ``(family_name, explicit_offsets_param_or_None)``.
+
+    For ``Ragged`` (anonymous), creates a synthetic non-parameter family name
+    unique to ``param_name``. For ``Ragged["csr"]`` or ``Ragged[csr]`` where
+    ``csr`` is not an array parameter, uses ``csr`` as a count-free family.
+    For ``Ragged[starts]`` where ``starts`` IS an array parameter, uses a
+    deterministic synthetic family name paired with explicit offsets ``starts``.
+    """
+    if spec.family is None:
+        base = f"ragged_{param_name or 'rows'}"
+        while base in parameters or is_isl_keyword(base):
+            base = f"{base}_"
+        return base, None
+    if isinstance(parameters.get(spec.family), ArrSpec):
+        base = f"ragged_{spec.family}"
+        while base in parameters or is_isl_keyword(base):
+            base = f"{base}_"
+        return base, spec.family
+    family = spec.family
+    if is_isl_keyword(family):
+        family = f"ragged_{family}"
+        while family in parameters or is_isl_keyword(family):
+            family = f"{family}_"
+    return family, None
+
+
+def explicit_ragged_offsets(
+    parameters: Mapping[str, Any],
+) -> tuple[tuple[str, str], ...]:
+    """Explicit ``(family, offsets_param)`` pairs declared via ``Ragged[starts]``."""
+    out: dict[str, str] = {}
+    for pname, ann in parameters.items():
+        if not isinstance(ann, ArrSpec):
+            continue
+        for axis in ann.axes:
+            spec = _ragged_spec(axis)
+            if spec is None:
+                continue
+            family, explicit = _ragged_family_name(spec, parameters, pname)
+            if explicit is not None:
+                out.setdefault(family, explicit)
+    return tuple(out.items())
+
+
 def array_type(
     spec: ArrSpec, parameters: Mapping[str, Any], name: str = ""
 ) -> ArrType:
@@ -7590,8 +7648,11 @@ def array_type(
     An axis after the first whose size is a bare name that is *also* an array
     parameter of this kernel is ragged: writing ``val: Arr[Fin[n], Fin[cnt],
     Real]`` next to ``cnt: Arr[Fin[n], Nat]`` says that row ``r`` of ``val`` has
-    ``cnt[r]`` entries, which is the dependent sum spelled point-free. Any other
-    symbolic size is an ordinary size parameter, uniform across rows.
+    ``cnt[r]`` entries, which is the dependent sum spelled point-free. Writing
+    ``val: Arr[Fin[n], Ragged, Real]``, ``Ragged["family"]``, or
+    ``Ragged[starts]`` declares a count-free CSR ragged axis whose row lengths
+    come from the offsets directly. Any other symbolic size is an ordinary size
+    parameter, uniform across rows.
 
     A polyhedral domain, ``Where[...]``, ``Sigma[...]`` or a sum of pieces
     (:mod:`loopty.domain`), may be a factor beside dense axes. The type keeps the
@@ -7604,8 +7665,25 @@ def array_type(
         except TypeError as exc:
             raise TraceError(f"the type{at}, {spec!r}: {exc}") from exc
         return ArrType((), spec.dtype, (), domain, spec.layout)
-    axes = tuple(_axis_size(axis) for axis in spec.axes)
-    for size in axes:
+    axes_list: list[Any] = []
+    ragged: list[bool] = []
+    for position, axis in enumerate(spec.axes):
+        rspec = _ragged_spec(axis)
+        if rspec is not None:
+            family, explicit = _ragged_family_name(rspec, parameters, name)
+            if explicit is not None:
+                off_spec = parameters[explicit]
+                if len(off_spec.axes) != 1:
+                    at = f" of {name}" if name else ""
+                    raise TraceError(
+                        f"the type{at}, {spec!r}, uses {explicit} as row offsets, "
+                        f"which has {len(off_spec.axes)} axes: CSR offsets are "
+                        "one-dimensional"
+                    )
+            axes_list.append(Var(family))
+            ragged.append(True)
+            continue
+        size = _axis_size(axis)
         if not isinstance(size, int | np.integer | prim.ExpressionNode):
             at = f" of {name}" if name else ""
             builtin = _builtin_name(size)
@@ -7623,13 +7701,13 @@ def array_type(
                 "all, any, max, min, sum, or a function, a class or a module "
                 "the file defines or imports) as that meaning. Rename the size"
             )
-    ragged = []
-    for position, size in enumerate(axes):
+        axes_list.append(size)
         named = isinstance(size, prim.Variable) and size.name in parameters
         counts = parameters.get(size.name) if named else None
         ragged.append(
             bool(position >= 1 and named and isinstance(counts, ArrSpec))
         )
+    axes = tuple(axes_list)
     _refuse_unbuilt_ragged(spec, axes, ragged, parameters, name)
     return ArrType(axes=axes, dtype=spec.dtype, ragged=tuple(ragged))
 
@@ -7644,9 +7722,9 @@ def _refuse_unbuilt_ragged(
     """Refuse a ragged type that no array is built as and nothing lowers.
 
     A ragged array is a row axis and a fiber, ``val: Arr[Fin[n], Fin[cnt],
-    Real]`` beside ``cnt: Arr[Fin[n], Nat]``: :meth:`loopty.arr.Arr.ragged`
-    builds one from counts of one axis, and lowering indexes it as
-    ``val[off[r] + j]``. Any other shape, a fiber after two dense axes, a
+    Real]`` beside ``cnt: Arr[Fin[n], Nat]``, or ``val: Arr[Fin[n], Ragged,
+    Real]``: :meth:`loopty.arr.Arr.ragged` builds one, and lowering indexes it
+    as ``val[off[r] + j]``. Any other shape, a fiber after two dense axes, a
     dense axis after the fiber, or counts of two axes, has no layout either
     of them knows, and the typing rules stated facts about one anyway: the
     start of a row read through the inner index alone (#112). So it is
@@ -7656,17 +7734,17 @@ def _refuse_unbuilt_ragged(
         return
     at = f" of {name}" if name else ""
     axis = list(ragged).index(True)
-    if len(axes) != 2 or axis != 1:
+    if len(axes) != 2 or axis != 1 or sum(ragged) != 1:
         raise TraceError(
             f"the type{at}, {spec!r}, is ragged in axis {axis} of {len(axes)}: "
             "only a two-axis ragged array (row, fiber) is built and lowered "
             "today, as Arr.ragged builds it, so write the array as one, such "
-            "as Arr[Fin[n], Fin[cnt], Real] beside cnt: Arr[Fin[n], Nat], and "
-            "index the rows of any other axis by hand"
+            "as Arr[Fin[n], Fin[cnt], Real] beside cnt: Arr[Fin[n], Nat] or "
+            "Arr[Fin[n], Ragged, Real], and index the rows of any other axis by hand"
         )
     counts_name = axes[axis].name
-    counts = parameters[counts_name]
-    if len(counts.axes) != 1:
+    counts = parameters.get(counts_name)
+    if isinstance(counts, ArrSpec) and len(counts.axes) != 1:
         raise TraceError(
             f"the type{at}, {spec!r}, has the rows counted by {counts_name}, "
             f"which has {len(counts.axes)} axes: a ragged array's counts are "
@@ -8236,7 +8314,11 @@ def result_name(parameters: Mapping[str, Any]) -> str:
     return name
 
 
-def _returning(function: Any, arguments: Sequence[Any]) -> tuple[Any, int | None]:
+def _returning(
+    function: Any,
+    arguments: Sequence[Any],
+    kwarguments: Mapping[str, Any] = (),
+) -> tuple[Any, int | None]:
     """Call ``function`` and return its value with the line it returned it at.
 
     The line is that of the ``return`` statement, read off the function's
@@ -8256,7 +8338,7 @@ def _returning(function: Any, arguments: Sequence[Any]) -> tuple[Any, int | None
 
     sys.setprofile(profile)
     try:
-        value = function(*arguments)
+        value = function(*arguments, **dict(kwarguments))
     finally:
         sys.setprofile(previous)
     return value, line[0]
@@ -8281,7 +8363,12 @@ def _proposition_of(annotation: Any) -> Any:
     return None
 
 
-def trace(kernel: Any, arg_types: Any) -> Term:
+def trace(
+    kernel: Any,
+    arg_types: Any,
+    *,
+    const_values: Mapping[str, Any] | None = None,
+) -> Term:
     """Run ``kernel``'s body against symbolic arguments and return its term.
 
     ``arg_types`` gives one type per parameter, in signature order: an
@@ -8301,16 +8388,34 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     whose body returns nothing, and a kernel that returns a value without
     declaring its sort, are refused.
     """
+    from loopty.specialize import ConstSpec
+
     function = getattr(kernel, "fn", kernel)
     name = getattr(kernel, "__name__", getattr(function, "__name__", "kernel"))
     types = dict(arg_types)
     post_annotation = types.pop("return", None)
     returns = returned_sort(post_annotation)
+    consts = dict(const_values or {})
+    # Strip any ConstSpec annotations if trace() received raw annotations
+    sig = inspect.signature(function)
+    for pname, sparam in sig.parameters.items():
+        if isinstance(types.get(pname), ConstSpec):
+            spec = types.pop(pname)
+            if pname not in consts:
+                if sparam.default is inspect.Parameter.empty:
+                    raise TraceError(
+                        f"{name}: Const parameter {pname} has no default; "
+                        f"specialize it with .specialize({pname}=...)"
+                    )
+                consts[pname] = spec.check(sparam.default, pname)
+    explicit_offsets = explicit_ragged_offsets(types)
     tracer = Tracer(name, types)
     tracer.own = _own_of(function)
     outside = _outside(function, tracer._owned(), tracer.own)
     arguments: list[Any] = []
+    kwarguments: dict[str, Any] = {}
     params: list[tuple[str, Any]] = []
+    sym_by_name: dict[str, Any] = {}
     for parameter, annotation in types.items():
         if isinstance(annotation, ArrSpec):
             arrtype = array_type(annotation, types, parameter)
@@ -8318,11 +8423,27 @@ def trace(kernel: Any, arg_types: Any) -> Term:
             tracer.array_types[parameter] = arrtype
             # A size a shape mentions is a name the isl spaces already use, so
             # no reflected parameter may be called that; see Reflections.
-            tracer.reflections.reserve(_free_size_names(arrtype.shape_terms))
-            arguments.append(SymArr(parameter, arrtype, tracer))
+            tracer.reflections.reserve(_free_size_names(arrtype.axes))
+            sym_by_name[parameter] = SymArr(parameter, arrtype, tracer)
         else:
             params.append((parameter, annotation))
-            arguments.append(Var(parameter))
+            sym_by_name[parameter] = Var(parameter)
+    if consts or any(
+        p.kind is inspect.Parameter.KEYWORD_ONLY for p in sig.parameters.values()
+    ):
+        for pname, sparam in sig.parameters.items():
+            if pname in consts:
+                val = consts[pname]
+            elif pname in sym_by_name:
+                val = sym_by_name[pname]
+            else:
+                continue
+            if sparam.kind is inspect.Parameter.KEYWORD_ONLY:
+                kwarguments[pname] = val
+            else:
+                arguments.append(val)
+    else:
+        arguments = [sym_by_name[p] for p in types]
     tracer.integers |= _integer_names(params)
     keywords = sorted(n for n in tracer.integers if is_isl_keyword(n))
     if keywords:
@@ -8355,7 +8476,9 @@ def trace(kernel: Any, arg_types: Any) -> Term:
     try:
         with _writing_differences(), _answering_branches():
             tracer.root = sys._getframe()
-            _run_every_path(tracer, name, function, arguments, result, post_annotation)
+            _run_every_path(
+                tracer, name, function, arguments, result, post_annotation, kwarguments
+            )
             stmts, calls = tracer.joined()
     except SymbolicBoolError as exc:
         raise TraceError(_branch_in_sum_message(exc)) from exc
@@ -8408,6 +8531,7 @@ def trace(kernel: Any, arg_types: Any) -> Term:
         calls=tuple(tracer.calls),
         evaluations=tracer.evaluations,
         result=None if result is None else result.name,
+        offsets=explicit_offsets,
         binders=_binders_of(tracer),
         callsites=tuple(
             Callsite(
@@ -8441,6 +8565,7 @@ def _run_every_path(
     arguments: Sequence[Any],
     result: SymArr | None,
     annotation: Any,
+    kwarguments: Mapping[str, Any] = (),
 ) -> None:
     """Run the body once per path through its branches.
 
@@ -8465,10 +8590,10 @@ def _run_every_path(
         finished = False
         try:
             if result is None:
-                value = function(*arguments)
+                value = function(*arguments, **dict(kwarguments))
                 line = None
             else:
-                value, line = _returning(function, arguments)
+                value, line = _returning(function, arguments, kwarguments)
             _returned(tracer, name, function, value, result, line, annotation)
             if tracer.loops:
                 # Every loop level is closed by its own iterator raising

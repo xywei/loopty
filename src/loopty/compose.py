@@ -880,41 +880,123 @@ class _Recorder:
 
     def nested(self, program: Any, args: tuple, kwargs: dict) -> Any:
         """Record calls with the citations of their enclosing programs."""
+        from loopty.specialize import push_specialization
+
         enclosing = self.uses
         inherited = {theorem.fact_id for theorem in enclosing}
         self.uses = (
             *enclosing, *(t for t in program.uses if t.fact_id not in inherited)
         )
+        own_consts = getattr(program, "_own_const_params", {})
+        call_kwargs = dict(kwargs)
+        effective_consts = dict(getattr(program, "_const_values", {}))
+        if own_consts:
+            sig = inspect.signature(program.fn)
+            pos_names = [
+                p.name
+                for p in sig.parameters.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            for cname, (spec, _default) in own_consts.items():
+                if cname in call_kwargs:
+                    val = spec.check(call_kwargs[cname], cname)
+                    call_kwargs[cname] = val
+                    effective_consts[cname] = val
+                elif cname in effective_consts and cname not in pos_names[: len(args)]:
+                    call_kwargs[cname] = effective_consts[cname]
         try:
-            return program.fn(*args, **kwargs)
+            with push_specialization(
+                getattr(program, "_type_bindings", {}), effective_consts
+            ):
+                return program.fn(*args, **call_kwargs)
         finally:
             self.uses = enclosing
 
     def call(self, kernel: Any, args: tuple, kwargs: dict, frame: Any) -> None:
         """Record a kernel call, by parameter name, instead of running it."""
-        code = kernel.fn.__code__
-        names = code.co_varnames[: code.co_argcount]
+        from loopty.specialize import active_specialization
+
+        sig = inspect.signature(kernel.fn)
+        consts = getattr(kernel, "const_params", {})
+        all_names = list(sig.parameters)
+        pos_names = [
+            p.name
+            for p in sig.parameters.values()
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        runtime_names = [name for name in all_names if name not in consts]
+        runtime_pos = [name for name in pos_names if name not in consts]
         where = _where(frame)
-        if len(args) > len(names):
+
+        # Allow omitting already-bound positional Const params on specialized kernels
+        bound_const_vals = getattr(kernel, "_const_values", {})
+        if (
+            bound_const_vals
+            and len(args) <= len(runtime_pos)
+            and any(name in consts for name in pos_names[: len(args)])
+        ):
+            target_pos = runtime_pos
+        else:
+            target_pos = pos_names
+
+        if len(args) > len(target_pos):
             raise TraceError(
                 f"{self.name} calls {kernel.__name__} at {where} with "
-                f"{len(args)} arguments; it takes {len(names)}"
+                f"{len(args)} arguments; it takes {len(target_pos)}"
             )
-        bound = dict(zip(names, args, strict=False))
+        bound = dict(zip(target_pos, args, strict=False))
         for key, value in kwargs.items():
-            if key not in names or key in bound:
+            if key not in all_names or key in bound:
                 raise TraceError(
                     f"{self.name} calls {kernel.__name__} at {where} with the "
                     f"argument {key} {'twice' if key in bound else 'it does not take'}"
                 )
             bound[key] = value
-        missing = [name for name in names if name not in bound]
+
+        # Separate Const arguments and inherit active specialization bindings
+        passed_consts: dict[str, Any] = {}
+        runtime_bound: dict[str, Any] = {}
+        for key, value in bound.items():
+            if key in consts:
+                spec, _default = consts[key]
+                passed_consts[key] = spec.check(value, key)
+            else:
+                runtime_bound[key] = value
+
+        missing = [name for name in runtime_names if name not in runtime_bound]
         if missing:
             raise TraceError(
                 f"{self.name} calls {kernel.__name__} at {where} without "
                 f"{', '.join(missing)}"
             )
-        self.events.append(_Call(kernel, bound, where, self.uses))
+
+        active_types, active_consts = active_specialization()
+        spec_types: dict[Any, Any] = {}
+        spec_consts: dict[str, Any] = dict(passed_consts)
+        for dt in getattr(kernel, "unbound_type_params", ()):
+            if dt in active_types:
+                spec_types[dt] = active_types[dt]
+            else:
+                matched = next(
+                    (v for k, v in active_types.items() if k.name == dt.name),
+                    None,
+                )
+                if matched is not None:
+                    spec_types[dt] = matched
+        for cname in getattr(kernel, "unbound_const_params", {}):
+            if cname not in spec_consts and cname in active_consts:
+                spec_consts[cname] = active_consts[cname]
+        if spec_types or spec_consts:
+            kernel = kernel.specialize(spec_types, **spec_consts)
+        self.events.append(_Call(kernel, runtime_bound, where, self.uses))
 
     def declare(
         self, shape: Any, frame: Any, dtype: Any, storage: str, sizes: dict[str, Any]
@@ -988,24 +1070,37 @@ def current_recorder() -> _Recorder | None:
     return _RECORDERS[-1] if _RECORDERS else None
 
 
-def trace_program(program: Any) -> Term:
-    """Run ``program``'s body against placeholders and compose its calls.
-
-    The body gets one :class:`ProgramValue` per parameter. The kernels it calls
-    record their calls rather than run, and a program it calls runs its own
-    body with the same placeholders, so its calls are recorded in place. The
-    recorder is closed before anything is composed, because composing traces
-    the callees, and a callee's body calling a kernel is not the program's
-    call.
-
-    The theorems the program cites (``program.uses``) are offered as
-    hypotheses wherever a requirement is decided, and the facts the program's
-    requirements rest on are named by the ids its own facts give them, which
-    are keyed by its definition (``qualname``, ``module`` and ``line``).
-    """
+def _record_program_body(program: Any) -> tuple[_Recorder, Any]:
+    """Run ``program``'s body against placeholders; return ``(recorder, returned)``."""
     function = program.fn
+    own_consts = getattr(program, "_own_const_params", {})
+    bound_consts = getattr(program, "_const_values", {})
     names: list[str] = []
-    for parameter in inspect.signature(function).parameters.values():
+    const_vals: dict[str, Any] = {}
+    sig = inspect.signature(function)
+    for parameter in sig.parameters.values():
+        if parameter.name in own_consts:
+            if parameter.kind not in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            ):
+                raise TraceError(
+                    f"the program {program.__name__} takes {parameter}, and a "
+                    "Const parameter must be a named parameter"
+                )
+            spec, default = own_consts[parameter.name]
+            if parameter.name in bound_consts:
+                const_vals[parameter.name] = bound_consts[parameter.name]
+            elif default is not inspect.Parameter.empty:
+                const_vals[parameter.name] = spec.check(default, parameter.name)
+            else:
+                raise TraceError(
+                    f"the program {program.__name__} has Const parameter "
+                    f"{parameter.name} with no default; specialize it with "
+                    f".specialize({parameter.name}=...)"
+                )
+            continue
         if parameter.kind not in (
             inspect.Parameter.POSITIONAL_ONLY,
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
@@ -1028,11 +1123,67 @@ def trace_program(program: Any) -> Term:
             )
         names.append(parameter.name)
     recorder = _Recorder(program, names)
+    param_by_name = dict(zip(names, recorder.params, strict=True))
+    pos_args: list[Any] = []
+    kw_args: dict[str, Any] = {}
+    for parameter in sig.parameters.values():
+        val = (
+            const_vals[parameter.name]
+            if parameter.name in const_vals
+            else param_by_name[parameter.name]
+        )
+        if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
+            kw_args[parameter.name] = val
+        else:
+            pos_args.append(val)
     _RECORDERS.append(recorder)
     try:
-        returned = function(*recorder.params)
+        returned = function(*pos_args, **kw_args)
     finally:
         _RECORDERS.pop()
+    return recorder, returned
+
+
+def record_program_param_dtypes(program: Any) -> dict[str, Any]:
+    """Infer ``{program_param: DType}`` by recording calls against placeholders."""
+    from loopty.specialize import push_specialization
+
+    out: dict[str, Any] = {}
+    try:
+        effective_consts = program._effective_const_values()
+        with push_specialization(program._type_bindings, effective_consts):
+            recorder, _ = _record_program_body(program)
+    except Exception:  # noqa: BLE001
+        return out
+    param_names = {p.name for p in recorder.params}
+    for event in recorder.events:
+        if not isinstance(event, _Call):
+            continue
+        callee = getattr(event.kernel, "_origin", None) or event.kernel
+        callee_dtypes = getattr(callee, "_param_dtypes", {})
+        for cparam, dt in callee_dtypes.items():
+            arg = event.bound.get(cparam)
+            if isinstance(arg, ProgramValue) and arg.name in param_names:
+                out.setdefault(arg.name, dt)
+    return out
+
+
+def trace_program(program: Any) -> Term:
+    """Run ``program``'s body against placeholders and compose its calls.
+
+    The body gets one :class:`ProgramValue` per parameter. The kernels it calls
+    record their calls rather than run, and a program it calls runs its own
+    body with the same placeholders, so its calls are recorded in place. The
+    recorder is closed before anything is composed, because composing traces
+    the callees, and a callee's body calling a kernel is not the program's
+    call.
+
+    The theorems the program cites (``program.uses``) are offered as
+    hypotheses wherever a requirement is decided, and the facts the program's
+    requirements rest on are named by the ids its own facts give them, which
+    are keyed by its definition (``qualname``, ``module`` and ``line``).
+    """
+    recorder, returned = _record_program_body(program)
     made = _made_in(returned)
     if made is not None:
         # A program called by this one may return an array it made, which
@@ -1623,7 +1774,7 @@ class _Composer:
                 "the arrays it passes them. Call it inside a kernel, where its "
                 f"call is a value: y[i] = {kernel.__name__}(...)",
             )
-        label = self.label(kernel.__name__)
+        label = self.label(getattr(kernel, "_base_name", kernel.__name__))
         names: dict[str, str] = {}
         exprs: dict[str, Any] = {}
         arrays: dict[str, str] = {}
@@ -1795,7 +1946,7 @@ class _Composer:
         )
         callsites = (
             Callsite(
-                (label,), kernel.__name__, call.where,
+                (label,), getattr(kernel, "_base_name", kernel.__name__), call.where,
                 (*arrays.items(), *((n, names[n]) for n, _ in term.temporaries)),
             ),
             *(
@@ -2005,7 +2156,7 @@ class _Composer:
                         name,
                         writer,
                         owner=arrays[owner],
-                        counts=arrays[family],
+                        counts=arrays.get(family, family),
                     )
                 )
                 self.read_through.add(name)

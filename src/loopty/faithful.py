@@ -1339,16 +1339,26 @@ def sample_arguments(
             arguments[name] = _drawn_function(typ, sizes, rng)
         else:
             arguments[name] = _draw(typ, (), sizes, rng).item()
+    drawn_families: dict[str, np.ndarray] = {}
     for name, typ in ragged:
         if typ.ragged != (False, True):
             raise _NoSample(f"{name} is ragged below its second axis")
         counts_name = getattr(typ.axes[1], "name", None)
         counts = arguments.get(counts_name)
-        if not isinstance(counts, Arr) or counts.numpy().ndim != 1:
-            raise _NoSample(f"the row lengths of {name} are not a drawn array")
-        lengths = counts.numpy()
-        if lengths.dtype.kind not in "iu" or np.any(lengths < 0):
-            raise _NoSample(f"the row lengths {counts_name} of {name} are negative")
+        if counts is None and counts_name is not None and counts_name not in types:
+            nrows = _extent(typ.axes[0], sizes)
+            lengths = drawn_families.get(counts_name)
+            if lengths is None:
+                lengths = rng.integers(0, 4, size=nrows, dtype=np.int64)
+                drawn_families[counts_name] = lengths
+        else:
+            if not isinstance(counts, Arr) or counts.numpy().ndim != 1:
+                raise _NoSample(f"the row lengths of {name} are not a drawn array")
+            lengths = counts.numpy()
+            if lengths.dtype.kind not in "iu" or np.any(lengths < 0):
+                raise _NoSample(
+                    f"the row lengths {counts_name} of {name} are negative"
+                )
         values = _draw(typ.dtype, (int(lengths.sum()),), sizes, rng)
         arguments[name] = Arr.ragged(lengths, values=values)
     for name, (_counts, offsets) in declared_layout(
