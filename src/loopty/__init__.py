@@ -45,7 +45,7 @@ import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 #: When this process imported loopty, on the clock file times are kept in.
 #: A source file changed after it may not be the code the process runs,
@@ -58,6 +58,8 @@ _EXPORTS = {
     "Arr": "loopty.arr",
     "Scratch": "loopty.arr",
     "ArrType": "loopty.term",
+    "Const": "loopty.specialize",
+    "DType": "loopty.specialize",
     "Distinct": "loopty.idx",
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
@@ -66,6 +68,7 @@ _EXPORTS = {
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
     "Program": "loopty.kernel",
+    "Ragged": "loopty.arr",
     "Reduction": "loopty.term",
     "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
@@ -107,6 +110,8 @@ __all__ = [
     "Access",
     "ArrType",
     "Arr",
+    "Const",
+    "DType",
     "Scratch",
     "Distinct",
     "Fin",
@@ -116,6 +121,7 @@ __all__ = [
     "IslOracle",
     "Kernel",
     "Program",
+    "Ragged",
     "Reduction",
     "Rows",
     "Schedule",
@@ -186,7 +192,7 @@ class _Package(ModuleType):
 sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
-    from loopty.arr import Arr
+    from loopty.arr import Arr, Ragged, Scratch
     from loopty.compiled import Rows
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
@@ -198,6 +204,7 @@ if TYPE_CHECKING:
     from loopty.reduction import reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
+    from loopty.specialize import Const, DType
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, Stmt, Term

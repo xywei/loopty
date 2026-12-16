@@ -42,13 +42,23 @@ array; ``Rows.numpy()`` makes the host copy, when one is wanted.
 from __future__ import annotations
 
 import sys
+import weakref
 from collections.abc import Mapping
 from ctypes import addressof, c_char
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
-__all__ = ["Compiled", "Prepared", "Rows", "SlowCall", "compiled_only", "on_a_device"]
+__all__ = [
+    "Compiled",
+    "PolymorphicCompiled",
+    "Prepared",
+    "Rows",
+    "SlowCall",
+    "compiled_only",
+    "on_a_device",
+]
 
 
 class SlowCall(UserWarning):
@@ -239,11 +249,287 @@ def _with_auto_offsets(kernel: Any, lowering: Any) -> Any:
     return kernel.copy(callables_table=type(kernel.callables_table)(callables))
 
 
+def _resolve_opencl_binding(ctx_or_queue: Any) -> tuple[Any, Any, Any]:
+    """Resolve ``ctx_or_queue`` into ``(queue_or_None, context, device_or_None)``.
+
+    Accepts either a ``pyopencl.CommandQueue`` or a ``pyopencl.Context`` without
+    eagerly importing ``pyopencl``.
+    """
+    if ctx_or_queue is None:
+        return None, None, None
+    if hasattr(ctx_or_queue, "context") and hasattr(ctx_or_queue, "device"):
+        return ctx_or_queue, ctx_or_queue.context, ctx_or_queue.device
+    if hasattr(ctx_or_queue, "devices"):
+        devices = ctx_or_queue.devices
+        device = devices[0] if devices else None
+        return None, ctx_or_queue, device
+    raise TypeError(
+        "an OpenCL compiled call expects a pyopencl.Context or "
+        f"pyopencl.CommandQueue, got {type(ctx_or_queue).__name__}"
+    )
+
+
+def _with_variant(
+    kernel: Any,
+    strided_ranks: tuple[tuple[str, int], ...],
+    offset_dtypes: tuple[tuple[str, np.dtype], ...],
+) -> Any:
+    """Build a loopy kernel variant for strided dense arrays and/or int64 offsets."""
+    import loopy as lp
+
+    strided_map = dict(strided_ranks)
+    offset_map = dict(offset_dtypes)
+    updated = False
+    callables = dict(kernel.callables_table)
+    for cname, clbl in callables.items():
+        if not isinstance(clbl, lp.CallableKernel):
+            continue
+        sub = clbl.subkernel
+        new_args = []
+        changed = False
+        for arg in sub.args:
+            if isinstance(arg, lp.ArrayArg):
+                if arg.name in strided_map:
+                    ndim = (
+                        len(arg.shape)
+                        if isinstance(arg.shape, tuple)
+                        else strided_map[arg.name]
+                    )
+                    dim_tags = tuple("stride:auto" for _ in range(ndim))
+                    arg = arg.copy(dim_tags=dim_tags, offset=lp.auto)
+                    changed = True
+                if (
+                    arg.name in offset_map
+                    and np.dtype(arg.dtype) != offset_map[arg.name]
+                ):
+                    arg = arg.copy(dtype=offset_map[arg.name])
+                    changed = True
+            new_args.append(arg)
+        new_temp_vars = dict(sub.temporary_variables)
+        if any(dt == np.dtype(np.int64) for dt in offset_map.values()):
+            # Promote row-length count temporaries derived from int64 offsets if needed
+            for tname, tvar in list(new_temp_vars.items()):
+                if (
+                    tvar.shape == ()
+                    and tvar.dtype is not None
+                    and getattr(tvar.dtype, "numpy_dtype", None) == np.dtype(np.int32)
+                    and tname in {
+                        insn.assignee_name
+                        for insn in sub.instructions
+                        if getattr(insn, "id", "").endswith("_init")
+                        and any(
+                            dep in offset_map for dep in insn.read_dependency_names()
+                        )
+                    }
+                ):
+                    new_temp_vars[tname] = tvar.copy(dtype=np.dtype(np.int64))
+                    changed = True
+        if changed:
+            callables[cname] = clbl.copy(
+                subkernel=sub.copy(args=new_args, temporary_variables=new_temp_vars)
+            )
+            updated = True
+    if not updated:
+        return kernel
+    return kernel.copy(callables_table=type(kernel.callables_table)(callables))
+
+
+def _query_kernel_max_wg(info: Any, device: Any) -> int | None:
+    """Minimum ``CL_KERNEL_WORK_GROUP_SIZE`` across compiled OpenCL kernels."""
+    if device is None or not hasattr(info, "cl_kernels"):
+        return None
+    import pyopencl as cl
+
+    limits: list[int] = []
+    for obj in vars(info.cl_kernels).values():
+        if isinstance(obj, cl.Kernel):
+            try:
+                wg = int(
+                    obj.get_work_group_info(
+                        cl.kernel_work_group_info.WORK_GROUP_SIZE, device
+                    )
+                )
+                if wg > 0:
+                    limits.append(wg)
+            except Exception:  # noqa: BLE001
+                continue
+    return min(limits) if limits else None
+
+
+def _static_local_wg_size(kernel: Any) -> int | None:
+    """Product of constant static local work-group dimensions, if concrete ints."""
+    try:
+        sub = kernel.default_entrypoint
+        _g, local_dims = sub.get_grid_size_upper_bounds_as_exprs(
+            kernel.callables_table
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if not local_dims:
+        return 1
+    total = 1
+    for dim in local_dims:
+        if isinstance(dim, int | np.integer):
+            total *= int(dim)
+        else:
+            return None
+    return total
+
+
+def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
+    """Re-replay ``schedule`` with a split factor ``<= max_wg``, or ``on_groups``."""
+    from loopty.schedule import Schedule, _replaying
+
+    if not isinstance(schedule, Schedule):
+        return None
+    steps = list(schedule._steps)
+    at = list(schedule._steps_at)
+    # Find the last split whose inner child is tagged on items
+    split_indices = [i for i, (m, _a, _kw) in enumerate(steps) if m == "split"]
+    if not split_indices:
+        return None
+    new_wg = 1 << (max_wg.bit_length() - 1) if max_wg >= 1 else 1
+    idx = split_indices[-1]
+    _method, sargs, skwargs = steps[idx]
+    if len(sargs) < 2 or not isinstance(sargs[1], int):
+        return None
+    loop_handle, old_factor = sargs[0], sargs[1]
+    if old_factor <= 1:
+        return None
+    if new_wg >= 2 and new_wg < old_factor:
+        new_steps = list(steps)
+        new_steps[idx] = ("split", (loop_handle, new_wg, *sargs[2:]), skwargs)
+        new_at = list(at)
+    else:
+        # Fall back to on_groups(loop) by dropping split & on_items(loop.inner)
+        # and rewriting on_groups(loop.outer) -> on_groups(loop).
+        new_steps = []
+        new_at = []
+        for i, ((m, a, kw), line) in enumerate(zip(steps, at, strict=True)):
+            if i == idx:
+                continue
+            if m == "on_items" and a and a[0] == loop_handle.inner:
+                continue
+            if m == "on_groups" and a and a[0] == loop_handle.outer:
+                new_steps.append(("on_groups", (loop_handle, *a[1:]), kw))
+                new_at.append(line)
+                continue
+            if m == "tag" and a and isinstance(a[0], Mapping):
+                cleaned = {}
+                for k, v in a[0].items():
+                    if k == loop_handle.inner:
+                        continue
+                    if k == loop_handle.outer:
+                        cleaned[loop_handle] = v
+                    else:
+                        cleaned[k] = v
+                if cleaned:
+                    new_steps.append((m, (cleaned, *a[1:]), kw))
+                    new_at.append(line)
+                continue
+            new_steps.append((m, a, kw))
+            new_at.append(line)
+    rebuilt = Schedule(
+        schedule._source,
+        target=schedule._target,
+        sizes=dict(schedule._sizes),
+        _layouts=dict(schedule._layouts) if schedule._layouts else None,
+    )
+    rebuilt._made_at = schedule._made_at
+    try:
+        return _replaying(rebuilt, new_steps, new_at)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@dataclass
+class _CompiledCore:
+    """Shareable compiled state cached weakly per OpenCL context."""
+
+    term: Any
+    lowering: Any
+    target: str
+    plan: Any
+    offsets_args: dict[str, str]
+    kernel: Any
+    executor: Any
+    device: Any
+    variants: dict[
+        tuple[frozenset[str], tuple[tuple[str, np.dtype], ...]], Any
+    ] = field(default_factory=dict)
+    pads: dict[np.dtype, Any] = field(default_factory=dict)
+    fixed_device: dict[tuple[Any, ...], dict[str, Any]] = field(default_factory=dict)
+
+
+def _inner_context(context: Any) -> Any:
+    """Return a distinct Python wrapper to the same C ``cl_context``.
+
+    Allows ``WeakKeyDictionary[cl.Context, ...]`` entries to hold OpenCL
+    programs/executors without creating a strong reference back to the caller's
+    ``Context`` wrapper object: when the caller drops ``context``, the weak
+    entry evicts immediately and releases the retained C ``cl_context``.
+    """
+    ptr = getattr(context, "int_ptr", None)
+    from_ptr = getattr(type(context), "from_int_ptr", None)
+    if ptr is not None and callable(from_ptr):
+        return from_ptr(ptr, retain=True)
+    return context
+
+
+#: Weak per-OpenCL-context cache of compiled cores.
+_CONTEXT_CACHE: weakref.WeakKeyDictionary[Any, dict[Any, _CompiledCore]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _context_bucket(context: Any) -> dict[Any, _CompiledCore]:
+    """Per-context cache bucket keyed weakly on ``context``."""
+    bucket = _CONTEXT_CACHE.get(context)
+    if bucket is None:
+        bucket = {}
+        _CONTEXT_CACHE[context] = bucket
+    return bucket
+
+
+def _context_cache_key(
+    obj: Any, plan: Any, term: Any, device: Any
+) -> tuple[Any, ...] | None:
+    """Deterministic per-context cache key for an OpenCL schedule or LaunchPlan."""
+    from loopty import build_cache
+    from loopty.schedule import Schedule
+
+    dev_id = getattr(device, "int_ptr", id(device)) if device is not None else None
+    term_digest = build_cache.digest(term)
+    if term_digest is None:
+        return None
+    if plan is not None:
+        return (
+            "plan",
+            term_digest,
+            obj.key if isinstance(obj, Schedule) else "",
+            tuple(sorted(obj._layouts.items())) if isinstance(obj, Schedule) else (),
+            plan.code,
+            dev_id,
+        )
+    if isinstance(obj, Schedule):
+        return (
+            "schedule",
+            term_digest,
+            obj.key,
+            tuple(sorted(obj._layouts.items())),
+            dev_id,
+        )
+    return ("term", term_digest, dev_id)
+
+
 class Compiled:
     """A kernel built once, called on arrays where they are.
 
     Made by :meth:`loopty.schedule.Schedule.compiled`; see the module for
-    what a call does. A call takes the kernel's arguments by name, and
+    what a call does. On OpenCL, accepts either a ``pyopencl.Context`` or a
+    ``pyopencl.CommandQueue`` and shares its compiled build weakly per context.
+    A call takes the kernel's arguments by name, optional ``queue=`` (defaulting
+    to the bound queue or inferred from the first device array), and
     ``wait_for=``, the pyopencl events to wait for before the contract's
     checks and the kernel run; it returns the outputs, the arrays passed for
     them, by name. :attr:`last_event` is the event of the last launch
@@ -269,6 +555,11 @@ class Compiled:
                 f"{term.name} has a parameter called wait_for, which a compiled "
                 "call keeps for the events it waits for. Rename the parameter"
             )
+        if target == "opencl" and "queue" in names:
+            raise TypeError(
+                f"{term.name} has a parameter called queue, which a compiled "
+                "OpenCL call keeps for the command queue. Rename the parameter"
+            )
         self._source = obj
         self._term = term
         self._lowering = lowering
@@ -282,6 +573,9 @@ class Compiled:
         #: moved there, which is the same code at every size (:meth:`_heap`).
         self._heaps: dict[frozenset[str], Any] = {}
         self._pads: dict[np.dtype, Any] = {}
+        self._variants: dict[
+            tuple[frozenset[str], tuple[tuple[str, np.dtype], ...]], Any
+        ] = {}
         #: The key of the last host call whose checks read only their layout,
         #: with its sizes, as one tuple that a call reads and replaces whole,
         #: so that two threads never pair one call's key with another's
@@ -294,16 +588,69 @@ class Compiled:
             if queue is None:
                 raise TypeError(
                     f"{self._display()} runs on an OpenCL device, and a compiled "
-                    "call is bound to the caller's queue: compiled(queue), with a "
-                    "pyopencl.CommandQueue"
+                    "call needs a context or queue: compiled(queue) or "
+                    "compiled(context), with a pyopencl.CommandQueue or "
+                    "pyopencl.Context"
                 )
-            self._queue = queue
-            self._context = queue.context
-            self._kernel = for_device(
-                _with_auto_offsets(kernel, lowering), lowering, queue.device
-            )
-            self._executor = self._kernel.executor(queue.context)
-            self._build(self._executor)
+            bound_queue, context, device = _resolve_opencl_binding(queue)
+            self._queue = bound_queue
+            self._context = context
+            self._device = device
+            cache_key = _context_cache_key(obj, plan, term, device)
+            bucket = _context_bucket(context) if cache_key is not None else None
+            core = bucket.get(cache_key) if bucket is not None else None
+            if core is None:
+                exec_ctx = _inner_context(context)
+                built_kernel = for_device(
+                    _with_auto_offsets(kernel, lowering), lowering, device
+                )
+                built_executor = built_kernel.executor(exec_ctx)
+                info = self._build(built_executor)
+                # WORK_GROUP_SIZE safeguard: never crash with INVALID_WORK_GROUP_SIZE
+                if plan is None and device is not None and info is not None:
+                    cur_source = obj
+                    for _ in range(4):
+                        max_wg = _query_kernel_max_wg(info, device)
+                        req_wg = _static_local_wg_size(built_kernel)
+                        if max_wg is None or req_wg is None or req_wg <= max_wg:
+                            break
+                        rebuilt = _resplit_schedule_for_wg(cur_source, max_wg)
+                        if rebuilt is None:
+                            break
+                        cur_source = rebuilt
+                        with declining():
+                            term, kernel, lowering, _t = _resolve(cur_source)
+                        built_kernel = for_device(
+                            _with_auto_offsets(kernel, lowering), lowering, device
+                        )
+                        built_executor = built_kernel.executor(exec_ctx)
+                        info = self._build(built_executor)
+                        self._term = term
+                        self._lowering = lowering
+                        self._plan = ArgumentPlan(term, lowering)
+                        self._offsets_args = _entry_offsets(term, lowering)
+                core = _CompiledCore(
+                    term=self._term,
+                    lowering=self._lowering,
+                    target=target,
+                    plan=self._plan,
+                    offsets_args=self._offsets_args,
+                    kernel=built_kernel,
+                    executor=built_executor,
+                    device=device,
+                )
+                if cache_key is not None and bucket is not None:
+                    bucket[cache_key] = core
+            else:
+                self._term = core.term
+                self._lowering = core.lowering
+                self._plan = core.plan
+                self._offsets_args = core.offsets_args
+            self._core: _CompiledCore | None = core
+            self._kernel = core.kernel
+            self._executor = core.executor
+            self._variants = core.variants
+            self._pads = core.pads
         else:
             if queue is not None:
                 raise TypeError(
@@ -313,6 +660,8 @@ class Compiled:
                 )
             self._queue = None
             self._context = None
+            self._device = None
+            self._core = None
             self._kernel = kernel
             self._executor = None
             if not term.temporaries:
@@ -324,7 +673,7 @@ class Compiled:
                 from loopty.lower import movable_temporaries
 
                 self._heap(frozenset(movable_temporaries(kernel, term)), None)
-        self._contract = CallContract(dict(term.params), self._queue)
+        self._contract = CallContract(dict(self._term.params), self._queue)
         self._find_probes()
 
     def _find_probes(self) -> None:
@@ -367,7 +716,7 @@ class Compiled:
             return repr(self._source)
         return self._term.name
 
-    def _build(self, executor: Any) -> None:
+    def _build(self, executor: Any) -> Any:
         """Generate and build the code now, where every argument's dtype is known.
 
         loopy builds on the first call otherwise; building here makes the call
@@ -379,13 +728,15 @@ class Compiled:
         from loopty.refusal import naming_the_fix
 
         if getattr(executor, "has_runtime_typed_args", True):
-            return
+            return None
         with declining(), naming_the_fix(self._lowering), _quiet_parameter_finder():
-            executor.translation_unit_info(executor.arg_to_dtype({}))
+            return executor.translation_unit_info(executor.arg_to_dtype({}))
 
     def __repr__(self) -> str:
-        if self._queue is not None:
-            where = f"on {self._queue.device.name.strip()}"
+        if self._device is not None:
+            where = f"on {self._device.name.strip()}"
+        elif self._context is not None:
+            where = "on OpenCL"
         else:
             where = "on the host"
         once = sorted(self._contract.once)
@@ -396,8 +747,13 @@ class Compiled:
 
     @property
     def queue(self) -> Any:
-        """The queue the call enqueues on; ``None`` for a C call."""
+        """Default queue to enqueue on; ``None`` for C or context-bound calls."""
         return self._queue
+
+    @property
+    def context(self) -> Any:
+        """The OpenCL context the call was compiled for; ``None`` for a C call."""
+        return self._context
 
     @property
     def target(self) -> str:
@@ -485,7 +841,7 @@ class Compiled:
         from loopty.schedule import Schedule, definition_of
 
         rows = []
-        where = "on the device" if self._queue is not None else "on the host"
+        where = "on the device" if self._context is not None else "on the host"
         for name in self._plan.names:
             properties = self._contract.properties(name)
             if not properties:
@@ -522,63 +878,142 @@ class Compiled:
 
     # {{{ a call
 
-    def __call__(self, /, wait_for: Any = None, **arguments: Any) -> dict[str, Any]:
+    def _resolve_call_queue(self, queue: Any, supplied: Mapping[str, Any]) -> Any:
+        """Resolve the OpenCL ``CommandQueue`` for a call and validate its context."""
+        if self._context is None:
+            if queue is not None:
+                raise TypeError(
+                    f"{self._display()} runs on the host and does not accept queue="
+                )
+            return None
+        if queue is not None:
+            q_ctx = getattr(queue, "context", None)
+            if q_ctx is None or q_ctx != self._context:
+                raise TypeError(
+                    "the queue passed to this compiled call belongs to another "
+                    "OpenCL context than the one it was compiled for"
+                )
+            return queue
+        if self._queue is not None:
+            return self._queue
+        for value in supplied.values():
+            arr = value.values if isinstance(value, Rows) else value
+            if on_a_device(arr):
+                q = getattr(arr, "queue", None)
+                if q is not None:
+                    if q.context != self._context:
+                        raise TypeError(
+                            "the device array's queue belongs to another OpenCL "
+                            "context than the one this call was compiled for"
+                        )
+                    return q
+        raise TypeError(
+            f"{self._display()} was compiled with an OpenCL Context and no "
+            "default queue: pass queue=... or device arrays with an attached queue"
+        )
+
+    def _variant_executor(
+        self,
+        strided_ranks: tuple[tuple[str, int], ...],
+        offset_dtypes: tuple[tuple[str, np.dtype], ...],
+        base_executor: Any,
+        base_kernel: Any,
+    ) -> Any:
+        """Return the cached executor for ``(strided_ranks, offset_dtypes)``."""
+        if not strided_ranks and not offset_dtypes:
+            return base_executor
+        vkey = (strided_ranks, offset_dtypes)
+        found = self._variants.get(vkey)
+        if found is not None:
+            return found
+        variant_kernel = _with_variant(base_kernel, strided_ranks, offset_dtypes)
+        if self._context is not None:
+            ex = variant_kernel.executor(_inner_context(self._context))
+        else:
+            ex = variant_kernel.executor()
+        self._build(ex)
+        self._variants[vkey] = ex
+        return ex
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
         """Enqueue the kernel on ``arguments``, by name; return the outputs.
 
         The outputs are the arrays passed for them, written in place, by name.
-        On a device the call returns once the kernel is enqueued; see the
-        module.
+        On OpenCL, ``queue=`` overrides the default queue (or supplies one when
+        compiled with a ``pyopencl.Context``); if omitted on a context-bound
+        call, the queue is inferred from the first device array.
         """
+        return self._invoke(queue, wait_for, arguments, skip_contract=False)
+
+    def _invoke(
+        self,
+        queue: Any,
+        wait_for: Any,
+        arguments: Mapping[str, Any],
+        *,
+        skip_contract: bool = False,
+    ) -> dict[str, Any]:
         from loopty.contract import check_arguments, resolve_sizes
         from loopty.executor import _quiet_parameter_finder
         from loopty.isl_reading import declining
         from loopty.refusal import naming_the_fix
 
         term, lowering = self._term, self._lowering
-        supplied = self._supplied(arguments)
-        key = self._layout_key(supplied)
+        q = self._resolve_call_queue(queue, arguments)
+        launch_wait: list[Any] = list(wait_for) if wait_for else []
+        supplied = self._supplied(arguments, q, launch_wait)
+        key = None if skip_contract else self._layout_key(supplied)
         checked = self._checked
+        strided_ranks: tuple[tuple[str, int], ...] = ()
+        offset_dtypes: tuple[tuple[str, np.dtype], ...] = ()
         if key is not None and checked is not None and checked[0] == key:
             # The checks read nothing but what the key holds, and passed on it.
-            sizes = checked[1]
+            sizes, strided_ranks, offset_dtypes = checked[1], checked[2], checked[3]
         else:
-            self._require_layout(supplied)
-            contract = self._contract
-            contract.wait_for = wait_for
-            try:
+            strided_ranks, offset_dtypes = self._require_layout(supplied)
+            if not skip_contract:
                 check_arguments(
                     dict(term.params),
                     supplied,
                     self._offsets_args,
                     written=lowering.results,
                     deferred_counts=term.deferred_counts,
-                    checks=contract,
+                    checks=self._contract.for_call(
+                        queue=q, wait_for=launch_wait or None
+                    ),
                 )
-            finally:
-                contract.wait_for = None
             sizes = resolve_sizes(dict(term.params), supplied)
             if key is not None:
-                self._checked = (key, sizes)
-        sized = self._sized_at(sizes, supplied)
+                self._checked = (key, sizes, strided_ranks, offset_dtypes)
+        sized = self._sized_at(sizes, supplied, q)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)
             self._refuse_on_values(supplied)
-        call, flags = self._call(supplied, sized)
-        executor = sized.get("executor") or self._executor
+        call, flags = self._call(supplied, sized, q, launch_wait)
+        base_executor = sized.get("executor") or self._executor
+        base_kernel = sized.get("kernel") or self._kernel
+        executor = self._variant_executor(
+            strided_ranks, offset_dtypes, base_executor, base_kernel
+        )
         with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
-            if self._queue is not None:
-                event, _out = executor(self._queue, wait_for=wait_for, **call)
+            if self._context is not None:
+                event, _out = executor(q, wait_for=launch_wait or None, **call)
                 self.last_event = event
             else:
                 executor(**call)
                 self.last_event = None
-        for flag, message in lowering.checks.items():
-            held = flags[flag]
-            raised = held.get() if self._queue is not None else held
-            if np.asarray(raised).reshape(-1)[0]:
-                # A checked point of a program: the statements after it did not
-                # run, as natively.
-                raise ValueError(message)
+        if lowering.checks:
+            if self._context is not None and self.last_event is not None:
+                self.last_event.wait()
+            for flag, message in lowering.checks.items():
+                held = flags[flag]
+                raised = held.get(queue=q) if self._context is not None else held
+                if np.asarray(raised).reshape(-1)[0]:
+                    # A checked point of a program: the statements after it did not
+                    # run, as natively.
+                    raise ValueError(message)
         return {name: supplied[name] for name in lowering.results}
 
     def _layout_key(self, supplied: Mapping[str, Any]) -> tuple[Any, ...] | None:
@@ -595,7 +1030,7 @@ class Compiled:
         """
         from loopty.term import ArrType
 
-        if self._queue is not None:
+        if self._context is not None:
             return None
         parts: list[Any] = []
         for name, value in supplied.items():
@@ -638,7 +1073,7 @@ class Compiled:
         prepared call would not ask again (an access the facts leave to the
         values): make that ordinary call instead.
         """
-        if self._queue is not None:
+        if self._context is not None:
             raise ValueError(
                 f"{self._display()} runs on a device; prepare() is for a host "
                 "build. A device call enqueues on its queue already"
@@ -649,7 +1084,7 @@ class Compiled:
         from loopty.refusal import naming_the_fix
 
         term, lowering = self._term, self._lowering
-        supplied = self._supplied(arguments)
+        supplied = self._supplied(arguments, None, [])
         self._require_layout(supplied)
         check_arguments(
             dict(term.params),
@@ -660,14 +1095,14 @@ class Compiled:
             checks=self._contract,
         )
         sizes = resolve_sizes(dict(term.params), supplied)
-        sized = self._sized_at(sizes, supplied)
+        sized = self._sized_at(sizes, supplied, None)
         if sized["refusal"] is _NEEDS_VALUES:
             raise ValueError(
                 f"{self._display()}: at these sizes a call's safety rests on its "
                 "argument values, which a prepared call would not check again: "
                 "make an ordinary call"
             )
-        call, flags = self._call(supplied, sized)
+        call, flags = self._call(supplied, sized, None, [])
         executor = sized.get("executor") or self._executor
         prepared = Prepared(
             self._display(),
@@ -684,7 +1119,9 @@ class Compiled:
         prepared._layout_only = self._layout_key(supplied) is not None
         return prepared
 
-    def _supplied(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    def _supplied(
+        self, arguments: Mapping[str, Any], queue: Any, launch_wait: list[Any]
+    ) -> dict[str, Any]:
         """The arguments by parameter, with a rule's result made; refuse a stray one."""
         plan = self._plan
         unknown = [name for name in arguments if name not in plan.names]
@@ -697,10 +1134,12 @@ class Compiled:
         result = self._term.result
         if result is not None and result not in supplied:
             dtype = plan.dtypes.get(result, np.dtype(np.float64))
-            if self._queue is not None:
+            if self._context is not None:
                 import pyopencl.array as cla
 
-                supplied[result] = cla.zeros(self._queue, 1, dtype)
+                buf = cla.zeros(queue, 1, dtype)
+                launch_wait.extend(getattr(buf, "events", ()))
+                supplied[result] = buf
             else:
                 supplied[result] = np.zeros(1, dtype)
         missing = [
@@ -715,21 +1154,33 @@ class Compiled:
             )
         return supplied
 
-    def _require_layout(self, supplied: Mapping[str, Any]) -> None:
-        """Refuse an argument the kernel would need converted or copied to read.
+    def _is_count_free_ragged(self, name: str) -> bool:
+        from loopty.contract import counts_family
+        from loopty.term import ArrType
 
-        Each array has to be where the call runs, of the dtype its parameter
-        is lowered to, and one contiguous block (on OpenCL, contiguous views
-        starting at an element-aligned offset in their buffer are supported
-        without copying); a ragged one is a :class:`Rows` (or, on the host, a
-        ragged :class:`~loopty.arr.Arr`), whose offsets are of the dtype the
-        kernel reads a row's start as.
+        typ = self._plan.types.get(name)
+        if not isinstance(typ, ArrType) or not any(typ.ragged):
+            return False
+        family = counts_family(typ)
+        return family is not None and family not in self._plan.types
+
+    def _require_layout(
+        self, supplied: Mapping[str, Any]
+    ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, np.dtype], ...]]:
+        """Validate argument layouts and return ``(strided_ranks, offset_dtypes)``.
+
+        On OpenCL, dense ``pyopencl.array.Array`` views with element-aligned
+        offsets and strides (positive or negative) are accepted via lazy
+        strided kernel specialization, and synthetic ragged offsets accept both
+        ``int32`` and ``int64``.
         """
         from loopty.arr import Arr
         from loopty.term import ArrType
 
         plan = self._plan
-        device = self._queue is not None
+        device = self._context is not None
+        strided: dict[str, int] = {}
+        offset_overrides: dict[str, np.dtype] = {}
         for name, typ in plan.types.items():
             if name not in supplied or plan.set_aside(name):
                 continue
@@ -757,10 +1208,22 @@ class Compiled:
                         "compiled call takes a ragged argument as "
                         f"Rows(values, offsets=offsets){self._here()}"
                     )
-                self._require_array(name, values, typ)
+                self._require_array(name, values, typ, allow_strided=False)
                 explicit = self._lowering.ragged.get(name)
                 if explicit is not None and explicit not in supplied:
-                    self._require_offsets(name, offsets, plan.dtypes.get(explicit))
+                    synthetic = explicit not in plan.types
+                    want_off = plan.dtypes.get(explicit)
+                    got_off = self._require_offsets(
+                        name, offsets, want_off, synthetic=synthetic
+                    )
+                    if want_off is not None and got_off != want_off:
+                        prev = offset_overrides.get(explicit)
+                        if prev is not None and prev != got_off:
+                            raise TypeError(
+                                f"ragged arguments sharing {explicit} have mixed "
+                                f"offset dtypes ({prev} and {got_off})"
+                            )
+                        offset_overrides[explicit] = got_off
                 continue
             if isinstance(value, Rows):
                 raise TypeError(
@@ -774,20 +1237,27 @@ class Compiled:
                         "has no ragged axis: pass its array"
                     )
                 value = value.numpy()
-            self._require_array(name, value, typ)
+            if self._require_array(name, value, typ, allow_strided=device):
+                strided[name] = len(typ.axes)
+        return tuple(sorted(strided.items())), tuple(sorted(offset_overrides.items()))
 
     def _here(self) -> str:
-        if self._queue is not None:
+        if self._context is not None:
             return ", both arrays on the queue's device"
         return ", both numpy arrays"
 
-    def _require_array(self, name: str, array: Any, typ: Any) -> None:
-        """Refuse ``array`` for ``name`` unless the kernel reads it as it is."""
-        device = self._queue is not None
+    def _require_array(
+        self, name: str, array: Any, typ: Any, *, allow_strided: bool = False
+    ) -> bool:
+        """Validate ``array`` for ``name``; return if strided dispatch is needed."""
+        device = self._context is not None
         if device and not on_a_device(array):
+            dev_name = (
+                self._device.name.strip() if self._device is not None else "OpenCL"
+            )
             raise TypeError(
                 f"the argument {name} is {self._what(array)}, and this call runs on "
-                f"{self._queue.device.name.strip()}: pass an array on the device, "
+                f"{dev_name}: pass an array on the device, "
                 f"pyopencl.array.to_device(queue, {name}), made once and kept"
             )
         if not device and not isinstance(array, np.ndarray):
@@ -800,13 +1270,22 @@ class Compiled:
         got = np.dtype(array.dtype)
         if want is not None and got != want:
             raise TypeError(self._dtype_refusal(name, got, want, typ))
-        if not array.flags.c_contiguous:
-            raise TypeError(
-                f"the argument {name} is strided, not one contiguous block, and the "
-                f"kernel reads {name} as a contiguous array. A compiled call does "
-                f"not copy its arguments: pass a contiguous array (an output "
-                f"written into a copy would not reach {name})"
-            )
+        is_strided = not array.flags.c_contiguous
+        if is_strided:
+            if not allow_strided:
+                raise TypeError(
+                    f"the argument {name} is strided, not one contiguous block, and "
+                    f"the kernel reads {name} as a contiguous array. A compiled call "
+                    f"does not copy its arguments: pass a contiguous array (an output "
+                    f"written into a copy would not reach {name})"
+                )
+            for axis, stride in enumerate(array.strides):
+                if int(stride) % got.itemsize:
+                    raise TypeError(
+                        f"the argument {name} has stride {stride} bytes on axis "
+                        f"{axis}, which is not aligned to its {got} element size "
+                        f"({got.itemsize} bytes)"
+                    )
         if device:
             self._require_device_offset(name, array, got)
             if array.context != self._context:
@@ -814,6 +1293,7 @@ class Compiled:
                     f"the argument {name} is in another OpenCL context than the "
                     "queue this call was compiled for: make it with that queue"
                 )
+        return is_strided
 
     @staticmethod
     def _require_device_offset(label: str, array: Any, dtype: np.dtype) -> None:
@@ -864,33 +1344,45 @@ class Compiled:
             f"{fix}"
         )
 
-    def _require_offsets(self, name: str, offsets: Any, want: np.dtype | None) -> None:
+    def _require_offsets(
+        self,
+        name: str,
+        offsets: Any,
+        want: np.dtype | None,
+        *,
+        synthetic: bool = False,
+    ) -> np.dtype:
         got = np.dtype(offsets.dtype)
+        flex = synthetic and (
+            self._context is not None or self._is_count_free_ragged(name)
+        )
         if want is not None and got != want:
-            raise TypeError(
-                f"the offsets of {name} are {got}, and the kernel reads where a "
-                f"row of {name} starts as {want}. A compiled call does not convert "
-                f"its arguments, which would be a copy: pass the offsets as "
-                f"{want}, offsets.astype(np.{want.name}), made once and kept"
-            )
+            if not (flex and got in (np.dtype(np.int32), np.dtype(np.int64))):
+                raise TypeError(
+                    f"the offsets of {name} are {got}, and the kernel reads where a "
+                    f"row of {name} starts as {want}. A compiled call does not convert "
+                    f"its arguments, which would be a copy: pass the offsets as "
+                    f"{want}, offsets.astype(np.{want.name}), made once and kept"
+                )
         if not offsets.flags.c_contiguous:
             raise TypeError(
                 f"the offsets of {name} are strided, not one contiguous block; "
                 "a compiled call does not copy its arguments: pass a contiguous "
                 "array"
             )
-        if self._queue is not None:
+        if self._context is not None:
             self._require_device_offset(f"offsets of {name}", offsets, got)
             if offsets.context != self._context:
                 raise TypeError(
                     f"the offsets of {name} are in another OpenCL context than the "
                     "queue this call was compiled for: make them with that queue"
                 )
+        return got
 
     def _require_domain(self, name: str, typ: Any, value: Any) -> None:
         from loopty.arr import Arr
 
-        if self._queue is not None:
+        if self._context is not None:
             raise TypeError(
                 f"the argument {name} is an array over the domain {typ.domain}, "
                 "which a compiled call on a device does not take yet: its cells "
@@ -906,7 +1398,7 @@ class Compiled:
     # {{{ what the sizes decide, kept per size
 
     def _sized_at(
-        self, sizes: Mapping[str, int], supplied: Mapping[str, Any]
+        self, sizes: Mapping[str, int], supplied: Mapping[str, Any], queue: Any
     ) -> dict[str, Any]:
         """What a call at ``sizes`` needs beside its arrays, made once per size.
 
@@ -929,7 +1421,7 @@ class Compiled:
         kept = self._sized.get(key)
         if kept is not None:
             return kept
-        made = self._make_sized(sizes, supplied, aside)
+        made = self._make_sized(sizes, supplied, aside, queue)
         if len(self._sized) >= _SIZED_KEPT:
             # Made again at little cost: the build, the walk's typing and the
             # executors are kept apart from the sizes.
@@ -938,7 +1430,11 @@ class Compiled:
         return made
 
     def _make_sized(
-        self, sizes: Mapping[str, int], supplied: Mapping[str, Any], aside: bool
+        self,
+        sizes: Mapping[str, int],
+        supplied: Mapping[str, Any],
+        aside: bool,
+        queue: Any,
     ) -> dict[str, Any]:
         from loopty.contract import made_extents, made_fibers
         from loopty.executor import (
@@ -979,22 +1475,26 @@ class Compiled:
         if refused is _NEEDS_VALUES:
             made["replayed_for"] = replayed_for
             made["replayed_because"] = replayed_because
-        if self._queue is not None:
+        if self._context is not None:
             import pyopencl.array as cla
 
-            made["fixed"] = {
-                name: cla.to_device(self._queue, value)
-                if isinstance(value, np.ndarray) else value
-                for name, value in fixed.items()
-            }
+            dev_fixed: dict[str, Any] = {}
+            for name, value in fixed.items():
+                if isinstance(value, np.ndarray):
+                    dev_arr = cla.to_device(queue, value)
+                    dev_fixed[name] = dev_arr
+                else:
+                    dev_fixed[name] = value
+            made["fixed"] = dev_fixed
             return made
         made["fixed"] = fixed
         if term.temporaries:
             lengths = {
                 arg: fixed[arg] for arg in lowering.temporary_sizes.values()
             }
-            _kernel, heap = _off_the_stack(self._kernel, term, supplied, lengths)
+            heap_kernel, heap = _off_the_stack(self._kernel, term, supplied, lengths)
             made["heap"] = heap
+            made["kernel"] = heap_kernel
             made["executor"] = self._heap(frozenset(heap), (supplied, lengths))
         return made
 
@@ -1129,7 +1629,7 @@ class Compiled:
         from loopty.isl_reading import declining
         from loopty.refusal import refuse_where_native_does
 
-        if self._queue is not None:
+        if self._context is not None:
             raise ValueError(
                 f"{self._term.name} has an access or a conversion whose safety "
                 "its argument values decide at these sizes, which the native "
@@ -1155,19 +1655,25 @@ class Compiled:
     # {{{ the kernel's arguments
 
     def _call(
-        self, supplied: Mapping[str, Any], sized: Mapping[str, Any]
+        self,
+        supplied: Mapping[str, Any],
+        sized: Mapping[str, Any],
+        queue: Any,
+        launch_wait: list[Any],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """The kernel's arguments for one call, and the flags of its checked points.
 
         :meth:`loopty.executor.ArgumentPlan.host_call` without a conversion:
         each array as it was passed, a :class:`Rows` as its values and its
-        offsets, an :class:`~loopty.arr.Arr` as its buffer.
+        offsets, an :class:`~loopty.arr.Arr` as its buffer. Helper device
+        allocations/transfers append their events to ``launch_wait`` for
+        out-of-order queue safety.
         """
         from loopty.arr import Arr
         from loopty.executor import _as_scalar
 
         plan, lowering = self._plan, self._lowering
-        device = self._queue is not None
+        device = self._context is not None
         call: dict[str, Any] = {}
         for name, value in supplied.items():
             if plan.set_aside(name):
@@ -1201,17 +1707,25 @@ class Compiled:
                 call[name] = value
             else:
                 call[name] = _as_scalar(value, plan.dtypes.get(name))
-        call.update(sized["fixed"])
+        for fname, fval in sized["fixed"].items():
+            if device and on_a_device(fval):
+                launch_wait.extend(getattr(fval, "events", ()))
+            call[fname] = fval
         for name, owner in self._term.stored_counts:
             if name in plan.declared:
-                call[name] = self._row_lengths(name, owner, supplied)
+                lengths = self._row_lengths(name, owner, supplied, queue, launch_wait)
+                if device and on_a_device(lengths):
+                    launch_wait.extend(getattr(lengths, "events", ()))
+                call[name] = lengths
         flags: dict[str, Any] = {}
         for flag in lowering.checks:
             dtype = plan.dtypes.get(flag, np.dtype(np.int32))
             if device:
                 import pyopencl.array as cla
 
-                flags[flag] = cla.zeros(self._queue, 1, dtype)
+                buf = cla.zeros(queue, 1, dtype)
+                launch_wait.extend(getattr(buf, "events", ()))
+                flags[flag] = buf
             else:
                 flags[flag] = np.zeros(1, dtype)
             call[flag] = flags[flag]
@@ -1225,22 +1739,32 @@ class Compiled:
                 # An empty flat buffer is given one inert cell, which no index
                 # reaches (loopty.executor._pad_empty_arrays); the caller's
                 # array stays as it was passed.
-                call[name] = self._pad(np.dtype(value.dtype))
+                pad = self._pad(np.dtype(value.dtype), queue)
+                if device and on_a_device(pad):
+                    launch_wait.extend(getattr(pad, "events", ()))
+                call[name] = pad
         return call, flags
 
-    def _pad(self, dtype: np.dtype) -> Any:
+    def _pad(self, dtype: np.dtype, queue: Any = None) -> Any:
         pad = self._pads.get(dtype)
         if pad is None:
-            if self._queue is not None:
+            if self._context is not None:
                 import pyopencl.array as cla
 
-                pad = cla.zeros(self._queue, 1, dtype)
+                pad = cla.zeros(queue, 1, dtype)
             else:
                 pad = np.zeros(1, dtype)
             self._pads[dtype] = pad
         return pad
 
-    def _row_lengths(self, name: str, owner: str, supplied: Mapping[str, Any]) -> Any:
+    def _row_lengths(
+        self,
+        name: str,
+        owner: str,
+        supplied: Mapping[str, Any],
+        queue: Any,
+        launch_wait: list[Any],
+    ) -> Any:
         """The physical row lengths of the ragged ``owner``, for a program's check."""
         from loopty.arr import Arr
         from loopty.device_contract import row_lengths
@@ -1248,7 +1772,7 @@ class Compiled:
         value = supplied[owner]
         dtype = self._plan.dtypes.get(name, np.dtype(np.int64))
         if isinstance(value, Rows) and value.on_device:
-            return row_lengths(self._queue, value, dtype)
+            return row_lengths(queue, value, dtype, wait_for=launch_wait or None)
         if isinstance(value, Rows):
             return np.diff(value.offsets).astype(dtype)
         if isinstance(value, Arr) and value.is_ragged:
@@ -1256,6 +1780,179 @@ class Compiled:
         raise ValueError(f"the ragged argument {owner} needs its physical row offsets")
 
     # }}}
+
+
+class PolymorphicCompiled:
+    """Auto-dispatching compiled callable for generic ``DType`` / ``Const`` schedules.
+
+    Exposes the same interface as :class:`Compiled`:
+    ``__call__(..., queue=..., wait_for=..., **args)``, ``.checking_once(...)``,
+    ``.last_event``, and ``.specialize(...)``. Concrete specializations are
+    inferred from runtime arguments and cached lazily per
+    ``(context, device, dtypes, consts)``.
+    """
+
+    def __init__(
+        self,
+        schedule: Any,
+        ctx_or_queue: Any = None,
+        *,
+        _once: tuple[str, ...] = (),
+    ) -> None:
+        self._schedule = schedule
+        self._source = schedule._source
+        self._target = schedule.target
+        self._ctx_or_queue = ctx_or_queue
+        self._once = tuple(_once)
+        self._cache: dict[tuple[Any, ...], Compiled] = {}
+        self.last_event: Any = None
+        if self._target == "opencl":
+            if ctx_or_queue is None:
+                raise TypeError(
+                    f"{schedule!r} runs on an OpenCL device, and a compiled "
+                    "call needs a context or queue: compiled(queue) or "
+                    "compiled(context), with a pyopencl.CommandQueue or "
+                    "pyopencl.Context"
+                )
+            bound_queue, context, device = _resolve_opencl_binding(ctx_or_queue)
+            self._queue = bound_queue
+            self._context = context
+            self._device = device
+        else:
+            if ctx_or_queue is not None:
+                raise TypeError(
+                    f"{schedule!r} is a C schedule and runs on the host, "
+                    "where no queue is needed: compiled(). Retarget it to run on "
+                    "the queue's device: schedule.retarget('opencl').compiled(queue)"
+                )
+            self._queue = None
+            self._context = None
+            self._device = None
+
+    @property
+    def queue(self) -> Any:
+        return self._queue
+
+    @property
+    def context(self) -> Any:
+        return self._context
+
+    @property
+    def target(self) -> str:
+        return self._target
+
+    def __repr__(self) -> str:
+        if self._device is not None:
+            where = f"on {self._device.name.strip()}"
+        elif self._context is not None:
+            where = "on OpenCL"
+        else:
+            where = "on the host"
+        once = sorted(self._once)
+        checking = f", checking {', '.join(once)} once per buffer" if once else ""
+        return f"<compiled {self._schedule!r} {where}{checking}>"
+
+    def checking_once(self, *names: str) -> PolymorphicCompiled:
+        """Return a copy forwarding ``checking_once(*names)`` to specializations."""
+        merged = tuple(dict.fromkeys((*self._once, *names)))
+        return PolymorphicCompiled(
+            self._schedule, self._ctx_or_queue, _once=merged
+        )
+
+    def specialize(
+        self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
+    ) -> Compiled | PolymorphicCompiled:
+        """Bind some or all ``DType`` / ``Const`` parameters and compile."""
+        spec_sched = self._schedule.specialize(mapping, **bindings)
+        compiled = spec_sched.compiled(self._ctx_or_queue)
+        if self._once:
+            compiled = compiled.checking_once(*self._once)
+        return compiled
+
+    def _get_compiled(
+        self, type_bindings: Mapping[Any, Any], const_values: Mapping[str, Any]
+    ) -> Compiled:
+        key = (
+            tuple(sorted((dt.name, val) for dt, val in type_bindings.items())),
+            tuple(sorted(const_values.items())),
+        )
+        found = self._cache.get(key)
+        if found is not None:
+            return found
+        spec_sched = self._schedule.specialize(type_bindings, **const_values)
+        compiled = Compiled(spec_sched, self._ctx_or_queue)
+        if self._once:
+            compiled = compiled.checking_once(*self._once)
+        self._cache[key] = compiled
+        return compiled
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        import inspect
+
+        from loopty.specialize import infer_type_bindings
+
+        source = self._source
+        unbound_consts = source.unbound_const_params
+        unbound_types = source.unbound_type_params
+
+        call_args = dict(arguments)
+        const_vals: dict[str, Any] = {}
+        for cname, (spec, default) in unbound_consts.items():
+            if cname in call_args:
+                const_vals[cname] = spec.check(call_args.pop(cname), cname)
+            elif default is not inspect.Parameter.empty:
+                const_vals[cname] = default
+            else:
+                raise TypeError(
+                    f"{source.qualname} requires Const argument {cname}"
+                )
+
+        param_dtypes = source._param_dtypes
+        type_bindings = infer_type_bindings(unbound_types, param_dtypes, call_args)
+        spec_compiled = self._get_compiled(type_bindings, const_vals)
+
+        # Promote read-only integer array inputs when bound DType is floating/complex.
+        # NEVER silently copy a written output array.
+        launch_wait: list[Any] = list(wait_for) if wait_for else []
+        written = set(spec_compiled._lowering.results)
+        q = None
+        for pname, dt in param_dtypes.items():
+            if pname in written or pname not in call_args or dt not in type_bindings:
+                continue
+            want = spec_compiled._plan.dtypes.get(pname)
+            if want is None or want.kind not in ("f", "c"):
+                continue
+            val = call_args[pname]
+            if isinstance(val, Rows):
+                if np.dtype(val.values.dtype).kind in ("i", "u"):
+                    if val.on_device:
+                        if q is None:
+                            q = spec_compiled._resolve_call_queue(queue, call_args)
+                        promoted = val.values.astype(want, queue=q)
+                        launch_wait.extend(getattr(promoted, "events", ()))
+                        call_args[pname] = Rows(promoted, offsets=val.offsets)
+                    else:
+                        call_args[pname] = Rows(
+                            np.asarray(val.values, dtype=want), offsets=val.offsets
+                        )
+            elif on_a_device(val):
+                if np.dtype(val.dtype).kind in ("i", "u"):
+                    if q is None:
+                        q = spec_compiled._resolve_call_queue(queue, call_args)
+                    promoted = val.astype(want, queue=q)
+                    launch_wait.extend(getattr(promoted, "events", ()))
+                    call_args[pname] = promoted
+            elif isinstance(val, np.ndarray):
+                if val.dtype.kind in ("i", "u"):
+                    call_args[pname] = np.asarray(val, dtype=want)
+
+        out = spec_compiled(
+            queue=queue, wait_for=launch_wait or None, **call_args
+        )
+        self.last_event = spec_compiled.last_event
+        return out
 
 
 def _bind_host(executor, call):

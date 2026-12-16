@@ -382,11 +382,14 @@ def test_opencl_refuses_strided_and_unaligned_views_and_overlapping_subbuffers(
         .on_groups(complex_scalar_scale.i)
         .compiled(queue)
     )
-    buf = cla.zeros(queue, 12, np.complex128)
+    # Strided OpenCL dense views are supported zero-copy in 0.8.0
+    host = (np.arange(12) + 1j * np.arange(12, 24)).astype(np.complex128)
+    buf = cla.to_device(queue, host)
     strided = buf[::2]
     assert not strided.flags.c_contiguous
-    with pytest.raises(TypeError, match="strided, not one contiguous block"):
-        call(x=strided, alpha=1.0 + 0j, y=cla.zeros(queue, 6, np.complex128))
+    out = cla.zeros(queue, 6, np.complex128)
+    call(x=strided, alpha=2.0 - 1.0j, y=out)
+    np.testing.assert_allclose(out.get(), (2.0 - 1.0j) * host[::2], rtol=1e-12)
 
     # Unaligned byte offset (offset=1 on 16-byte complex128)
     raw = cla.zeros(queue, 80, np.uint8)

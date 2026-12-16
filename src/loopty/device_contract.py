@@ -122,6 +122,53 @@ def offsets_shared_message(name: str, owner: str) -> str:
     )
 
 
+def _array_identity(array: Any) -> tuple[tuple[Any, ...], Any]:
+    """Slice-stable identity ``(key, owner)`` for ``checking_once`` caching.
+
+    For a device array, keys by ``(base_data.int_ptr, offset, shape, strides,
+    dtype)`` paired with ``base_data`` so repeated zero-copy slices (``buf[:n]``)
+    match without re-triggering synchronous host-device reductions.
+    """
+    if on_a_device(array):
+        base = getattr(array, "base_data", None)
+        ptr = getattr(base, "int_ptr", id(base)) if base is not None else id(array)
+        key = (
+            "dev",
+            ptr,
+            int(getattr(array, "offset", 0)),
+            tuple(int(s) for s in array.shape),
+            tuple(int(s) for s in array.strides),
+            np.dtype(array.dtype).str,
+        )
+        return key, base if base is not None else array
+    if isinstance(array, np.ndarray):
+        owner = array.base if array.base is not None else array
+        key = (
+            "host",
+            array.__array_interface__["data"][0],
+            tuple(int(s) for s in array.shape),
+            tuple(int(s) for s in array.strides),
+            array.dtype.str,
+        )
+        return key, owner
+    return ("obj", id(array)), array
+
+
+def _same_owner(previous: Any, current: Any) -> bool:
+    if previous is current:
+        return True
+    if (
+        previous is None
+        or isinstance(current, np.ndarray)
+        or isinstance(previous, np.ndarray)
+    ):
+        return False
+    try:
+        return bool(previous == current)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _reference(value: Any) -> Callable[[], Any]:
     """A reference to ``value`` that does not keep it alive, where one can be made."""
     try:
@@ -183,6 +230,17 @@ class CallContract:
     def checking_once(self, names: Iterable[str]) -> CallContract:
         """A contract like this one that checks ``names`` once per buffer."""
         return CallContract(self.types, self.queue, self.once | frozenset(names))
+
+    def for_call(self, *, queue: Any = None, wait_for: Any = None) -> CallContract:
+        """A per-call view binding ``queue`` and ``wait_for`` without mutating self."""
+        view = CallContract.__new__(CallContract)
+        view.types = self.types
+        view.queue = queue if queue is not None else self.queue
+        view.once = self.once
+        view.wait_for = wait_for
+        view.runs = self.runs
+        view._seen = self._seen
+        return view
 
     # {{{ what is checked, in words
 
@@ -254,23 +312,32 @@ class CallContract:
             arrays, bounds = self._companions(
                 name, supplied, offsets_args, sizes, extents
             )
-            keys[name] = (arrays, bounds)
+            keys[name] = (
+                tuple(_array_identity(array) for array in arrays),
+                bounds,
+            )
             seen = self._seen.get(name)
+            cur_identities = keys[name][0]
             if (
                 seen is not None
                 and seen[1] == bounds
-                and len(seen[0]) == len(arrays)
+                and len(seen[0]) == len(cur_identities)
                 and all(
-                    ref() is array
-                    for ref, array in zip(seen[0], arrays, strict=True)
+                    prev_key == cur_key and _same_owner(prev_ref(), cur_owner)
+                    for (prev_key, prev_ref), (cur_key, cur_owner) in zip(
+                        seen[0], cur_identities, strict=True
+                    )
                 )
             ):
                 assumed.add(name)
         return frozenset(assumed), keys
 
     def _remember(self, keys: Mapping[str, Any]) -> None:
-        for name, (arrays, bounds) in keys.items():
-            self._seen[name] = (tuple(_reference(array) for array in arrays), bounds)
+        for name, (identities, bounds) in keys.items():
+            self._seen[name] = (
+                tuple((key, _reference(owner)) for key, owner in identities),
+                bounds,
+            )
 
     # }}}
 
@@ -281,6 +348,9 @@ class CallContract:
         offsets_args: Mapping[str, str] | None,
         written: Iterable[str] | None,
         deferred_counts: Iterable[str] = (),
+        *,
+        queue: Any = None,
+        wait_for: Any = None,
     ) -> None:
         """Check ``supplied`` against ``types`` where the arrays are; raise if not."""
         offsets_args = dict(offsets_args or {})
@@ -299,9 +369,12 @@ class CallContract:
             if isinstance(typ, ArrType) and name in supplied and name not in assumed
         ]
         if device:
+            effective_queue = queue if queue is not None else self.queue
+            effective_wait = wait_for if wait_for is not None else self.wait_for
             _on_the_device(
                 self, types, supplied, offsets_args, written, deferred_counts,
                 assumed, sizes, extents,
+                queue=effective_queue, wait_for=effective_wait,
             )
         else:
             _on_the_host(
@@ -407,16 +480,33 @@ def _offsets_unshared(
 
 
 def _extent(array: Any) -> tuple[Any, int, int] | None:
-    """``(buffer, start, stop)`` in bytes of a device array; ``None`` if empty."""
+    """``(buffer, low, high)`` in bytes of a device array; ``None`` if empty.
+
+    Computes the true byte span across positive and negative strides::
+
+        low  = offset + sum(min(0, s * (n - 1)))
+        high = offset + sum(max(0, s * (n - 1))) + itemsize
+    """
     base = getattr(array, "base_data", None)
     if base is None or not array.nbytes:
         return None
-    start = int(getattr(array, "offset", 0))
+    offset = int(getattr(array, "offset", 0))
     parent = getattr(base, "associated_memobject", None)
     if parent is not None:
-        start += int(getattr(base, "offset", 0))
+        offset += int(getattr(base, "offset", 0))
         base = parent
-    return getattr(base, "int_ptr", id(base)), start, start + int(array.nbytes)
+    shape = tuple(int(s) for s in array.shape)
+    strides = tuple(int(s) for s in array.strides)
+    itemsize = int(np.dtype(array.dtype).itemsize)
+    low = offset + sum(
+        min(0, s * (n - 1)) for s, n in zip(strides, shape, strict=True)
+    )
+    high = (
+        offset
+        + sum(max(0, s * (n - 1)) for s, n in zip(strides, shape, strict=True))
+        + itemsize
+    )
+    return getattr(base, "int_ptr", id(base)), low, high
 
 
 def _device_overlap(left: Any, right: Any) -> bool:
@@ -453,19 +543,35 @@ def _disjoint_on_device(
 
 
 class _Kernels:
-    """The check kernels of one context, built on first use and kept."""
+    """The check kernels of one context, built on first use and kept weakly."""
 
-    _made: dict[tuple[Any, ...], Any] = {}
+    _made: weakref.WeakKeyDictionary[Any, dict[tuple[Any, ...], Any]] = (
+        weakref.WeakKeyDictionary()
+    )
 
     def __init__(self, context: Any) -> None:
-        self.context = context
+        self._key_context = context
+        ptr = getattr(context, "int_ptr", None)
+        from_ptr = getattr(type(context), "from_int_ptr", None)
+        self.context = (
+            from_ptr(ptr, retain=True)
+            if ptr is not None and callable(from_ptr)
+            else context
+        )
+
+    def _bucket(self) -> dict[tuple[Any, ...], Any]:
+        bucket = self._made.get(self._key_context)
+        if bucket is None:
+            bucket = {}
+            self._made[self._key_context] = bucket
+        return bucket
 
     def _get(self, key: tuple[Any, ...], make: Callable[[], Any]) -> Any:
-        full = (self.context, *key)
-        kernel = self._made.get(full)
+        bucket = self._bucket()
+        kernel = bucket.get(key)
         if kernel is None:
             kernel = make()
-            self._made[full] = kernel
+            bucket[key] = kernel
         return kernel
 
     def outside(self, dtype: np.dtype) -> Any:
@@ -649,6 +755,36 @@ class _Kernels:
 
         return self._get(("row_lengths", offsets, out), make)
 
+    def gather_strided(self, dtype: np.dtype, ndim: int) -> Any:
+        """Copy an N-D strided or reversed device view into flat 1-D storage."""
+        import pyopencl as cl
+        from pyopencl.tools import dtype_to_ctype
+
+        def make() -> Any:
+            ctype = dtype_to_ctype(dtype)
+            dim_args = ", ".join(f"long d{k}, long s{k}" for k in range(ndim))
+            lines = [
+                f"__kernel void loopty_gather_strided_{ndim}d(",
+                f"    __global {ctype} *dst, __global const {ctype} *src,",
+                f"    long n, long base_off, {dim_args}) {{",
+                "    long i = (long) get_global_id(0);",
+                "    if (i >= n) return;",
+                "    long rem = i;",
+                "    long idx = base_off;",
+            ]
+            for k in range(ndim - 1, 0, -1):
+                lines.append(f"    long c{k} = rem % d{k};")
+                lines.append(f"    rem /= d{k};")
+                lines.append(f"    idx += c{k} * s{k};")
+            lines.append("    idx += rem * s0;")
+            lines.append("    dst[i] = src[idx];")
+            lines.append("}")
+            prg = cl.Program(self.context, "\n".join(lines)).build()
+            knl = getattr(prg, f"loopty_gather_strided_{ndim}d")
+            return knl
+
+        return self._get(("gather_strided", dtype, ndim), make)
+
 
 def _element(array: Any, position: int) -> Any:
     """One element of a device array, read back: what a message names."""
@@ -660,15 +796,18 @@ def _host_copy(array: Any) -> np.ndarray:
     return array.get() if on_a_device(array) else np.asarray(array)
 
 
-def row_lengths(queue: Any, rows: Rows, dtype: np.dtype) -> Any:
+def row_lengths(
+    queue: Any, rows: Rows, dtype: np.dtype, *, wait_for: Any = None
+) -> Any:
     """The length of each row of ``rows``, computed on its device, in ``dtype``."""
     import pyopencl.array as cla
 
     lengths = cla.empty(queue, rows.nrows, dtype)
     if rows.nrows:
-        _Kernels(queue.context).row_lengths(rows.offsets.dtype, np.dtype(dtype))(
-            lengths, rows.offsets, queue=queue
+        ev = _Kernels(queue.context).row_lengths(rows.offsets.dtype, np.dtype(dtype))(
+            lengths, rows.offsets, queue=queue, wait_for=wait_for
         )
+        lengths.add_event(ev)
     return lengths
 
 
@@ -691,10 +830,45 @@ class _Pending:
         for result, judge in self.stages[stage]:
             judge(result.get()[()] if hasattr(result, "get") else result)
 
-    def reduce(self, kernel: Any, *args: Any) -> Any:
-        return kernel(*args, queue=self.queue, wait_for=self.wait_for)
+    def reduce(self, kernel: Any, *args: Any, wait_for: Any = None) -> Any:
+        effective = self.wait_for if wait_for is None else wait_for
+        return kernel(*args, queue=self.queue, wait_for=effective)
 
 
+def _flat(value: Any, pending: _Pending | None = None) -> tuple[Any, Any]:
+    """The flat contiguous device array of elements, plus any gather event."""
+    array = value.values if isinstance(value, Rows) else value
+    if on_a_device(array) and not array.flags.c_contiguous:
+        if pending is None:
+            return array, None
+        import pyopencl.array as cla
+
+        dtype = np.dtype(array.dtype)
+        itemsize = dtype.itemsize
+        ndim = len(array.shape)
+        n = int(array.size)
+        dst = cla.empty(pending.queue, n, dtype)
+        if not n:
+            return dst, None
+        base_off = int(getattr(array, "offset", 0)) // itemsize
+        dim_args: list[Any] = []
+        for dim, stride in zip(array.shape, array.strides, strict=True):
+            dim_args.append(np.int64(int(dim)))
+            dim_args.append(np.int64(int(stride) // itemsize))
+        knl = pending.kernels.gather_strided(dtype, ndim)
+        ev = knl(
+            pending.queue,
+            (n,),
+            None,
+            dst.data,
+            array.base_data,
+            np.int64(n),
+            np.int64(base_off),
+            *dim_args,
+            wait_for=pending.wait_for,
+        )
+        return dst, ev
+    return (array.reshape(-1) if len(array.shape) > 1 else array), None
 def _cell(
     pending: _Pending, name: str, value: Any, position: int
 ) -> str:
@@ -715,12 +889,6 @@ def _cell(
         index = ", ".join(str(int(k)) for k in np.unravel_index(position, shape))
         return f"{name}[{index}]"
     return f"{name}[{position}]"
-
-
-def _flat(value: Any) -> Any:
-    """The flat device array of an argument's elements."""
-    array = value.values if isinstance(value, Rows) else value
-    return array.reshape(-1) if len(array.shape) > 1 else array
 
 
 def _check_rows(
@@ -803,21 +971,31 @@ def _check_elements(
     from loopty.idx import Distinct
 
     sort = typ.dtype
-    flat = _flat(value)
-    n = int(flat.size)
+    raw = value.values if isinstance(value, Rows) else value
+    n = int(raw.size)
     if not n:
         return
-    dtype = np.dtype(flat.dtype)
+    dtype = np.dtype(raw.dtype)
     if integral_sort(sort) and dtype.kind not in "iu":
         raise ValueError(integral_dtype_message(name, dtype, sort))
+    needs_truth = truth_sort(sort) and dtype.kind != "b"
+    needs_integral = integral_sort(sort)
+    if not (needs_truth or needs_integral):
+        return
+    flat, gather_ev = _flat(value, pending)
+    local_wait = [gather_ev] if gather_ev is not None else pending.wait_for
     kernels = pending.kernels
-    if truth_sort(sort) and dtype.kind != "b":
-        result = pending.reduce(kernels.untruthful(dtype), flat)
+    if needs_truth:
+        result = pending.reduce(
+            kernels.untruthful(dtype), flat, wait_for=local_wait
+        )
 
         def judge_truth(count: Any) -> None:
             if not int(count):
                 return
-            first = pending.reduce(kernels.first_untruthful(dtype), flat)
+            first = pending.reduce(
+                kernels.first_untruthful(dtype), flat, wait_for=local_wait
+            )
             position = int(first.get()[()])
             raise ValueError(
                 truth_message(
@@ -827,18 +1005,22 @@ def _check_elements(
             )
 
         pending.add("elements", result, judge_truth)
-    if not integral_sort(sort):
+    if not needs_integral:
         return
     limits = element_bound(typ, sizes, extents)
     if limits is not None:
         low, high = limits
         bounds = (low, 0 if high is None else high, int(high is not None))
-        result = pending.reduce(kernels.outside(dtype), flat, *bounds)
+        result = pending.reduce(
+            kernels.outside(dtype), flat, *bounds, wait_for=local_wait
+        )
 
         def judge_range(count: Any) -> None:
             if not int(count):
                 return
-            first = pending.reduce(kernels.first_outside(dtype), flat, *bounds)
+            first = pending.reduce(
+                kernels.first_outside(dtype), flat, *bounds, wait_for=local_wait
+            )
             position = int(first.get()[()])
             raise ValueError(
                 outside_message(
@@ -849,16 +1031,20 @@ def _check_elements(
 
         pending.add("elements", result, judge_range)
     if isinstance(_base_sort(sort), Distinct):
-        _check_distinct(pending, name, sort, flat, limits)
+        _check_distinct(pending, name, sort, flat, limits, wait_for=local_wait)
     if _index_sort(sort) and dtype.itemsize * 8 > 32:
         low, high = INDEX_RANGE
         bounds = (low, high, 1)
-        result = pending.reduce(kernels.outside(dtype), flat, *bounds)
+        result = pending.reduce(
+            kernels.outside(dtype), flat, *bounds, wait_for=local_wait
+        )
 
         def judge_width(count: Any) -> None:
             if not int(count):
                 return
-            first = pending.reduce(kernels.first_outside(dtype), flat, *bounds)
+            first = pending.reduce(
+                kernels.first_outside(dtype), flat, *bounds, wait_for=local_wait
+            )
             position = int(first.get()[()])
             raise ValueError(
                 _integral_range_message(
@@ -876,27 +1062,33 @@ def _check_distinct(
     sort: Any,
     flat: Any,
     limits: tuple[int, int | None] | None,
+    *,
+    wait_for: Any = None,
 ) -> None:
     """Enqueue the count of hits per index, and its maximum."""
     import pyopencl.array as cla
 
     kernels = pending.kernels
+    effective_wait = pending.wait_for if wait_for is None else wait_for
     high = None if limits is None else limits[1]
     if high is None:
         # No size gives the extent of the indices: their largest one does.
-        high = int(cla.max(flat, queue=pending.queue).get()[()]) + 1
+        high = int(
+            cla.max(flat, queue=pending.queue, wait_for=effective_wait).get()[()]
+        ) + 1
     if high <= 0:
         return
     hits = cla.zeros(pending.queue, high, np.int32)
-    kernels.hits(np.dtype(flat.dtype))(
-        flat, hits, high, queue=pending.queue, wait_for=pending.wait_for
+    hits_wait = [*(effective_wait or ()), *getattr(hits, "events", ())]
+    hits_ev = kernels.hits(np.dtype(flat.dtype))(
+        flat, hits, high, queue=pending.queue, wait_for=hits_wait or None
     )
-    result = pending.reduce(kernels.most_hits(), hits)
+    result = pending.reduce(kernels.most_hits(), hits, wait_for=[hits_ev])
 
     def judge(most: Any) -> None:
         if int(most) <= 1:
             return
-        first = pending.reduce(kernels.first_repeated(), hits)
+        first = pending.reduce(kernels.first_repeated(), hits, wait_for=[hits_ev])
         raise ValueError(distinct_message(name, sort, int(first.get()[()])))
 
     pending.add("elements", result, judge)
@@ -912,6 +1104,9 @@ def _on_the_device(
     assumed: frozenset[str],
     sizes: Mapping[str, int],
     extents: tuple[tuple[Any, int], ...],
+    *,
+    queue: Any = None,
+    wait_for: Any = None,
 ) -> None:
     """:func:`loopty.contract.check_arguments`' checks, on the device, in its order.
 
@@ -919,7 +1114,8 @@ def _on_the_device(
     after one wait; they are then judged in the host's order: the rows, the
     sizes (on the host), the elements, and the scalars (on the host).
     """
-    queue = contract.queue
+    if queue is None:
+        queue = contract.queue
     if queue is None:
         queue = next(
             value.queue
@@ -929,7 +1125,7 @@ def _on_the_device(
             if on_a_device(value) and value.queue is not None
         )
     _disjoint_on_device(supplied, written)
-    pending = _Pending(queue, contract.wait_for)
+    pending = _Pending(queue, wait_for)
     deferred = set(deferred_counts)
     families: dict[str, list[tuple[str, Rows]]] = {}
     for name, typ in types.items():

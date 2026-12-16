@@ -477,12 +477,17 @@ class ArrType:
     def shape_terms(self) -> tuple[Expression, ...]:
         """The terms the array's shape mentions sizes in.
 
-        Its axes, or for an array over a domain one variable for each size the
-        domain names, so that a rule collecting the sizes of a signature finds
-        the domain's too.
+        Its non-ragged axes, or for an array over a domain one variable for
+        each size the domain names, so that a rule collecting the sizes of a
+        signature finds the domain's too without mistaking a ragged family name
+        for a scalar size.
         """
         if self.domain is None:
-            return self.axes
+            return tuple(
+                axis
+                for axis, ragged in zip(self.axes, self.ragged, strict=True)
+                if not ragged
+            )
         from lanky.terms import Var
 
         return tuple(Var(name) for name in sorted(self.domain.size_names()))

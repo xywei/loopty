@@ -666,21 +666,46 @@ def access_relation(
     """
     names = tuple(inames)
     source = ", ".join(names)
-    try:
-        texts = [expr_text(index, None, None) for index in indices]
-    except NonAffine:
+    per_axis: list[str | None] = []
+    for index in indices:
+        try:
+            per_axis.append(expr_text(index, None, None))
+        except NonAffine:
+            per_axis.append(None)
+    if all(text is None for text in per_axis):
         cells = isl.Set(f"{{ [{', '.join(f'a{k}' for k in range(len(indices)))}] }}")
         return isl.Map.from_domain_and_range(domain, _align(cells, domain.get_space()))
     free: set[str] = set()
-    for text in texts:
-        free |= free_names(text)
+    for text in per_axis:
+        if text is not None:
+            free |= free_names(text)
     params = sorted(free - set(names))
     head = f"[{', '.join(params)}] -> " if params else ""
-    relation = isl.Map(f"{head}{{ [{source}] -> [{', '.join(texts)}] }}")
+    if all(text is not None for text in per_axis):
+        relation = isl.Map(f"{head}{{ [{source}] -> [{', '.join(per_axis)}] }}")
+        label = f"the access [{', '.join(per_axis)}] over {', '.join(names)}"
+    else:
+        used = set(names) | set(params)
+        out_dims: list[str] = []
+        constraints: list[str] = []
+        for k, text in enumerate(per_axis):
+            dim = f"a{k}"
+            while dim in used:
+                dim = f"{dim}_"
+            used.add(dim)
+            out_dims.append(dim)
+            if text is not None:
+                constraints.append(f"{dim} = {text}")
+        cond = " and ".join(constraints)
+        relation = isl.Map(
+            f"{head}{{ [{source}] -> [{', '.join(out_dims)}] : {cond} }}"
+        )
+        shown = ", ".join(t if t is not None else "*" for t in per_axis)
+        label = f"the access [{shown}] over {', '.join(names)}"
     # The loops are named, and the cells positional (loopty.names).
     return check_names(
         relation.intersect_domain(_align(domain, relation.get_space())),
-        f"the access [{', '.join(texts)}] over {', '.join(names)}",
+        label,
         positional=(isl.dim_type.out,),
     )
 

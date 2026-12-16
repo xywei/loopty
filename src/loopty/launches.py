@@ -1,11 +1,16 @@
-"""Inspect generated launches and request explicit OpenCL phase boundaries."""
+"""Inspect generated launches, request OpenCL phase boundaries, and schedule phases."""
 
 from __future__ import annotations
 
+import weakref
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import islpy as isl
 import loopy as lp
+import numpy as np
+import pymbolic.primitives as prim
 from loopy.schedule import (
     Barrier,
     CallKernel,
@@ -24,6 +29,9 @@ from loopty.lower import (
     PyOpenCLPythonASTBuilder,
 )
 from loopty.schedule import Schedule
+from loopty.term import ArrType, Reduction, Term
+
+__all__ = ["Launch", "LaunchEvent", "LaunchPlan", "launch_plan"]
 
 
 # Loopy's no-conditionals host path visits just the first sibling. Traverse
@@ -75,6 +83,563 @@ class Launch:
         return tuple(e.name for e in self.events if e.kind == "barrier")
 
 
+#: Weak per-OpenCL-context intermediate device buffer pool for multi-phase plans.
+#: Maps ``context -> {(name, shape, dtype_str): cla.Array}``.
+_TEMP_POOL: weakref.WeakKeyDictionary[Any, dict[tuple[Any, ...], Any]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _names_in_expr(expr: Any, out: set[str]) -> None:
+    """Collect every variable / array name occurring anywhere in ``expr``."""
+    from lanky.terms import init_args
+
+    if isinstance(expr, prim.Variable):
+        out.add(expr.name)
+        return
+    if isinstance(expr, Reduction):
+        for name in expr.domain.get_var_names(isl.dim_type.param):
+            out.add(name)
+        _names_in_expr(expr.body, out)
+        return
+    if isinstance(expr, prim.ExpressionNode):
+        for child in init_args(expr):
+            _names_in_expr(child, out)
+    elif isinstance(expr, tuple | list):
+        for item in expr:
+            _names_in_expr(item, out)
+
+
+def _stmt_names(stmt: Any) -> set[str]:
+    """Every parameter, array, size, and table name referenced by ``stmt``."""
+    out: set[str] = {stmt.assignee.array}
+    for idx in stmt.assignee.indices:
+        _names_in_expr(idx, out)
+    _names_in_expr(stmt.expr, out)
+    for name in stmt.domain.get_var_names(isl.dim_type.param):
+        out.add(name)
+    return out
+
+
+def _stmt_inames(stmt: Any) -> set[str]:
+    """Every loop and reduction binder name occurring in ``stmt``."""
+    from loopty.trace import _nodes
+
+    out = set(stmt.inames)
+    for node in _nodes(stmt.expr):
+        if isinstance(node, Reduction):
+            out.update(node.inames)
+    return out
+
+
+def _phase_terms(
+    schedule: Schedule,
+    cuts: tuple[Any, ...],
+) -> tuple[tuple[Term, ...], tuple[tuple[str, ArrType, bool], ...]]:
+    """Slice ``schedule.term`` along ``cuts`` into independent per-phase Terms.
+
+    Dense program temporaries (``Arr.zeros`` / ``Arr.zeros_like``) that cross a
+    phase boundary or carry a ``.zeros`` statement are promoted to
+    runner-managed device buffers (allocated and zeroed on device before the
+    first phase that uses them) so every phase can be scheduled with its own
+    parallel grid (``on_groups`` / ``on_items`` / ``split``) and independently
+    verified by isl.
+    """
+    from loopty.contract import counts_family
+    from loopty.flow import _fin_bound, _names_in
+
+    term = schedule.term
+    entry = schedule.kernel.default_entrypoint
+    names_map = schedule.lowering.insn_ids
+    active = [
+        (stmt, names_map[stmt.id])
+        for stmt in term.stmts
+        if names_map.get(stmt.id) in entry.id_to_insn
+    ]
+    ends = [0]
+    for cut in cuts:
+        if isinstance(cut, Call):
+            schedule._own(cut, "after")
+            statements = _call_statements(term, cut._labels)
+            matches = [i for i, (stmt, _) in enumerate(active) if stmt.id in statements]
+        elif isinstance(cut, Array):
+            arr_name = schedule._array(cut, "after")
+            matches = [
+                i
+                for i, (stmt, _) in enumerate(active)
+                if stmt.assignee.array == arr_name
+            ]
+            if len(matches) > 1:
+                raise ValueError("choose a boundary with a single writer")
+        else:
+            raise TypeError("after expects a call or a single-writer array handle")
+        if not matches or matches[0] < ends[-1] or matches[-1] + 1 >= len(active):
+            raise ValueError("cuts must leave nonempty phases in source order")
+        ends.append(matches[-1] + 1)
+    ends.append(len(active))
+
+    raw_phases = [
+        [stmt for stmt, _ in active[a:b]]
+        for a, b in zip(ends[:-1], ends[1:], strict=True)
+    ]
+
+    # Identify dense program temporaries to promote to runner-managed buffers.
+    all_temp_map = dict(term.temporaries)
+    zero_stmt_ids = {f"{tname}.zeros": tname for tname in all_temp_map}
+    phase_touches: dict[str, set[int]] = {}
+    for p_idx, stmts in enumerate(raw_phases):
+        for stmt in stmts:
+            if stmt.id in zero_stmt_ids:
+                continue
+            for n in _stmt_names(stmt):
+                if n in all_temp_map:
+                    phase_touches.setdefault(n, set()).add(p_idx)
+
+    promoted: list[tuple[str, ArrType, bool]] = []
+    promoted_names: set[str] = set()
+    all_stmt_ids = {s.id for s in term.stmts}
+    for tname, ttype in term.temporaries:
+        if (
+            isinstance(ttype, ArrType)
+            and ttype.domain is None
+            and not any(ttype.ragged)
+            and (
+                len(phase_touches.get(tname, ())) > 1
+                or f"{tname}.zeros" in all_stmt_ids
+            )
+        ):
+            needs_zero = f"{tname}.zeros" in all_stmt_ids
+            promoted.append((tname, ttype, needs_zero))
+            promoted_names.add(tname)
+
+    drop_zero_ids = {f"{tname}.zeros" for tname in promoted_names}
+    all_params = dict(term.params)
+    promoted_types = {tname: ttype for tname, ttype, _ in promoted}
+    tables_map = dict(term.tables)
+    reflected_map = dict(term.reflected)
+    offsets_map = dict(term.offsets)
+    size_set = set(term.sizes)
+
+    phase_terms: list[Term] = []
+    for p_idx, stmts in enumerate(raw_phases):
+        p_stmts = [s for s in stmts if s.id not in drop_zero_ids]
+        if not p_stmts:
+            raise ValueError(
+                f"phase {p_idx} has no computation statements after promoting "
+                "intermediate zeroing; place cuts after kernel calls"
+            )
+        referenced: set[str] = set()
+        inames_used: set[str] = set()
+        for stmt in p_stmts:
+            referenced |= _stmt_names(stmt)
+            inames_used |= _stmt_inames(stmt)
+
+        # Pull in companion counts/offsets arrays for any referenced ragged array
+        # (and any ragged array whose counts family is referenced).
+        changed = True
+        while changed:
+            changed = False
+            for pname, ptype in all_params.items():
+                if pname not in referenced or not isinstance(ptype, ArrType):
+                    continue
+                if any(ptype.ragged):
+                    fam = counts_family(ptype)
+                    if fam is not None:
+                        if fam in all_params and fam not in referenced:
+                            referenced.add(fam)
+                            changed = True
+                        off = term.offsets_of(fam)
+                        if (
+                            off is not None
+                            and off in all_params
+                            and off not in referenced
+                        ):
+                            referenced.add(off)
+                            changed = True
+
+        p_params: list[tuple[str, Any]] = []
+        for pname, ptype in term.params:
+            if pname in referenced:
+                p_params.append((pname, ptype))
+        for tname, ttype, _ in promoted:
+            if tname in referenced:
+                p_params.append((tname, ttype))
+
+        p_temps = tuple(
+            (tname, ttype)
+            for tname, ttype in term.temporaries
+            if tname not in promoted_names and tname in referenced
+        )
+
+        # Collect sizes mentioned by phase params, temps, or statements
+        p_size_names: set[str] = set()
+        for _pname, ptype in (*p_params, *p_temps):
+            if isinstance(ptype, ArrType):
+                p_size_names |= _names_in(ptype.shape_terms)
+                p_size_names |= _names_in(_fin_bound(ptype.dtype))
+            else:
+                p_size_names |= _names_in(_fin_bound(ptype))
+        p_size_names |= referenced & size_set
+        p_sizes = tuple(s for s in term.sizes if s in p_size_names)
+
+        p_tables = tuple(
+            (tname, tval) for tname, tval in term.tables if tname in referenced
+        )
+        p_reflected = tuple(
+            (rname, rval) for rname, rval in term.reflected if rname in referenced
+        )
+        used_families = {
+            counts_family(ptype)
+            for _pname, ptype in p_params
+            if isinstance(ptype, ArrType) and any(ptype.ragged)
+        }
+        p_offsets = tuple(
+            (fam, off)
+            for fam, off in offsets_map.items()
+            if fam in used_families
+        )
+        p_binders = tuple(b for b in term.binders if b.name in inames_used)
+        used_scopes = {b.scope for b in p_binders if b.scope}
+        p_callsites = tuple(
+            cs for cs in term.callsites if cs.labels in used_scopes
+        )
+
+        # Keep table/reflected names out of p_params
+        _ = (tables_map, reflected_map, promoted_types)
+        phase_terms.append(
+            Term(
+                name=f"{term.name}_phase_{p_idx}",
+                params=tuple(p_params),
+                temporaries=p_temps,
+                sizes=p_sizes,
+                stmts=tuple(p_stmts),
+                post=None,
+                reflected=p_reflected,
+                tables=p_tables,
+                offsets=p_offsets,
+                binders=p_binders,
+                callsites=p_callsites,
+            )
+        )
+
+    return tuple(phase_terms), tuple(promoted)
+
+
+class _MultiPhaseCompiled:
+    """Compiled multi-phase OpenCL runner with pooled buffers and event chaining."""
+
+    def __init__(
+        self,
+        plan: LaunchPlan,
+        ctx_or_queue: Any,
+        *,
+        _once: tuple[str, ...] = (),
+    ) -> None:
+        from loopty.compiled import Compiled, _resolve_opencl_binding
+        from loopty.device_contract import CallContract
+        from loopty.executor import ArgumentPlan, _entry_offsets
+
+        schedule = plan._checked_schedule()
+        if schedule.target != "opencl":
+            raise TypeError(
+                "multi-phase scheduled LaunchPlan compilation is for OpenCL schedules"
+            )
+        if ctx_or_queue is None:
+            raise TypeError(
+                f"{schedule!r} runs on an OpenCL device, and a compiled call "
+                "needs a context or queue: compiled(queue) or compiled(context)"
+            )
+        bound_queue, context, device = _resolve_opencl_binding(ctx_or_queue)
+        self._plan_obj = plan
+        self._schedule = schedule
+        self._term = schedule.term
+        self._lowering = schedule.lowering
+        self._target = "opencl"
+        self._ctx_or_queue = ctx_or_queue
+        self._queue = bound_queue
+        self._context = context
+        self._device = device
+        self._arg_plan = ArgumentPlan(self._term, self._lowering)
+        self._offsets_args = _entry_offsets(self._term, self._lowering)
+        self._promoted = plan._promoted_temps
+        self._results = tuple(self._lowering.results)
+        self._once = tuple(_once)
+        self._contract = CallContract(dict(self._term.params), self._queue, _once)
+        assert plan._phase_schedules is not None
+        self._phases: tuple[Compiled, ...] = tuple(
+            Compiled(ps, ctx_or_queue) for ps in plan._phase_schedules
+        )
+        self._phase_param_names: tuple[tuple[str, ...], ...] = tuple(
+            tuple(p._plan.names) for p in self._phases
+        )
+        self.last_event: Any = None
+
+    @property
+    def queue(self) -> Any:
+        return self._queue
+
+    @property
+    def context(self) -> Any:
+        return self._context
+
+    @property
+    def target(self) -> str:
+        return self._target
+
+    @property
+    def dtypes(self) -> dict[str, np.dtype]:
+        return {
+            name: self._arg_plan.dtypes[name]
+            for name, typ in self._arg_plan.types.items()
+            if isinstance(typ, ArrType) and name in self._arg_plan.dtypes
+        }
+
+    @property
+    def offsets_dtypes(self) -> dict[str, np.dtype]:
+        return {
+            name: self._arg_plan.dtypes[offsets]
+            for name, offsets in self._lowering.ragged.items()
+            if name in self._arg_plan.types and offsets in self._arg_plan.dtypes
+        }
+
+    def checking_once(self, *names: str) -> _MultiPhaseCompiled:
+        known = [
+            name for name in self._arg_plan.names if self._contract.properties(name)
+        ]
+        selected = names or tuple(known)
+        unknown = [name for name in selected if name not in known]
+        if unknown:
+            raise ValueError(
+                f"{unknown[0]} is not an argument of {self._term.name} whose values "
+                "a call checks; those are "
+                + (", ".join(known) if known else "none")
+            )
+        other = object.__new__(_MultiPhaseCompiled)
+        other.__dict__.update(self.__dict__)
+        other._once = tuple(dict.fromkeys((*self._once, *selected)))
+        other._contract = self._contract.checking_once(selected)
+        other.last_event = None
+        return other
+
+    def _resolve_queue(self, queue: Any, arguments: Mapping[str, Any]) -> Any:
+        from loopty.compiled import Rows, on_a_device
+
+        if queue is not None:
+            q_ctx = getattr(queue, "context", None)
+            if q_ctx is None or q_ctx != self._context:
+                raise TypeError(
+                    "the queue passed to this compiled call belongs to another "
+                    "OpenCL context than the one it was compiled for"
+                )
+            return queue
+        if self._queue is not None:
+            return self._queue
+        for value in arguments.values():
+            arr = value.values if isinstance(value, Rows) else value
+            if on_a_device(arr):
+                q = getattr(arr, "queue", None)
+                if q is not None:
+                    if q.context != self._context:
+                        raise TypeError(
+                            "the device array's queue belongs to another OpenCL "
+                            "context than the one this call was compiled for"
+                        )
+                    return q
+        raise TypeError(
+            f"{self._schedule!r} was compiled with an OpenCL Context and no "
+            "default queue: pass queue=... or device arrays with an attached queue"
+        )
+
+    def _get_temp_buffer(
+        self,
+        tname: str,
+        shape: tuple[int, ...],
+        dtype: np.dtype,
+        queue: Any,
+        needs_zero: bool,
+        wait_for: list[Any],
+    ) -> Any:
+        import pyopencl.array as cla
+
+        bucket = _TEMP_POOL.get(self._context)
+        if bucket is None:
+            bucket = {}
+            _TEMP_POOL[self._context] = bucket
+        key = (id(self), tname, shape, dtype.str)
+        buf = bucket.get(key)
+        if buf is None:
+            if 0 in shape:
+                buf = cla.empty(queue, shape, dtype)
+            else:
+                buf = (
+                    cla.zeros(queue, shape, dtype)
+                    if needs_zero
+                    else cla.empty(queue, shape, dtype)
+                )
+                wait_for.extend(getattr(buf, "events", ()))
+            bucket[key] = buf
+            return buf
+        if needs_zero and buf.size > 0:
+            fill_wait = list(wait_for)
+            if self.last_event is not None:
+                fill_wait.append(self.last_event)
+            buf.fill(0, queue=queue, wait_for=fill_wait or None)
+            wait_for.extend(getattr(buf, "events", ()))
+        return buf
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        from lanky.terms import evaluate
+
+        from loopty.contract import compiled_storage, resolve_sizes
+
+        unknown = [name for name in arguments if name not in self._arg_plan.names]
+        if unknown:
+            raise TypeError(
+                f"{self._term.name} has no parameter {unknown[0]}; its parameters "
+                f"are {', '.join(self._arg_plan.names)}"
+            )
+        missing = [
+            name
+            for name in self._arg_plan.names
+            if name not in arguments and not self._arg_plan.set_aside(name)
+        ]
+        if missing:
+            raise TypeError(
+                f"{self._term.name} needs {', '.join(missing)}: a compiled call "
+                "takes every argument of the program, by name"
+            )
+        q = self._resolve_queue(queue, arguments)
+        cur_wait: list[Any] = list(wait_for) if wait_for else []
+        self._contract.check(
+            dict(self._term.params),
+            arguments,
+            self._offsets_args,
+            self._results,
+            self._term.deferred_counts,
+            queue=q,
+            wait_for=cur_wait or None,
+        )
+        sizes = resolve_sizes(dict(self._term.params), arguments)
+        all_args = dict(arguments)
+        for tname, ttype, needs_zero in self._promoted:
+            shape = tuple(int(evaluate(axis, sizes)) for axis in ttype.shape_terms)
+            dtype = compiled_storage(ttype.dtype)
+            assert dtype is not None
+            all_args[tname] = self._get_temp_buffer(
+                tname, shape, dtype, q, needs_zero, cur_wait
+            )
+        for phase, pnames in zip(self._phases, self._phase_param_names, strict=True):
+            phase_args = {name: all_args[name] for name in pnames if name in all_args}
+            phase._invoke(q, cur_wait or None, phase_args, skip_contract=True)
+            if phase.last_event is not None:
+                cur_wait = [phase.last_event]
+        self.last_event = cur_wait[-1] if cur_wait else None
+        return {name: arguments[name] for name in self._results}
+
+    def __repr__(self) -> str:
+        dev = self._device.name.strip() if self._device is not None else "OpenCL"
+        return (
+            f"<compiled multi-phase {self._schedule!r} "
+            f"({len(self._phases)} phases) on {dev}>"
+        )
+
+
+class _PolymorphicMultiPhaseCompiled:
+    """Auto-dispatching wrapper for a multi-phase ``LaunchPlan`` of a generic source."""
+
+    def __init__(
+        self,
+        plan: LaunchPlan,
+        ctx_or_queue: Any,
+        *,
+        _once: tuple[str, ...] = (),
+    ) -> None:
+        from loopty.compiled import _resolve_opencl_binding
+
+        if ctx_or_queue is None:
+            raise TypeError(
+                f"{plan.schedule!r} runs on an OpenCL device, and a compiled "
+                "call needs a context or queue: compiled(queue) or compiled(context)"
+            )
+        bound_queue, context, device = _resolve_opencl_binding(ctx_or_queue)
+        self._plan = plan
+        self._source = plan.schedule._source
+        self._ctx_or_queue = ctx_or_queue
+        self._queue = bound_queue
+        self._context = context
+        self._device = device
+        self._target = "opencl"
+        self._once = tuple(_once)
+        self._cache: dict[tuple[Any, ...], _MultiPhaseCompiled] = {}
+        self.last_event: Any = None
+
+    @property
+    def queue(self) -> Any:
+        return self._queue
+
+    @property
+    def context(self) -> Any:
+        return self._context
+
+    @property
+    def target(self) -> str:
+        return self._target
+
+    def checking_once(self, *names: str) -> _PolymorphicMultiPhaseCompiled:
+        merged = tuple(dict.fromkeys((*self._once, *names)))
+        return _PolymorphicMultiPhaseCompiled(
+            self._plan, self._ctx_or_queue, _once=merged
+        )
+
+    def specialize(
+        self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
+    ) -> Any:
+        spec_plan = self._plan.specialize(mapping, **bindings)
+        compiled = spec_plan.compiled(self._ctx_or_queue)
+        if self._once:
+            compiled = compiled.checking_once(*self._once)
+        return compiled
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        import inspect
+
+        from loopty.specialize import infer_type_bindings
+
+        source = self._source
+        unbound_consts = source.unbound_const_params
+        unbound_types = source.unbound_type_params
+        call_args = dict(arguments)
+        const_vals: dict[str, Any] = {}
+        for cname, (spec, default) in unbound_consts.items():
+            if cname in call_args:
+                const_vals[cname] = spec.check(call_args.pop(cname), cname)
+            elif default is not inspect.Parameter.empty:
+                const_vals[cname] = default
+            else:
+                raise TypeError(f"{source.qualname} requires Const argument {cname}")
+        type_bindings = infer_type_bindings(
+            unbound_types, source._param_dtypes, call_args
+        )
+        key = (
+            tuple(sorted((dt.name, val) for dt, val in type_bindings.items())),
+            tuple(sorted(const_vals.items())),
+        )
+        runner = self._cache.get(key)
+        if runner is None:
+            spec_plan = self._plan.specialize(type_bindings, **const_vals)
+            runner = _MultiPhaseCompiled(
+                spec_plan, self._ctx_or_queue, _once=self._once
+            )
+            self._cache[key] = runner
+        out = runner(queue=queue, wait_for=wait_for, **call_args)
+        self.last_event = runner.last_event
+        return out
+
+
 @dataclass(frozen=True)
 class LaunchPlan:
     """Static calls in host order, excluding runtime argument validation."""
@@ -84,6 +649,16 @@ class LaunchPlan:
     code: str = field(repr=False)
     _unit: Any = field(repr=False, compare=False)
     _binding: tuple[Any, ...] = field(
+        default=(), repr=False, compare=False, kw_only=True
+    )
+    _cuts: tuple[Any, ...] = field(default=(), repr=False, compare=False, kw_only=True)
+    _phase_schedules: tuple[Schedule, ...] | None = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    _phase_fns: tuple[Callable[[Schedule], Schedule] | None, ...] = field(
+        default=(), repr=False, compare=False, kw_only=True
+    )
+    _promoted_temps: tuple[tuple[str, ArrType, bool], ...] = field(
         default=(), repr=False, compare=False, kw_only=True
     )
 
@@ -105,8 +680,83 @@ class LaunchPlan:
             raise ValueError("stale launch plan, rebuild it with launch_plan(schedule)")
         return self.schedule
 
-    def compiled(self, queue=None):
-        """Bind the same argument contract to the planned translation unit."""
+    @property
+    def phase_schedules(self) -> tuple[Schedule, ...]:
+        """The independent per-phase :class:`Schedule` objects of this plan."""
+        self._checked_schedule()
+        if self._phase_schedules is not None:
+            return self._phase_schedules
+        if not self._cuts:
+            return (self.schedule,)
+        terms, _promoted = _phase_terms(self.schedule, self._cuts)
+        return tuple(
+            Schedule(
+                pterm,
+                target=self.schedule.target,
+                sizes=dict(self.schedule._sizes),
+                _parent_source=self.schedule._source,
+            )
+            for pterm in terms
+        )
+
+    @declining()
+    def schedule_phase(
+        self, index: int, fn: Callable[[Schedule], Schedule]
+    ) -> LaunchPlan:
+        """Apply schedule transformation ``fn`` to phase ``index`` (ISL-verified)."""
+        self._checked_schedule()
+        n = (
+            len(self.launches)
+            if self._phase_schedules is None
+            else len(self._phase_schedules)
+        )
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < n:
+            raise IndexError(
+                f"phase index {index} out of range for plan with {n} phase(s)"
+            )
+        if not callable(fn):
+            raise TypeError(
+                f"schedule_phase expects a callable, got {type(fn).__name__}"
+            )
+        prev_fns = (
+            list(self._phase_fns)
+            if self._phase_fns
+            else [None] * n
+        )
+        prev = prev_fns[index]
+        if prev is None:
+            prev_fns[index] = fn
+        else:
+            def composed(s: Schedule, f1: Any = prev, f2: Any = fn) -> Schedule:
+                return f2(f1(s))
+
+            prev_fns[index] = composed
+        return _build_scheduled_plan(self.schedule, self._cuts, tuple(prev_fns))
+
+    def facts(self) -> tuple[Any, ...]:
+        """Combined cast facts across all phase schedules."""
+        out: list[Any] = []
+        for ps in self.phase_schedules:
+            out.extend(ps.facts())
+        return tuple(out)
+
+    def specialize(
+        self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
+    ) -> LaunchPlan:
+        """Specialize the schedule and rebuild this plan with the same cuts/phases."""
+        self._checked_schedule()
+        spec_sched = self.schedule.specialize(mapping, **bindings)
+        if self._phase_schedules is not None:
+            return _build_scheduled_plan(spec_sched, self._cuts, self._phase_fns)
+        return launch_plan(spec_sched, after=self._cuts)
+
+    def compiled(self, queue: Any = None) -> Any:
+        """Bind the contract to this plan and compile for ``queue`` or ``context``."""
+        self._checked_schedule()
+        if self._phase_schedules is not None:
+            if getattr(self.schedule._source, "is_generic", False):
+                return _PolymorphicMultiPhaseCompiled(self, queue)
+            return _MultiPhaseCompiled(self, queue)
         from loopty.compiled import Compiled
 
         return Compiled(self, queue)
@@ -204,11 +854,87 @@ def _launches(entry):
 
 
 @declining()
-def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
+def _build_scheduled_plan(
+    schedule: Schedule,
+    cuts: tuple[Any, ...],
+    phase_fns: tuple[Callable[[Schedule], Schedule] | None, ...],
+) -> LaunchPlan:
+    """Build a multi-phase ``LaunchPlan`` with ISL-verified phase schedules."""
+    from loopty.execution_evidence import _linearized
+    from loopty.executor import _resolve
+    from loopty.refusal import naming_the_fix
+
+    if schedule.target != "opencl" or schedule.history:
+        raise ValueError("cut an original OpenCL schedule before loop transforms")
+    _term, original, _lowering, _target = _resolve(schedule, running=False)
+    # Validate cuts with _partition first
+    unit, _expected = _partition(schedule, original, cuts)
+    p_terms, promoted = _phase_terms(schedule, cuts)
+    if len(phase_fns) != len(p_terms):
+        raise ValueError(
+            f"expected {len(p_terms)} phase schedule(s), got {len(phase_fns)}"
+        )
+
+    phase_schedules: list[Schedule] = []
+    all_launches: list[Launch] = []
+    codes: list[str] = []
+    for p_term, fn in zip(p_terms, phase_fns, strict=True):
+        ps = Schedule(
+            p_term,
+            target=schedule.target,
+            sizes=dict(schedule._sizes),
+            _parent_source=schedule._source,
+        )
+        if fn is not None:
+            ps = fn(ps)
+            if not isinstance(ps, Schedule):
+                raise TypeError(
+                    "phase schedule callback must return a Schedule, "
+                    f"got {type(ps).__name__}"
+                )
+        phase_schedules.append(ps)
+        _pt, punit, plowering, _ptarget = _resolve(ps, running=False)
+        with naming_the_fix(plowering):
+            linear = _linearized(punit)
+            p_launches = tuple(_launches(linear.default_entrypoint))
+            generated = lp.generate_code_v2(linear)
+        all_launches.extend(p_launches)
+        codes.append(generated.device_code())
+
+    launches = tuple(all_launches)
+    code = "\n\n".join(codes)
+    binding = (schedule, original, unit, launches, code)
+    return LaunchPlan(
+        schedule,
+        launches,
+        code,
+        unit,
+        _binding=binding,
+        _cuts=cuts,
+        _phase_schedules=tuple(phase_schedules),
+        _phase_fns=tuple(phase_fns),
+        _promoted_temps=promoted,
+    )
+
+
+@declining()
+def launch_plan(
+    schedule: Schedule,
+    *,
+    after: Any = (),
+    schedules: Sequence[Callable[[Schedule], Schedule] | None]
+    | Mapping[int, Callable[[Schedule], Schedule]]
+    | None = None,
+) -> LaunchPlan:
     """Inspect a schedule, optionally cutting after a call or array writer.
 
     Multiple cuts are a tuple in source order. Each cut must separate
     complete loops in an untransformed OpenCL schedule.
+
+    Pass ``schedules=`` (a sequence of per-phase callbacks or a ``{phase_idx: fn}``
+    mapping) or call :meth:`LaunchPlan.schedule_phase` to schedule each OpenCL
+    phase with its own parallel grid (``on_groups`` / ``on_items`` / ``split`` /
+    ``parallel_for``), independently verified by isl.
     """
     from loopty.execution_evidence import _linearized
     from loopty.executor import _off_the_stack, _resolve
@@ -216,9 +942,35 @@ def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
 
     if not isinstance(schedule, Schedule):
         raise TypeError("launch_plan expects a Schedule")
+    cuts = after if isinstance(after, tuple) else (after,)
+    if schedules is not None:
+        if not cuts:
+            raise ValueError("per-phase schedules require at least one cut via after=")
+        n_phases = len(cuts) + 1
+        if isinstance(schedules, Mapping):
+            fns: list[Callable[[Schedule], Schedule] | None] = [None] * n_phases
+            for idx, fn in schedules.items():
+                if (
+                    not isinstance(idx, int)
+                    or isinstance(idx, bool)
+                    or not 0 <= idx < n_phases
+                ):
+                    raise IndexError(
+                        f"phase index {idx} out of range for plan with "
+                        f"{n_phases} phase(s)"
+                    )
+                fns[idx] = fn
+        else:
+            fns = list(schedules)
+            if len(fns) != n_phases:
+                raise ValueError(
+                    f"expected {n_phases} phase schedule(s) for {len(cuts)} cut(s), "
+                    f"got {len(fns)}"
+                )
+        return _build_scheduled_plan(schedule, cuts, tuple(fns))
+
     term, unit, lowering, target = _resolve(schedule, running=False)
     original = unit
-    cuts = after if isinstance(after, tuple) else (after,)
     expected = None
     if cuts:
         unit, expected = _partition(schedule, unit, cuts)
@@ -240,4 +992,4 @@ def launch_plan(schedule: Schedule, *, after: Any = ()) -> LaunchPlan:
         raise ValueError("backend instruction groups differ from the requested cuts")
     code = generated.device_code()
     binding = (schedule, original, unit, launches, code)
-    return LaunchPlan(schedule, launches, code, unit, _binding=binding)
+    return LaunchPlan(schedule, launches, code, unit, _binding=binding, _cuts=cuts)
