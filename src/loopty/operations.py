@@ -399,6 +399,16 @@ class NumpyArithmetic:
     def map_product(self, expr: Any, type_context: Any) -> Any:
         return super().map_product(expr, self._literal_context(expr, type_context))
 
+    def map_bitwise_or(self, expr: Any, type_context: Any) -> Any:
+        return super().map_bitwise_or(
+            expr, self._literal_context(expr, type_context)
+        )
+
+    def map_bitwise_and(self, expr: Any, type_context: Any) -> Any:
+        return super().map_bitwise_and(
+            expr, self._literal_context(expr, type_context)
+        )
+
     def map_bitwise_xor(self, expr: Any, type_context: Any) -> Any:
         return super().map_bitwise_xor(
             expr, self._literal_context(expr, type_context)

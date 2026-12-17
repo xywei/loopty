@@ -1529,7 +1529,13 @@ def _reduction_text(
     The conditions are those on the sum's own binders that the statement's
     instance does not already say (isl's gist of the sum's domain).
     """
-    word = {"sum": "reduce_sum", "max": "reduce_max", "min": "reduce_min"}[node.op]
+    word = {
+        "sum": "reduce_sum",
+        "max": "reduce_max",
+        "min": "reduce_min",
+        "argmin": "argmin",
+        "argmax": "argmax",
+    }[node.op]
     body = _expr_text(node.body, spelled, None)
     binders = ", ".join(spelled.get(name, name) for name in node.inames)
     names = _dims(node.domain)

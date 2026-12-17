@@ -23,9 +23,11 @@ that instance and the fix (:func:`loopty.trace.lower_reductions`).
 from __future__ import annotations
 
 import builtins
+import inspect
 import linecache
 import math
-from collections.abc import Iterable
+import sys
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, ClassVar
 
 import numpy as np
@@ -33,7 +35,16 @@ import pymbolic.primitives as prim
 from lanky import sum as _lanky_sum
 from lanky.terms import Sum as _LankySum
 
-__all__ = ["Extreme", "reduce_max", "reduce_min", "reduce_sum"]
+__all__ = [
+    "ArgMax",
+    "ArgMin",
+    "Extreme",
+    "argmax",
+    "argmin",
+    "reduce_max",
+    "reduce_min",
+    "reduce_sum",
+]
 
 
 def reduce_sum(gen: Iterable[Any]) -> Any:
@@ -112,6 +123,186 @@ class Minimum(Extreme):
     """``reduce_min(... for j in D)`` over a symbolic domain."""
 
     op: ClassVar[str] = "min"
+
+
+class ArgMin(Extreme):
+    """``argmin(dom, body)`` over a 1-D finite domain."""
+
+    op: ClassVar[str] = "argmin"
+
+
+class ArgMax(Extreme):
+    """``argmax(dom, body)`` over a 1-D finite domain."""
+
+    op: ClassVar[str] = "argmax"
+
+
+def argmin(dom: Any, body: Callable[[Any], Any]) -> Any:
+    """Index of the smallest value of ``body(j)`` over 1-D domain ``dom``.
+
+    Ties are broken deterministically in favour of the first (smallest) index
+    using strict ``<``. Supports ``int32``, ``int64``, ``float32``, and
+    ``float64`` values across native execution, C, and OpenCL. Refuses empty
+    constant ``Fin[0]`` with :class:`ValueError` and complex or boolean bodies
+    with :class:`~loopty.TraceError`.
+    """
+    return _arg_extreme(dom, body, ArgMin)
+
+
+def argmax(dom: Any, body: Callable[[Any], Any]) -> Any:
+    """Index of the largest value of ``body(j)`` over 1-D domain ``dom``.
+
+    Ties are broken deterministically in favour of the first (smallest) index
+    using strict ``>``. Supports ``int32``, ``int64``, ``float32``, and
+    ``float64`` values across native execution, C, and OpenCL. Refuses empty
+    constant ``Fin[0]`` with :class:`ValueError` and complex or boolean bodies
+    with :class:`~loopty.TraceError`.
+    """
+    return _arg_extreme(dom, body, ArgMax)
+
+
+def _arg_binder_hint(body: Callable[[Any], Any]) -> str:
+    """Preferred binder name from ``body``'s first parameter, defaulting to ``j``."""
+    try:
+        params = list(inspect.signature(body).parameters)
+    except (TypeError, ValueError):
+        return "j"
+    if params and params[0].isidentifier():
+        return params[0]
+    return "j"
+
+
+def _arg_extreme(dom: Any, body: Callable[[Any], Any], node: type[Extreme]) -> Any:
+    """Evaluate or trace ``argmin(dom, body)`` / ``argmax(dom, body)``."""
+    from lanky.prelude import Fin as LankyFin
+    from lanky.prelude import FinType
+
+    name = node.op
+    if not callable(body):
+        raise TypeError(
+            f"{name}(dom, body) expects a callable body(i), got {type(body).__name__}"
+        )
+
+    trace_mod = sys.modules.get("loopty.trace")
+    tracer = trace_mod.current_tracer() if trace_mod is not None else None
+    is_sym_dom = trace_mod is not None and isinstance(dom, trace_mod.SymDom)
+
+    if tracer is not None or is_sym_dom:
+        from lanky.terms import Var
+
+        from loopty.trace import SymDom, TraceError, _normalize_dim, is_isl_keyword
+
+        if isinstance(dom, SymDom):
+            if dom.pieces is not None:
+                raise TraceError(
+                    f"{name} expects a 1-D Fin[n] domain, not union domain "
+                    f"{dom.array.name}.dom"
+                )
+            bound = _normalize_dim(dom.bound)
+            if (
+                isinstance(bound, int | np.integer)
+                and not isinstance(bound, bool)
+                and int(bound) <= 0
+            ):
+                raise ValueError(
+                    f"{name} over empty domain Fin[{int(bound)}] has no value"
+                )
+            domain_obj: Any = dom
+        elif isinstance(dom, FinType):
+            bound = _normalize_dim(dom.bound)
+            if isinstance(bound, int | np.integer) and not isinstance(bound, bool):
+                if int(bound) <= 0:
+                    raise ValueError(
+                        f"{name} over empty domain Fin[{int(bound)}] has no value"
+                    )
+                domain_obj = LankyFin[int(bound)]
+            else:
+                domain_obj = LankyFin[bound]
+        else:
+            raise TypeError(
+                f"{name} expects a 1-D Fin[n] or array domain, got {dom!r}"
+            )
+
+        hint = _arg_binder_hint(body)
+        taken: set[str] = set()
+        if tracer is not None:
+            taken |= set(tracer.inames)
+            taken |= set(tracer.integers - tracer._inames)
+            taken |= set(tracer.reflections.names)
+            taken |= set(tracer.params)
+            taken |= set(tracer.array_types)
+        binder_name = hint
+        if binder_name in taken or is_isl_keyword(binder_name):
+            suffix = 0
+            while f"{hint}_{suffix}" in taken or is_isl_keyword(f"{hint}_{suffix}"):
+                suffix += 1
+            binder_name = f"{hint}_{suffix}"
+        var = Var(binder_name)
+        val_expr = body(var)
+        if isinstance(val_expr, bool | np.bool_):
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given truth values"
+            )
+        if isinstance(val_expr, complex | np.complexfloating):
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given complex "
+                "numbers: complex numbers have no order"
+            )
+        return node(((var, domain_obj),), val_expr, None)
+
+    # Native execution
+    indices: Sequence[int]
+    if isinstance(dom, FinType):
+        bound = dom.bound
+        if not isinstance(bound, int | np.integer) or isinstance(bound, bool):
+            raise TypeError(
+                f"{name} cannot iterate symbolic domain {dom!r} natively; "
+                "sizes come from data at run time"
+            )
+        if int(bound) <= 0:
+            raise ValueError(
+                f"{name} over empty domain Fin[{int(bound)}] has no value"
+            )
+        indices = range(int(bound))
+    elif (
+        type(dom).__name__ == "Dom"
+        and hasattr(dom, "array")
+        and hasattr(dom, "prefix")
+    ):
+        indices = dom.array._fiber(dom.prefix)
+        if len(indices) == 0:
+            raise ValueError(f"{name} over empty domain has no value")
+    else:
+        raise TypeError(
+            f"{name} expects a 1-D Fin[n] or array domain, got {dom!r}"
+        )
+
+    is_min = node.op == "argmin"
+    best_idx: int | None = None
+    best_val: Any = None
+    for idx in indices:
+        val = body(idx)
+        if isinstance(val, bool | np.bool_):
+            from loopty.trace import TraceError
+
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given truth values"
+            )
+        if isinstance(val, complex | np.complexfloating):
+            from loopty.trace import TraceError
+
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given complex "
+                "numbers: complex numbers have no order"
+            )
+        if best_idx is None:
+            best_idx = int(idx)
+            best_val = val
+        elif (val < best_val) if is_min else (val > best_val):
+            best_idx = int(idx)
+            best_val = val
+    assert best_idx is not None
+    return best_idx
 
 
 def reduce_max(gen: Iterable[Any]) -> Any:

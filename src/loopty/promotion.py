@@ -123,6 +123,8 @@ _ARITHMETIC: dict[type, Callable[[Any, Any], Any]] = {
     prim.FloorDiv: operator.floordiv,
     prim.Remainder: operator.mod,
     prim.Power: operator.pow,
+    prim.BitwiseOr: operator.or_,
+    prim.BitwiseAnd: operator.and_,
     prim.BitwiseXor: operator.xor,
     prim.LeftShift: operator.lshift,
     prim.RightShift: operator.rshift,
@@ -220,7 +222,14 @@ def _apply(function: Callable[..., Any], *operands: Native) -> Native:
 
 def _operands(expr: Any) -> tuple[Any, ...]:
     """The operands of an arithmetic node, in the order both runs take them."""
-    if isinstance(expr, prim.Sum | prim.Product | prim.BitwiseXor):
+    if isinstance(
+        expr,
+        prim.Sum
+        | prim.Product
+        | prim.BitwiseOr
+        | prim.BitwiseAnd
+        | prim.BitwiseXor,
+    ):
         return tuple(expr.children)
     if isinstance(expr, prim.Power):
         return (expr.base, expr.exponent)
@@ -1037,6 +1046,9 @@ class Promotion:
         ``Fin[m]`` array's or of a binder leaves 32 bits as readily.
         """
         body_native, compiled = self.types(body)
+        if getattr(expr, "op", "sum") in ("argmin", "argmax"):
+            # Returns an index in Fin[n]: int64 natively and compiled.
+            return (np.int64(0),), np.dtype(np.int64)
         if getattr(expr, "op", "sum") in ("max", "min"):
             # A maximum is one of its terms, in their type, natively (the fmax
             # of numpy from a weak -inf) and compiled (loopy's, in the body's).

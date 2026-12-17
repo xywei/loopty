@@ -82,8 +82,14 @@ _EXPORTS = {
     "TraceError": "loopty.trace",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
+    "argmax": "loopty.reduction",
+    "argmin": "loopty.reduction",
+    "atomic_max": "loopty.arr",
+    "atomic_min": "loopty.arr",
+    "atomic_or": "loopty.arr",
     "declare_domain": "loopty.domain",
     "dims": "lanky.terms",
+    "domain_product": "loopty.domain",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
@@ -143,8 +149,14 @@ __all__ = [
     "UnbuildableSchedule",
     "Where",
     "__version__",
+    "argmax",
+    "argmin",
+    "atomic_max",
+    "atomic_min",
+    "atomic_or",
     "declare_domain",
     "dims",
+    "domain_product",
     "facts_for",
     "invalidate_checked",
     "kernel",
@@ -217,17 +229,24 @@ if TYPE_CHECKING:
 
     from lanky.terms import Dim, dims
 
-    from loopty.arr import Ragged, RaggedFamily, scratch
+    from loopty.arr import (
+        Ragged,
+        RaggedFamily,
+        atomic_max,
+        atomic_min,
+        atomic_or,
+        scratch,
+    )
     from loopty.compiled import Rows
     from loopty.device_contract import invalidate_checked
-    from loopty.domain import Sigma, Where, declare_domain
+    from loopty.domain import Sigma, Where, declare_domain, domain_product
     from loopty.handles import scope
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.layout import layout
     from loopty.library import library
     from loopty.math import let
     from loopty.oracle import IslOracle
-    from loopty.reduction import reduce_max, reduce_min, reduce_sum
+    from loopty.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.specialize import DType

@@ -62,7 +62,9 @@ A union stores its pieces one after another, each in the array's layout.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import itertools
+import sys
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from types import FunctionType
@@ -83,6 +85,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "STORAGES",
+    "DomainProduct",
     "Fixed",
     "Polyhedron",
     "Sigma",
@@ -90,6 +93,7 @@ __all__ = [
     "Where",
     "declare_domain",
     "dimension_names",
+    "domain_product",
     "fixed_set",
     "index_domain",
     "is_domain",
@@ -293,6 +297,219 @@ Where = _WhereFamily()
 #: ``Sigma[i: Fin[n], Fin[i + 1]]``: a dependent sum whose fibers are affine in
 #: the binders before them, the lower triangle with its diagonal.
 Sigma = _SigmaFamily()
+
+
+def _native_product_factor(dom: Any) -> Iterable[int]:
+    """The concrete 1-D index sequence of one factor in :func:`domain_product`."""
+    from loopty.arr import Dom
+
+    if isinstance(dom, Dom):
+        return dom.array._fiber(dom.prefix)
+    if isinstance(dom, FinType):
+        bound = dom.bound
+        if isinstance(bound, int | np.integer) and not isinstance(bound, bool):
+            if int(bound) < 0:
+                raise ValueError(f"Fin[{int(bound)}] has a negative bound")
+            return range(int(bound))
+        raise TypeError(
+            f"cannot iterate symbolic domain {dom!r} natively; sizes come from "
+            "data at run time"
+        )
+    raise TypeError(
+        "domain_product expects iteration domains (e.g. arr.dom or Fin[n]), "
+        f"got {dom!r}"
+    )
+
+
+class _ProductIterator:
+    """Traced iterator for :class:`DomainProduct`: opens one loop per factor."""
+
+    __slots__ = ("domains", "done", "levels", "loop")
+
+    def __init__(self, domains: tuple[Any, ...]) -> None:
+        self.domains = domains
+        self.done = False
+        self.loop = False
+        self.levels = 0
+
+    def __iter__(self) -> _ProductIterator:
+        return self
+
+    def __next__(self) -> tuple[Var, ...]:
+        from lanky.terms import current_trace
+
+        from loopty.trace import (
+            SymDom,
+            TraceError,
+            _location,
+            _loop_targets,
+            _normalize_dim,
+            current_tracer,
+        )
+
+        if self.done:
+            tracer = current_tracer()
+            if self.loop and tracer is not None:
+                frame = sys._getframe(1)
+                for _level in range(self.levels):
+                    tracer.leave_loop(self, frame)
+            raise StopIteration
+        self.done = True
+        frame = sys._getframe(1)
+        if current_trace() is not None:
+            raise TraceError(
+                f"a reduction at {_location(frame)} iterates domain_product(...) "
+                "in one for clause; write one 'for' clause per axis instead"
+            )
+        tracer = current_tracer()
+        if tracer is None:
+            raise TraceError(
+                "cannot iterate symbolic domain_product(...) outside a trace; "
+                "under plain python iterate real array domains or concrete Fin[n]"
+            )
+        caller = frame.f_code.co_name
+        if caller in ("<genexpr>", "<listcomp>", "<setcomp>", "<dictcomp>"):
+            raise TraceError(
+                "a comprehension over domain_product(...) is driven by Python "
+                "itself and cannot be traced; use explicit 'for' loops or "
+                "reduce_sum(... for i in ... for j in ...)"
+            )
+        names = _loop_targets(frame)
+        if names is not None:
+            if not all(names) or len(names) != len(self.domains):
+                spelled = ", ".join(name or "(...)" for name in names)
+                raise TraceError(
+                    f"'for {spelled} in domain_product(...)' at {_location(frame)} "
+                    f"binds {len(names)} name(s), and domain_product(...) has "
+                    f"{len(self.domains)} domains: bind one plain name per domain, "
+                    "outermost first"
+                )
+            hints: tuple[str | None, ...] = names
+            together: tuple[str, ...] = names
+        else:
+            hints = (None,) * len(self.domains)
+            together = ()
+        self.loop = True
+        variables: list[Var] = []
+        guard = tracer.guard()
+        for dom, hint in zip(self.domains, hints, strict=True):
+            if isinstance(dom, SymDom):
+                dom.array.tracer._check_scoped_live(dom.array.name, _location(frame))
+                if dom.pieces is not None:
+                    raise TraceError(
+                        f"domain_product(...) at {_location(frame)} cannot include "
+                        f"union domain {dom.array.name}.dom; iterate union pieces "
+                        "in an outer loop"
+                    )
+                var = tracer.enter_loop(
+                    dom.bound,
+                    hint,
+                    self,
+                    frame,
+                    constraints=dom.constraints_for,
+                    together=together,
+                )
+                self.levels += 1
+                variables.append(var)
+            elif isinstance(dom, FinType):
+                bound = _normalize_dim(dom.bound)
+                if isinstance(bound, int | np.integer) and not isinstance(bound, bool):
+                    bound = int(bound)
+                    if bound < 0:
+                        raise ValueError(f"Fin[{bound}] has a negative bound")
+                elif guard is not None and isinstance(bound, prim.ExpressionNode):
+                    bound = prim.If(guard, bound, 0)
+                var = tracer.enter_loop(
+                    bound,
+                    hint,
+                    self,
+                    frame,
+                    together=together,
+                )
+                self.levels += 1
+                variables.append(var)
+            else:
+                raise TraceError(
+                    f"domain_product(...) at {_location(frame)} expects array "
+                    f"domains (.dom) or Fin[...], got {dom!r}"
+                )
+        return tuple(variables)
+
+
+class DomainProduct:
+    """Independent Cartesian product of two or more iteration domains.
+
+    Built by :func:`domain_product`: ``for i, j in domain_product(a.dom, b.dom):``
+    or ``for b, i, j in domain_product(Fin[nb], Fin[m], Fin[n]):``.
+
+    Natively it yields index tuples in lexicographic (outermost-first) order.
+    Inside a ``@kernel`` trace it opens one enclosing loop per factor in order,
+    supporting ``Schedule`` transforms (``split``, ``tile``, ``reorder``,
+    ``parallel``, ``parallel_for``) on C and OpenCL identically to nested loops.
+    """
+
+    __slots__ = ("domains",)
+
+    def __init__(self, domains: tuple[Any, ...]) -> None:
+        self.domains = domains
+
+    def __len__(self) -> int:
+        from loopty.trace import SymDom, TraceError, current_tracer
+
+        if current_tracer() is not None or any(
+            isinstance(d, SymDom) for d in self.domains
+        ):
+            raise TraceError(
+                "the size of domain_product(...) is symbolic while tracing; "
+                "iterate it instead of asking for its length"
+            )
+        total = 1
+        for dom in self.domains:
+            total *= len(_native_product_factor(dom))  # type: ignore[arg-type]
+        return total
+
+    def __iter__(self) -> Iterator[Any]:
+        from loopty.trace import SymDom, current_tracer
+
+        if current_tracer() is not None or any(
+            isinstance(d, SymDom) for d in self.domains
+        ):
+            return _ProductIterator(self.domains)
+        factors = tuple(_native_product_factor(dom) for dom in self.domains)
+        return itertools.product(*factors)
+
+    def __repr__(self) -> str:
+        inner = ", ".join(repr(dom) for dom in self.domains)
+        return f"domain_product({inner})"
+
+
+def domain_product(*domains: Any) -> DomainProduct:
+    """Cartesian product of two or more independent iteration domains.
+
+    Allows writing ``for i, j in domain_product(a.dom, b.dom):`` or
+    ``for b, i, j in domain_product(Fin[nb], Fin[m], Fin[n]):`` without nested
+    loops or ``Sigma`` lambdas.
+    """
+    from loopty.arr import Arr, Dom
+
+    if len(domains) < 2:
+        raise ValueError(
+            f"domain_product requires at least 2 domains, got {len(domains)}"
+        )
+    for dom in domains:
+        if isinstance(dom, Arr) or type(dom).__name__ == "SymArr":
+            raise TypeError(
+                "domain_product expects iteration domains (e.g. arr.dom or "
+                f"Fin[n]), got {type(dom).__name__}; pass arr.dom instead"
+            )
+        if not (
+            isinstance(dom, Dom | FinType) or type(dom).__name__ == "SymDom"
+        ):
+            raise TypeError(
+                "domain_product expects iteration domains (arr.dom or Fin[n]), "
+                f"got {dom!r}"
+            )
+    return DomainProduct(tuple(domains))
 
 
 # }}}

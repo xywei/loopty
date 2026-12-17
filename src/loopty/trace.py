@@ -5312,6 +5312,59 @@ class SymArr:
         self._refuse_whole(key, where, write=True)
         self._store(_index_tuple(key), value, where, frame_statement_text(frame))
 
+    def _atomic_update(self, key: Any, op: str, value: Any, frame: Any) -> None:
+        """Record an ``atomic_min`` / ``atomic_max`` / ``atomic_or`` update."""
+        from lanky.terms import Extremum
+
+        from loopty.contract import native_storage
+
+        where = _location(frame)
+        self.tracer._check_scoped_live(self.name, where)
+        storage = native_storage(self.type.dtype)
+        allowed = (
+            ("int32", "int64")
+            if op == "or"
+            else ("int32", "int64", "float32", "float64")
+        )
+        if storage is None or storage.name not in allowed:
+            raise TraceError(
+                f"atomic_{op} at {where} does not support {self.name} of dtype "
+                f"{storage or self.type.dtype}; supported dtypes: "
+                f"{', '.join(allowed)}"
+            )
+        if isinstance(value, bool | np.bool_ | complex | np.complexfloating):
+            raise TraceError(
+                f"atomic_{op} at {where} does not support {type(value).__name__} values"
+            )
+        if op == "or" and isinstance(value, float | np.floating):
+            raise TraceError(
+                f"atomic_or at {where} requires an integer value, got "
+                f"{type(value).__name__}"
+            )
+        if op in ("min", "max"):
+            val_kind = _extreme_kind(value, self.tracer)
+            if val_kind in ("b", "c"):
+                given = "truth values" if val_kind == "b" else "complex numbers"
+                raise TraceError(
+                    f"atomic_{op} at {where} does not support {given}"
+                )
+        key = _exact_key(key, self.tracer)
+        self._refuse_whole(key, where, write=True)
+        indices = _index_tuple(key)
+        cell_indices = indices
+        if self.type.domain is not None:
+            self._check_domain_key(_key_of(indices), where, write=False)
+            if isinstance(self.type.domain, Union):
+                cell_indices = self.type.domain.padded(indices)
+        cell = self.tracer.read_cell(_subscript(self.name, cell_indices), where)
+        if op in ("min", "max"):
+            expr: Any = Extremum(op, (cell, value))
+        elif op == "or":
+            expr = prim.BitwiseOr((cell, value))
+        else:
+            raise TraceError(f"unknown atomic operation {op!r}")
+        self._store(indices, expr, where, frame_statement_text(frame))
+
     def _store(
         self, indices: tuple[Any, ...], value: Any, where: str, text: str = ""
     ) -> None:
@@ -6830,18 +6883,29 @@ def join_exactness(*classes: str) -> str:
 
 
 def update_operands(expr: Any, assignee: Access, guard: Any) -> tuple[Any, ...] | None:
-    """What an update, ``y[cell[c, j]] += v``, adds to its cell, or ``None``.
+    """What an update (``+=``, ``-=``, ``|=``, ``atomic_min``/``max``) combines.
 
-    An update is a sum one operand of which is the cell the statement
-    writes, read once and added (``y[c] - v`` is one, ``v - y[c]`` is not),
-    and none of whose other operands reads the array, any cell of it, as
-    neither do the statement's guard and the cell's own subscripts. Those
-    other operands are returned. ``None`` for any other statement, an
-    assignment or a read-modify-write that is no such sum
-    (``y[i] = 2 * y[i]``). Whether the sum commutes is
-    :func:`update_exactness`'s question.
+    An update is a commutative combination (addition/subtraction, bitwise OR,
+    or ``min``/``max``) one operand of which is the cell the statement writes,
+    read once (``y[c] - v`` is one, ``v - y[c]`` is not), and none of whose
+    other operands reads the array, any cell of it, as neither do the
+    statement's guard and the cell's own subscripts. Those other operands are
+    returned. ``None`` for any other statement, an assignment or a
+    read-modify-write that is no such update (``y[i] = 2 * y[i]``). Whether
+    the update commutes is :func:`update_exactness`'s question.
     """
-    if not isinstance(expr, prim.Sum):
+    from lanky.terms import Extremum
+
+    if isinstance(expr, prim.Sum):
+        operands = expr.children
+        check_subtracted = True
+    elif isinstance(expr, prim.BitwiseOr):
+        operands = expr.children
+        check_subtracted = False
+    elif isinstance(expr, Extremum) and expr.function in ("min", "max"):
+        operands = expr.arguments
+        check_subtracted = False
+    else:
         return None
     array = assignee.array
 
@@ -6857,11 +6921,11 @@ def update_operands(expr: Any, assignee: Access, guard: Any) -> tuple[Any, ...] 
     def reads_array(node: Any) -> bool:
         return any(access.array == array for access in accesses_in(node))
 
-    own = [k for k, operand in enumerate(expr.children) if is_cell(operand)]
-    if len(own) != 1 or subtracted(expr, own[0]):
+    own = [k for k, operand in enumerate(operands) if is_cell(operand)]
+    if len(own) != 1 or (check_subtracted and subtracted(expr, own[0])):
         return None
-    added = tuple(operand for k, operand in enumerate(expr.children) if k != own[0])
-    cell = expr.children[own[0]]
+    added = tuple(operand for k, operand in enumerate(operands) if k != own[0])
+    cell = operands[own[0]]
     inside = cell.indices if isinstance(cell, Access) else cell.index
     if (
         any(reads_array(operand) for operand in added)
@@ -6981,10 +7045,26 @@ def _value_exactness(node: Any, tracer: Tracer) -> str:
         return join_exactness(
             _value_exactness(node.then, tracer), _value_exactness(node.else_, tracer)
         )
-    if isinstance(node, prim.Sum | prim.Product | prim.Min | prim.Max):
+    if isinstance(
+        node,
+        prim.Sum
+        | prim.Product
+        | prim.Min
+        | prim.Max
+        | prim.BitwiseOr
+        | prim.BitwiseAnd
+        | prim.BitwiseXor,
+    ):
         return join_exactness(
             *(_value_exactness(child, tracer) for child in node.children)
         )
+    if isinstance(node, prim.LeftShift | prim.RightShift):
+        return join_exactness(
+            _value_exactness(node.shiftee, tracer),
+            _value_exactness(node.shift, tracer),
+        )
+    if isinstance(node, prim.BitwiseNot):
+        return _value_exactness(node.child, tracer)
     if isinstance(node, prim.FloorDiv | prim.Remainder):
         return join_exactness(
             _value_exactness(node.numerator, tracer),
@@ -7301,8 +7381,13 @@ def _extreme_checked(
     the sizes are not negative there, as a call checks. A maximum of nothing
     has no value, and loopy's would be the ``-inf`` it starts from.
     """
-    word = "maximum" if op == "max" else "minimum"
-    name = f"reduce_{op}"
+    word = {
+        "max": "maximum",
+        "min": "minimum",
+        "argmin": "argmin",
+        "argmax": "argmax",
+    }[op]
+    name = op if op in ("argmin", "argmax") else f"reduce_{op}"
     binders = [var.name for var, _ in expr.binders]
     spelled = ", ".join(
         f"{var.name} in {_extreme_domain(domain_of)}" for var, domain_of in expr.binders

@@ -58,6 +58,9 @@ __all__ = [
     "RaggedFamily",
     "RaggedSpec",
     "Scratch",
+    "atomic_max",
+    "atomic_min",
+    "atomic_or",
     "scratch",
 ]
 
@@ -197,6 +200,52 @@ def RaggedFamily(family: str) -> RaggedSpec:
     """
     name = _validate_ragged_family(family, caller="RaggedFamily(...)")
     return RaggedSpec(family=name, explicit=False)
+
+
+def _is_bare_dim_expr(axis: Any) -> bool:
+    """Whether ``axis`` is bare dimension shorthand (int, Var/Dim, or term)."""
+    import pymbolic.primitives as prim
+
+    if isinstance(axis, bool | np.bool_):
+        return False
+    if isinstance(axis, int | np.integer):
+        return True
+    if isinstance(axis, prim.Variable):
+        return True
+    if isinstance(axis, prim.Sum | prim.Product):
+        return all(_is_bare_dim_expr(child) for child in axis.children)
+    if isinstance(axis, prim.FloorDiv | prim.Remainder):
+        return _is_bare_dim_expr(axis.numerator) and _is_bare_dim_expr(axis.denominator)
+    return False
+
+
+def _normalize_axis(axis: Any) -> Any:
+    """Normalize bare dimension shorthand in ``Arr[...]`` to ``Fin[...]``.
+
+    Explicit index types (``Fin[...]``, ``Distinct[...]``), ragged specs
+    (``Ragged``, ``Ragged("fam")``, ``Ragged[starts]``), and polyhedral/union
+    domains (``Where[...]``, ``Sigma[...]``, ``Union``, ``SumType``) are kept
+    unchanged. Non-dimension values (``bool``, builtins, undefined constructor
+    subscripts, etc.) are left untouched so downstream validation reports its
+    exact diagnostic.
+    """
+    from lanky.prelude import Fin as LankyFin
+    from lanky.prelude import FinType, SumType
+
+    from loopty.domain import Polyhedron
+
+    if (
+        axis is Ragged
+        or isinstance(axis, FinType | RaggedSpec | Polyhedron | Union | SumType)
+    ):
+        return axis
+    if isinstance(axis, bool | np.bool_):
+        return axis
+    if isinstance(axis, int | np.integer):
+        return LankyFin[int(axis)]
+    if _is_bare_dim_expr(axis):
+        return LankyFin[axis]
+    return axis
 
 
 @dataclass(frozen=True, eq=False)
@@ -651,7 +700,7 @@ class Arr:
     # -- the written type ------------------------------------------------
 
     def __class_getitem__(cls, item: Any) -> ArrSpec:
-        """``Arr[Fin[n], ..., Real]``: axes first, element sort last."""
+        """``Arr[Fin[n], ..., Real]`` or ``Arr[n, m, Real]``: axes, then sort."""
         from loopty.layout import Layout
 
         parts = item if isinstance(item, tuple) else (item,)
@@ -663,7 +712,8 @@ class Arr:
             return ArrSpec((parts[0],), parts[1], parts[2])
         if len(parts) < 1:
             raise TypeError("Arr[...] needs at least an element type")
-        return ArrSpec(axes=tuple(parts[:-1]), dtype=parts[-1])
+        axes = tuple(_normalize_axis(axis) for axis in parts[:-1])
+        return ArrSpec(axes=axes, dtype=parts[-1])
 
     # -- the declared layout ------------------------------------------------
 
@@ -1292,3 +1342,83 @@ def scratch(
         else:
             dtype = np.float64
     return Arr(np.zeros(concrete_shape, dtype=dtype))
+
+
+_ATOMIC_MIN_MAX_DTYPES = ("int32", "int64", "float32", "float64")
+_ATOMIC_OR_DTYPES = ("int32", "int64")
+
+
+def _native_atomic_update(arr: Any, idx: Any, op: str, val: Any) -> None:
+    """Apply an in-place ``atomic_min`` / ``atomic_max`` / ``atomic_or`` natively."""
+    name = f"atomic_{op}"
+    if not isinstance(arr, Arr | np.ndarray):
+        raise TypeError(
+            f"{name}(arr, idx, val) expects an Arr or numpy array, got "
+            f"{type(arr).__name__}"
+        )
+    dtype = arr.numpy().dtype if isinstance(arr, Arr) else arr.dtype
+    allowed = _ATOMIC_OR_DTYPES if op == "or" else _ATOMIC_MIN_MAX_DTYPES
+    if dtype.name not in allowed:
+        raise TypeError(
+            f"{name} supports {', '.join(allowed)} arrays, got {dtype}"
+        )
+    if isinstance(val, bool | np.bool_ | complex | np.complexfloating):
+        raise TypeError(
+            f"{name} does not support {type(val).__name__} values"
+        )
+    if op == "or" and isinstance(val, float | np.floating):
+        raise TypeError(
+            f"{name} requires an integer value, got {type(val).__name__}"
+        )
+    old = arr[idx]
+    cast_val = dtype.type(val)
+    if op == "min":
+        arr[idx] = cast_val if cast_val < old else old
+    elif op == "max":
+        arr[idx] = cast_val if cast_val > old else old
+    elif op == "or":
+        arr[idx] = old | cast_val
+    else:  # pragma: no cover - internal invariant
+        raise ValueError(f"unknown atomic operation {op!r}")
+
+
+def atomic_min(arr: Any, idx: Any, val: Any) -> None:
+    """Commutative minimum update: ``arr[idx] = min(arr[idx], val)``.
+
+    Supports ``int32``, ``int64``, ``float32``, and ``float64`` arrays across
+    native execution, C/OpenMP (``Schedule.atomic`` + ``Schedule.parallel``),
+    and OpenCL (``Schedule.atomic`` + ``Schedule.parallel_for``).
+    """
+    hook = getattr(arr, "_atomic_update", None)
+    if hook is not None:
+        hook(idx, "min", val, sys._getframe(1))
+        return
+    _native_atomic_update(arr, idx, "min", val)
+
+
+def atomic_max(arr: Any, idx: Any, val: Any) -> None:
+    """Commutative maximum update: ``arr[idx] = max(arr[idx], val)``.
+
+    Supports ``int32``, ``int64``, ``float32``, and ``float64`` arrays across
+    native execution, C/OpenMP (``Schedule.atomic`` + ``Schedule.parallel``),
+    and OpenCL (``Schedule.atomic`` + ``Schedule.parallel_for``).
+    """
+    hook = getattr(arr, "_atomic_update", None)
+    if hook is not None:
+        hook(idx, "max", val, sys._getframe(1))
+        return
+    _native_atomic_update(arr, idx, "max", val)
+
+
+def atomic_or(arr: Any, idx: Any, val: Any) -> None:
+    """Commutative bitwise OR update: ``arr[idx] |= val``.
+
+    Supports ``int32`` and ``int64`` arrays across native execution, C/OpenMP
+    (``Schedule.atomic`` + ``Schedule.parallel``), and OpenCL
+    (``Schedule.atomic`` + ``Schedule.parallel_for``).
+    """
+    hook = getattr(arr, "_atomic_update", None)
+    if hook is not None:
+        hook(idx, "or", val, sys._getframe(1))
+        return
+    _native_atomic_update(arr, idx, "or", val)
