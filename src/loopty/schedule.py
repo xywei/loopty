@@ -6829,15 +6829,36 @@ class Schedule:
 
         draft = self._draft()
         assert draft.kernel is not None
+        from pytools import UniqueNameGenerator
+
+        cur_entry = draft.kernel.default_entrypoint
+        vng = UniqueNameGenerator(
+            cur_entry.all_variable_names()
+            | {
+                tv.base_storage
+                for tv in cur_entry.temporary_variables.values()
+                if tv.base_storage is not None
+            }
+        )
+        new_tvs = dict(cur_entry.temporary_variables)
         for members in alias_groups:
-            base_prefix = f"{members[0][0]}_shared"
-            draft.kernel = lp.alias_temporaries(
-                draft.kernel,
-                [tname for _, tname in members],
-                base_name_prefix=base_prefix,
-                synchronize_for_exclusive_use=False,
-            )
-        draft.kernel = lp.allocate_temporaries_for_base_storage(draft.kernel)
+            base_name = vng(f"{members[0][0]}_shared")
+            for _, tname in members:
+                tv = new_tvs[tname]
+                new_tvs[tname] = tv.copy(
+                    base_storage=base_name,
+                    _base_storage_access_may_be_aliasing=False,
+                )
+        draft.kernel = draft.kernel.with_kernel(
+            cur_entry.copy(temporary_variables=new_tvs)
+        )
+        alloc_fn = getattr(lp, "allocate_temporaries_for_base_storage", None)
+        if alloc_fn is None:
+            import loopy.transform.data as lp_data
+
+            alloc_fn = getattr(lp_data, "allocate_temporaries_for_base_storage", None)
+        if alloc_fn is not None:
+            draft.kernel = alloc_fn(draft.kernel)
         return self._commit_storage(draft, text, recipe, [])
 
     def _fuse_spelled(self, items: Sequence[Any], spelled: Mapping[str, Any]) -> str:
