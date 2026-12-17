@@ -288,7 +288,10 @@ def _math_compiled(
         if name in ("real", "imag"):
             return np.dtype(np.float32 if operand.itemsize <= 8 else np.float64)
         return operand
-    return _one_dtype(native)
+    one = _one_dtype(native)
+    if one is None and name in ("real", "imag", "conj"):
+        return operand
+    return one
 
 
 def _precision(dtype: np.dtype) -> int:

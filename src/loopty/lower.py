@@ -129,6 +129,7 @@ from loopty.term import (
     Stmt,
     Term,
     count_param_names,
+    declared_layout,
     free_name_sorts,
     free_name_sorts_message,
     subtracted,
@@ -1351,6 +1352,21 @@ class _Keys:
                     if isinstance(node, np.generic)
                     else ("number", type(node), repr(node))
                 )
+            elif isinstance(node, Access):
+                shape = (
+                    Access,
+                    node.array,
+                    tuple(self._of[id(child)] for child in children),
+                )
+            elif isinstance(node, Reduction):
+                shape = (
+                    Reduction,
+                    node.op,
+                    node.inames,
+                    node.exactness,
+                    node.unnarrowed,
+                    self._of[id(node.body)],
+                )
             elif children or isinstance(node, prim.ExpressionNode | tuple | list):
                 shape = (type(node), tuple(self._of[id(child)] for child in children))
             else:
@@ -1457,7 +1473,10 @@ class _SumsByName(IdentityMapper):
 
 
 def _shared_sums(
-    body: Any, prefix: str, builder: _Builder
+    body: Any,
+    prefix: str,
+    builder: _Builder,
+    forced: Mapping[int, str] | None = None,
 ) -> tuple[list[tuple[str, Any, Any | None]], Any]:
     """A statement's sums, each computed once, where one is written more than once.
 
@@ -1466,12 +1485,14 @@ def _shared_sums(
     ``where`` of three sums, and the sums of a value of a few lines multiplied
     into hundreds. loopy realizes each occurrence as a loop of its own:
     building such a kernel took minutes and ran out of memory. Where a sum
-    occurs twice or more, every outermost sum of the value is assigned to a
-    private temporary of its own in the statement's loops, before it and under
-    its guard, and the value reads the temporaries: each sum is computed once
-    per instance, and loopy realizes one loop per distinct sum. All of them
-    are, and not only the repeated ones, so that the statement reduces over
-    nothing while the sums it waits for do (note 8 in ``docs/loopy-notes.md``).
+    occurs twice or more (or is explicitly forced by cross-statement reduction
+    sharing or :func:`loopty.let`), every outermost sum of the value is
+    assigned to a private temporary of its own in the statement's loops, before
+    it and under its guard, and the value reads the temporaries: each sum is
+    computed once per instance, and loopy realizes one loop per distinct sum.
+    All of them are, and not only the repeated ones, so that the statement
+    reduces over nothing while the sums it waits for do (note 8 in
+    ``docs/loopy-notes.md``).
 
     A sum is computed where C would evaluate it in the value, and nowhere
     else: one read only in an arm of a select (a ``where``, or an ``if`` on
@@ -1490,7 +1511,12 @@ def _shared_sums(
     key = _Keys()
     found = _outermost_loopy_sums(body)
     keys = [key(reduction) for reduction, _path in found]
-    if len(keys) == len(set(keys)):
+    forced_by_key: dict[int, str] = {}
+    if forced:
+        for name, (reduction, _path) in zip(keys, found, strict=True):
+            if id(reduction) in forced:
+                forced_by_key.setdefault(name, forced[id(reduction)])
+    if len(keys) == len(set(keys)) and not forced_by_key:
         return [], body
     sums: dict[int, Any] = {}
     paths: dict[int, list[_Path]] = {}
@@ -1503,11 +1529,249 @@ def _shared_sums(
             return [], body
     names: dict[int, str] = {}
     for name in sums:
-        names[name] = builder.fresh_argument(f"{prefix}_{len(names)}")
+        if name in forced_by_key:
+            names[name] = forced_by_key[name]
+        else:
+            names[name] = builder.fresh_argument(f"{prefix}_{len(names)}")
     builder.shared_sums.update(names.values())
     return [(names[name], sums[name], where[name]) for name in sums], (
         _SumsByName(names, key)(body)
     )
+
+
+def _expr_paths(body: Any, target_key: int, key: _Keys) -> list[_Path]:
+    """Paths in ``body`` to every subexpression matching ``target_key``."""
+    found: list[_Path] = []
+    stack: list[tuple[Any, _Path]] = [(body, ())]
+    while stack:
+        node, path = stack.pop()
+        if not _is_literal(node) and key(node) == target_key:
+            found.append(path)
+            continue
+        if isinstance(node, LoopyReduction):
+            continue
+        if isinstance(node, prim.If):
+            stack.append((node.else_, (*path, (node.condition, False))))
+            stack.append((node.then, (*path, (node.condition, True))))
+            stack.append((node.condition, path))
+            continue
+        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+            holds = isinstance(node, prim.LogicalAnd)
+            operands = tuple(node.children)
+            for position in reversed(range(len(operands))):
+                asked = tuple((before, holds) for before in operands[:position])
+                stack.append((operands[position], (*path, *asked)))
+            continue
+        children = _children(node)
+        if children:
+            stack.extend((child, path) for child in reversed(children))
+    return found
+
+
+class _ReplaceExprByKey(IdentityMapper):
+    """Replace every subexpression matching ``target_key`` with ``temp_name``."""
+
+    def __init__(self, target_key: int, temp_name: str, key: _Keys) -> None:
+        super().__init__()
+        self.target_key = target_key
+        self.temp_name = temp_name
+        self.key = key
+
+    def get_cache_key(self, expr: Any, *args: Any, **kwargs: Any) -> int:
+        return id(expr)
+
+    def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+        if not _is_literal(expr) and self.key(expr) == self.target_key:
+            return prim.Variable(self.temp_name)
+        return super().rec(expr, *args, **kwargs)
+
+    __call__ = rec
+
+
+def _is_trivial_let(expr: Any) -> bool:
+    """Whether ``expr`` is already a leaf variable or literal."""
+    return _is_literal(expr) or isinstance(expr, prim.Variable | ScalarLiteral)
+
+
+def _arrays_read_in_loopy_expr(expr: Any, builder: _Builder) -> frozenset[str]:
+    """Array and temporary names read by a lowered pymbolic expression."""
+    known = (
+        set(builder.arr_types)
+        | set(builder.ragged.values())
+        | set(builder.shared_sums)
+        | set(builder.shared_scalars)
+    )
+    return frozenset(_names_in(expr) & known)
+
+
+def _order_is_prefix(prefix: tuple[int, ...], order: tuple[int, ...]) -> bool:
+    """Whether ``prefix`` is a prefix of ``order`` (or empty for hand-built terms)."""
+    return not prefix or (len(order) >= len(prefix) and order[: len(prefix)] == prefix)
+
+
+def _hoist_lets(
+    insns: list[Any],
+    term: Term,
+    builder: _Builder,
+    insn_ids: Mapping[str, str],
+    own_domains: dict[str, list[isl.Set]],
+    sum_statements: dict[str, str],
+) -> list[Any]:
+    """Hoist explicit :func:`loopty.let` scalar bindings into ``PRIVATE`` temporaries.
+
+    Handles both within-statement and cross-statement reuse across all dtypes,
+    respecting loop nest scope, statement domains/predicates, conditional arms,
+    and intervening writes to any array read by the hoisted expression.
+    """
+    if not builder.statement_lets:
+        return insns
+    stmt_by_insn = {insn_ids[stmt.id]: stmt for stmt in term.stmts}
+    taken = {insn.id for insn in insns} | set(builder.shared_sums) | set(
+        builder.shared_scalars
+    )
+    key = _Keys()
+
+    @dataclass
+    class _ActiveLet:
+        temp_name: str
+        expr_key: int
+        stmt: Stmt
+        predicates: frozenset[Any]
+        reads: frozenset[str]
+
+    active: list[_ActiveLet] = []
+    # Every hoisted let in the current loop nest, for WAR edges when a later
+    # statement overwrites an array read by the hoisted let.
+    all_hoisted: list[tuple[str, tuple[int, ...], frozenset[str]]] = []
+    out: list[Any] = []
+
+    for insn in insns:
+        stmt = stmt_by_insn.get(insn.id)
+        if stmt is None:
+            out.append(insn)
+            continue
+
+        order_prefix = stmt.order[:-1] if stmt.order else ()
+        active = [
+            entry
+            for entry in active
+            if _order_is_prefix(
+                entry.stmt.order[:-1] if entry.stmt.order else (), stmt.order
+            )
+            and (
+                bool(entry.stmt.order and stmt.order)
+                or entry.stmt.inames == stmt.inames
+            )
+        ]
+        all_hoisted = [
+            entry
+            for entry in all_hoisted
+            if _order_is_prefix(entry[1], stmt.order)
+        ]
+
+        current_body = insn.expression
+        extra_depends: set[str] = set()
+        new_let_insns: list[Any] = []
+        pending_active: list[_ActiveLet] = []
+        applied: list[tuple[int, str]] = []
+        let_index = 0
+
+        for raw_let in builder.statement_lets.get(insn.id, ()):
+            candidate = raw_let
+            for prev_key, prev_name in applied:
+                candidate = _ReplaceExprByKey(prev_key, prev_name, key)(candidate)
+            if _is_trivial_let(candidate) or _outermost_loopy_sums(candidate):
+                continue
+            cand_key = key(candidate)
+            paths = _expr_paths(current_body, cand_key, key)
+            if not paths:
+                continue
+            where = _read_where(paths, key)
+            if where is not None and _outermost_loopy_sums(where):
+                continue
+
+            reused: _ActiveLet | None = None
+            if where is None:
+                for entry in active:
+                    if (
+                        entry.expr_key == cand_key
+                        and entry.stmt.inames == stmt.inames
+                        and (
+                            not (entry.stmt.order and stmt.order)
+                            or entry.stmt.order[:-1] == order_prefix
+                        )
+                        and _same_set(entry.stmt.domain, stmt.domain)
+                        and (
+                            entry.predicates == insn.predicates
+                            or not entry.predicates
+                        )
+                    ):
+                        reused = entry
+                        break
+            if reused is not None:
+                current_body = _ReplaceExprByKey(cand_key, reused.temp_name, key)(
+                    current_body
+                )
+                extra_depends.add(reused.temp_name)
+                applied.append((cand_key, reused.temp_name))
+                continue
+
+            name = builder.fresh_argument(f"let_{insn.id}_{let_index}")
+            while name in taken:
+                let_index += 1
+                name = builder.fresh_argument(f"let_{insn.id}_{let_index}")
+            let_index += 1
+            taken.add(name)
+            builder.shared_scalars.add(name)
+            reads = _arrays_read_in_loopy_expr(candidate, builder)
+            let_depends = frozenset(insn.depends_on | extra_depends)
+            let_preds = (
+                insn.predicates if where is None else insn.predicates | {where}
+            )
+            let_insn = lp.Assignment(
+                assignee=prim.Variable(name),
+                expression=candidate,
+                id=name,
+                within_inames=insn.within_inames,
+                within_inames_is_final=True,
+                depends_on=let_depends,
+                depends_on_is_final=True,
+                predicates=let_preds,
+            )
+            own_domains[name] = own_domains[insn.id]
+            sum_statements[name] = stmt.id
+            new_let_insns.append(let_insn)
+            current_body = _ReplaceExprByKey(cand_key, name, key)(current_body)
+            extra_depends.add(name)
+            applied.append((cand_key, name))
+            all_hoisted.append((name, order_prefix, reads))
+            if where is None:
+                pending_active.append(
+                    _ActiveLet(name, cand_key, stmt, insn.predicates, reads)
+                )
+
+        written = stmt.assignee.array
+        for let_id, _prefix, reads in all_hoisted:
+            if written in reads:
+                extra_depends.add(let_id)
+
+        out.extend(new_let_insns)
+        if new_let_insns or extra_depends:
+            out.append(
+                insn.copy(
+                    expression=current_body,
+                    depends_on=frozenset(insn.depends_on | extra_depends),
+                )
+            )
+        else:
+            out.append(insn)
+
+        active = [entry for entry in active if written not in entry.reads]
+        for entry in pending_active:
+            if written not in entry.reads:
+                active.append(entry)
+
+    return out
 
 
 def _scalar_dag(
@@ -1722,6 +1986,26 @@ class ExpressionLowerer(Mapper):
         self._on_loops: Any = None
         #: Whether the walk is in a guard at all; see :meth:`_absolute`.
         self._in_guard = False
+        #: Active ``let`` target keys while lowering one statement's expression.
+        self._let_term_key: _Keys | None = None
+        self._let_keys: dict[int, int] = {}
+        self._captured_lets: dict[int, Any] = {}
+
+    def start_lets(self, term_key: _Keys, let_keys: dict[int, int]) -> None:
+        """Begin capturing lowered subexpressions matching ``let_keys``."""
+        self._let_term_key = term_key
+        self._let_keys = let_keys
+        self._captured_lets = {}
+
+    def finish_lets(self) -> list[Any]:
+        """Return captured ``let`` expressions in original bottom-up order."""
+        captured = [
+            self._captured_lets[idx] for idx in sorted(self._captured_lets)
+        ]
+        self._let_term_key = None
+        self._let_keys = {}
+        self._captured_lets = {}
+        return captured
 
     def condition(self, guard: Any) -> Any:
         """Lower a statement's guard.
@@ -1829,10 +2113,20 @@ class ExpressionLowerer(Mapper):
     # they are recognized before the mapper method lookup.
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
         if isinstance(expr, Access):
-            return self.map_access(expr)
-        if isinstance(expr, Reduction):
-            return self.map_term_reduction(expr)
-        return super().rec(expr, *args, **kwargs)
+            result = self.map_access(expr)
+        elif isinstance(expr, Reduction):
+            result = self.map_term_reduction(expr)
+        else:
+            result = super().rec(expr, *args, **kwargs)
+        if (
+            self._let_keys
+            and self._let_term_key is not None
+            and not _is_literal(expr)
+        ):
+            idx = self._let_keys.get(self._let_term_key(expr))
+            if idx is not None and idx not in self._captured_lets:
+                self._captured_lets[idx] = result
+        return result
 
     __call__ = rec
 
@@ -1849,18 +2143,24 @@ class ExpressionLowerer(Mapper):
         follows, and popped afterwards, so a sibling reduction with the same
         written name is unaffected.
         """
+        reused = self.lowering.reused_reduction(expr)
+        if reused is not None:
+            return prim.Variable(reused)
         renaming = self.lowering.reduction_rename(expr)
         inames = tuple(renaming.get(name, name) for name in expr.inames)
         self.lowering.add_reduction_domain(expr, inames)
         operation = _OPERATIONS.get(expr.op, expr.op)
         if not renaming:
-            return LoopyReduction(operation, inames, self._summed(expr))
-        self.lowering.push_renaming(renaming)
-        try:
-            body = self._summed(expr)
-        finally:
-            self.lowering.pop_renaming()
-        return LoopyReduction(operation, inames, body)
+            result = LoopyReduction(operation, inames, self._summed(expr))
+        else:
+            self.lowering.push_renaming(renaming)
+            try:
+                body = self._summed(expr)
+            finally:
+                self.lowering.pop_renaming()
+            result = LoopyReduction(operation, inames, body)
+        self.lowering.note_forced_reduction(expr, result)
+        return result
 
     def map_lanky_sum(self, expr: Any) -> prim.Expression:
         """A lanky ``Sum`` the tracer left in place becomes a loopy reduction.
@@ -2208,11 +2508,19 @@ class ExpressionLowerer(Mapper):
         (:func:`loopty.promotion._math_compiled`).
         """
         promotion = self.lowering.promotion
-        lowered = self.rec(operand)
         if promotion is None:
-            return prim.Call(prim.Variable(name), (lowered,))
+            return prim.Call(prim.Variable(name), (self.rec(operand),))
         compiled = promotion.types(operand)[1]
         target = promotion.types(expr)[1]
+        if compiled is not None and compiled.kind != "c":
+            if name == "imag":
+                return (target if target is not None else compiled).type(0)
+            if name in ("real", "conj"):
+                lowered = self.rec(operand)
+                if target is not None and target != compiled:
+                    lowered = self._convert(lowered, target)
+                return lowered
+        lowered = self.rec(operand)
         if compiled is None or target is None:
             return prim.Call(prim.Variable(name), (lowered,))
         if compiled.kind == "c":
@@ -2232,13 +2540,9 @@ class ExpressionLowerer(Mapper):
                     np.log(real_type(base)),
                 )
             return prim.Call(prim.Variable(name), (lowered,))
-        if name == "imag":
-            return target.type(0)
         if target != compiled:
             lowered = self._convert(lowered, target)
-        if name in ("real", "conj") or (
-            name in ("floor", "ceil") and target.kind in "biu"
-        ):
+        if name in ("floor", "ceil") and target.kind in "biu":
             return lowered
         if (
             name in ("log2", "exp2")
@@ -3398,6 +3702,14 @@ class _Builder:
         #: (:func:`_shared_sums`).
         self.shared_sums: set[str] = set()
         self.shared_scalars: set[str] = set()
+        #: Cross-statement and explicit-``let`` reduction hoisting plan;
+        #: populated by :meth:`_plan_shared_reductions`.
+        self.forced_hoisted_reductions: dict[tuple[str, int], str] = {}
+        self.reused_reductions: dict[tuple[str, int], tuple[str, Reduction, str]] = {}
+        #: Per-statement lowering scratch for shared/forced reductions and lets.
+        self.used_shared_reductions: set[str] = set()
+        self.forced_loopy_sums: dict[int, str] = {}
+        self.statement_lets: dict[str, list[Any]] = {}
         self._renames: list[dict[str, str]] = []
         #: The statement whose expressions are being lowered, which is the
         #: other half of a reduction's key.
@@ -3725,6 +4037,7 @@ class _Builder:
         for stmt in self.term.stmts:
             for reduction in reductions_of(stmt.expr):
                 taken |= set(reduction.inames)
+        self._plan_shared_reductions(taken)
         owner: dict[str, str] = {}
         for stmt in self.term.stmts:
             for iname in stmt.inames:
@@ -3732,6 +4045,393 @@ class _Builder:
         for stmt in self.term.stmts:
             seen: dict[tuple[str, ...], list[tuple[isl.Set, tuple[str, ...]]]] = {}
             self._plan_in(stmt.id, stmt.expr, {}, owner, seen, taken)
+
+    def _plan_shared_reductions(self, taken: set[str]) -> None:
+        """Identify reductions shared across statements or bound with ``let``.
+
+        Walks statements in source order. Two outermost reductions in the same
+        loop nest, domain, and compatible guard share a single ``PRIVATE``
+        scalar temporary whenever no intervening statement (nor the producer
+        statement itself) writes to any array read by the reduction. An
+        explicit ``let(reduce_sum(...))`` is also marked for hoisting even if
+        referenced only once.
+        """
+        key = _Keys()
+        layout = declared_layout(self.term.params, self.term.offsets)
+        reflected = dict(self.term.reflected)
+        counts_to_arrays: dict[str, set[str]] = {}
+        for arr_name, (counts, offsets) in layout.items():
+            if counts is not None:
+                bucket = counts_to_arrays.setdefault(counts, set())
+                bucket.add(counts)
+                if offsets is not None:
+                    bucket.add(offsets)
+            if offsets is not None:
+                counts_to_arrays.setdefault(arr_name, set()).add(offsets)
+
+        def reduction_reads(red: Reduction) -> frozenset[str]:
+            reads: set[str] = set()
+            for node in walk(red.body):
+                if isinstance(node, Access):
+                    reads.add(node.array)
+                elif isinstance(node, prim.Subscript) and isinstance(
+                    node.aggregate, prim.Variable
+                ):
+                    reads.add(node.aggregate.name)
+            for arr_name in list(reads):
+                pair = layout.get(arr_name)
+                if pair is not None:
+                    counts, offsets = pair
+                    if counts is not None:
+                        reads.add(counts)
+                    if offsets is not None:
+                        reads.add(offsets)
+            for sub in reductions_of(red):
+                for param in _domain_params(sub.domain):
+                    if param in reflected:
+                        for node in walk(reflected[param]):
+                            if isinstance(node, Access):
+                                reads.add(node.array)
+                            elif isinstance(node, prim.Subscript) and isinstance(
+                                node.aggregate, prim.Variable
+                            ):
+                                reads.add(node.aggregate.name)
+                    for counts, arrs in counts_to_arrays.items():
+                        if param.startswith(f"{counts}_") or param.startswith(
+                            f"nl_{counts}_"
+                        ):
+                            reads.update(arrs)
+            return frozenset(reads)
+
+        def canonical_key(
+            expr: Any,
+            mapping: Mapping[str, str],
+            domains: list[isl.Set],
+            depth: int = 0,
+        ) -> Any:
+            if isinstance(expr, prim.Variable):
+                return ("var", mapping.get(expr.name, expr.name))
+            if isinstance(expr, Access):
+                return (
+                    "access",
+                    expr.array,
+                    tuple(
+                        canonical_key(idx, mapping, domains, depth)
+                        for idx in expr.indices
+                    ),
+                )
+            if isinstance(expr, Reduction):
+                canon_inames = tuple(
+                    f"__r_{depth}_{k}" for k in range(len(expr.inames))
+                )
+                inner_map = {
+                    **mapping,
+                    **dict(zip(expr.inames, canon_inames, strict=True)),
+                }
+                dom = _domain_over(expr.domain, expr.inames)
+                wanted = {
+                    old: new
+                    for old, new in inner_map.items()
+                    if old != new
+                    and (
+                        dom.find_dim_by_name(isl.dim_type.set, old) >= 0
+                        or dom.find_dim_by_name(isl.dim_type.param, old) >= 0
+                    )
+                }
+                if wanted:
+                    dom = rename(
+                        dom, wanted, what="a reduction's domain during CSE"
+                    )
+                domains.append(dom)
+                return (
+                    "reduction",
+                    expr.op,
+                    expr.exactness,
+                    len(expr.inames),
+                    expr.unnarrowed,
+                    canonical_key(expr.body, inner_map, domains, depth + 1),
+                )
+            if _is_literal(expr):
+                return ("lit", key(expr))
+            if isinstance(expr, prim.ExpressionNode):
+                return (
+                    type(expr),
+                    tuple(
+                        canonical_key(child, mapping, domains, depth)
+                        for child in _children(expr)
+                    ),
+                )
+            if isinstance(expr, tuple | list):
+                return (
+                    type(expr),
+                    tuple(
+                        canonical_key(child, mapping, domains, depth)
+                        for child in expr
+                    ),
+                )
+            return ("other", key(expr))
+
+        def has_reduction_in_condition(expr: Any) -> bool:
+            for node in walk(expr):
+                if isinstance(node, prim.If) and reductions_of(node.condition):
+                    return True
+                if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+                    if any(reductions_of(child) for child in node.children[:-1]):
+                        return True
+            return False
+
+        def outermost_in_stmt(expr: Any) -> list[tuple[Reduction, bool]]:
+            found: list[tuple[Reduction, bool]] = []
+            stack: list[tuple[Any, bool]] = [(expr, True)]
+            while stack:
+                node, uncond = stack.pop()
+                if isinstance(node, Reduction):
+                    found.append((node, uncond))
+                    continue
+                if (
+                    isinstance(node, prim.Call)
+                    and isinstance(node.function, prim.Variable)
+                    and node.function.name == "imag"
+                    and len(node.parameters) == 1
+                ):
+                    compiled = self.promotion.types(node.parameters[0])[1]
+                    if compiled is not None and compiled.kind != "c":
+                        # imag of a real expression lowers to 0 without emitting
+                        # the operand, so its reductions are never evaluated.
+                        continue
+                if isinstance(node, prim.If):
+                    stack.append((node.else_, False))
+                    stack.append((node.then, False))
+                    stack.append((node.condition, uncond))
+                    continue
+                if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+                    operands = tuple(node.children)
+                    for pos in reversed(range(len(operands))):
+                        stack.append((operands[pos], uncond and pos == 0))
+                    continue
+                children = _children(node)
+                if children:
+                    stack.extend((child, uncond) for child in reversed(children))
+            return found
+
+        def guards_compatible(owner_stmt: Stmt, consumer_stmt: Stmt) -> bool:
+            if owner_stmt.guard is None and consumer_stmt.guard is None:
+                return _same_set(owner_stmt.domain, consumer_stmt.domain)
+            if owner_stmt.guard is not None and consumer_stmt.guard is not None:
+                if not _same_set(owner_stmt.domain, consumer_stmt.domain):
+                    return False
+                if key(owner_stmt.guard) != key(consumer_stmt.guard):
+                    return False
+                if owner_stmt.loop_domain is None and consumer_stmt.loop_domain is None:
+                    return True
+                return (
+                    owner_stmt.loop_domain is not None
+                    and consumer_stmt.loop_domain is not None
+                    and _same_set(owner_stmt.loop_domain, consumer_stmt.loop_domain)
+                )
+            if owner_stmt.guard is None and consumer_stmt.guard is not None:
+                consumer_loop = consumer_stmt.loop_domain or consumer_stmt.domain
+                return _same_set(owner_stmt.domain, consumer_loop) and (
+                    consumer_stmt.domain.is_subset(owner_stmt.domain)
+                )
+            return False
+
+        @dataclass
+        class _Cand:
+            stmt: Stmt
+            red: Reduction
+            same_stmt_reds: list[Reduction]
+            canon_shape: Any
+            canon_domains: tuple[isl.Set, ...]
+            dtype: np.dtype | None
+            reads: frozenset[str]
+            temp_name: str | None = None
+
+        active: list[_Cand] = []
+        used_names = set(taken)
+
+        def alloc_temp(stmt_id: str, slot: int) -> str:
+            base = f"sum_{_sanitize(stmt_id)}_{slot}"
+            candidate = self.fresh_argument(base)
+            suffix = 0
+            while candidate in used_names:
+                candidate = self.fresh_argument(f"{base}_{suffix}")
+                suffix += 1
+            used_names.add(candidate)
+            return candidate
+
+        def match_cand(
+            cand: _Cand,
+            shape: Any,
+            doms: tuple[isl.Set, ...],
+            dtype: np.dtype | None,
+        ) -> bool:
+            return (
+                cand.canon_shape == shape
+                and cand.dtype == dtype
+                and len(cand.canon_domains) == len(doms)
+                and all(
+                    _same_set(a, b)
+                    for a, b in zip(cand.canon_domains, doms, strict=True)
+                )
+            )
+
+        for stmt in self.term.stmts:
+            order_prefix = stmt.order[:-1] if stmt.order else ()
+            active = [
+                cand
+                for cand in active
+                if _order_is_prefix(
+                    cand.stmt.order[:-1] if cand.stmt.order else (), stmt.order
+                )
+                and (
+                    bool(cand.stmt.order and stmt.order)
+                    or cand.stmt.inames == stmt.inames
+                )
+            ]
+
+            cond_has_red = has_reduction_in_condition(stmt.expr)
+            let_red_shapes: list[tuple[Any, tuple[isl.Set, ...], np.dtype | None]] = []
+            for item in stmt.lets:
+                if isinstance(item, Reduction):
+                    doms: list[isl.Set] = []
+                    shape = canonical_key(item, {}, doms)
+                    let_red_shapes.append(
+                        (shape, tuple(doms), self.promotion.types(item)[1])
+                    )
+
+            pending: list[_Cand] = []
+            slot = 0
+            for red, uncond in outermost_in_stmt(stmt.expr):
+                doms = []
+                shape = canonical_key(red, {}, doms)
+                doms_t = tuple(doms)
+                dtype = self.promotion.types(red)[1]
+
+                is_let = any(
+                    l_shape == shape
+                    and l_dtype == dtype
+                    and len(l_doms) == len(doms_t)
+                    and all(
+                        _same_set(a, b)
+                        for a, b in zip(l_doms, doms_t, strict=True)
+                    )
+                    for l_shape, l_doms, l_dtype in let_red_shapes
+                )
+                if not stmt.inames and not is_let:
+                    continue
+
+                matched: _Cand | None = None
+                for cand in active:
+                    if (
+                        cand.stmt.inames == stmt.inames
+                        and (
+                            not (cand.stmt.order and stmt.order)
+                            or cand.stmt.order[:-1] == order_prefix
+                        )
+                        and guards_compatible(cand.stmt, stmt)
+                        and match_cand(cand, shape, doms_t, dtype)
+                    ):
+                        matched = cand
+                        break
+
+                if matched is not None:
+                    if matched.temp_name is None:
+                        matched.temp_name = alloc_temp(
+                            matched.stmt.id, len(self.forced_hoisted_reductions)
+                        )
+                        for owner_red in matched.same_stmt_reds:
+                            self.forced_hoisted_reductions[
+                                (matched.stmt.id, id(owner_red))
+                            ] = matched.temp_name
+                    self.reused_reductions[(stmt.id, id(red))] = (
+                        matched.stmt.id,
+                        matched.red,
+                        matched.temp_name,
+                    )
+                    continue
+
+                if not uncond or cond_has_red:
+                    continue
+
+                existing = next(
+                    (
+                        cand
+                        for cand in pending
+                        if match_cand(cand, shape, doms_t, dtype)
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    existing.same_stmt_reds.append(red)
+                    if existing.temp_name is not None:
+                        self.forced_hoisted_reductions[(stmt.id, id(red))] = (
+                            existing.temp_name
+                        )
+                    continue
+
+                cand = _Cand(
+                    stmt=stmt,
+                    red=red,
+                    same_stmt_reds=[red],
+                    canon_shape=shape,
+                    canon_domains=doms_t,
+                    dtype=dtype,
+                    reads=reduction_reads(red),
+                )
+                if is_let:
+                    cand.temp_name = alloc_temp(stmt.id, slot)
+                    slot += 1
+                    self.forced_hoisted_reductions[(stmt.id, id(red))] = cand.temp_name
+                pending.append(cand)
+
+            written = stmt.assignee.array
+            active = [cand for cand in active if written not in cand.reads]
+            for cand in pending:
+                if written not in cand.reads:
+                    active.append(cand)
+
+    def _copy_reused_renames(
+        self,
+        stmt_id: str,
+        consumer_red: Reduction,
+        owner_stmt_id: str,
+        owner_red: Reduction,
+    ) -> None:
+        """Record a reused reduction's iname mapping from its owner's plan."""
+        for c_red, o_red in zip(
+            reductions_of(consumer_red), reductions_of(owner_red), strict=True
+        ):
+            o_rename = self.reduction_renames.get((owner_stmt_id, id(o_red)), {})
+            o_chosen = tuple(o_rename.get(name, name) for name in o_red.inames)
+            self.reduction_renames[stmt_id, id(c_red)] = {
+                old: new
+                for old, new in zip(c_red.inames, o_chosen, strict=True)
+                if old != new
+            }
+
+    def reused_reduction(self, reduction: Reduction) -> str | None:
+        """Temporary name if ``reduction`` reuses an earlier statement's hoisted sum."""
+        if self.statement is None:
+            return None
+        entry = self.reused_reductions.get((self.statement, id(reduction)))
+        if entry is None:
+            return None
+        temp_name = entry[2]
+        self.used_shared_reductions.add(temp_name)
+        return temp_name
+
+    def note_forced_reduction(
+        self, reduction: Reduction, lowered: LoopyReduction
+    ) -> None:
+        """Record a pre-assigned temporary name when ``reduction`` must be hoisted."""
+        if self.statement is None:
+            return
+        temp_name = self.forced_hoisted_reductions.get(
+            (self.statement, id(reduction))
+        )
+        if temp_name is not None:
+            self.forced_loopy_sums[id(lowered)] = temp_name
 
     def _loops_left_out(self, stmt_id: str, domain: isl.Set) -> isl.Set:
         """A reduction's ``domain`` without the loops of its statement it ignores.
@@ -3777,6 +4477,11 @@ class _Builder:
         the names of this statement's reductions stand for so far.
         """
         for reduction in _outermost_reductions(expr):
+            reused = self.reused_reductions.get((stmt_id, id(reduction)))
+            if reused is not None:
+                owner_stmt_id, owner_red, _temp_name = reused
+                self._copy_reused_renames(stmt_id, reduction, owner_stmt_id, owner_red)
+                continue
             names = tuple(reduction.inames)
             domain = self._loops_left_out(
                 stmt_id,
@@ -4033,6 +4738,14 @@ class _NullBuilder:
         self, reduction: Reduction, statement: str | None = None
     ) -> dict[str, str]:
         return {}
+
+    def reused_reduction(self, reduction: Reduction) -> str | None:
+        return None
+
+    def note_forced_reduction(
+        self, reduction: Reduction, lowered: LoopyReduction
+    ) -> None:
+        return None
 
     def add_reduction_domain(
         self, reduction: Reduction, inames: Sequence[str] | None = None
@@ -4748,6 +5461,8 @@ def lower_generic(
     #: Each instruction that computes a sum of a statement once, before it
     #: (:func:`_shared_sums`), and the statement.
     sum_statements: dict[str, str] = {}
+    #: Instruction id that computes each hoisted shared reduction temporary.
+    sum_insn_of_temp: dict[str, str] = {}
     cuts = _depth_cuts(term, ragged_bounds)
 
     for stmt in term.stmts:
@@ -4803,6 +5518,8 @@ def lower_generic(
         # A reduction's plan is looked up by the statement it is lowered in;
         # see _Builder.plan_reductions.
         builder.statement = stmt.id
+        builder.used_shared_reductions.clear()
+        builder.forced_loopy_sums.clear()
         if zeroes_union:
             # The compiler-generated initialization visits all pieces in one
             # logical statement. Each piece has its own base and row table.
@@ -4821,7 +5538,17 @@ def lower_generic(
             assignee = prim.Subscript(prim.Variable(target_name), address)
         else:
             assignee = expr(stmt.assignee)
-        body = expr(stmt.expr)
+        if stmt.lets:
+            let_term_key = _Keys()
+            let_keys = {let_term_key(item): idx for idx, item in enumerate(stmt.lets)}
+            expr.start_lets(let_term_key, let_keys)
+            try:
+                body = expr(stmt.expr)
+            finally:
+                captured_lets = expr.finish_lets()
+        else:
+            captured_lets = []
+            body = expr(stmt.expr)
 
         # What this statement reads, from the one collector every rule uses:
         # the right-hand side, the subscripts of the assignee, the guard, the
@@ -4870,7 +5597,25 @@ def lower_generic(
                     "For a conditional address, save the guard in a separate array"
                 )
             predicates = frozenset([condition])
-        sums, body = _shared_sums(body, f"sum_{insn_id}", builder)
+        for temp_name in builder.used_shared_reductions:
+            owner_sum_id = sum_insn_of_temp.get(temp_name)
+            if owner_sum_id is not None:
+                depends.add(owner_sum_id)
+        sums, body = _shared_sums(
+            body,
+            f"sum_{insn_id}",
+            builder,
+            forced=builder.forced_loopy_sums or None,
+        )
+        if captured_lets:
+            if sums:
+                sum_key = _Keys()
+                sum_names = {
+                    sum_key(reduction): name for name, reduction, _where in sums
+                }
+                sum_mapper = _SumsByName(sum_names, sum_key)
+                captured_lets = [sum_mapper(item) for item in captured_lets]
+            builder.statement_lets[insn_id] = captured_lets
         # The sums wait for what the statement waits for, and not for one
         # another: two instructions that reduce over one iname, one after the
         # other, are a cycle to loopy (note 8 in docs/loopy-notes.md).
@@ -4893,6 +5638,9 @@ def lower_generic(
             )
             own_domains[sum_id] = own_domains[_sanitize(stmt.id)]
             sum_statements[sum_id] = stmt.id
+            sum_insn_of_temp[name] = sum_id
+            for array in _arrays_read_in_loopy_expr(reduction, builder):
+                reads_before.setdefault(array, []).append(sum_id)
             depends.add(sum_id)
         insns.append(
             lp.Assignment(
@@ -5016,6 +5764,11 @@ def lower_generic(
             needed |= overwrites
             if needed:
                 by_id[insn.id] = insn.copy(depends_on=insn.depends_on | needed)
+                for sum_id, owner_id in sum_statements.items():
+                    if owner_id == stmt.id and sum_id in by_id:
+                        by_id[sum_id] = by_id[sum_id].copy(
+                            depends_on=by_id[sum_id].depends_on | needed
+                        )
             writers.setdefault(written, []).append(insn.id)
         _refuse_bounds_rewritten_in_a_loop(
             term, count_insns, count_params, count_reads, uses, builder.direct_bounds
@@ -5030,6 +5783,7 @@ def lower_generic(
         ]
         insns = count_insns + insns
 
+    insns = _hoist_lets(insns, term, builder, insn_ids, own_domains, sum_statements)
     merged = _nest_domains(_merge_domains(domains))
     _refuse_redefined_inames(merged, term)
     insns = _restore_narrower_domains(insns, own_domains, merged)

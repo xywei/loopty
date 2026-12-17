@@ -118,7 +118,7 @@ __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
     "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
     "exp2", "expm1", "floor", "fmax", "fmin", "hypot", "imag", "integer_power", "ipow",
-    "log", "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan",
+    "let", "log", "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan",
     "tanh", "where",
 ]
 
@@ -681,3 +681,25 @@ def where(condition: Any, then: Any, otherwise: Any) -> Any:
 
         return Chosen(condition, then, otherwise)
     return then if condition else otherwise
+
+
+def let(x: Any) -> Any:
+    """Bind a scalar value so lowering evaluates it once into a private temporary.
+
+    Natively ``let(x)`` returns ``x`` unchanged. During tracing, ``x`` is
+    recorded on the active tracer so that lowering hoists it into a single
+    ``PRIVATE`` scalar temporary shared across uses within a statement and
+    across statements in the same loop nest.
+    """
+    if _holds_cells(x):
+        raise TypeError(
+            "loopty.let takes a scalar value, such as let(reduce_sum(...)) "
+            "or let(x[i] * y[i]), and not an array: a kernel computes cell by cell"
+        )
+    if isinstance(x, prim.ExpressionNode):
+        from loopty.trace import current_tracer
+
+        tracer = current_tracer()
+        if tracer is not None:
+            tracer.note_let(x)
+    return x
