@@ -1167,10 +1167,48 @@ def exactness_of_output(term: Term, schedule: Any, name: str) -> str:
     )
 
 
+class _CompareResult(tuple):
+    """3-tuple ``(agree, difference, tolerance)`` that also retains worst-cell info."""
+
+    worst_index: tuple[int, ...] | None
+    got_at_worst: Any
+    want_at_worst: Any
+
+    def __new__(
+        cls,
+        agree: bool,
+        difference: float,
+        tolerance: float,
+        *,
+        worst_index: tuple[int, ...] | None = None,
+        got_at_worst: Any = None,
+        want_at_worst: Any = None,
+    ) -> _CompareResult:
+        obj = super().__new__(cls, (agree, difference, tolerance))
+        obj.worst_index = worst_index
+        obj.got_at_worst = got_at_worst
+        obj.want_at_worst = want_at_worst
+        return obj
+
+
+def _json_scalar(value: Any) -> Any:
+    """Convert a numpy/Python scalar to a JSON-friendly Python value."""
+    if value is None:
+        return None
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, complex):
+        return str(value)
+    return value
+
+
 def _compare(
     got: np.ndarray, want: np.ndarray, exactness: str
-) -> tuple[bool, float, float]:
+) -> _CompareResult:
     """``(agree, difference, tolerance)`` under one exactness class.
+
+    The returned tuple also carries ``worst_index``, ``got_at_worst``, and
+    ``want_at_worst`` describing the tightest or failing cell.
 
     The verdict is :func:`loopty.tolerance.disagreement`, the comparison the
     faithfulness fact makes too, cell by cell: the bits for ``exact``, so
@@ -1194,14 +1232,14 @@ def _compare(
     got = np.asarray(got)
     want = np.asarray(want)
     if got.shape != want.shape:
-        return False, float("inf"), 0.0
+        return _CompareResult(False, float("inf"), 0.0)
     common = np.result_type(got, want)
     got = got.astype(common, copy=False)
     want = want.astype(common, copy=False)
     differs = np.asarray(disagreement(got, want, exactness)).reshape(-1)
     agree = not bool(differs.any())
     if not want.size:
-        return True, 0.0, 0.0
+        return _CompareResult(True, 0.0, 0.0)
     epsilon = TOLERANCE[exactness]
     flat_got, flat_want = got.reshape(-1), want.reshape(-1)
     finite = np.isfinite(flat_got) & np.isfinite(flat_want)
@@ -1215,17 +1253,55 @@ def _compare(
                 flat_got.astype(np.float64) - flat_want.astype(np.float64)
             )
         allowed = epsilon * (np.abs(flat_want) + TOLERANCE_FLOOR)
+
+    def _at(flat_idx: int) -> tuple[tuple[int, ...], Any, Any]:
+        idx = tuple(int(i) for i in np.unravel_index(flat_idx, got.shape))
+        return idx, flat_got[flat_idx].item(), flat_want[flat_idx].item()
+
     unmatched = np.flatnonzero(differs & ~finite)
     if unmatched.size:
         # The allowance of that cell, which an expected value that is not
         # finite does not have.
         k = int(unmatched[0])
         expected = bool(np.isfinite(flat_want[k]))
-        return False, float("inf"), float(allowed[k]) if expected else 0.0
+        w_idx, w_got, w_want = _at(k)
+        return _CompareResult(
+            False,
+            float("inf"),
+            float(allowed[k]) if expected else 0.0,
+            worst_index=w_idx,
+            got_at_worst=w_got,
+            want_at_worst=w_want,
+        )
     if not finite.any():
-        return agree, 0.0, 0.0
+        w_idx, w_got, w_want = _at(0)
+        return _CompareResult(
+            agree,
+            0.0,
+            0.0,
+            worst_index=w_idx,
+            got_at_worst=w_got,
+            want_at_worst=w_want,
+        )
+    fin_indices = np.flatnonzero(finite)
     if exactness == "exact":
-        return agree, float(np.max(difference[finite])), 0.0
+        fin_diff = difference[finite]
+        max_diff = float(np.max(fin_diff))
+        if max_diff > 0.0:
+            flat_idx = int(fin_indices[int(np.argmax(fin_diff))])
+        elif differs.any():
+            flat_idx = int(np.flatnonzero(differs)[0])
+        else:
+            flat_idx = int(fin_indices[0])
+        w_idx, w_got, w_want = _at(flat_idx)
+        return _CompareResult(
+            agree,
+            max_diff,
+            0.0,
+            worst_index=w_idx,
+            got_at_worst=w_got,
+            want_at_worst=w_want,
+        )
     difference, allowed = difference[finite], allowed[finite]
     ratio = np.divide(
         difference,
@@ -1235,7 +1311,16 @@ def _compare(
     )
     worst = np.flatnonzero(ratio == ratio.max())
     k = int(worst[int(np.argmin(allowed[worst]))])
-    return agree, float(difference[k]), float(allowed[k])
+    flat_idx = int(fin_indices[k])
+    w_idx, w_got, w_want = _at(flat_idx)
+    return _CompareResult(
+        agree,
+        float(difference[k]),
+        float(allowed[k]),
+        worst_index=w_idx,
+        got_at_worst=w_got,
+        want_at_worst=w_want,
+    )
 
 
 def agreement(
@@ -1264,13 +1349,19 @@ def agreement(
     disagreements: list[str] = []
     for name, want_array in want.items():
         exactness = exactness_of_output(term, schedule, name)
-        agree, difference, tolerance = _compare(got[name], want_array, exactness)
-        details[name] = {
+        cmp = _compare(got[name], want_array, exactness)
+        agree, difference, tolerance = cmp
+        entry: dict[str, Any] = {
             "exactness": exactness,
             "difference": difference,
             "tolerance": tolerance,
             "agree": agree,
         }
+        if cmp.worst_index is not None:
+            entry["worst_index"] = list(cmp.worst_index)
+            entry["got_at_worst"] = _json_scalar(cmp.got_at_worst)
+            entry["want_at_worst"] = _json_scalar(cmp.want_at_worst)
+        details[name] = entry
         if agree:
             continue
         shape = np.asarray(got[name]).shape
@@ -1321,10 +1412,17 @@ def differences(fact: Any, *, verbose: bool = False) -> list[str]:
         difference = detail["difference"]
         allowed = detail["tolerance"]
         if not detail.get("agree", True):
-            lines.append(
+            line = (
                 f"{name}: difference {difference:.3g}, allowed {allowed:.3g} "
                 f"({exactness}) -> {status}"
             )
+            if verbose and "worst_index" in detail:
+                idx = tuple(detail["worst_index"])
+                line += (
+                    f" at {idx} (got={detail.get('got_at_worst')!r}, "
+                    f"want={detail.get('want_at_worst')!r})"
+                )
+            lines.append(line)
             continue
         epsilon = TOLERANCE.get(exactness, 0.0)
         # The cell's own magnitude, |expected| + FLOOR, which its allowance

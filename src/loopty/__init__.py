@@ -56,6 +56,8 @@ _IMPORTED_NS = time.time_ns()
 _EXPORTS = {
     "Access": "loopty.term",
     "Arr": "loopty.arr",
+    "BenchResult": "loopty.bench",
+    "CompareReport": "loopty.bench",
     "Scratch": "loopty.arr",
     "ArrType": "loopty.term",
     "Const": "loopty.specialize",
@@ -66,12 +68,18 @@ _EXPORTS = {
     "IllegalCast": "loopty.schedule",
     "IllegalRewrite": "loopty.rewriting",
     "IllegalStreaming": "loopty.streaming",
+    "InspectReport": "loopty.inspect_tools",
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
+    "LaunchRecord": "loopty.launch_trace",
+    "LaunchTracer": "loopty.launch_trace",
+    "OutputParity": "loopty.inspect_tools",
+    "ParityReport": "loopty.inspect_tools",
     "Program": "loopty.kernel",
     "Ragged": "loopty.arr",
     "RaggedFamily": "loopty.arr",
     "Reduction": "loopty.term",
+    "RooflineEstimate": "loopty.bench",
     "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
     "ScopedTemp": "loopty.term",
@@ -84,7 +92,9 @@ _EXPORTS = {
     "TuneResult": "loopty.tune",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
+    "bench": "loopty.bench",
     "clear_tune_cache": "loopty.tune",
+    "compare_schedules": "loopty.bench",
     "declare_domain": "loopty.domain",
     "device_fingerprint": "loopty.tune",
     "dims": "lanky.terms",
@@ -105,6 +115,7 @@ _EXPORTS = {
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
+    "trace_launches": "loopty.launch_trace",
     "tune": "loopty.tune",
     "upstream": "loopty.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
@@ -123,6 +134,8 @@ __all__ = [
     "Access",
     "ArrType",
     "Arr",
+    "BenchResult",
+    "CompareReport",
     "Const",
     "DType",
     "Dim",
@@ -132,12 +145,18 @@ __all__ = [
     "IllegalCast",
     "IllegalRewrite",
     "IllegalStreaming",
+    "InspectReport",
     "IslOracle",
     "Kernel",
+    "LaunchRecord",
+    "LaunchTracer",
+    "OutputParity",
+    "ParityReport",
     "Program",
     "Ragged",
     "RaggedFamily",
     "Reduction",
+    "RooflineEstimate",
     "Rows",
     "Schedule",
     "ScopedTemp",
@@ -151,7 +170,9 @@ __all__ = [
     "UnbuildableSchedule",
     "Where",
     "__version__",
+    "bench",
     "clear_tune_cache",
+    "compare_schedules",
     "declare_domain",
     "device_fingerprint",
     "dims",
@@ -172,6 +193,7 @@ __all__ = [
     "table",
     "tested",
     "trace",
+    "trace_launches",
     "tune",
     "upstream",
     "when",
@@ -230,11 +252,20 @@ if TYPE_CHECKING:
     from lanky.terms import Dim, dims
 
     from loopty.arr import Ragged, RaggedFamily, scratch, store
+    from loopty.bench import (
+        BenchResult,
+        CompareReport,
+        RooflineEstimate,
+        bench,
+        compare_schedules,
+    )
     from loopty.compiled import Rows
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
+    from loopty.inspect_tools import InspectReport, OutputParity, ParityReport
     from loopty.kernel import Kernel, Program, kernel, program
+    from loopty.launch_trace import LaunchRecord, LaunchTracer, trace_launches
     from loopty.layout import layout
     from loopty.library import library
     from loopty.math import let
