@@ -81,6 +81,7 @@ _EXPORTS = {
     "Where": "loopty.domain",
     "declare_domain": "loopty.domain",
     "facts_for": "loopty.typing",
+    "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
     "layout": "loopty.layout",
     "library": "loopty.library",
@@ -135,6 +136,7 @@ __all__ = [
     "__version__",
     "declare_domain",
     "facts_for",
+    "invalidate_checked",
     "kernel",
     "layout",
     "library",
@@ -194,6 +196,7 @@ sys.modules[__name__].__class__ = _Package
 if TYPE_CHECKING:
     from loopty.arr import Arr, Ragged, Scratch
     from loopty.compiled import Rows
+    from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
     from loopty.idx import Distinct, Fin
