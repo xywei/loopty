@@ -297,16 +297,84 @@ def _resolve_opencl_binding(ctx_or_queue: Any) -> tuple[Any, Any, Any]:
     )
 
 
+#: Integer widths accepted for ``Fin[...]`` / ``Distinct[Fin[...]]`` index arrays.
+_FLEX_INDEX_DTYPES = (np.dtype(np.int32), np.dtype(np.int64))
+
+
+def _value_deps(expr: Any, promoted: set[str]) -> set[str]:
+    """Variable names in ``expr`` whose element/scalar dtype drives its value.
+
+    Excludes subscript indices of arrays not in ``promoted`` (e.g. ``x[idx[i]]``
+    has ``x``'s dtype, not ``idx``'s) and boolean comparison expressions.
+    """
+    import pymbolic.primitives as prim
+    from loopy.symbolic import CombineMapper
+
+    class _Mapper(CombineMapper):
+        def __init__(self) -> None:
+            super().__init__()
+
+        def combine(self, values: Any) -> set[str]:
+            out: set[str] = set()
+            for v in values:
+                out |= v
+            return out
+
+        def map_constant(self, node: Any) -> set[str]:
+            return set()
+
+        def map_variable(self, node: Any) -> set[str]:
+            return {node.name} if node.name in promoted else set()
+
+        def map_subscript(self, node: Any) -> set[str]:
+            if isinstance(node.aggregate, prim.Variable):
+                return (
+                    {node.aggregate.name}
+                    if node.aggregate.name in promoted
+                    else set()
+                )
+            return self.rec(node.aggregate)
+
+        def map_comparison(self, node: Any) -> set[str]:
+            return set()
+
+        def map_logical_and(self, node: Any) -> set[str]:
+            return set()
+
+        def map_logical_or(self, node: Any) -> set[str]:
+            return set()
+
+        def map_logical_not(self, node: Any) -> set[str]:
+            return set()
+
+        def map_if(self, node: Any) -> set[str]:
+            return self.rec(node.then) | self.rec(node.else_)
+
+        def map_type_cast(self, node: Any) -> set[str]:
+            dt = getattr(node.type, "numpy_dtype", None)
+            if dt is None:
+                try:
+                    dt = np.dtype(node.type)
+                except TypeError:
+                    dt = None
+            if dt is not None and dt.kind not in "iu":
+                return set()
+            return self.rec(node.child)
+
+    return _Mapper()(expr)
+
+
 def _with_variant(
     kernel: Any,
     strided_ranks: tuple[tuple[str, int], ...],
-    offset_dtypes: tuple[tuple[str, np.dtype], ...],
+    offset_dtypes: tuple[tuple[str, np.dtype], ...] = (),
+    index_dtypes: tuple[tuple[str, np.dtype], ...] = (),
 ) -> Any:
-    """Build a loopy kernel variant for strided dense arrays and/or int64 offsets."""
+    """Build a loopy variant for strided arrays, int64 offsets, and/or index dtypes."""
     import loopy as lp
 
     strided_map = dict(strided_ranks)
-    offset_map = dict(offset_dtypes)
+    dtype_map = {**dict(offset_dtypes), **dict(index_dtypes)}
     updated = False
     callables = dict(kernel.callables_table)
     for cname, clbl in callables.items():
@@ -327,31 +395,42 @@ def _with_variant(
                     arg = arg.copy(dim_tags=dim_tags, offset=lp.auto)
                     changed = True
                 if (
-                    arg.name in offset_map
-                    and np.dtype(arg.dtype) != offset_map[arg.name]
+                    arg.name in dtype_map
+                    and np.dtype(arg.dtype) != dtype_map[arg.name]
                 ):
-                    arg = arg.copy(dtype=offset_map[arg.name])
+                    arg = arg.copy(dtype=dtype_map[arg.name])
                     changed = True
             new_args.append(arg)
         new_temp_vars = dict(sub.temporary_variables)
-        if any(dt == np.dtype(np.int64) for dt in offset_map.values()):
-            # Promote row-length count temporaries derived from int64 offsets if needed
-            for tname, tvar in list(new_temp_vars.items()):
-                if (
-                    tvar.shape == ()
-                    and tvar.dtype is not None
-                    and getattr(tvar.dtype, "numpy_dtype", None) == np.dtype(np.int32)
-                    and tname in {
-                        insn.assignee_name
-                        for insn in sub.instructions
-                        if getattr(insn, "id", "").endswith("_init")
-                        and any(
-                            dep in offset_map for dep in insn.read_dependency_names()
-                        )
-                    }
-                ):
-                    new_temp_vars[tname] = tvar.copy(dtype=np.dtype(np.int64))
-                    changed = True
+        promoted = {
+            name for name, dt in dtype_map.items() if dt == np.dtype(np.int64)
+        }
+        if promoted:
+            # Promote int32 temporaries whose assigned values derive from
+            # promoted int64 offsets or index arrays (e.g., row-length counts,
+            # hoisted loop-invariant scalars, or staged index buffers).
+            while True:
+                added = False
+                for insn in sub.instructions:
+                    if not isinstance(insn, lp.Assignment):
+                        continue
+                    tname = insn.assignee_name
+                    tvar = new_temp_vars.get(tname)
+                    if (
+                        tvar is None
+                        or tvar.initializer is not None
+                        or tvar.dtype is None
+                        or getattr(tvar.dtype, "numpy_dtype", None)
+                        != np.dtype(np.int32)
+                    ):
+                        continue
+                    if _value_deps(insn.expression, promoted) & promoted:
+                        new_temp_vars[tname] = tvar.copy(dtype=np.dtype(np.int64))
+                        promoted.add(tname)
+                        changed = True
+                        added = True
+                if not added:
+                    break
         if changed:
             updated_sub = sub.copy(
                 args=new_args, temporary_variables=new_temp_vars
@@ -360,7 +439,10 @@ def _with_variant(
                 from loopy.preprocess import make_args_for_offsets_and_strides
 
                 updated_sub = make_args_for_offsets_and_strides(updated_sub)
-            callables[cname] = clbl.copy(subkernel=updated_sub)
+            clbl_kwargs: dict[str, Any] = {"subkernel": updated_sub}
+            if clbl.arg_id_to_dtype is not None:
+                clbl_kwargs["arg_id_to_dtype"] = None
+            callables[cname] = clbl.copy(**clbl_kwargs)
             updated = True
     if not updated:
         return kernel
@@ -946,9 +1028,7 @@ class _CompiledCore:
     kernel: Any
     executor: Any
     device: Any
-    variants: dict[
-        tuple[frozenset[str], tuple[tuple[str, np.dtype], ...]], Any
-    ] = field(default_factory=dict)
+    variants: dict[tuple[Any, ...], Any] = field(default_factory=dict)
     pads: dict[np.dtype, Any] = field(default_factory=dict)
     fixed_device: dict[tuple[Any, ...], dict[str, Any]] = field(default_factory=dict)
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -1070,9 +1150,7 @@ class Compiled:
         #: moved there, which is the same code at every size (:meth:`_heap`).
         self._heaps: dict[frozenset[str], Any] = {}
         self._pads: dict[np.dtype, Any] = {}
-        self._variants: dict[
-            tuple[frozenset[str], tuple[tuple[str, np.dtype], ...]], Any
-        ] = {}
+        self._variants: dict[tuple[Any, ...], Any] = {}
         #: The key of the last host call whose checks read only their layout,
         #: with its sizes, as one tuple that a call reads and replaces whole,
         #: so that two threads never pair one call's key with another's
@@ -1434,18 +1512,25 @@ class Compiled:
         self,
         strided_ranks: tuple[tuple[str, int], ...],
         offset_dtypes: tuple[tuple[str, np.dtype], ...],
+        index_dtypes: tuple[tuple[str, np.dtype], ...],
         base_executor: Any,
         base_kernel: Any,
+        *,
+        heap_key: frozenset[str] = frozenset(),
     ) -> Any:
-        """Return the cached executor for ``(strided_ranks, offset_dtypes)``."""
-        if not strided_ranks and not offset_dtypes:
+        """Return the cached executor for strided, offset, and index dtype variants."""
+        if not strided_ranks and not offset_dtypes and not index_dtypes:
             return base_executor
-        vkey = (strided_ranks, offset_dtypes)
+        vkey: tuple[Any, ...] = (strided_ranks, offset_dtypes, index_dtypes)
+        if heap_key:
+            vkey = (*vkey, heap_key)
         with self._lock:
             found = self._variants.get(vkey)
             if found is not None:
                 return found
-            variant_kernel = _with_variant(base_kernel, strided_ranks, offset_dtypes)
+            variant_kernel = _with_variant(
+                base_kernel, strided_ranks, offset_dtypes, index_dtypes
+            )
             if self._context is not None:
                 ex = variant_kernel.executor(_inner_context(self._context))
             else:
@@ -1526,25 +1611,48 @@ class Compiled:
         checked = self._checked
         strided_ranks: tuple[tuple[str, int], ...] = ()
         offset_dtypes: tuple[tuple[str, np.dtype], ...] = ()
+        index_dtypes: tuple[tuple[str, np.dtype], ...] = ()
         if key is not None and checked is not None and checked[0] == key:
             # The checks read nothing but what the key holds, and passed on it.
-            sizes, strided_ranks, offset_dtypes = checked[1], checked[2], checked[3]
+            sizes, strided_ranks, offset_dtypes, index_dtypes = (
+                checked[1],
+                checked[2],
+                checked[3],
+                checked[4],
+            )
         else:
-            strided_ranks, offset_dtypes = self._require_layout(supplied)
+            strided_ranks, offset_dtypes, index_dtypes = self._require_layout(supplied)
             if not skip_contract:
+                wide_indices = frozenset(
+                    name
+                    for name, dt in index_dtypes
+                    if dt == np.dtype(np.int64)
+                )
+                call_wait = _dedup_events(launch_wait)
+                contract_call = (
+                    self._contract.for_call(
+                        queue=q, wait_for=call_wait, wide_indices=wide_indices
+                    )
+                    if wide_indices
+                    else self._contract.for_call(queue=q, wait_for=call_wait)
+                )
                 check_arguments(
                     dict(term.params),
                     supplied,
                     self._offsets_args,
                     written=lowering.results,
                     deferred_counts=term.deferred_counts,
-                    checks=self._contract.for_call(
-                        queue=q, wait_for=_dedup_events(launch_wait)
-                    ),
+                    checks=contract_call,
                 )
             sizes = resolve_sizes(dict(term.params), supplied)
             if key is not None:
-                self._checked = (key, sizes, strided_ranks, offset_dtypes)
+                self._checked = (
+                    key,
+                    sizes,
+                    strided_ranks,
+                    offset_dtypes,
+                    index_dtypes,
+                )
         sized = self._sized_at(sizes, supplied, q)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)
@@ -1552,8 +1660,14 @@ class Compiled:
         call, flags = self._call(supplied, sized, q, launch_wait)
         base_executor = sized.get("executor") or self._executor
         base_kernel = sized.get("kernel") or self._kernel
+        heap_key = frozenset(sized.get("heap", ()))
         executor = self._variant_executor(
-            strided_ranks, offset_dtypes, base_executor, base_kernel
+            strided_ranks,
+            offset_dtypes,
+            index_dtypes,
+            base_executor,
+            base_kernel,
+            heap_key=heap_key,
         )
         effective_wait = _dedup_events(launch_wait)
         with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
@@ -1649,14 +1763,22 @@ class Compiled:
 
         term, lowering = self._term, self._lowering
         supplied = self._supplied(arguments, None, [])
-        self._require_layout(supplied)
+        strided_ranks, offset_dtypes, index_dtypes = self._require_layout(supplied)
+        wide_indices = frozenset(
+            name for name, dt in index_dtypes if dt == np.dtype(np.int64)
+        )
+        prepare_contract = (
+            self._contract.for_call(wide_indices=wide_indices)
+            if wide_indices
+            else self._contract
+        )
         check_arguments(
             dict(term.params),
             supplied,
             self._offsets_args,
             written=lowering.results,
             deferred_counts=term.deferred_counts,
-            checks=self._contract,
+            checks=prepare_contract,
         )
         sizes = resolve_sizes(dict(term.params), supplied)
         sized = self._sized_at(sizes, supplied, None)
@@ -1667,7 +1789,17 @@ class Compiled:
                 "make an ordinary call"
             )
         call, flags = self._call(supplied, sized, None, [])
-        executor = sized.get("executor") or self._executor
+        base_executor = sized.get("executor") or self._executor
+        base_kernel = sized.get("kernel") or self._kernel
+        heap_key = frozenset(sized.get("heap", ()))
+        executor = self._variant_executor(
+            strided_ranks,
+            offset_dtypes,
+            index_dtypes,
+            base_executor,
+            base_kernel,
+            heap_key=heap_key,
+        )
         prepared = Prepared(
             self._display(),
             executor,
@@ -1728,15 +1860,33 @@ class Compiled:
         family = counts_family(typ)
         return family is not None and family not in self._plan.types
 
+    def _is_flexible_index_array(self, name: str, typ: Any) -> bool:
+        """Whether ``name`` is a ``Fin[...]`` / ``Distinct[Fin[...]]`` index array
+        eligible for lazy ``int32 | int64`` variant dispatch."""
+        from loopty.contract import _index_sort
+        from loopty.term import ArrType
+
+        if not isinstance(typ, ArrType) or not _index_sort(typ.dtype):
+            return False
+        if name in getattr(self._term, "checked_arrays", ()):
+            return False
+        want = self._plan.dtypes.get(name)
+        return want in _FLEX_INDEX_DTYPES
+
     def _require_layout(
         self, supplied: Mapping[str, Any]
-    ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, np.dtype], ...]]:
-        """Validate argument layouts and return ``(strided_ranks, offset_dtypes)``.
+    ) -> tuple[
+        tuple[tuple[str, int], ...],
+        tuple[tuple[str, np.dtype], ...],
+        tuple[tuple[str, np.dtype], ...],
+    ]:
+        """Validate argument layouts and return strided, offset, and index overrides.
 
         On OpenCL, dense ``pyopencl.array.Array`` views with element-aligned
         offsets and strides (positive or negative) are accepted via lazy
-        strided kernel specialization, and synthetic ragged offsets accept both
-        ``int32`` and ``int64``.
+        strided kernel specialization. Synthetic ragged offsets and
+        ``Fin[...]`` / ``Distinct[Fin[...]]`` index arrays accept both
+        ``int32`` and ``int64`` via lazy variant specialization.
         """
         from loopty.arr import Arr
         from loopty.term import ArrType
@@ -1745,6 +1895,7 @@ class Compiled:
         device = self._context is not None
         strided: dict[str, int] = {}
         offset_overrides: dict[str, np.dtype] = {}
+        index_overrides: dict[str, np.dtype] = {}
         for name, typ in plan.types.items():
             if name not in supplied or plan.set_aside(name):
                 continue
@@ -1759,7 +1910,9 @@ class Compiled:
                     )
                 continue
             if typ.domain is not None:
-                self._require_domain(name, typ, value)
+                idx_override = self._require_domain(name, typ, value)
+                if idx_override is not None:
+                    index_overrides[name] = idx_override
                 continue
             if any(typ.ragged):
                 if isinstance(value, Rows):
@@ -1772,7 +1925,11 @@ class Compiled:
                         "compiled call takes a ragged argument as "
                         f"Rows(values, offsets=offsets){self._here()}"
                     )
-                self._require_array(name, values, typ, allow_strided=False)
+                _is_strided, idx_override = self._require_array(
+                    name, values, typ, allow_strided=False
+                )
+                if idx_override is not None:
+                    index_overrides[name] = idx_override
                 explicit = self._lowering.ragged.get(name)
                 if explicit is not None and explicit not in supplied:
                     synthetic = explicit not in plan.types
@@ -1801,9 +1958,18 @@ class Compiled:
                         "has no ragged axis: pass its array"
                     )
                 value = value.numpy()
-            if self._require_array(name, value, typ, allow_strided=device):
+            is_strided, idx_override = self._require_array(
+                name, value, typ, allow_strided=device
+            )
+            if is_strided:
                 strided[name] = len(typ.axes)
-        return tuple(sorted(strided.items())), tuple(sorted(offset_overrides.items()))
+            if idx_override is not None:
+                index_overrides[name] = idx_override
+        return (
+            tuple(sorted(strided.items())),
+            tuple(sorted(offset_overrides.items())),
+            tuple(sorted(index_overrides.items())),
+        )
 
     def _here(self) -> str:
         if self._context is not None:
@@ -1812,8 +1978,8 @@ class Compiled:
 
     def _require_array(
         self, name: str, array: Any, typ: Any, *, allow_strided: bool = False
-    ) -> bool:
-        """Validate ``array`` for ``name``; return if strided dispatch is needed."""
+    ) -> tuple[bool, np.dtype | None]:
+        """Validate ``array`` for ``name``; return ``(is_strided, index_override)``."""
         device = self._context is not None
         if device and not on_a_device(array):
             dev_name = (
@@ -1832,8 +1998,15 @@ class Compiled:
             )
         want = self._plan.dtypes.get(name)
         got = np.dtype(array.dtype)
+        index_override: np.dtype | None = None
         if want is not None and got != want:
-            raise TypeError(self._dtype_refusal(name, got, want, typ))
+            if (
+                self._is_flexible_index_array(name, typ)
+                and got in _FLEX_INDEX_DTYPES
+            ):
+                index_override = got
+            else:
+                raise TypeError(self._dtype_refusal(name, got, want, typ))
         is_strided = not array.flags.c_contiguous
         if is_strided:
             if not allow_strided:
@@ -1857,7 +2030,7 @@ class Compiled:
                     f"the argument {name} is in another OpenCL context than the "
                     "queue this call was compiled for: make it with that queue"
                 )
-        return is_strided
+        return is_strided, index_override
 
     @staticmethod
     def _require_device_offset(label: str, array: Any, dtype: np.dtype) -> None:
@@ -1943,7 +2116,9 @@ class Compiled:
                 )
         return got
 
-    def _require_domain(self, name: str, typ: Any, value: Any) -> None:
+    def _require_domain(
+        self, name: str, typ: Any, value: Any
+    ) -> np.dtype | None:
         from loopty.arr import Arr
 
         if self._context is not None:
@@ -1954,8 +2129,9 @@ class Compiled:
                 "LoopyExecutor(queue=queue).run(...)"
             )
         if not (isinstance(value, Arr) and value.domain is not None):
-            return  # the contract names what an array over a domain needs
-        self._require_array(name, value.numpy(), typ)
+            return None  # the contract names what an array over a domain needs
+        _is_strided, idx_override = self._require_array(name, value.numpy(), typ)
+        return idx_override
 
     # }}}
 
