@@ -140,7 +140,13 @@ from lanky.terms import (
 )
 
 from loopty.arr import Arr, ArrSpec, Ragged, RaggedSpec
-from loopty.bytecode import UNKNOWN_CALL, called_function, for_targets, loops_back
+from loopty.bytecode import (
+    UNKNOWN_CALL,
+    called_function,
+    for_targets,
+    loops_back,
+    overwritten_before_read,
+)
 from loopty.description import describe, description_of
 from loopty.domain import Polyhedron, Union, index_domain
 from loopty.flow import (
@@ -789,6 +795,10 @@ class Tracer:
         #: term, by the identity of the value each made; see
         #: :meth:`unrolled_sum`.
         self.unrolled: dict[int, tuple[Any, tuple[str, int]]] = {}
+        #: Scalar expressions explicitly bound via :func:`loopty.let`, keyed by
+        #: identity (holding a reference so object ids are not reused during
+        #: tracing). Lowering hoists them once into ``PRIVATE`` temporaries.
+        self.lets: dict[int, Any] = {}
         #: Every loop of the source as it was entered, a ``for`` or a sum's
         #: binder, with its line and the calls it is inside
         #: (:class:`loopty.term.Binder`), which the term keeps for the
@@ -1195,11 +1205,13 @@ class Tracer:
         self._counters.pop()
         if loop.state is None or frame is None:
             return
-        carried = self._carried(loop, frame.f_locals)
+        carried = self._carried(loop, frame.f_locals, frame=frame)
         if carried:
             raise TraceError(_carried_message(loop, carried))
 
-    def _carried(self, loop: _Loop, after: Mapping[str, Any]) -> list[_Carried]:
+    def _carried(
+        self, loop: _Loop, after: Mapping[str, Any], frame: Any = None
+    ) -> list[_Carried]:
         """The state ``loop`` carries into its next iteration, with both values.
 
         A name counts when it was bound before the loop opened and is bound to
@@ -1262,6 +1274,13 @@ class Tracer:
                 if _same_value(before, value):
                     continue
                 if _loop_variables(before, closed):
+                    continue
+                if (
+                    kind == "name"
+                    and value is not _UNBOUND
+                    and frame is not None
+                    and overwritten_before_read(frame.f_code, frame.f_lasti, name)
+                ):
                     continue
                 holder = repr(name) if kind == "name" else f"the global {name!r}"
                 out.append(_Carried(holder, name, name, before, value, kind))
@@ -1856,6 +1875,10 @@ class Tracer:
         """
         self.unrolled[id(value)] = (value, (binder, count))
 
+    def note_let(self, value: Any) -> None:
+        """Record ``value`` as explicitly bound by :func:`loopty.let`."""
+        self.lets[id(value)] = value
+
     def unrolled_in(self, value: Any) -> tuple[tuple[str, int], ...]:
         """The ``(binder, count)`` of each unrolled sum ``value`` holds, in order."""
         if not self.unrolled:
@@ -2261,7 +2284,15 @@ class Tracer:
         self.finishing = True
         try:
             stmt = record.stmt
-            expr = lower_reductions(source, self, where=stmt.where)
+            captured_lets: list[Any] = []
+            seen_lets: set[int] = set()
+            expr = lower_reductions(
+                source,
+                self,
+                where=stmt.where,
+                captured_lets=captured_lets,
+                seen_lets=seen_lets,
+            )
             assignee = stmt.assignee
             kind = "accumulate" if _reads_assignee(expr, assignee) else "assign"
             guard = self.building
@@ -2280,6 +2311,7 @@ class Tracer:
                 unnarrowed=self.unnarrowed(),
                 exactness=exactness,
                 path=self.path_sets(path),
+                lets=tuple(captured_lets),
             )
         finally:
             self.loops, self.building, self.finishing = saved
@@ -6847,6 +6879,8 @@ def lower_reductions(
     enclosing: Sequence[tuple[str, Any]] = (),
     outer_guards: Sequence[Any] = (),
     where: str = "",
+    captured_lets: list[Any] | None = None,
+    seen_lets: set[int] | None = None,
 ) -> Any:
     """Replace every lanky ``Sum`` in ``expr`` by a :class:`~loopty.term.Reduction`.
 
@@ -6996,7 +7030,7 @@ def lower_reductions(
                 ),
                 where=where,
             )
-            return Reduction(
+            result: Any = Reduction(
                 op,
                 tuple(inames),
                 domain,
@@ -7006,26 +7040,63 @@ def lower_reductions(
                 outer=outer,
                 clause=expr.guard,
             )
-        return Reduction(
-            "sum",
-            tuple(inames),
-            domain,
-            body,
-            reduction_exactness(body, tracer),
-            loop_domain=loop_domain,
-            unnarrowed=tuple((_shown(part), why) for part, why in unstated),
-            clause=expr.guard,
-        )
+        else:
+            result = Reduction(
+                "sum",
+                tuple(inames),
+                domain,
+                body,
+                reduction_exactness(body, tracer),
+                loop_domain=loop_domain,
+                unnarrowed=tuple((_shown(part), why) for part, why in unstated),
+                clause=expr.guard,
+            )
+        if (
+            captured_lets is not None
+            and tracer.lets
+            and tracer.lets.get(id(expr)) is expr
+            and (seen_lets is None or id(expr) not in seen_lets)
+        ):
+            if seen_lets is not None:
+                seen_lets.add(id(expr))
+            captured_lets.append(result)
+        return result
     if isinstance(expr, prim.ExpressionNode):
-        return type(expr)(
+        result = type(expr)(
             *(
-                lower_reductions(arg, tracer, enclosing, outer_guards, where)
+                lower_reductions(
+                    arg,
+                    tracer,
+                    enclosing,
+                    outer_guards,
+                    where,
+                    captured_lets,
+                    seen_lets,
+                )
                 for arg in init_args(expr)
             )
         )
+        if (
+            captured_lets is not None
+            and tracer.lets
+            and tracer.lets.get(id(expr)) is expr
+            and (seen_lets is None or id(expr) not in seen_lets)
+        ):
+            if seen_lets is not None:
+                seen_lets.add(id(expr))
+            captured_lets.append(result)
+        return result
     if isinstance(expr, tuple):
         return tuple(
-            lower_reductions(item, tracer, enclosing, outer_guards, where)
+            lower_reductions(
+                item,
+                tracer,
+                enclosing,
+                outer_guards,
+                where,
+                captured_lets,
+                seen_lets,
+            )
             for item in expr
         )
     return expr

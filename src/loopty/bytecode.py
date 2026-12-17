@@ -29,9 +29,16 @@ from __future__ import annotations
 import dis
 import functools
 import sys
+import types
 from typing import Any
 
-__all__ = ["UNKNOWN_CALL", "called_function", "for_targets", "loops_back"]
+__all__ = [
+    "UNKNOWN_CALL",
+    "called_function",
+    "for_targets",
+    "loops_back",
+    "overwritten_before_read",
+]
 
 #: Instructions that do nothing here: ``NOT_TAKEN``, which 3.14 puts after a
 #: conditional jump, ``NOP``, and ``EXTENDED_ARG``, the high bits of the next
@@ -382,3 +389,161 @@ def _push(stack: list[Any], value: Any, null: Any) -> None:
     stack.append(value)
     if null is not None and not _NULL_BELOW:
         stack.append(null)
+
+
+#: Unconditional jump opcodes whose sole successor is their jump target.
+_UNCONDITIONAL_JUMPS = frozenset({
+    "JUMP_FORWARD",
+    "JUMP_BACKWARD",
+    "JUMP_BACKWARD_NO_INTERRUPT",
+    "JUMP",
+    "JUMP_NO_INTERRUPT",
+})
+
+#: Opcodes that terminate control flow in the current frame.
+_TERMINATORS = frozenset({
+    "RETURN_VALUE",
+    "RETURN_CONST",
+    "RAISE_VARARGS",
+    "RERAISE",
+})
+
+#: Single-operand opcodes that unconditionally write a local or cell name.
+_SINGLE_STORES = frozenset({
+    "STORE_FAST",
+    "STORE_FAST_MAYBE_NULL",
+    "STORE_DEREF",
+})
+
+#: Single-operand opcodes that read or delete a local or cell name.
+_SINGLE_READS = frozenset({
+    "LOAD_FAST",
+    "LOAD_FAST_CHECK",
+    "LOAD_FAST_BORROW",
+    "LOAD_FAST_AND_CLEAR",
+    "LOAD_DEREF",
+    "LOAD_FROM_DICT_OR_DEREF",
+    "LOAD_NAME",
+    "DELETE_FAST",
+    "DELETE_DEREF",
+    "DELETE_NAME",
+})
+
+#: Paired load opcodes that read two local names (3.13 and 3.14).
+_PAIR_READS = frozenset({
+    "LOAD_FAST_LOAD_FAST",
+    "LOAD_FAST_BORROW_LOAD_FAST_BORROW",
+})
+
+
+def _nested_code_safe(code: Any, name: str) -> bool:
+    """Whether nested code objects in ``code`` cannot mutate cell ``name``.
+
+    Only generator expressions (``<genexpr>``) that never write or delete
+    ``name`` are permitted when ``name`` is a cell variable; any nested ``def``
+    or ``lambda`` could rebind ``name`` via ``nonlocal`` or read it later.
+    """
+    stack = [
+        const for const in code.co_consts if isinstance(const, types.CodeType)
+    ]
+    while stack:
+        nested = stack.pop()
+        if nested.co_name != "<genexpr>":
+            return False
+        listing, _ = _instructions(nested)
+        for ins in listing:
+            if ins.opname in ("STORE_DEREF", "DELETE_DEREF") and ins.argval == name:
+                return False
+        stack.extend(
+            const for const in nested.co_consts if isinstance(const, types.CodeType)
+        )
+    return True
+
+
+@functools.lru_cache(maxsize=1024)
+def overwritten_before_read(code: Any, offset: int, name: str) -> bool:
+    """Whether ``name`` is dead at both entry and exit of the ``for`` at ``offset``.
+
+    Returns ``True`` only when every control-flow path from the loop body's
+    entry writes ``name`` before reading it (or exits without reading it), and
+    every path after the loop exits also never reads ``name`` before writing it.
+    A pre-loop binding like ``val = 0.0`` followed by ``for i in dom: val = ...;
+    out[i] = val`` is then provably per-iteration scratch rather than
+    loop-carried state. Conservatively returns ``False`` whenever exception
+    handlers, closures, free variables, or unknown control flow are present.
+    """
+    if getattr(code, "co_exceptiontable", b""):
+        return False
+    if name in code.co_freevars:
+        return False
+    in_cell = name in code.co_cellvars
+    if not in_cell and name not in code.co_varnames:
+        return False
+    if in_cell and not _nested_code_safe(code, name):
+        return False
+
+    listing, index_of = _instructions(code)
+    pos = index_of.get(offset)
+    if pos is None or listing[pos].opname != "FOR_ITER":
+        return False
+    body_start = pos + 1
+    exit_offset = listing[pos].argval
+    loop_exit = index_of.get(exit_offset) if isinstance(exit_offset, int) else None
+    if loop_exit is None or body_start >= len(listing):
+        return False
+
+    def is_live(start: int) -> bool:
+        visited: set[int] = set()
+        stack = [start]
+        while stack:
+            idx = stack.pop()
+            if idx in visited or idx >= len(listing):
+                continue
+            visited.add(idx)
+            ins = listing[idx]
+            op = ins.opname
+            argval = ins.argval
+
+            if op == "STORE_FAST_LOAD_FAST":
+                if isinstance(argval, tuple) and len(argval) == 2:
+                    if argval[0] == name:
+                        continue
+                    if argval[1] == name:
+                        return True
+            elif op in _SINGLE_STORES:
+                if argval == name:
+                    continue
+            elif op == "STORE_FAST_STORE_FAST":
+                if isinstance(argval, tuple) and name in argval:
+                    continue
+            elif op in _SINGLE_READS:
+                if argval == name:
+                    return True
+            elif op in _PAIR_READS:
+                if isinstance(argval, tuple) and name in argval:
+                    return True
+            elif op == "LOAD_LOCALS":
+                return True
+            elif op == "MAKE_FUNCTION" and in_cell:
+                return True
+
+            if op in _TERMINATORS:
+                continue
+            is_jump = ins.opcode in dis.hasjrel or ins.opcode in dis.hasjabs
+            target_idx = (
+                index_of.get(argval) if is_jump and isinstance(argval, int) else None
+            )
+            if op in _UNCONDITIONAL_JUMPS:
+                if target_idx is None:
+                    return True
+                stack.append(target_idx)
+            elif is_jump:
+                if target_idx is None:
+                    return True
+                stack.append(idx + 1)
+                stack.append(target_idx)
+            else:
+                stack.append(idx + 1)
+        return False
+
+    return not is_live(body_start) and not is_live(loop_exit)

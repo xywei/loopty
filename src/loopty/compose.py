@@ -1926,6 +1926,7 @@ class _Composer:
                         )
                         for condition, points in stmt.path
                     ),
+                    lets=tuple(rename_expr(item, names, exprs) for item in stmt.lets),
                 )
             )
         self.blocks += top

@@ -83,6 +83,7 @@ _EXPORTS = {
     "facts_for": "loopty.typing",
     "kernel": "loopty.kernel",
     "layout": "loopty.layout",
+    "let": "loopty.math",
     "library": "loopty.library",
     "program": "loopty.kernel",
     "reduce_max": "loopty.reduction",
@@ -137,6 +138,7 @@ __all__ = [
     "facts_for",
     "kernel",
     "layout",
+    "let",
     "library",
     "program",
     "reduce_max",
@@ -200,6 +202,7 @@ if TYPE_CHECKING:
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.layout import layout
     from loopty.library import library
+    from loopty.math import let
     from loopty.oracle import IslOracle
     from loopty.reduction import reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite

@@ -397,6 +397,7 @@ class Stmt:
     unrolled: tuple[tuple[str, int], ...] = ()
     path: tuple[tuple[Expression, isl.Set], ...] = ()
     role: str = ""
+    lets: tuple[Expression, ...] = ()
 
     def __post_init__(self) -> None:
         _check_domains(self.domain, self.loop_domain, f"statement {self.id}")
