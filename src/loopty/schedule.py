@@ -4706,6 +4706,46 @@ class Schedule:
             queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
         )
 
+    def inspect(self, queue: Any = None) -> Any:
+        """Inspect generated code, static local/private memory, barriers, and occupancy.
+
+        Returns an :class:`~loopty.inspect_tools.InspectReport`. When ``queue``
+        is supplied for an OpenCL schedule, compiles for that device (reusing
+        the context cache) and reports OpenCL kernel work-group metrics,
+        ``resplit_applied``, and ``pocl_opt_disabled``.
+        """
+        from loopty.inspect_tools import inspect_schedule
+
+        return inspect_schedule(self, queue=queue)
+
+    def check_against_native(
+        self,
+        *args: Any,
+        queue: Any = None,
+        rtol: float | None = None,
+        atol: float | None = None,
+        strict: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Compare compiled execution against the native Python reference on copies.
+
+        Works for both C (NumPy/:class:`~loopty.arr.Arr`) and OpenCL
+        (``pyopencl.array.Array``/:class:`~loopty.compiled.Rows`) without
+        mutating caller inputs. Returns a
+        :class:`~loopty.inspect_tools.ParityReport`.
+        """
+        from loopty.inspect_tools import check_against_native
+
+        return check_against_native(
+            self,
+            *args,
+            queue=queue,
+            rtol=rtol,
+            atol=atol,
+            strict=strict,
+            **kwargs,
+        )
+
     def specialize(
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Schedule:
@@ -5761,7 +5801,10 @@ class Schedule:
                 message = (
                     f"{text} illegal: it would run the pieces of the "
                     f"accumulation into {shown} at the same time, which "
-                    "reassociates an exact reduction"
+                    "reassociates an exact reduction. To allow parallel "
+                    "reduction, declare it with exactness='reassoc' "
+                    "(e.g. reduce_sum(..., exactness='reassoc')), or keep "
+                    "this reduction loop sequential"
                 )
                 raise IllegalCast(
                     message,
@@ -11343,7 +11386,9 @@ class Schedule:
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and a "
                 "reduction tree reassociates it; ask for the accumulation at "
-                "'reassoc' if the bits may change"
+                "'reassoc' if the bits may change "
+                "(e.g. reduce_sum(..., exactness='reassoc')), or keep the "
+                "reduction sequential with tree=False"
             )
             fact = self._fact(
                 "exactness",
@@ -11428,7 +11473,9 @@ class Schedule:
             message = (
                 f"{text} illegal: the accumulation into {handle!r} is exact, and "
                 "updates that run at the same time are applied in an order the "
-                "source did not write, which reassociates it"
+                "source did not write, which reassociates it. Use a sort or "
+                "update permitting exactness='reassoc' (e.g. Real), or keep "
+                "the updates sequential"
             )
             fact = self._fact(
                 "exactness",

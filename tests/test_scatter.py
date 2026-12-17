@@ -604,7 +604,8 @@ def test_atomic_refuses_an_exact_accumulation_and_what_is_not_updated() -> None:
         "atomic(exact_scatter.m) illegal: the accumulation into exact_scatter.m "
         "is exact, and "
         "updates that run at the same time are applied in an order the source "
-        "did not write, which reassociates it"
+        "did not write, which reassociates it. Use a sort or update permitting "
+        "exactness='reassoc' (e.g. Real), or keep the updates sequential"
     )
     assert caught.value.fact.kind == "exactness"
     with pytest.raises(ValueError) as caught:

@@ -544,15 +544,46 @@ class _MultiPhaseCompiled:
         cur_wait: list[Any] = _normalize_wait_for(wait_for)
         if auto_events:
             _collect_arg_events(arguments, cur_wait)
-        self._contract.check(
-            dict(self._term.params),
-            arguments,
-            self._offsets_args,
-            self._results,
-            self._term.deferred_counts,
-            queue=q,
-            wait_for=_dedup_events(cur_wait),
-        )
+        from loopty.launch_trace import _ACTIVE_TRACER
+
+        tracer = _ACTIVE_TRACER.get()
+        mp_contract_info: dict[str, Any] | None = None
+        if tracer is not None:
+            import time
+
+            from loopty.launch_trace import _CONTRACT_SINK
+
+            sink: dict[str, Any] = {}
+            tok = _CONTRACT_SINK.set(sink)
+            tc0 = time.perf_counter()
+            try:
+                self._contract.check(
+                    dict(self._term.params),
+                    arguments,
+                    self._offsets_args,
+                    self._results,
+                    self._term.deferred_counts,
+                    queue=q,
+                    wait_for=_dedup_events(cur_wait),
+                )
+            finally:
+                contract_ms = (time.perf_counter() - tc0) * 1e3
+                _CONTRACT_SINK.reset(tok)
+            mp_contract_info = {
+                "contract_check_ms": contract_ms,
+                "checked_args": sink.get("checked_args", ()),
+                "unchecked_args": sink.get("unchecked_args", ()),
+            }
+        else:
+            self._contract.check(
+                dict(self._term.params),
+                arguments,
+                self._offsets_args,
+                self._results,
+                self._term.deferred_counts,
+                queue=q,
+                wait_for=_dedup_events(cur_wait),
+            )
         sizes = resolve_sizes(dict(self._term.params), arguments)
         all_args = dict(arguments)
         for tname, ttype, needs_zero in self._promoted:
@@ -563,7 +594,10 @@ class _MultiPhaseCompiled:
                 tname, shape, dtype, q, needs_zero, cur_wait
             )
         final_event = None
-        for phase, pnames in zip(self._phases, self._phase_param_names, strict=True):
+        n_phases = len(self._phases)
+        for p_idx, (phase, pnames) in enumerate(
+            zip(self._phases, self._phase_param_names, strict=True)
+        ):
             phase_args = {name: all_args[name] for name in pnames if name in all_args}
             phase_ev = phase._invoke(
                 q,
@@ -572,6 +606,8 @@ class _MultiPhaseCompiled:
                 skip_contract=True,
                 auto_events=False,
                 return_outputs=False,
+                _trace_spec=f"phase {p_idx + 1}/{n_phases}",
+                _trace_contract_override=mp_contract_info if p_idx == 0 else None,
             )
             if phase_ev is not None:
                 cur_wait = [phase_ev]
@@ -614,6 +650,34 @@ class _MultiPhaseCompiled:
             arguments,
             auto_events=auto_events,
             return_outputs=False,
+        )
+
+    def inspect(self) -> Any:
+        """Inspect generated code, memory footprint, barriers, and occupancy."""
+        from loopty.inspect_tools import inspect_schedule
+
+        return inspect_schedule(self)
+
+    def check_against_native(
+        self,
+        *args: Any,
+        queue: Any = None,
+        rtol: float | None = None,
+        atol: float | None = None,
+        strict: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Compare this multi-phase compiled runner against native Python on copies."""
+        from loopty.inspect_tools import check_against_native
+
+        return check_against_native(
+            self,
+            *args,
+            queue=queue,
+            rtol=rtol,
+            atol=atol,
+            strict=strict,
+            **kwargs,
         )
 
     def __repr__(self) -> str:
