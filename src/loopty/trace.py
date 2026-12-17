@@ -170,6 +170,7 @@ from loopty.term import (
     ExplicitProduct,
     FiberSelector,
     Reduction,
+    ScopedTemp,
     Stmt,
     Term,
     subtracted,
@@ -741,6 +742,8 @@ class Tracer:
         #: read off the exactness class of what it accumulates.
         self.array_types: dict[str, ArrType] = {}
         self.temporaries: dict[str, ArrType] = {}
+        self.scoped_temporaries: dict[str, ScopedTemp] = {}
+        self._closed_scoped: dict[str, _Loop] = {}
         self.inherits: dict[str, str] = {}
         self.called_with_distinct: set[str] = set()
         #: The isl parameters this trace reflects its non-affine bounds into,
@@ -1026,6 +1029,146 @@ class Tracer:
             self.leave_loop()
         return SymArr(name, self.temporaries[name], self)
 
+    def scoped_temporary(
+        self,
+        axes: tuple[Any, ...],
+        dtype: Any,
+        frame: Any,
+        *,
+        like: SymArr | None = None,
+        memory: str = "auto",
+    ) -> SymArr:
+        """Allocate a loop-scoped (or top-level) dense scratch array."""
+        from loopty.compose import _stored_name
+        from loopty.contract import native_storage
+
+        if self.open_binders:
+            raise TraceError(
+                "scratch() cannot be declared inside a reduction expression "
+                "(reduce_sum / reduce_max / reduce_min)"
+            )
+        if memory not in ("auto", "private", "local"):
+            raise TraceError(
+                f"scratch memory must be 'auto', 'private' or 'local', got {memory!r}"
+            )
+        known_sizes: set[str] = set()
+        for typ in self.array_types.values():
+            for dim in typ.shape_terms:
+                known_sizes |= _free_size_names((dim,))
+        known_sizes |= {
+            pname
+            for pname, ptyp in self.params.items()
+            if not isinstance(ptyp, ArrType) and pname in self.integers
+        }
+        dimensions = [
+            axis
+            for typ in self.array_types.values()
+            for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
+            if not ragged
+        ]
+        if not axes:
+            raise TraceError("scratch() needs at least one dimension")
+        normalized_axes: list[Any] = []
+        for axis in axes:
+            if isinstance(axis, np.integer) and not isinstance(axis, bool | np.bool_):
+                axis = int(axis)
+            if type(axis) is int:
+                if axis < 0:
+                    raise TraceError(
+                        f"scratch() dimension must be non-negative, got {axis}"
+                    )
+                normalized_axes.append(axis)
+                continue
+            if accesses_in(axis):
+                raise TraceError(
+                    f"scratch() dimension {_shown(axis)} is ragged or data-dependent; "
+                    "scratch extents must be constants or dense size expressions"
+                )
+            try:
+                text = expr_text(axis, None, None)
+            except (NonAffine, TypeError):
+                raise TraceError(
+                    f"scratch() dimension {_shown(axis)} must be a non-negative "
+                    "integer or affine dense extent such as out.dom[ti].size"
+                ) from None
+            names = free_names(text)
+            loop_names = names & (self._inames | self.binders)
+            if loop_names:
+                raise TraceError(
+                    f"scratch() dimension {_shown(axis)} depends on loop variable "
+                    f"{', '.join(sorted(loop_names))}; scratch extents must be "
+                    "loop-invariant"
+                )
+            if not (
+                any(structurally_equal(axis, known) for known in dimensions)
+                or names <= known_sizes
+            ):
+                raise TraceError(
+                    f"scratch() dimension {_shown(axis)} must be a non-negative "
+                    "integer or dense size expression such as out.dom[ti].size"
+                )
+            normalized_axes.append(axis)
+        resolved_axes = tuple(normalized_axes)
+        if like is not None and dtype is None:
+            dtype = native_storage(like.type.dtype)
+            if dtype is None:
+                raise TraceError("give scratch(like=...) an explicit dtype")
+            inherited = self.inherits.get(
+                like.name, like.name if like.name in self.params else None
+            )
+        else:
+            inherited = None
+        storage = np.dtype(dtype)
+        if storage.type not in (
+            np.float32,
+            np.float64,
+            np.complex64,
+            np.complex128,
+            np.int32,
+            np.int64,
+            np.int8,
+            np.bool_,
+        ) or not storage.isnative:
+            raise TraceError(f"unsupported scratch storage dtype {storage}")
+        scope = tuple(self.inames)
+        place = self.site("scratch")
+        name = self._named.get(place)
+        if name is None:
+            stem = _stored_name(frame) or "scratch"
+            name = self._fresh_binder(stem) if self._binder_clashes(stem) else stem
+            self._named[place] = name
+            self.reflections.reserve((name,))
+            arrtype = ArrType(
+                resolved_axes, storage.type, (False,) * len(resolved_axes)
+            )
+            self.temporaries[name] = self.array_types[name] = arrtype
+            self.scoped_temporaries[name] = ScopedTemp(name, arrtype, scope, memory)
+            if inherited is not None:
+                self.inherits[name] = inherited
+        # Re-entering a branch run makes this scratch live again for this scope.
+        self._closed_scoped.pop(name, None)
+        indices = tuple(
+            self.enter_loop(bound, f"{name}_zero_{i}")
+            for i, bound in enumerate(resolved_axes)
+        )
+        self.record(Access(name, indices), 0, "assign", _location(frame))
+        for _ in indices:
+            self.leave_loop()
+        return SymArr(name, self.temporaries[name], self)
+
+    def _check_scoped_live(self, name: str, where: str) -> None:
+        """Refuse any access to a ``scratch(...)`` array after its scope loop exited."""
+        loop = self._closed_scoped.get(name)
+        if loop is None:
+            return
+        variable = _loop_variable(loop)
+        at = f" at {where}" if where else ""
+        declared = f" at {loop.where}" if loop.where else ""
+        raise TraceError(
+            f"scratch array {name!r} escaped its enclosing loop {variable!r}"
+            f"{declared} and cannot be accessed{at} after that loop exits"
+        )
+
     # {{{ constant tables
 
     def table(self, values: Any, frame: Any, *, stem: str | None = None) -> SymArr:
@@ -1201,6 +1344,9 @@ class Tracer:
             raise TraceError(_abandoned_message([self.loops[-1].iname]))
         loop = self.loops.pop()
         self._closed[loop.iname] = loop
+        for scoped in self.scoped_temporaries.values():
+            if loop.iname in scoped.scope and scoped.name not in self._closed_scoped:
+                self._closed_scoped[scoped.name] = loop
         self._path.pop()
         self._counters.pop()
         if loop.state is None or frame is None:
@@ -1348,6 +1494,7 @@ class Tracer:
         self._asked_at = set()
         self._asked_values = {}
         self._reads: dict[int, _HeldRead] = {}
+        self._closed_scoped = {}
         self.loops = []
         self.open_binders = []
         self.inlining = []
@@ -1797,6 +1944,13 @@ class Tracer:
         self._note_held_reads(
             (assignee.indices, expr if source is None else source), where
         )
+        if self._closed_scoped:
+            self._check_scoped_live(assignee.array, where)
+            for node in (assignee.indices, expr, self.guard()):
+                if node is None:
+                    continue
+                for acc in accesses_in(node):
+                    self._check_scoped_live(acc.array, where)
         escaped = self._escaped(assignee, expr, source)
         if escaped:
             cell = (
@@ -4693,6 +4847,7 @@ class SymDom:
         of the tuple.
         """
         tracer = self.array.tracer
+        tracer._check_scoped_live(self.array.name, _location(sys._getframe(1)))
         index = _exact_key(index, tracer)
         if _whole_key(index):
             raise TraceError(
@@ -4731,6 +4886,9 @@ class SymDom:
         The pieces of a union are the exception: they are walked, as a Python
         ``range``, so that each piece traces as statements of its own.
         """
+        self.array.tracer._check_scoped_live(
+            self.array.name, _location(sys._getframe(1))
+        )
         pieces = self.pieces
         if pieces is None:
             return _DomIterator(self)
@@ -4738,6 +4896,9 @@ class SymDom:
 
     def __len__(self) -> int:
         """Refuse: the extent is symbolic, unless these are a union's pieces."""
+        self.array.tracer._check_scoped_live(
+            self.array.name, _location(sys._getframe(1))
+        )
         pieces = self.pieces
         if pieces is not None:
             return pieces
@@ -5031,6 +5192,7 @@ class SymArr:
     @property
     def dom(self) -> SymDom:
         """The iteration domain of the outer axis."""
+        self.tracer._check_scoped_live(self.name, _location(sys._getframe(1)))
         return SymDom(self, ())
 
     def check_domain_index(self, axis: int, index: Any, spelled: str) -> None:
@@ -5109,6 +5271,7 @@ class SymArr:
         whole array is, with the loop nest to write.
         """
         where = _location(sys._getframe(1))
+        self.tracer._check_scoped_live(self.name, where)
         key = _exact_key(key, self.tracer)
         view = self._view_of(key, where)
         if view is not None:
@@ -5139,6 +5302,7 @@ class SymArr:
         """Write: record a statement at the caller's file and line."""
         frame = sys._getframe(1)
         where = _location(frame)
+        self.tracer._check_scoped_live(self.name, where)
         key = _exact_key(key, self.tracer)
         self._refuse_whole(key, where, write=True)
         self._store(_index_tuple(key), value, where, frame_statement_text(frame))
@@ -8593,6 +8757,7 @@ def trace(
         # the kernel's scratch, then the temporaries its body declares
         temporaries=(*made, *tracer.temporaries.items()),
         scratch=tuple(pname for pname, _ in made),
+        scoped_temporaries=tuple(tracer.scoped_temporaries.values()),
         sizes=tuple(sorted(sizes - set(types))),
         stmts=tuple(tracer.stmts),
         post=post,

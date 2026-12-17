@@ -48,7 +48,16 @@ from loopty.term import ArrType
 if TYPE_CHECKING:
     from loopty.layout import Layout
 
-__all__ = ["Arr", "ArrSpec", "Dom", "LayoutError", "Ragged", "RaggedSpec"]
+__all__ = [
+    "Arr",
+    "ArrSpec",
+    "Dom",
+    "LayoutError",
+    "Ragged",
+    "RaggedSpec",
+    "Scratch",
+    "scratch",
+]
 
 
 #: The refusal of offsets that go down somewhere, in the words a ragged array
@@ -1092,3 +1101,133 @@ def _flat(value: Any) -> np.ndarray:
     if isinstance(value, Arr):
         value = value.numpy()
     return np.asarray(value).reshape(-1)
+
+
+def scratch(
+    shape: Any = None,
+    dtype: Any = None,
+    *,
+    like: Any = None,
+    memory: str = "auto",
+) -> Arr:
+    """Declare a loop-scoped (or top-level) zero-initialized scratch array.
+
+    Inside a ``@kernel`` loop, ``scratch(...)`` allocates a fresh per-iteration
+    dense array without adding dummy global arguments to the kernel signature.
+    Distinct iterations of enclosing loops carry zero dependence through the
+    scratch array, so outer loops can be parallelized immediately.
+
+    Args:
+        shape: Dense shape as an ``int``, symbolic extent (e.g.
+            ``out.dom[ti].size``), :class:`Dom` (e.g. ``out.dom[ti]``),
+            ``Fin[n]``, or a tuple/list of them. May be omitted when ``like``
+            is given.
+        dtype: Element type (numpy dtype/scalar type, lanky sort such as
+            ``Real``/``Complex``, or :class:`~loopty.specialize.DType`).
+            Inferred from ``like`` when omitted, or ``np.float64`` otherwise.
+        like: Optional array to inherit ``dtype`` (and ``shape`` if omitted)
+            from.
+        memory: Target memory preference: ``"auto"``, ``"private"``, or
+            ``"local"`` (OpenCL work-group local memory).
+
+    Returns:
+        Natively, a dense zero-initialized :class:`Arr`. During tracing, a
+        scoped symbolic array proxy bound to the enclosing loop nest.
+    """
+    if memory not in ("auto", "private", "local"):
+        raise ValueError(
+            f"scratch memory must be 'auto', 'private' or 'local', got {memory!r}"
+        )
+    if shape is None and like is None:
+        raise TypeError("scratch() requires shape or like")
+
+    from loopty.contract import native_storage
+    from loopty.specialize import DType, resolve_dtype
+
+    if isinstance(dtype, DType):
+        dtype = resolve_dtype(dtype)
+    if dtype is not None:
+        resolved = native_storage(dtype)
+        if resolved is not None:
+            dtype = resolved
+
+    from loopty.trace import SymArr, SymDom, TraceError, current_tracer
+
+    tracer = current_tracer()
+    if tracer is not None:
+        if shape is None:
+            if not isinstance(like, SymArr):
+                raise TraceError("scratch(like=...) expects a kernel array")
+            if like.type.domain is not None or any(like.type.ragged):
+                raise TraceError("scratch(like=...) needs a dense array")
+            axes = like.type.axes
+        else:
+            if index_domain(shape) is not None:
+                raise TraceError("scratch() needs a dense shape")
+            if isinstance(shape, SymDom):
+                if shape.array.type.domain is not None:
+                    raise TraceError("scratch() needs a dense shape")
+                axes = (shape.size,)
+            else:
+                raw = shape if isinstance(shape, tuple | list) else (shape,)
+                resolved_axes: list[Any] = []
+                for axis in raw:
+                    if isinstance(axis, SymDom):
+                        if axis.array.type.domain is not None:
+                            raise TraceError("scratch() needs a dense shape")
+                        resolved_axes.append(axis.size)
+                    else:
+                        resolved_axes.append(axis_size(axis))
+                axes = tuple(resolved_axes)
+        sym_like: SymArr | None = None
+        if like is not None:
+            if isinstance(like, SymArr):
+                sym_like = like
+            elif dtype is None:
+                dtype = (
+                    like.numpy().dtype
+                    if isinstance(like, Arr)
+                    else np.asarray(like).dtype
+                )
+        if dtype is None and sym_like is None:
+            dtype = np.float64
+        return tracer.scoped_temporary(
+            axes, dtype, sys._getframe(1), like=sym_like, memory=memory
+        )
+
+    if shape is None:
+        if isinstance(like, Arr):
+            if like.is_ragged or like.domain is not None:
+                raise TypeError("scratch(like=...) needs a dense array")
+            concrete_shape = like.numpy().shape
+        else:
+            concrete_shape = np.asarray(like).shape
+    else:
+        if index_domain(shape) is not None:
+            raise TypeError("scratch() needs a dense shape")
+        if isinstance(shape, Dom):
+            if shape.array.domain is not None:
+                raise TypeError("scratch() needs a dense shape")
+            concrete_shape = (int(shape.size),)
+        else:
+            raw = shape if isinstance(shape, tuple | list) else (shape,)
+            dims: list[int] = []
+            for axis in raw:
+                if isinstance(axis, Dom):
+                    if axis.array.domain is not None:
+                        raise TypeError("scratch() needs a dense shape")
+                    dims.append(int(axis.size))
+                else:
+                    dims.extend(Arr._concrete_shape(axis))
+            concrete_shape = tuple(dims)
+
+    if dtype is None:
+        if like is not None:
+            dtype = (
+                like.numpy().dtype
+                if isinstance(like, Arr)
+                else np.asarray(like).dtype
+            )
+        else:
+            dtype = np.float64
+    return Arr(np.zeros(concrete_shape, dtype=dtype))

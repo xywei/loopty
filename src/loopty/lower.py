@@ -550,10 +550,15 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
             reads_outside.update(insn.read_dependency_names())
     shared = inside & (outside | reads_outside)
     if head == "omp simd" and shared:
-        raise ValueError(
-            f"cannot privatize {', '.join(sorted(shared))} for SIMD on {iname}: "
-            "the temporary is also used outside the loop"
-        )
+        scalar_shared = {
+            name for name in shared if not kernel.temporary_variables[name].shape
+        }
+        if scalar_shared:
+            raise ValueError(
+                f"cannot privatize {', '.join(sorted(scalar_shared))} for SIMD on "
+                f"{iname}: the temporary is also used outside the loop"
+            )
+        inside -= shared
     # A temporary a statement outside the threads' loop reads stays shared: a
     # private copy would leave what the iterations stored with the threads,
     # and the read after the loop would see the copy declared at the top,
@@ -6719,7 +6724,25 @@ def _temporary(
             f"{', '.join(missing)}, which nothing else in the kernel names, so "
             "loopy would have no value for it"
         )
-    space = lp.AddressSpace.GLOBAL if target == "opencl" else lp.AddressSpace.PRIVATE
+    scoped = term.scoped_temp(name)
+    if scoped is not None:
+        if target == "opencl":
+            space = (
+                lp.AddressSpace.LOCAL
+                if scoped.memory == "local"
+                else lp.AddressSpace.PRIVATE
+            )
+            # OpenCL C forbids zero-sized private/local arrays.
+            shape = tuple(
+                max(1, int(size)) if isinstance(size, int) else size
+                for size in shape
+            )
+        else:
+            space = lp.AddressSpace.PRIVATE
+    else:
+        space = (
+            lp.AddressSpace.GLOBAL if target == "opencl" else lp.AddressSpace.PRIVATE
+        )
     return lp.TemporaryVariable(
         name, array_dtype(term, name, typ.dtype), shape=shape, address_space=space
     )
@@ -6800,10 +6823,12 @@ def _heap_entry(
         touched |= insn.dependency_names()
         touched |= set(insn.assignee_var_names())
     movable: list[tuple[str, Any]] = []
+    scoped_names = {st.name for st in term.scoped_temporaries}
     for name, _typ in term.temporaries:
         temporary = kernel_entry.temporary_variables.get(name)
         if (
             name in flags
+            or name in scoped_names
             or name not in touched
             or temporary is None
             or temporary.address_space != lp.AddressSpace.PRIVATE

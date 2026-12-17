@@ -795,10 +795,12 @@ def disjoint_writes_obligation(
         claim.hypotheses += [domain.predicate(first), domain.predicate(second)]
         if stmt.inames:
             claim.hypotheses.append(LogicalNot(_equal(first, second)))
+            scope_vars = tuple(Var(iname) for iname in term.scope_of(array))
+            logical = (*scope_vars, *indices) if scope_vars else indices
             goal = LogicalNot(
                 _equal(
-                    [_renamed(i, stmt.inames, first) for i in indices],
-                    [_renamed(i, stmt.inames, second) for i in indices],
+                    [_renamed(i, stmt.inames, first) for i in logical],
+                    [_renamed(i, stmt.inames, second) for i in logical],
                 )
             )
         else:
@@ -1163,19 +1165,24 @@ def written_before(
         return None
     if not all(_affine(index) for w in writers for index in w.assignee.indices):
         return None
+    scope_vars = tuple(Var(iname) for iname in term.scope_of(array))
     question = None
     relations: list[list[Any]] = []
     for k, (stmt, indices, inames, domain) in enumerate(places):
         if len(inames) < len(stmt.inames) or not all(_affine(i) for i in indices):
             return None
-        reads = flow.access_relation(inames, domain, indices)
+        read_indices = (*scope_vars, *indices) if scope_vars else indices
+        reads = flow.access_relation(inames, domain, read_indices)
         reading = _time_map(stmt, inames, depth)
         per_writer = []
         covered = None
         for writer in writers:
-            writes = flow.access_relation(
-                writer.inames, writer.domain, writer.assignee.indices
+            write_indices = (
+                (*scope_vars, *writer.assignee.indices)
+                if scope_vars
+                else writer.assignee.indices
             )
+            writes = flow.access_relation(writer.inames, writer.domain, write_indices)
             first, second = _both(reads, writes.reverse())
             same = first.apply_range(second)
             later = reading.apply_range(isl.Map.lex_gt(reading.get_space().range()))
@@ -1241,7 +1248,9 @@ def defined_obligation(
                 domain, f"the loops {loops} of {_said(term, stmt.id)}"
             )
             claim.hypotheses.append(described.predicate(coords))
-            read = [_renamed(index, inames, coords) for index in indices]
+            scope_vars = tuple(Var(iname) for iname in term.scope_of(array))
+            read_indices = (*scope_vars, *indices) if scope_vars else indices
+            read = [_renamed(index, inames, coords) for index in read_indices]
             now = _source_time(stmt, depth, coords[: len(stmt.inames)])
             options = []
             for writer in writers:
@@ -1250,13 +1259,18 @@ def defined_obligation(
                 written = _described(
                     writer.domain, f"the loops of {_said(term, writer.id)}"
                 )
+                write_indices = (
+                    (*scope_vars, *writer.assignee.indices)
+                    if scope_vars
+                    else writer.assignee.indices
+                )
                 body = conjunction(
                     [
                         written.predicate(values),
                         _equal(
                             [
                                 _renamed(i, writer.inames, values)
-                                for i in writer.assignee.indices
+                                for i in write_indices
                             ],
                             read,
                         ),
@@ -2303,6 +2317,7 @@ def _same_cell(
     second: Sequence[Any],
     at_a: Mapping[str, Any],
     at_b: Mapping[str, Any],
+    array: str | None = None,
 ) -> Any:
     """The two accesses touch one cell, axis by axis, as the checker reads it.
 
@@ -2314,6 +2329,14 @@ def _same_cell(
     """
     schedule = _schedule_module()
     plain = schedule._plain
+    scope_vars = (
+        tuple(Var(iname) for iname in origin._term.scope_of(array))
+        if array is not None
+        else ()
+    )
+    if scope_vars:
+        first = (*scope_vars, *first)
+        second = (*scope_vars, *second)
     if not all(_affine(index) for index in (*first, *second)):
         return True
     params = set(origin._params) | set(origin._term.sizes)
@@ -2376,10 +2399,17 @@ def _concurrent_update_obligation(
                     _stage_time(origin, steps, 0, b.id, second[0]),
                 )
             )
+            scope_vars = tuple(Var(iname) for iname in term.scope_of(array))
+            a_indices = (
+                (*scope_vars, *a.assignee.indices) if scope_vars else a.assignee.indices
+            )
+            b_indices = (
+                (*scope_vars, *b.assignee.indices) if scope_vars else b.assignee.indices
+            )
             claim.hypotheses.append(
                 _equal(
-                    [substitute(plain(i), first[0]) for i in a.assignee.indices],
-                    [substitute(plain(i), second[0]) for i in b.assignee.indices],
+                    [substitute(plain(i), first[0]) for i in a_indices],
+                    [substitute(plain(i), second[0]) for i in b_indices],
                 )
             )
             times = _equal(
@@ -2570,6 +2600,7 @@ def _monotone_parts(
                     found.second[2],
                     chain_a[0],
                     chain_b[0],
+                    found.first[1],
                 )
             )
             source = origin._origin_layout.coords
@@ -2601,6 +2632,7 @@ def _monotone_parts(
                     found.second[2],
                     chain_a[0],
                     chain_b[0],
+                    found.first[1],
                 )
             )
             source = origin._origin_layout.coords
@@ -2845,7 +2877,9 @@ def _within_parts(
         claim = Claim(term)
         claim.hypotheses.extend(assumed)
         chain = _chain(claim, origin, stmt, steps, "a")
-        same = _same_cell(origin, stmt, stmt, cell, write[2], chain[0], chain[0])
+        same = _same_cell(
+            origin, stmt, stmt, cell, write[2], chain[0], chain[0], write[1]
+        )
         claim.hypotheses.append(same)
         written = _cell(term, stmt, write[1], write[2])
         name = f"within_{count}"
