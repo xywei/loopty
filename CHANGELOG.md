@@ -6,6 +6,43 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-17
+
+- **`loopty.store`, constant-`Fin` `reduce_min`/`reduce_max`, and bitwise/special math intrinsics** (#600):
+  - Added `loopty.store(out, idx, val, *, accumulate=False)` folding statically
+    with `Const[bool]`.
+  - Enabled constant-extent `Fin[N]` unrolling for `reduce_min`/`reduce_max`.
+  - Added fixed-width bitwise intrinsics (`bit_and`, `bit_or`, `bit_xor`,
+    `lshift`, `rshift`, `popcount`, `clz`) and floating-point special functions
+    (`isfinite`, `rint`, `erf`, `erfc`, `exp1`) across native, C99, and OpenCL.
+- **Automatic `int32 | int64` index-width polymorphism** (#601):
+  - `Fin[...]` and `Distinct[Fin[...]]` array arguments (dense, ragged CSR,
+    input, and output) now accept both `int32` and `int64` lazily per variant
+    with dtype-aware `checking_once` proof caching across `Compiled`,
+    `PolymorphicCompiled`, `AdaptiveCompiled`, and `_MultiPhaseCompiled`.
+- **Benchmarking, roofline, code inspection, parity verification, and launch tracing** (#602):
+  - Added `loopty.bench`, `loopty.compare_schedules`, `Schedule.inspect()` /
+    `Compiled.inspect()`, `check_against_native(...)` (with `worst_index`
+    localization), `loopty.trace_launches()` (with Chrome/Perfetto JSON export),
+    and actionable OpenCL value-check & floating-point exactness diagnostics.
+- **Parallel prefix sum, stream compaction, CSR binning, and `loopty.stdlib.algorithms`** (#604):
+  - Added `loopty.scan_sum` (multi-block parallel prefix sum with `with_total`),
+    `loopty.compact` / `loopty.compact_indices`, `loopty.csr_bin`, and
+    `loopty.stdlib.algorithms` (`radix_sort_pairs`, `unique_sorted`,
+    `lower_bound`, `segmented_sort`), plus unified `loopty.last_event()`.
+- **Portable device-keyed tile autotuner & fused N-D tensor contraction generator** (#605):
+  - Added `loopty.tune` / `Schedule.tune(...)` with portable device
+    fingerprinting (`device_fingerprint`), parity verification, and atomic JSON
+    caching.
+  - Added `loopty.stdlib.einsum` (`contract_nd`, `einsum_contract`,
+    `make_separable_contract_kernel`, `schedule_separable_contract`) fusing 2D
+    and 3D separable tensor contractions into single `__local`-memory OpenCL
+    kernels with automatic large-mode `LaunchPlan` fallback.
+- **Dimension shorthand, `domain_product`, `argmin`/`argmax`, and OpenMP C atomics** (#606):
+  - Added bare dimension shorthand (`Arr[n, m, Real]`, `Scratch[n, m, Real]`),
+    `loopty.domain_product(*domains)`, `loopty.argmin`/`loopty.argmax`, OpenMP C
+    `Schedule.atomic(...)`, and `atomic_min`/`atomic_max`/`atomic_or`.
+
 ## [0.9.0] - 2026-12-17
 
 - **Requires `lanky>=0.8.0`** (for `Dim`/`dims` symbolic dimension tokens and

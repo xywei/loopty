@@ -1267,6 +1267,14 @@ class Compiled:
                 self._heap(frozenset(movable_temporaries(kernel, term)), None)
         self._contract = CallContract(dict(self._term.params), self._queue)
         self._find_probes()
+        if target == "opencl" and self._core is not None:
+            # ``_find_probes()`` queries isl sets on ``self._term``, which can
+            # simplify their C-level representation in place and shift
+            # ``build_cache.digest(self._term)`` on subsequent lookups.
+            post_key = _context_cache_key(obj, plan, self._term, self._device)
+            if post_key is not None:
+                with _CONTEXT_CACHE_LOCK:
+                    _context_bucket(self._context).setdefault(post_key, self._core)
 
     def _find_probes(self) -> None:
         """Find now what every call asks of its sizes, the same at every size.
