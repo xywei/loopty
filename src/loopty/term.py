@@ -435,7 +435,7 @@ def _check_domains(domain: Any, loop_domain: Any, what: str) -> None:
         check_names(loop_domain, f"the loop domain of {what}")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class ArrType:
     """The type of an array parameter: axis sizes, element sort, raggedness.
 
@@ -455,6 +455,22 @@ class ArrType:
     ragged: tuple[bool, ...]
     domain: Any = None
     layout: Any = None
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ArrType):
+            return NotImplemented
+        from lanky.terms import structurally_equal
+
+        return (
+            self.ragged == other.ragged
+            and self.domain == other.domain
+            and self.layout == other.layout
+            and structurally_equal(self.dtype, other.dtype)
+            and structurally_equal(self.axes, other.axes)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.axes, self.dtype, self.ragged, self.domain, self.layout))
 
     def __post_init__(self) -> None:
         if len(self.axes) != len(self.ragged):

@@ -314,7 +314,7 @@ def _subst_int_expr(expr: Any, int_consts: Mapping[str, int]) -> Any:
     if isinstance(expr, FinType):
         new_bound = _subst_int_expr(expr.bound, int_consts)
         if new_bound is not expr.bound:
-            return FinType(new_bound)
+            return type(expr)(new_bound)
         return expr
     if isinstance(expr, prim.Variable) and expr.name in int_consts:
         return int_consts[expr.name]
@@ -355,7 +355,10 @@ def substitute_annotations(
                 if int_consts
                 else ann.axes
             )
-            if new_dtype is not ann.dtype or new_axes != ann.axes:
+            axes_changed = new_axes is not ann.axes and any(
+                a is not b for a, b in zip(new_axes, ann.axes, strict=True)
+            )
+            if new_dtype is not ann.dtype or axes_changed:
                 ann = replace(ann, axes=new_axes, dtype=new_dtype)
             out[name] = ann
         elif name == "return" and int_consts:

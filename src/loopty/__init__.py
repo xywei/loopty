@@ -60,6 +60,7 @@ _EXPORTS = {
     "ArrType": "loopty.term",
     "Const": "loopty.specialize",
     "DType": "loopty.specialize",
+    "Dim": "lanky.terms",
     "Distinct": "loopty.idx",
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
@@ -69,6 +70,7 @@ _EXPORTS = {
     "Kernel": "loopty.kernel",
     "Program": "loopty.kernel",
     "Ragged": "loopty.arr",
+    "RaggedFamily": "loopty.arr",
     "Reduction": "loopty.term",
     "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
@@ -81,6 +83,7 @@ _EXPORTS = {
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
     "declare_domain": "loopty.domain",
+    "dims": "lanky.terms",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
@@ -116,6 +119,7 @@ __all__ = [
     "Arr",
     "Const",
     "DType",
+    "Dim",
     "Scratch",
     "Distinct",
     "Fin",
@@ -126,6 +130,7 @@ __all__ = [
     "Kernel",
     "Program",
     "Ragged",
+    "RaggedFamily",
     "Reduction",
     "Rows",
     "Schedule",
@@ -139,6 +144,7 @@ __all__ = [
     "Where",
     "__version__",
     "declare_domain",
+    "dims",
     "facts_for",
     "invalidate_checked",
     "kernel",
@@ -166,7 +172,14 @@ def __getattr__(name: str) -> Any:
     module = _EXPORTS.get(exported)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(importlib.import_module(module), exported)
+    mod = importlib.import_module(module)
+    if not hasattr(mod, exported):
+        if module == "lanky.terms" and exported in ("Dim", "dims"):
+            raise ImportError(
+                f"loopty.{name} requires lanky>=0.8.0 (missing {module}.{exported})"
+            )
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(mod, exported)
     globals()[name] = value
     return value
 
@@ -200,12 +213,15 @@ class _Package(ModuleType):
 sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
-    from loopty.arr import Arr, Ragged, Scratch, scratch
+    from typing import Annotated, TypeVar
+
+    from lanky.terms import Dim, dims
+
+    from loopty.arr import Ragged, RaggedFamily, scratch
     from loopty.compiled import Rows
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
-    from loopty.idx import Distinct, Fin
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.layout import layout
     from loopty.library import library
@@ -214,7 +230,7 @@ if TYPE_CHECKING:
     from loopty.reduction import reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
-    from loopty.specialize import Const, DType
+    from loopty.specialize import DType
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
@@ -222,5 +238,16 @@ if TYPE_CHECKING:
     from loopty.trace import TraceError, trace, when
     from loopty.typing import facts_for
     from loopty.upstream import upstream
+
+    _ConstT = TypeVar("_ConstT")
+    Const = Annotated[_ConstT, "Const"]
+    # Dependent index/array annotation constructors accept symbolic value
+    # expressions (Dim, Fin[n + 1], RaggedSpec, DType) inside [...]; exposing
+    # them as Any keeps downstream kernel signatures clean under mypy/pyright
+    # while runtime constructors (Arr.zeros, Arr.ragged, Fin.loop) remain usable.
+    Arr: Any
+    Scratch: Any
+    Fin: Any
+    Distinct: Any
 
     sum = reduce_sum

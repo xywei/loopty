@@ -126,6 +126,88 @@ def _annotations(fn: Any) -> dict[str, Any]:
     return found
 
 
+def _is_annotation_token(value: Any) -> bool:
+    """Whether a local variable holds an immutable annotation token or constructor."""
+    from lanky.prelude import FinType, LankyType, SumType
+    from lanky.terms import Var
+
+    from loopty.arr import Ragged, RaggedFamily, RaggedSpec, Scratch
+    from loopty.domain import Polyhedron, Sigma, Union, Where
+    from loopty.idx import Distinct, Fin
+    from loopty.layout import Layout
+    from loopty.specialize import Const
+
+    # Use identity (`is`) rather than `in` because `Var`/`Dim` override `__eq__`.
+    for ctor in (
+        Arr,
+        Scratch,
+        Ragged,
+        RaggedFamily,
+        Fin,
+        Distinct,
+        Const,
+        Where,
+        Sigma,
+    ):
+        if value is ctor:
+            return True
+    if isinstance(
+        value,
+        (
+            Var,
+            RaggedSpec,
+            DType,
+            ConstSpec,
+            ArrSpec,
+            FinType,
+            LankyType,
+            SumType,
+            Polyhedron,
+            Union,
+            Layout,
+        ),
+    ):
+        return True
+    return isinstance(value, type) and issubclass(value, np.generic)
+
+
+def _capture_annotation_locals(fn: Any, frame: Any) -> dict[str, Any]:
+    """Capture annotation-level locals from ``frame`` when ``fn`` is defined locally.
+
+    Under ``from __future__ import annotations``, tokens such as local
+    ``Dim("n")``, ``Ragged("pairs")``, ``RaggedFamily("pairs")``, or
+    ``DType("T")`` are not in ``fn.__globals__`` or ``fn.__closure__`` because
+    annotations are strings. Capturing only immutable annotation tokens avoids
+    retaining runtime data while letting postponed annotations resolve local
+    declarations identically to eager annotations.
+    """
+    if frame is None:
+        return {}
+    fn_globals = getattr(fn, "__globals__", None)
+    f_locals = frame.f_locals
+    if f_locals is fn_globals:
+        return {}
+    return {
+        name: value
+        for name, value in f_locals.items()
+        if _is_annotation_token(value)
+    }
+
+
+def _annotation_view(fn: Any, extra_locals: dict[str, Any]) -> Any:
+    """Return ``fn`` (or a shallow FunctionType view with ``extra_locals`` merged)."""
+    if not extra_locals or not isinstance(fn, FunctionType):
+        return fn
+    merged = {**fn.__globals__, **extra_locals}
+    view = FunctionType(
+        fn.__code__, merged, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    view.__qualname__ = fn.__qualname__
+    view.__kwdefaults__ = fn.__kwdefaults__
+    view.__annotations__ = inspect.get_annotations(fn, eval_str=False)
+    return view
+
+
 class _Decorated:
     """What ``@kernel`` and ``@program`` have in common: a wrapped function.
 
@@ -141,7 +223,9 @@ class _Decorated:
     import of it from another.
     """
 
-    def __init__(self, fn: Any) -> None:
+    def __init__(
+        self, fn: Any, *, _annotation_locals: dict[str, Any] | None = None
+    ) -> None:
         self.fn = fn
         functools.update_wrapper(self, fn)
         code = fn.__code__
@@ -153,6 +237,7 @@ class _Decorated:
         self.module = (
             module_name(code.co_filename) or getattr(fn, "__module__", "") or ""
         )
+        self._annotation_locals: dict[str, Any] = dict(_annotation_locals or {})
         self._raw_annotations_cache: dict[str, Any] | None = None
 
     # {{{ handles
@@ -229,10 +314,11 @@ class _Decorated:
         from loopty.math import as_traced
         from loopty.table import annotation_tables
 
+        eval_fn = _annotation_view(self.fn, self._annotation_locals)
         with annotation_tables() as tables:
             # The finite proof-by-enumeration path instantiates literal conjuncts.
             evaluated = (
-                evaluate_annotations(self.fn) if self.uses else _annotations(self.fn)
+                evaluate_annotations(eval_fn) if self.uses else _annotations(eval_fn)
             )
         self._annotation_tables = tables
         for name, annotation in evaluated.items():
@@ -243,6 +329,7 @@ class _Decorated:
                 isinstance(constructor, prim.Variable)
                 and constructor.name not in evaluated
                 and constructor.name not in self.fn.__globals__
+                and constructor.name not in self._annotation_locals
             ):
                 raise TraceError(
                     f"the annotation of {name} in {self.qualname} uses "
@@ -310,8 +397,14 @@ class Kernel(_Decorated):
         _type_bindings: dict[DType, Any] | None = None,
         _const_values: dict[str, Any] | None = None,
         _warn: bool = True,
+        _annotation_locals: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(fn)
+        if _annotation_locals is None:
+            if _origin is not None:
+                _annotation_locals = _origin._annotation_locals
+            else:
+                _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
+        super().__init__(fn, _annotation_locals=_annotation_locals)
         self._origin: Kernel | None = _origin
         self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
         self._const_values: dict[str, Any] = dict(_const_values or {})
@@ -1489,8 +1582,14 @@ class Program(_Decorated):
         _type_bindings: dict[DType, Any] | None = None,
         _const_values: dict[str, Any] | None = None,
         _warn: bool = True,
+        _annotation_locals: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(fn)
+        if _annotation_locals is None:
+            if _origin is not None:
+                _annotation_locals = _origin._annotation_locals
+            else:
+                _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
+        super().__init__(fn, _annotation_locals=_annotation_locals)
         self._origin: Program | None = _origin
         self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
         self._const_values: dict[str, Any] = dict(_const_values or {})
@@ -2332,7 +2431,10 @@ def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
         theorems = _theorems(uses, "the kernel")
 
         def decorate(function: Any) -> Kernel:
-            return registry.register_object(Kernel(function, uses=theorems))
+            locals_map = _capture_annotation_locals(function, sys._getframe(1))
+            return registry.register_object(
+                Kernel(function, uses=theorems, _annotation_locals=locals_map)
+            )
 
         return decorate
     if not callable(fn) or getattr(fn, "__code__", None) is None:
@@ -2340,7 +2442,10 @@ def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
             f"@kernel decorates a function, and was given {fn!r}; the claims a "
             "kernel cites go in uses=[...]"
         )
-    return registry.register_object(Kernel(fn, uses=uses))
+    locals_map = _capture_annotation_locals(fn, sys._getframe(1))
+    return registry.register_object(
+        Kernel(fn, uses=uses, _annotation_locals=locals_map)
+    )
 
 
 def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
@@ -2355,7 +2460,10 @@ def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
         theorems = _theorems(uses, "the program")
 
         def decorate(function: Any) -> Program:
-            return registry.register_object(Program(function, uses=theorems))
+            locals_map = _capture_annotation_locals(function, sys._getframe(1))
+            return registry.register_object(
+                Program(function, uses=theorems, _annotation_locals=locals_map)
+            )
 
         return decorate
     if not callable(fn) or getattr(fn, "__code__", None) is None:
@@ -2363,7 +2471,10 @@ def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
             f"@program decorates a function, and was given {fn!r}; the claims "
             "a program cites go in uses=[...]"
         )
-    return registry.register_object(Program(fn, uses=uses))
+    locals_map = _capture_annotation_locals(fn, sys._getframe(1))
+    return registry.register_object(
+        Program(fn, uses=uses, _annotation_locals=locals_map)
+    )
 
 
 def _theorems(uses: Any, owner: str) -> tuple[Any, ...]:
