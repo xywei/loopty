@@ -82,15 +82,15 @@ _EXPORTS = {
     "TraceError": "loopty.trace",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
-    "compact": "loopty.stdlib.algorithms",
-    "compact_indices": "loopty.stdlib.algorithms",
-    "csr_bin": "loopty.stdlib.algorithms",
+    "compact": "loopty.algorithms",
+    "compact_indices": "loopty.algorithms",
+    "csr_bin": "loopty.algorithms",
     "declare_domain": "loopty.domain",
     "dims": "lanky.terms",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
-    "last_event": "loopty.stdlib.algorithms",
+    "last_event": "loopty.compiled",
     "layout": "loopty.layout",
     "let": "loopty.math",
     "library": "loopty.library",
@@ -99,7 +99,7 @@ _EXPORTS = {
     "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
     "running_max": "loopty.streaming",
-    "scan_sum": "loopty.stdlib.algorithms",
+    "scan_sum": "loopty.algorithms",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
     "table": "loopty.table",
@@ -227,8 +227,9 @@ if TYPE_CHECKING:
 
     from lanky.terms import Dim, dims
 
+    from loopty.algorithms import compact, compact_indices, csr_bin, scan_sum
     from loopty.arr import Ragged, RaggedFamily, scratch
-    from loopty.compiled import Rows
+    from loopty.compiled import Rows, last_event
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
@@ -241,13 +242,6 @@ if TYPE_CHECKING:
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.specialize import DType
-    from loopty.stdlib.algorithms import (
-        compact,
-        compact_indices,
-        csr_bin,
-        last_event,
-        scan_sum,
-    )
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term

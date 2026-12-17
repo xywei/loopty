@@ -1,8 +1,8 @@
-"""Verified Loopty ``@kernel`` building blocks for :mod:`loopty.stdlib.algorithms`.
+"""Verified Loopty ``@kernel`` building blocks for :mod:`loopty.algorithms`.
 
 Kept in a private submodule imported lazily on first OpenCL use so importing
-:mod:`loopty` or :mod:`loopty.stdlib.algorithms` never pulls in ``loopy``,
-``islpy``, or ``pyopencl``.
+:mod:`loopty`, :mod:`loopty.algorithms`, or :mod:`loopty.stdlib.algorithms`
+never pulls in ``loopy``, ``islpy``, or ``pyopencl``.
 """
 
 from __future__ import annotations
