@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -85,9 +86,10 @@ class Launch:
 
 #: Weak per-OpenCL-context intermediate device buffer pool for multi-phase plans.
 #: Maps ``context -> {(name, shape, dtype_str): cla.Array}``.
-_TEMP_POOL: weakref.WeakKeyDictionary[Any, dict[tuple[Any, ...], Any]] = (
-    weakref.WeakKeyDictionary()
-)
+_PLAN_LAUNCH_LOCK = threading.RLock()
+_PLAN_LAUNCH_CACHE: weakref.WeakKeyDictionary[
+    LaunchPlan, weakref.WeakKeyDictionary[Any, dict[Any, Any]]
+] = weakref.WeakKeyDictionary()
 
 
 def _names_in_expr(expr: Any, out: set[str]) -> None:
@@ -372,7 +374,16 @@ class _MultiPhaseCompiled:
         self._phase_param_names: tuple[tuple[str, ...], ...] = tuple(
             tuple(p._plan.names) for p in self._phases
         )
-        self.last_event: Any = None
+        self._tls = threading.local()
+
+    @property
+    def last_event(self) -> Any:
+        """The OpenCL event of the calling thread's last launch."""
+        return getattr(self._tls, "last_event", None)
+
+    @last_event.setter
+    def last_event(self, value: Any) -> None:
+        self._tls.last_event = value
 
     @property
     def queue(self) -> Any:
@@ -418,7 +429,7 @@ class _MultiPhaseCompiled:
         other.__dict__.update(self.__dict__)
         other._once = tuple(dict.fromkeys((*self._once, *selected)))
         other._contract = self._contract.checking_once(selected)
-        other.last_event = None
+        other._tls = threading.local()
         return other
 
     def _resolve_queue(self, queue: Any, arguments: Mapping[str, Any]) -> Any:
@@ -461,12 +472,12 @@ class _MultiPhaseCompiled:
     ) -> Any:
         import pyopencl.array as cla
 
-        bucket = _TEMP_POOL.get(self._context)
-        if bucket is None:
-            bucket = {}
-            _TEMP_POOL[self._context] = bucket
-        key = (id(self), tname, shape, dtype.str)
-        buf = bucket.get(key)
+        temps: dict[tuple[Any, ...], Any] | None = getattr(self._tls, "temps", None)
+        if temps is None:
+            temps = {}
+            self._tls.temps = temps
+        key = (tname, shape, dtype.str)
+        buf = temps.get(key)
         if buf is None:
             if 0 in shape:
                 buf = cla.empty(queue, shape, dtype)
@@ -477,7 +488,7 @@ class _MultiPhaseCompiled:
                     else cla.empty(queue, shape, dtype)
                 )
                 wait_for.extend(getattr(buf, "events", ()))
-            bucket[key] = buf
+            temps[key] = buf
             return buf
         if needs_zero and buf.size > 0:
             fill_wait = list(wait_for)
@@ -487,11 +498,23 @@ class _MultiPhaseCompiled:
             wait_for.extend(getattr(buf, "events", ()))
         return buf
 
-    def __call__(
-        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
-    ) -> dict[str, Any]:
+    def _invoke(
+        self,
+        queue: Any,
+        wait_for: Any,
+        arguments: Mapping[str, Any],
+        *,
+        auto_events: bool = False,
+        return_outputs: bool = True,
+    ) -> Any:
         from lanky.terms import evaluate
 
+        from loopty.compiled import (
+            _attach_output_event,
+            _collect_arg_events,
+            _dedup_events,
+            _normalize_wait_for,
+        )
         from loopty.contract import compiled_storage, resolve_sizes
 
         unknown = [name for name in arguments if name not in self._arg_plan.names]
@@ -511,7 +534,9 @@ class _MultiPhaseCompiled:
                 "takes every argument of the program, by name"
             )
         q = self._resolve_queue(queue, arguments)
-        cur_wait: list[Any] = list(wait_for) if wait_for else []
+        cur_wait: list[Any] = _normalize_wait_for(wait_for)
+        if auto_events:
+            _collect_arg_events(arguments, cur_wait)
         self._contract.check(
             dict(self._term.params),
             arguments,
@@ -519,7 +544,7 @@ class _MultiPhaseCompiled:
             self._results,
             self._term.deferred_counts,
             queue=q,
-            wait_for=cur_wait or None,
+            wait_for=_dedup_events(cur_wait),
         )
         sizes = resolve_sizes(dict(self._term.params), arguments)
         all_args = dict(arguments)
@@ -530,13 +555,59 @@ class _MultiPhaseCompiled:
             all_args[tname] = self._get_temp_buffer(
                 tname, shape, dtype, q, needs_zero, cur_wait
             )
+        final_event = None
         for phase, pnames in zip(self._phases, self._phase_param_names, strict=True):
             phase_args = {name: all_args[name] for name in pnames if name in all_args}
-            phase._invoke(q, cur_wait or None, phase_args, skip_contract=True)
-            if phase.last_event is not None:
-                cur_wait = [phase.last_event]
-        self.last_event = cur_wait[-1] if cur_wait else None
-        return {name: arguments[name] for name in self._results}
+            phase_ev = phase._invoke(
+                q,
+                _dedup_events(cur_wait),
+                phase_args,
+                skip_contract=True,
+                auto_events=False,
+                return_outputs=False,
+            )
+            if phase_ev is not None:
+                cur_wait = [phase_ev]
+                final_event = phase_ev
+        self.last_event = final_event
+        if auto_events and final_event is not None:
+            _attach_output_event(arguments, self._results, final_event)
+        if return_outputs:
+            return {name: arguments[name] for name in self._results}
+        return final_event
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        return self._invoke(
+            queue,
+            wait_for,
+            arguments,
+            auto_events=False,
+            return_outputs=True,
+        )
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Enqueue all phases on ``queue`` and return the final phase's ``cl.Event``."""
+        from loopty.compiled import _bind_positional_args
+
+        arguments = _bind_positional_args(
+            self._arg_plan.names, args, kwargs, self._term.name
+        )
+        return self._invoke(
+            queue,
+            wait_for,
+            arguments,
+            auto_events=auto_events,
+            return_outputs=False,
+        )
 
     def __repr__(self) -> str:
         dev = self._device.name.strip() if self._device is not None else "OpenCL"
@@ -555,8 +626,9 @@ class _PolymorphicMultiPhaseCompiled:
         ctx_or_queue: Any,
         *,
         _once: tuple[str, ...] = (),
+        _once_all: bool = False,
     ) -> None:
-        from loopty.compiled import _resolve_opencl_binding
+        from loopty.compiled import _positional_names, _resolve_opencl_binding
 
         if ctx_or_queue is None:
             raise TypeError(
@@ -572,8 +644,20 @@ class _PolymorphicMultiPhaseCompiled:
         self._device = device
         self._target = "opencl"
         self._once = tuple(_once)
+        self._once_all = bool(_once_all)
+        self._pos_names = _positional_names(plan.schedule._source)
         self._cache: dict[tuple[Any, ...], _MultiPhaseCompiled] = {}
-        self.last_event: Any = None
+        self._lock = threading.RLock()
+        self._tls = threading.local()
+
+    @property
+    def last_event(self) -> Any:
+        """The OpenCL event of the calling thread's last launch."""
+        return getattr(self._tls, "last_event", None)
+
+    @last_event.setter
+    def last_event(self, value: Any) -> None:
+        self._tls.last_event = value
 
     @property
     def queue(self) -> Any:
@@ -588,9 +672,19 @@ class _PolymorphicMultiPhaseCompiled:
         return self._target
 
     def checking_once(self, *names: str) -> _PolymorphicMultiPhaseCompiled:
+        if not names:
+            return _PolymorphicMultiPhaseCompiled(
+                self._plan,
+                self._ctx_or_queue,
+                _once=self._once,
+                _once_all=True,
+            )
         merged = tuple(dict.fromkeys((*self._once, *names)))
         return _PolymorphicMultiPhaseCompiled(
-            self._plan, self._ctx_or_queue, _once=merged
+            self._plan,
+            self._ctx_or_queue,
+            _once=merged,
+            _once_all=self._once_all,
         )
 
     def specialize(
@@ -598,13 +692,15 @@ class _PolymorphicMultiPhaseCompiled:
     ) -> Any:
         spec_plan = self._plan.specialize(mapping, **bindings)
         compiled = spec_plan.compiled(self._ctx_or_queue)
-        if self._once:
+        if self._once_all:
+            compiled = compiled.checking_once()
+        elif self._once:
             compiled = compiled.checking_once(*self._once)
         return compiled
 
-    def __call__(
-        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
-    ) -> dict[str, Any]:
+    def _resolve_runner(
+        self, arguments: Mapping[str, Any]
+    ) -> tuple[_MultiPhaseCompiled, dict[str, Any]]:
         import inspect
 
         from loopty.specialize import infer_type_bindings
@@ -628,16 +724,46 @@ class _PolymorphicMultiPhaseCompiled:
             tuple(sorted((dt.name, val) for dt, val in type_bindings.items())),
             tuple(sorted(const_vals.items())),
         )
-        runner = self._cache.get(key)
-        if runner is None:
-            spec_plan = self._plan.specialize(type_bindings, **const_vals)
-            runner = _MultiPhaseCompiled(
-                spec_plan, self._ctx_or_queue, _once=self._once
-            )
-            self._cache[key] = runner
+        with self._lock:
+            runner = self._cache.get(key)
+            if runner is None:
+                spec_plan = self._plan.specialize(type_bindings, **const_vals)
+                runner = _MultiPhaseCompiled(
+                    spec_plan, self._ctx_or_queue, _once=self._once
+                )
+                if self._once_all:
+                    runner = runner.checking_once()
+                self._cache[key] = runner
+        return runner, call_args
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        runner, call_args = self._resolve_runner(arguments)
         out = runner(queue=queue, wait_for=wait_for, **call_args)
         self.last_event = runner.last_event
         return out
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Dispatch to the matching multi-phase runner and return its ``cl.Event``."""
+        from loopty.compiled import _bind_positional_args
+
+        arguments = _bind_positional_args(
+            self._pos_names, args, kwargs, self._source.qualname
+        )
+        runner, call_args = self._resolve_runner(arguments)
+        event = runner.launch(
+            queue, wait_for=wait_for, auto_events=auto_events, **call_args
+        )
+        self.last_event = event
+        return event
 
 
 @dataclass(frozen=True)
@@ -760,6 +886,56 @@ class LaunchPlan:
         from loopty.compiled import Compiled
 
         return Compiled(self, queue)
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        checking_once: Any = (),
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Compile (cached weakly per OpenCL context) and enqueue all phases.
+
+        Returns the final phase's ``cl.Event`` directly (and attaches it to
+        output device arrays when ``auto_events=True``).
+        """
+        from loopty.compiled import _inner_context, _normalize_checking_once
+
+        self._checked_schedule()
+        if not (hasattr(queue, "context") and hasattr(queue, "device")):
+            raise TypeError(
+                "LaunchPlan.launch() expects a pyopencl.CommandQueue, "
+                f"got {type(queue).__name__}"
+            )
+        once_key = _normalize_checking_once(checking_once)
+        ctx = queue.context
+        with _PLAN_LAUNCH_LOCK:
+            by_ctx = _PLAN_LAUNCH_CACHE.get(self)
+            if by_ctx is None:
+                by_ctx = weakref.WeakKeyDictionary()
+                _PLAN_LAUNCH_CACHE[self] = by_ctx
+            by_once = by_ctx.get(ctx)
+            if by_once is None:
+                by_once = {}
+                by_ctx[ctx] = by_once
+            compiled = by_once.get(once_key)
+            if compiled is None:
+                base = by_once.get(())
+                if base is None:
+                    base = self.compiled(_inner_context(ctx))
+                    by_once[()] = base
+                if once_key == ():
+                    compiled = base
+                elif once_key is True:
+                    compiled = base.checking_once()
+                else:
+                    compiled = base.checking_once(*once_key)
+                by_once[once_key] = compiled
+        return compiled.launch(
+            queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+        )
 
 
 def _partition(s, unit, cuts):

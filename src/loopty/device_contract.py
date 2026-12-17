@@ -53,6 +53,8 @@ something loopty compiled.
 
 from __future__ import annotations
 
+import itertools
+import threading
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -95,7 +97,12 @@ from loopty.contract import (
 )
 from loopty.term import ArrType
 
-__all__ = ["CallContract", "integral_dtype_message", "offsets_shared_message"]
+__all__ = [
+    "CallContract",
+    "integral_dtype_message",
+    "invalidate_checked",
+    "offsets_shared_message",
+]
 
 
 def integral_dtype_message(name: str, dtype: Any, sort: Any) -> str:
@@ -122,59 +129,180 @@ def offsets_shared_message(name: str, owner: str) -> str:
     )
 
 
-def _array_identity(array: Any) -> tuple[tuple[Any, ...], Any]:
-    """Slice-stable identity ``(key, owner)`` for ``checking_once`` caching.
+#: Global lock protecting the buffer-keyed checking_once proof caches.
+_CHECK_CACHE_LOCK = threading.RLock()
 
-    For a device array, keys by ``(base_data.int_ptr, offset, shape, strides,
-    dtype)`` paired with ``base_data`` so repeated zero-copy slices (``buf[:n]``)
-    match without re-triggering synchronous host-device reductions.
+#: Global lock protecting the per-context OpenCL check-kernel cache.
+_KERNELS_LOCK = threading.RLock()
+
+#: Cap on distinct view/check proofs stored per live buffer token.
+_MAX_PROOFS_PER_BUFFER = 256
+
+_TOKEN_IDS = itertools.count(1)
+
+
+class _BufferToken:
+    """Weakly-keyable identity token bound to a single live buffer object.
+
+    Attached to ``pyopencl.Buffer.__dict__`` (or tracked via a weakref callback
+    for ``np.ndarray``) so cached ``checking_once`` proofs auto-evict when the
+    buffer is garbage collected and can never collide with a recycled ``cl_mem``
+    pointer.
     """
+
+    __slots__ = ("invalidated", "mem_ptr", "parent_ptr", "uid", "__weakref__")
+
+    def __init__(
+        self,
+        uid: int,
+        *,
+        mem_ptr: int | None = None,
+        parent_ptr: int | None = None,
+    ) -> None:
+        self.uid = uid
+        self.mem_ptr = mem_ptr
+        self.parent_ptr = parent_ptr
+        self.invalidated = False
+
+
+#: Weakly-keyed proof store: ``_BufferToken -> set[proof_signature]``.
+#: Never keyed by raw ``int_ptr`` alone; freeing the live buffer drops its
+#: ``_BufferToken`` and evicts all cached proofs immediately.
+_BUFFER_PROOF_CACHE: weakref.WeakKeyDictionary[_BufferToken, set[tuple[Any, ...]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+#: Weak set of live device buffer tokens, used only by ``invalidate_checked``
+#: so invalidating a parent buffer also invalidates derived sub-buffers.
+_LIVE_DEVICE_TOKENS: weakref.WeakSet[_BufferToken] = weakref.WeakSet()
+
+#: Weakly-evicted token table for NumPy arrays (weakrefable, unhashable).
+_HOST_BUFFER_TOKENS: dict[int, tuple[weakref.ref[Any], _BufferToken]] = {}
+
+
+def _owner_of(array: Any) -> Any:
+    """Return the underlying live buffer owner of ``array``."""
     if on_a_device(array):
         base = getattr(array, "base_data", None)
-        ptr = getattr(base, "int_ptr", id(base)) if base is not None else id(array)
-        key = (
+        return base if base is not None else array
+    if isinstance(array, np.ndarray):
+        return array.base if isinstance(array.base, np.ndarray) else array
+    return array
+
+
+def _token_for_owner(owner: Any, *, create: bool = True) -> _BufferToken | None:
+    """Return the live :class:`_BufferToken` for ``owner`` (caller holds lock)."""
+    if isinstance(owner, np.ndarray):
+        oid = id(owner)
+        entry = _HOST_BUFFER_TOKENS.get(oid)
+        if entry is not None:
+            ref, tok = entry
+            if ref() is owner and not tok.invalidated:
+                return tok
+            _HOST_BUFFER_TOKENS.pop(oid, None)
+        if not create:
+            return None
+        tok = _BufferToken(next(_TOKEN_IDS))
+
+        def _evict_host(
+            _dead_ref: Any,
+            _oid: int = oid,
+            _tok: _BufferToken = tok,
+        ) -> None:
+            with _CHECK_CACHE_LOCK:
+                cur = _HOST_BUFFER_TOKENS.get(_oid)
+                if cur is not None and cur[1] is _tok:
+                    _HOST_BUFFER_TOKENS.pop(_oid, None)
+
+        ref = weakref.ref(owner, _evict_host)
+        _HOST_BUFFER_TOKENS[oid] = (ref, tok)
+        return tok
+
+    tok = getattr(owner, "_loopty_check_token", None)
+    if isinstance(tok, _BufferToken) and not tok.invalidated:
+        return tok
+    if not create:
+        return None
+    mem_ptr = getattr(owner, "int_ptr", None)
+    parent = getattr(owner, "associated_memobject", None)
+    parent_ptr = getattr(parent, "int_ptr", None) if parent is not None else None
+    tok = _BufferToken(next(_TOKEN_IDS), mem_ptr=mem_ptr, parent_ptr=parent_ptr)
+    try:
+        setattr(owner, "_loopty_check_token", tok)
+    except (AttributeError, TypeError):
+        return None
+    if mem_ptr is not None:
+        _LIVE_DEVICE_TOKENS.add(tok)
+    return tok
+
+
+def _view_signature(array: Any) -> tuple[Any, ...]:
+    """Pointer-free view descriptor ``(kind, offset, shape, strides, dtype_str)``."""
+    if on_a_device(array):
+        return (
             "dev",
-            ptr,
             int(getattr(array, "offset", 0)),
             tuple(int(s) for s in array.shape),
             tuple(int(s) for s in array.strides),
             np.dtype(array.dtype).str,
         )
-        return key, base if base is not None else array
     if isinstance(array, np.ndarray):
-        owner = array.base if array.base is not None else array
-        key = (
+        owner = array.base if isinstance(array.base, np.ndarray) else array
+        rel_offset = (
+            array.__array_interface__["data"][0]
+            - owner.__array_interface__["data"][0]
+        )
+        return (
             "host",
-            array.__array_interface__["data"][0],
+            rel_offset,
             tuple(int(s) for s in array.shape),
             tuple(int(s) for s in array.strides),
             array.dtype.str,
         )
-        return key, owner
-    return ("obj", id(array)), array
+    return ("obj", type(array).__qualname__)
 
 
-def _same_owner(previous: Any, current: Any) -> bool:
-    if previous is current:
-        return True
-    if (
-        previous is None
-        or isinstance(current, np.ndarray)
-        or isinstance(previous, np.ndarray)
-    ):
-        return False
-    try:
-        return bool(previous == current)
-    except Exception:  # noqa: BLE001
-        return False
+def invalidate_checked(arr_or_buf: Any) -> None:
+    """Clear cached ``checking_once`` proofs for a buffer, array, or :class:`Rows`.
 
-
-def _reference(value: Any) -> Callable[[], Any]:
-    """A reference to ``value`` that does not keep it alive, where one can be made."""
-    try:
-        return weakref.ref(value)
-    except TypeError:
-        return lambda: value
+    Call this after mutating a ``checking_once`` device buffer or array in place
+    so the next call re-verifies its contract.
+    """
+    if arr_or_buf is None:
+        return
+    if isinstance(arr_or_buf, Rows):
+        invalidate_checked(arr_or_buf.values)
+        invalidate_checked(arr_or_buf.offsets)
+        return
+    if isinstance(arr_or_buf, Arr):
+        invalidate_checked(arr_or_buf.numpy())
+        if arr_or_buf.is_ragged:
+            invalidate_checked(arr_or_buf.offsets)
+        return
+    owner = _owner_of(arr_or_buf)
+    with _CHECK_CACHE_LOCK:
+        if isinstance(owner, np.ndarray):
+            oid = id(owner)
+            entry = _HOST_BUFFER_TOKENS.pop(oid, None)
+            if entry is not None:
+                _ref, tok = entry
+                tok.invalidated = True
+                _BUFFER_PROOF_CACHE.pop(tok, None)
+            return
+        tok = getattr(owner, "_loopty_check_token", None)
+        if isinstance(tok, _BufferToken):
+            tok.invalidated = True
+            _BUFFER_PROOF_CACHE.pop(tok, None)
+            try:
+                delattr(owner, "_loopty_check_token")
+            except (AttributeError, TypeError):
+                pass
+        ptr = getattr(owner, "int_ptr", None)
+        if ptr is not None:
+            for live_tok in list(_LIVE_DEVICE_TOKENS):
+                if live_tok.mem_ptr == ptr or live_tok.parent_ptr == ptr:
+                    live_tok.invalidated = True
+                    _BUFFER_PROOF_CACHE.pop(live_tok, None)
 
 
 def _properties(typ: Any, family_given: bool) -> list[str]:
@@ -225,7 +353,6 @@ class CallContract:
         self.wait_for: Any = None
         #: By argument, how many calls checked its values.
         self.runs: Counter[str] = Counter()
-        self._seen: dict[str, tuple[tuple[Callable[[], Any], ...], tuple]] = {}
 
     def checking_once(self, names: Iterable[str]) -> CallContract:
         """A contract like this one that checks ``names`` once per buffer."""
@@ -239,7 +366,6 @@ class CallContract:
         view.once = self.once
         view.wait_for = wait_for
         view.runs = self.runs
-        view._seen = self._seen
         return view
 
     # {{{ what is checked, in words
@@ -254,90 +380,162 @@ class CallContract:
 
     # {{{ once per buffer
 
-    def _companions(
+    def _proof_inputs(
         self,
         name: str,
         supplied: Mapping[str, Any],
         offsets_args: Mapping[str, str],
+        deferred: set[str],
         sizes: Mapping[str, int],
         extents: tuple[tuple[Any, int], ...],
-    ) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
-        """The arrays a check of ``name`` reads, and the bounds it checks against."""
+        device: bool,
+    ) -> tuple[Any, list[tuple[str, Any]], tuple[Any, ...]] | None:
+        """Return ``(primary, companions, check_signature)`` for ``name``."""
+        from loopty.idx import Distinct
+
         value = supplied.get(name)
         typ = self.types[name]
-        arrays: list[Any] = []
+        companions: list[tuple[str, Any]] = []
         if isinstance(value, Rows):
-            arrays += [value.values, value.offsets]
+            primary = value.values
+            companions.append(("offsets", value.offsets))
         elif isinstance(value, Arr):
-            arrays.append(value.numpy())
+            primary = value.numpy()
             if value.is_ragged:
-                arrays.append(value.offsets)
+                companions.append(("offsets", value.offsets))
         else:
-            arrays.append(value)
+            primary = value
+        if not (isinstance(primary, np.ndarray) or on_a_device(primary)):
+            return None
+
         family = counts_family(typ)
-        for other in (family, offsets_args.get(name)):
-            if other is not None and other in supplied:
-                arrays.append(supplied[other])
+        with_counts = False
+        if family is not None and family in supplied and family not in deferred:
+            cnt = supplied[family]
+            if (device and on_a_device(cnt)) or (
+                not device and isinstance(cnt, np.ndarray)
+            ):
+                companions.append(("counts", cnt))
+                with_counts = True
+        explicit = offsets_args.get(name)
+        if explicit is not None and explicit in supplied:
+            exp_arr = supplied[explicit]
+            if isinstance(exp_arr, np.ndarray) or on_a_device(exp_arr):
+                companions.append(("explicit_offsets", exp_arr))
         if family is not None:
+            sibling_offsets: list[Any] = []
             for member, member_type in self.types.items():
                 if member == name or not isinstance(member_type, ArrType):
                     continue
                 if counts_family(member_type) == family:
                     sibling = supplied.get(member)
                     if isinstance(sibling, Rows):
-                        arrays.append(sibling.offsets)
+                        sibling_offsets.append(sibling.offsets)
                     elif isinstance(sibling, Arr) and sibling.is_ragged:
-                        arrays.append(sibling.offsets)
-        bounds = element_bound(typ, sizes, extents)
-        return tuple(arrays), (bounds,)
+                        sibling_offsets.append(sibling.offsets)
+            for sib in sibling_offsets:
+                companions.append(("sibling_offsets", sib))
+
+        sort = typ.dtype
+        dtype = np.dtype(primary.dtype)
+        is_truth = truth_sort(sort) and dtype.kind != "b"
+        is_integral = integral_sort(sort)
+        bounds = element_bound(typ, sizes, extents) if is_integral else None
+        is_distinct = (
+            isinstance(_base_sort(sort), Distinct) if is_integral else False
+        )
+        is_32bit_index = (
+            _index_sort(sort) and dtype.itemsize * 8 > 32
+            if is_integral
+            else False
+        )
+        is_ragged = any(typ.ragged)
+        check_sig = (
+            is_ragged,
+            with_counts,
+            is_truth,
+            is_integral,
+            bounds,
+            is_distinct,
+            is_32bit_index,
+        )
+        return primary, companions, check_sig
 
     def _assumed(
         self,
         supplied: Mapping[str, Any],
         offsets_args: Mapping[str, str],
+        deferred_counts: Iterable[str],
         sizes: Mapping[str, int],
         extents: tuple[tuple[Any, int], ...],
-    ) -> tuple[frozenset[str], dict[str, Any]]:
-        """The ``once`` arguments checked before on these very arrays, and the keys.
+        device: bool,
+    ) -> tuple[frozenset[str], dict[str, tuple[_BufferToken, tuple[Any, ...]]]]:
+        """The ``once`` arguments already proven for these live buffers.
 
-        Returns the names whose checks are assumed on this call, and the key
-        of every ``once`` argument passed, to remember once the call's checks
-        have passed.
+        Returns the names whose checks are assumed on this call, and the
+        ``(token, proof_signature)`` of every ``once`` argument passed, to
+        record in :data:`_BUFFER_PROOF_CACHE` once the call's checks pass.
         """
+        if not self.once:
+            return frozenset(), {}
+        deferred = set(deferred_counts)
         assumed: set[str] = set()
-        keys: dict[str, Any] = {}
-        for name in self.once:
-            if not isinstance(self.types.get(name), ArrType) or name not in supplied:
-                continue
-            arrays, bounds = self._companions(
-                name, supplied, offsets_args, sizes, extents
-            )
-            keys[name] = (
-                tuple(_array_identity(array) for array in arrays),
-                bounds,
-            )
-            seen = self._seen.get(name)
-            cur_identities = keys[name][0]
-            if (
-                seen is not None
-                and seen[1] == bounds
-                and len(seen[0]) == len(cur_identities)
-                and all(
-                    prev_key == cur_key and _same_owner(prev_ref(), cur_owner)
-                    for (prev_key, prev_ref), (cur_key, cur_owner) in zip(
-                        seen[0], cur_identities, strict=True
-                    )
+        keys: dict[str, tuple[_BufferToken, tuple[Any, ...]]] = {}
+        with _CHECK_CACHE_LOCK:
+            for name in self.once:
+                if (
+                    not isinstance(self.types.get(name), ArrType)
+                    or name not in supplied
+                ):
+                    continue
+                inputs = self._proof_inputs(
+                    name, supplied, offsets_args, deferred, sizes, extents, device
                 )
-            ):
-                assumed.add(name)
+                if inputs is None:
+                    continue
+                primary, companions, check_sig = inputs
+                primary_tok = _token_for_owner(_owner_of(primary), create=True)
+                if primary_tok is None:
+                    continue
+                primary_view = _view_signature(primary)
+                comp_sigs: list[tuple[Any, ...]] = []
+                valid = True
+                for tag, comp_arr in companions:
+                    ctok = _token_for_owner(_owner_of(comp_arr), create=True)
+                    if ctok is None:
+                        valid = False
+                        break
+                    comp_sigs.append((tag, ctok.uid, _view_signature(comp_arr)))
+                if not valid:
+                    continue
+                # Deduplicate sibling offset entries in deterministic order
+                fixed_comps = [c for c in comp_sigs if c[0] != "sibling_offsets"]
+                sib_comps = sorted(
+                    {c for c in comp_sigs if c[0] == "sibling_offsets"}
+                )
+                proof_sig = (primary_view, tuple(fixed_comps + sib_comps), check_sig)
+                keys[name] = (primary_tok, proof_sig)
+                proofs = _BUFFER_PROOF_CACHE.get(primary_tok)
+                if proofs is not None and proof_sig in proofs:
+                    assumed.add(name)
         return frozenset(assumed), keys
 
-    def _remember(self, keys: Mapping[str, Any]) -> None:
-        for name, (identities, bounds) in keys.items():
-            self._seen[name] = (
-                tuple((key, _reference(owner)) for key, owner in identities),
-                bounds,
-            )
+    def _remember(
+        self, keys: Mapping[str, tuple[_BufferToken, tuple[Any, ...]]]
+    ) -> None:
+        if not keys:
+            return
+        with _CHECK_CACHE_LOCK:
+            for tok, proof_sig in keys.values():
+                if tok.invalidated:
+                    continue
+                proofs = _BUFFER_PROOF_CACHE.get(tok)
+                if proofs is None:
+                    proofs = set()
+                    _BUFFER_PROOF_CACHE[tok] = proofs
+                elif len(proofs) >= _MAX_PROOFS_PER_BUFFER:
+                    proofs.clear()
+                proofs.add(proof_sig)
 
     # }}}
 
@@ -358,10 +556,12 @@ class CallContract:
         no_tables(supplied)
         sizes = resolve_sizes(types, supplied)
         extents = axis_extents(types, supplied)
-        assumed, keys = self._assumed(supplied, offsets_args, sizes, extents)
         device = any(
             on_a_device(value.values if isinstance(value, Rows) else value)
             for value in supplied.values()
+        )
+        assumed, keys = self._assumed(
+            supplied, offsets_args, deferred_counts, sizes, extents, device
         )
         checked = [
             name
@@ -381,9 +581,10 @@ class CallContract:
                 types, supplied, offsets_args, written, deferred_counts,
                 assumed, sizes, extents,
             )
-        for name in checked:
-            if self.properties(name):
-                self.runs[name] += 1
+        with _CHECK_CACHE_LOCK:
+            for name in checked:
+                if self.properties(name):
+                    self.runs[name] += 1
         self._remember(keys)
 
 
@@ -560,19 +761,21 @@ class _Kernels:
         )
 
     def _bucket(self) -> dict[tuple[Any, ...], Any]:
-        bucket = self._made.get(self._key_context)
-        if bucket is None:
-            bucket = {}
-            self._made[self._key_context] = bucket
-        return bucket
+        with _KERNELS_LOCK:
+            bucket = self._made.get(self._key_context)
+            if bucket is None:
+                bucket = {}
+                self._made[self._key_context] = bucket
+            return bucket
 
     def _get(self, key: tuple[Any, ...], make: Callable[[], Any]) -> Any:
-        bucket = self._bucket()
-        kernel = bucket.get(key)
-        if kernel is None:
-            kernel = make()
-            bucket[key] = kernel
-        return kernel
+        with _KERNELS_LOCK:
+            bucket = self._bucket()
+            kernel = bucket.get(key)
+            if kernel is None:
+                kernel = make()
+                bucket[key] = kernel
+            return kernel
 
     def outside(self, dtype: np.dtype) -> Any:
         """Count the elements of ``x`` outside ``[lo, hi)`` (``hi`` when ``has_hi``)."""

@@ -285,6 +285,8 @@ import os
 import re
 import sys
 import sysconfig
+import threading
+import weakref
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -349,6 +351,9 @@ __all__ = [
     "definition_of",
     "parallel_tag",
 ]
+
+#: Lock protecting per-Schedule weak launch caches.
+_SCHEDULE_LAUNCH_LOCK = threading.RLock()
 
 #: Iname tags that impose no order: two instances differing only in such an
 #: iname may run in either order, or at the same time. ``ilp`` and ``vec`` are
@@ -3920,6 +3925,8 @@ class Schedule:
         self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
+        self._launch_cache: weakref.WeakKeyDictionary[Any, dict[Any, Any]] | None = None
+        self._host_launch_cache: dict[Any, Any] | None = None
         #: The term the kernel's body traces, which postconditions, cited
         #: theorems and ``trace-faithful`` are about (:attr:`traced`), and the
         #: term the schedule compiles, the same unless a math step rewrote it
@@ -4165,6 +4172,8 @@ class Schedule:
         other.__dict__.update(self.__dict__)
         other._author_namespace = _author_namespace()
         other._storage_binding = object()
+        other._launch_cache = None
+        other._host_launch_cache = None
         return other
 
     def _draft(self) -> _Draft:
@@ -4336,6 +4345,89 @@ class Schedule:
         if getattr(self._source, "is_generic", False):
             return PolymorphicCompiled(self, queue)
         return Compiled(self, queue)
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        checking_once: Any = (),
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Compile (cached weakly per OpenCL context) and enqueue directly.
+
+        Reuses loopty's context cache (:meth:`compiled` on ``queue.context``)
+        and applies ``checking_once`` without requiring any caller-managed cache
+        dictionary. Returns the ``cl.Event`` directly (``None`` on C).
+
+        When ``auto_events=True`` (the default), pending ``cla.Array.events``
+        are collected from all device-array arguments (including :class:`Rows`),
+        combined with ``wait_for``, and the returned ``cl.Event`` is attached to
+        every output device array via ``arr.add_event(evt)``.
+        """
+        from loopty.compiled import _inner_context, _normalize_checking_once
+
+        once_key = _normalize_checking_once(checking_once)
+        if self._target != "opencl":
+            if queue is not None:
+                raise TypeError(
+                    f"{self!r} is a C schedule and runs on the host; pass "
+                    "queue=None or retarget('opencl') before launch(queue, ...)"
+                )
+            with _SCHEDULE_LAUNCH_LOCK:
+                by_once = self.__dict__.get("_host_launch_cache")
+                if by_once is None:
+                    by_once = {}
+                    self._host_launch_cache = by_once
+                compiled = by_once.get(once_key)
+                if compiled is None:
+                    base = by_once.get(())
+                    if base is None:
+                        base = self.compiled()
+                        by_once[()] = base
+                    if once_key == ():
+                        compiled = base
+                    elif once_key is True:
+                        compiled = base.checking_once()
+                    else:
+                        compiled = base.checking_once(*once_key)
+                    by_once[once_key] = compiled
+            return compiled.launch(
+                None, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+            )
+
+        if not (hasattr(queue, "context") and hasattr(queue, "device")):
+            raise TypeError(
+                f"{self!r}.launch() expects a pyopencl.CommandQueue, "
+                f"got {type(queue).__name__}"
+            )
+        ctx = queue.context
+        with _SCHEDULE_LAUNCH_LOCK:
+            cache = self.__dict__.get("_launch_cache")
+            if cache is None:
+                cache = weakref.WeakKeyDictionary()
+                self._launch_cache = cache
+            by_once = cache.get(ctx)
+            if by_once is None:
+                by_once = {}
+                cache[ctx] = by_once
+            compiled = by_once.get(once_key)
+            if compiled is None:
+                base = by_once.get(())
+                if base is None:
+                    base = self.compiled(_inner_context(ctx))
+                    by_once[()] = base
+                if once_key == ():
+                    compiled = base
+                elif once_key is True:
+                    compiled = base.checking_once()
+                else:
+                    compiled = base.checking_once(*once_key)
+                by_once[once_key] = compiled
+        return compiled.launch(
+            queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+        )
 
     def specialize(
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any

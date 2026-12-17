@@ -42,8 +42,9 @@ array; ``Rows.numpy()`` makes the host copy, when one is wanted.
 from __future__ import annotations
 
 import sys
+import threading
 import weakref
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from ctypes import addressof, c_char
 from dataclasses import dataclass, field
 from typing import Any
@@ -442,6 +443,148 @@ def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
         return None
 
 
+def _normalize_wait_for(wait_for: Any) -> list[Any]:
+    """Normalize ``wait_for`` (``None``, single ``cl.Event``, or iterable) to list."""
+    if wait_for is None:
+        return []
+    cl = sys.modules.get("pyopencl")
+    if cl is not None and isinstance(wait_for, cl.Event):
+        return [wait_for]
+    if isinstance(wait_for, Iterable):
+        return [ev for ev in wait_for if ev is not None]
+    return [wait_for]
+
+
+def _dedup_events(events: list[Any]) -> list[Any] | None:
+    """Deduplicate OpenCL events preserving order; return ``None`` if empty."""
+    if not events:
+        return None
+    if len(events) == 1:
+        return events if events[0] is not None else None
+    seen: set[Any] = set()
+    unique: list[Any] = []
+    for ev in events:
+        if ev is None:
+            continue
+        try:
+            if ev in seen:
+                continue
+            seen.add(ev)
+        except TypeError:
+            key = id(ev)
+            if key in seen:
+                continue
+            seen.add(key)
+        unique.append(ev)
+    return unique or None
+
+
+def _collect_events_from_value(value: Any, out: list[Any]) -> None:
+    """Collect pending ``cla.Array.events`` from a device array, ``Rows``, or seq."""
+    if isinstance(value, Rows):
+        ev = getattr(value.values, "events", None)
+        if ev:
+            out.extend(ev)
+        ev = getattr(value.offsets, "events", None)
+        if ev:
+            out.extend(ev)
+        return
+    if on_a_device(value):
+        ev = getattr(value, "events", None)
+        if ev:
+            out.extend(ev)
+        return
+    if isinstance(value, tuple | list):
+        for item in value:
+            _collect_events_from_value(item, out)
+
+
+def _collect_arg_events(arguments: Mapping[str, Any], out: list[Any]) -> None:
+    """Collect pending ``cla.Array.events`` from all supplied arguments."""
+    for value in arguments.values():
+        _collect_events_from_value(value, out)
+
+
+def _attach_output_event(
+    supplied: Mapping[str, Any], results: Iterable[str], event: Any
+) -> None:
+    """Attach ``event`` via ``arr.add_event(event)`` onto every device output array."""
+    if event is None:
+        return
+    for name in results:
+        val = supplied.get(name)
+        target = val.values if isinstance(val, Rows) else val
+        if on_a_device(target) and event not in target.events:
+            target.add_event(event)
+
+
+def _bind_positional_args(
+    names: tuple[str, ...],
+    args: tuple[Any, ...],
+    kwargs: Mapping[str, Any],
+    display: str,
+) -> Mapping[str, Any]:
+    """Combine positional ``args`` (in ``names`` order) and ``kwargs``."""
+    if not args:
+        return kwargs
+    if len(args) > len(names):
+        raise TypeError(
+            f"{display} takes at most {len(names)} positional arguments "
+            f"({len(args)} given)"
+        )
+    bound: dict[str, Any] = {}
+    for name, value in zip(names, args, strict=False):
+        if name in kwargs:
+            raise TypeError(f"{display} got multiple values for argument {name!r}")
+        bound[name] = value
+    bound.update(kwargs)
+    return bound
+
+
+def _positional_names(source: Any) -> tuple[str, ...]:
+    """Positional parameter names of a generic source (excluding bound Const)."""
+    import inspect
+
+    fn = getattr(source, "fn", None)
+    if fn is None:
+        return ()
+    bound_consts = getattr(source, "_const_values", ()) or ()
+    sig = inspect.signature(fn)
+    return tuple(
+        p.name
+        for p in sig.parameters.values()
+        if p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+        and p.name not in bound_consts
+    )
+
+
+def _normalize_checking_once(checking_once: Any) -> tuple[str, ...] | bool:
+    """Normalize ``checking_once`` for ``Schedule.launch`` / ``LaunchPlan.launch``."""
+    if checking_once is None or checking_once is False:
+        return ()
+    if checking_once is True:
+        return True
+    if isinstance(checking_once, str):
+        return (checking_once,)
+    if isinstance(checking_once, Iterable):
+        names = tuple(dict.fromkeys(checking_once))
+        for item in names:
+            if not isinstance(item, str):
+                raise TypeError(
+                    "checking_once expects parameter name(s) as str, "
+                    f"got {type(item).__name__}"
+                )
+        return names
+    raise TypeError(
+        "checking_once expects a bool, str, or iterable of str, "
+        f"got {type(checking_once).__name__}"
+    )
+
+
 @dataclass
 class _CompiledCore:
     """Shareable compiled state cached weakly per OpenCL context."""
@@ -459,6 +602,7 @@ class _CompiledCore:
     ] = field(default_factory=dict)
     pads: dict[np.dtype, Any] = field(default_factory=dict)
     fixed_device: dict[tuple[Any, ...], dict[str, Any]] = field(default_factory=dict)
+    lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 def _inner_context(context: Any) -> Any:
@@ -476,6 +620,9 @@ def _inner_context(context: Any) -> Any:
     return context
 
 
+#: Lock protecting :data:`_CONTEXT_CACHE`.
+_CONTEXT_CACHE_LOCK = threading.RLock()
+
 #: Weak per-OpenCL-context cache of compiled cores.
 _CONTEXT_CACHE: weakref.WeakKeyDictionary[Any, dict[Any, _CompiledCore]] = (
     weakref.WeakKeyDictionary()
@@ -484,11 +631,12 @@ _CONTEXT_CACHE: weakref.WeakKeyDictionary[Any, dict[Any, _CompiledCore]] = (
 
 def _context_bucket(context: Any) -> dict[Any, _CompiledCore]:
     """Per-context cache bucket keyed weakly on ``context``."""
-    bucket = _CONTEXT_CACHE.get(context)
-    if bucket is None:
-        bucket = {}
-        _CONTEXT_CACHE[context] = bucket
-    return bucket
+    with _CONTEXT_CACHE_LOCK:
+        bucket = _CONTEXT_CACHE.get(context)
+        if bucket is None:
+            bucket = {}
+            _CONTEXT_CACHE[context] = bucket
+        return bucket
 
 
 def _context_cache_key(
@@ -583,7 +731,7 @@ class Compiled:
         self._checked: tuple[tuple[Any, ...], Mapping[str, Any]] | None = None
         #: Whether :class:`SlowCall` was issued; shared with a copy.
         self._said_slow = [False]
-        self.last_event: Any = None
+        self._tls = threading.local()
         if target == "opencl":
             if queue is None:
                 raise TypeError(
@@ -597,56 +745,59 @@ class Compiled:
             self._context = context
             self._device = device
             cache_key = _context_cache_key(obj, plan, term, device)
-            bucket = _context_bucket(context) if cache_key is not None else None
-            core = bucket.get(cache_key) if bucket is not None else None
-            if core is None:
-                exec_ctx = _inner_context(context)
-                built_kernel = for_device(
-                    _with_auto_offsets(kernel, lowering), lowering, device
-                )
-                built_executor = built_kernel.executor(exec_ctx)
-                info = self._build(built_executor)
-                # WORK_GROUP_SIZE safeguard: never crash with INVALID_WORK_GROUP_SIZE
-                if plan is None and device is not None and info is not None:
-                    cur_source = obj
-                    for _ in range(4):
-                        max_wg = _query_kernel_max_wg(info, device)
-                        req_wg = _static_local_wg_size(built_kernel)
-                        if max_wg is None or req_wg is None or req_wg <= max_wg:
-                            break
-                        rebuilt = _resplit_schedule_for_wg(cur_source, max_wg)
-                        if rebuilt is None:
-                            break
-                        cur_source = rebuilt
-                        with declining():
-                            term, kernel, lowering, _t = _resolve(cur_source)
-                        built_kernel = for_device(
-                            _with_auto_offsets(kernel, lowering), lowering, device
-                        )
-                        built_executor = built_kernel.executor(exec_ctx)
-                        info = self._build(built_executor)
-                        self._term = term
-                        self._lowering = lowering
-                        self._plan = ArgumentPlan(term, lowering)
-                        self._offsets_args = _entry_offsets(term, lowering)
-                core = _CompiledCore(
-                    term=self._term,
-                    lowering=self._lowering,
-                    target=target,
-                    plan=self._plan,
-                    offsets_args=self._offsets_args,
-                    kernel=built_kernel,
-                    executor=built_executor,
-                    device=device,
-                )
-                if cache_key is not None and bucket is not None:
-                    bucket[cache_key] = core
-            else:
-                self._term = core.term
-                self._lowering = core.lowering
-                self._plan = core.plan
-                self._offsets_args = core.offsets_args
+            with _CONTEXT_CACHE_LOCK:
+                bucket = _context_bucket(context) if cache_key is not None else None
+                core = bucket.get(cache_key) if bucket is not None else None
+                if core is None:
+                    exec_ctx = _inner_context(context)
+                    built_kernel = for_device(
+                        _with_auto_offsets(kernel, lowering), lowering, device
+                    )
+                    built_executor = built_kernel.executor(exec_ctx)
+                    info = self._build(built_executor)
+                    # WORK_GROUP_SIZE safeguard: never crash with
+                    # INVALID_WORK_GROUP_SIZE
+                    if plan is None and device is not None and info is not None:
+                        cur_source = obj
+                        for _ in range(4):
+                            max_wg = _query_kernel_max_wg(info, device)
+                            req_wg = _static_local_wg_size(built_kernel)
+                            if max_wg is None or req_wg is None or req_wg <= max_wg:
+                                break
+                            rebuilt = _resplit_schedule_for_wg(cur_source, max_wg)
+                            if rebuilt is None:
+                                break
+                            cur_source = rebuilt
+                            with declining():
+                                term, kernel, lowering, _t = _resolve(cur_source)
+                            built_kernel = for_device(
+                                _with_auto_offsets(kernel, lowering), lowering, device
+                            )
+                            built_executor = built_kernel.executor(exec_ctx)
+                            info = self._build(built_executor)
+                            self._term = term
+                            self._lowering = lowering
+                            self._plan = ArgumentPlan(term, lowering)
+                            self._offsets_args = _entry_offsets(term, lowering)
+                    core = _CompiledCore(
+                        term=self._term,
+                        lowering=self._lowering,
+                        target=target,
+                        plan=self._plan,
+                        offsets_args=self._offsets_args,
+                        kernel=built_kernel,
+                        executor=built_executor,
+                        device=device,
+                    )
+                    if cache_key is not None and bucket is not None:
+                        bucket[cache_key] = core
+                else:
+                    self._term = core.term
+                    self._lowering = core.lowering
+                    self._plan = core.plan
+                    self._offsets_args = core.offsets_args
             self._core: _CompiledCore | None = core
+            self._lock = core.lock
             self._kernel = core.kernel
             self._executor = core.executor
             self._variants = core.variants
@@ -662,6 +813,7 @@ class Compiled:
             self._context = None
             self._device = None
             self._core = None
+            self._lock = threading.RLock()
             self._kernel = kernel
             self._executor = None
             if not term.temporaries:
@@ -706,7 +858,7 @@ class Compiled:
         other = object.__new__(Compiled)
         other.__dict__.update(self.__dict__)
         other.__dict__.update(changes)
-        other.last_event = None
+        other._tls = threading.local()
         return other
 
     def _display(self) -> str:
@@ -744,6 +896,15 @@ class Compiled:
         return f"<compiled {self._display()} {where}{checking}>"
 
     # {{{ the surface
+
+    @property
+    def last_event(self) -> Any:
+        """The OpenCL event of the calling thread's last launch (``None`` on C)."""
+        return getattr(self._tls, "last_event", None)
+
+    @last_event.setter
+    def last_event(self, value: Any) -> None:
+        self._tls.last_event = value
 
     @property
     def queue(self) -> Any:
@@ -887,8 +1048,13 @@ class Compiled:
                 )
             return None
         if queue is not None:
-            q_ctx = getattr(queue, "context", None)
-            if q_ctx is None or q_ctx != self._context:
+            if not hasattr(queue, "context"):
+                raise TypeError(
+                    "an OpenCL call expects a pyopencl.CommandQueue for queue=, "
+                    f"got {type(queue).__name__}"
+                )
+            q_ctx = queue.context
+            if q_ctx != self._context:
                 raise TypeError(
                     "the queue passed to this compiled call belongs to another "
                     "OpenCL context than the one it was compiled for"
@@ -923,17 +1089,18 @@ class Compiled:
         if not strided_ranks and not offset_dtypes:
             return base_executor
         vkey = (strided_ranks, offset_dtypes)
-        found = self._variants.get(vkey)
-        if found is not None:
-            return found
-        variant_kernel = _with_variant(base_kernel, strided_ranks, offset_dtypes)
-        if self._context is not None:
-            ex = variant_kernel.executor(_inner_context(self._context))
-        else:
-            ex = variant_kernel.executor()
-        self._build(ex)
-        self._variants[vkey] = ex
-        return ex
+        with self._lock:
+            found = self._variants.get(vkey)
+            if found is not None:
+                return found
+            variant_kernel = _with_variant(base_kernel, strided_ranks, offset_dtypes)
+            if self._context is not None:
+                ex = variant_kernel.executor(_inner_context(self._context))
+            else:
+                ex = variant_kernel.executor()
+            self._build(ex)
+            self._variants[vkey] = ex
+            return ex
 
     def __call__(
         self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
@@ -945,7 +1112,42 @@ class Compiled:
         compiled with a ``pyopencl.Context``); if omitted on a context-bound
         call, the queue is inferred from the first device array.
         """
-        return self._invoke(queue, wait_for, arguments, skip_contract=False)
+        return self._invoke(
+            queue,
+            wait_for,
+            arguments,
+            skip_contract=False,
+            auto_events=False,
+            return_outputs=True,
+        )
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Enqueue the kernel on ``queue`` and return the ``cl.Event`` directly.
+
+        When ``auto_events=True`` (the default), pending ``cla.Array.events``
+        are collected from all device-array arguments (including inside
+        :class:`Rows` and sequences), combined with explicit ``wait_for``, and
+        the returned ``cl.Event`` is attached via ``arr.add_event(evt)`` onto
+        every output device array without allocating an output ``dict``.
+        """
+        arguments = _bind_positional_args(
+            self._plan.names, args, kwargs, self._term.name
+        )
+        return self._invoke(
+            queue,
+            wait_for,
+            arguments,
+            skip_contract=False,
+            auto_events=auto_events,
+            return_outputs=False,
+        )
 
     def _invoke(
         self,
@@ -954,7 +1156,9 @@ class Compiled:
         arguments: Mapping[str, Any],
         *,
         skip_contract: bool = False,
-    ) -> dict[str, Any]:
+        auto_events: bool = False,
+        return_outputs: bool = True,
+    ) -> Any:
         from loopty.contract import check_arguments, resolve_sizes
         from loopty.executor import _quiet_parameter_finder
         from loopty.isl_reading import declining
@@ -962,7 +1166,9 @@ class Compiled:
 
         term, lowering = self._term, self._lowering
         q = self._resolve_call_queue(queue, arguments)
-        launch_wait: list[Any] = list(wait_for) if wait_for else []
+        launch_wait: list[Any] = _normalize_wait_for(wait_for)
+        if auto_events and self._context is not None:
+            _collect_arg_events(arguments, launch_wait)
         supplied = self._supplied(arguments, q, launch_wait)
         key = None if skip_contract else self._layout_key(supplied)
         checked = self._checked
@@ -981,7 +1187,7 @@ class Compiled:
                     written=lowering.results,
                     deferred_counts=term.deferred_counts,
                     checks=self._contract.for_call(
-                        queue=q, wait_for=launch_wait or None
+                        queue=q, wait_for=_dedup_events(launch_wait)
                     ),
                 )
             sizes = resolve_sizes(dict(term.params), supplied)
@@ -997,16 +1203,18 @@ class Compiled:
         executor = self._variant_executor(
             strided_ranks, offset_dtypes, base_executor, base_kernel
         )
+        effective_wait = _dedup_events(launch_wait)
         with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
             if self._context is not None:
-                event, _out = executor(q, wait_for=launch_wait or None, **call)
+                event, _out = executor(q, wait_for=effective_wait, **call)
                 self.last_event = event
             else:
                 executor(**call)
+                event = None
                 self.last_event = None
         if lowering.checks:
-            if self._context is not None and self.last_event is not None:
-                self.last_event.wait()
+            if self._context is not None and event is not None:
+                event.wait()
             for flag, message in lowering.checks.items():
                 held = flags[flag]
                 raised = held.get(queue=q) if self._context is not None else held
@@ -1014,7 +1222,11 @@ class Compiled:
                     # A checked point of a program: the statements after it did not
                     # run, as natively.
                     raise ValueError(message)
-        return {name: supplied[name] for name in lowering.results}
+        if auto_events and self._context is not None and event is not None:
+            _attach_output_event(supplied, lowering.results, event)
+        if return_outputs:
+            return {name: supplied[name] for name in lowering.results}
+        return event
 
     def _layout_key(self, supplied: Mapping[str, Any]) -> tuple[Any, ...] | None:
         """What the checks of a host call read, where they read nothing else.
@@ -1418,16 +1630,17 @@ class Compiled:
         )
         aside = any(self._plan.set_aside(name) for name in supplied)
         key = (tuple(sorted(sizes.items())), domains, aside)
-        kept = self._sized.get(key)
-        if kept is not None:
-            return kept
-        made = self._make_sized(sizes, supplied, aside, queue)
-        if len(self._sized) >= _SIZED_KEPT:
-            # Made again at little cost: the build, the walk's typing and the
-            # executors are kept apart from the sizes.
-            self._sized.clear()
-        self._sized[key] = made
-        return made
+        with self._lock:
+            kept = self._sized.get(key)
+            if kept is not None:
+                return kept
+            made = self._make_sized(sizes, supplied, aside, queue)
+            if len(self._sized) >= _SIZED_KEPT:
+                # Made again at little cost: the build, the walk's typing and the
+                # executors are kept apart from the sizes.
+                self._sized.clear()
+            self._sized[key] = made
+            return made
 
     def _make_sized(
         self,
@@ -1515,15 +1728,22 @@ class Compiled:
         from loopty.isl_reading import declining
         from loopty.refusal import naming_the_fix
 
-        executor = self._heaps.get(moved)
-        if executor is None:
-            supplied, lengths = at if at is not None else (None, None)
-            kernel, _heap = _off_the_stack(self._kernel, self._term, supplied, lengths)
-            with declining(), naming_the_fix(self._lowering), _quiet_parameter_finder():
-                executor = kernel.executor()
-            self._build(executor)
-            self._heaps[moved] = executor
-        return executor
+        with self._lock:
+            executor = self._heaps.get(moved)
+            if executor is None:
+                supplied, lengths = at if at is not None else (None, None)
+                kernel, _heap = _off_the_stack(
+                    self._kernel, self._term, supplied, lengths
+                )
+                with (
+                    declining(),
+                    naming_the_fix(self._lowering),
+                    _quiet_parameter_finder(),
+                ):
+                    executor = kernel.executor()
+                self._build(executor)
+                self._heaps[moved] = executor
+            return executor
 
     def _say_slow(self, sized: Mapping[str, Any], sizes: Mapping[str, int]) -> None:
         """Say once per compiled call that it replays the body (:class:`SlowCall`)."""
@@ -1746,16 +1966,17 @@ class Compiled:
         return call, flags
 
     def _pad(self, dtype: np.dtype, queue: Any = None) -> Any:
-        pad = self._pads.get(dtype)
-        if pad is None:
-            if self._context is not None:
-                import pyopencl.array as cla
+        with self._lock:
+            pad = self._pads.get(dtype)
+            if pad is None:
+                if self._context is not None:
+                    import pyopencl.array as cla
 
-                pad = cla.zeros(queue, 1, dtype)
-            else:
-                pad = np.zeros(1, dtype)
-            self._pads[dtype] = pad
-        return pad
+                    pad = cla.zeros(queue, 1, dtype)
+                else:
+                    pad = np.zeros(1, dtype)
+                self._pads[dtype] = pad
+            return pad
 
     def _row_lengths(
         self,
@@ -1786,10 +2007,11 @@ class PolymorphicCompiled:
     """Auto-dispatching compiled callable for generic ``DType`` / ``Const`` schedules.
 
     Exposes the same interface as :class:`Compiled`:
-    ``__call__(..., queue=..., wait_for=..., **args)``, ``.checking_once(...)``,
-    ``.last_event``, and ``.specialize(...)``. Concrete specializations are
-    inferred from runtime arguments and cached lazily per
-    ``(context, device, dtypes, consts)``.
+    ``__call__(..., queue=..., wait_for=..., **args)``,
+    ``launch(queue, *args, wait_for=..., auto_events=..., **kwargs)``,
+    ``.checking_once(...)``, ``.last_event``, and ``.specialize(...)``.
+    Concrete specializations are inferred from runtime arguments and cached
+    lazily per ``(context, device, dtypes, consts)``.
     """
 
     def __init__(
@@ -1798,14 +2020,18 @@ class PolymorphicCompiled:
         ctx_or_queue: Any = None,
         *,
         _once: tuple[str, ...] = (),
+        _once_all: bool = False,
     ) -> None:
         self._schedule = schedule
         self._source = schedule._source
         self._target = schedule.target
         self._ctx_or_queue = ctx_or_queue
         self._once = tuple(_once)
+        self._once_all = bool(_once_all)
+        self._pos_names = _positional_names(schedule._source)
         self._cache: dict[tuple[Any, ...], Compiled] = {}
-        self.last_event: Any = None
+        self._lock = threading.RLock()
+        self._tls = threading.local()
         if self._target == "opencl":
             if ctx_or_queue is None:
                 raise TypeError(
@@ -1830,6 +2056,15 @@ class PolymorphicCompiled:
             self._device = None
 
     @property
+    def last_event(self) -> Any:
+        """The OpenCL event of the calling thread's last launch (``None`` on C)."""
+        return getattr(self._tls, "last_event", None)
+
+    @last_event.setter
+    def last_event(self, value: Any) -> None:
+        self._tls.last_event = value
+
+    @property
     def queue(self) -> Any:
         return self._queue
 
@@ -1848,15 +2083,28 @@ class PolymorphicCompiled:
             where = "on OpenCL"
         else:
             where = "on the host"
-        once = sorted(self._once)
-        checking = f", checking {', '.join(once)} once per buffer" if once else ""
+        if self._once_all:
+            checking = ", checking all once per buffer"
+        else:
+            once = sorted(self._once)
+            checking = f", checking {', '.join(once)} once per buffer" if once else ""
         return f"<compiled {self._schedule!r} {where}{checking}>"
 
     def checking_once(self, *names: str) -> PolymorphicCompiled:
         """Return a copy forwarding ``checking_once(*names)`` to specializations."""
+        if not names:
+            return PolymorphicCompiled(
+                self._schedule,
+                self._ctx_or_queue,
+                _once=self._once,
+                _once_all=True,
+            )
         merged = tuple(dict.fromkeys((*self._once, *names)))
         return PolymorphicCompiled(
-            self._schedule, self._ctx_or_queue, _once=merged
+            self._schedule,
+            self._ctx_or_queue,
+            _once=merged,
+            _once_all=self._once_all,
         )
 
     def specialize(
@@ -1865,7 +2113,9 @@ class PolymorphicCompiled:
         """Bind some or all ``DType`` / ``Const`` parameters and compile."""
         spec_sched = self._schedule.specialize(mapping, **bindings)
         compiled = spec_sched.compiled(self._ctx_or_queue)
-        if self._once:
+        if self._once_all:
+            compiled = compiled.checking_once()
+        elif self._once:
             compiled = compiled.checking_once(*self._once)
         return compiled
 
@@ -1876,19 +2126,25 @@ class PolymorphicCompiled:
             tuple(sorted((dt.name, val) for dt, val in type_bindings.items())),
             tuple(sorted(const_values.items())),
         )
-        found = self._cache.get(key)
-        if found is not None:
-            return found
-        spec_sched = self._schedule.specialize(type_bindings, **const_values)
-        compiled = Compiled(spec_sched, self._ctx_or_queue)
-        if self._once:
-            compiled = compiled.checking_once(*self._once)
-        self._cache[key] = compiled
-        return compiled
+        with self._lock:
+            found = self._cache.get(key)
+            if found is not None:
+                return found
+            spec_sched = self._schedule.specialize(type_bindings, **const_values)
+            compiled = Compiled(spec_sched, self._ctx_or_queue)
+            if self._once_all:
+                compiled = compiled.checking_once()
+            elif self._once:
+                compiled = compiled.checking_once(*self._once)
+            self._cache[key] = compiled
+            return compiled
 
-    def __call__(
-        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
-    ) -> dict[str, Any]:
+    def _prepare_dispatch(
+        self,
+        queue: Any,
+        wait_for: Any,
+        arguments: Mapping[str, Any],
+    ) -> tuple[Compiled, dict[str, Any], list[Any]]:
         import inspect
 
         from loopty.specialize import infer_type_bindings
@@ -1915,7 +2171,7 @@ class PolymorphicCompiled:
 
         # Promote read-only integer array inputs when bound DType is floating/complex.
         # NEVER silently copy a written output array.
-        launch_wait: list[Any] = list(wait_for) if wait_for else []
+        launch_wait: list[Any] = _normalize_wait_for(wait_for)
         written = set(spec_compiled._lowering.results)
         q = None
         for pname, dt in param_dtypes.items():
@@ -1948,11 +2204,43 @@ class PolymorphicCompiled:
                 if val.dtype.kind in ("i", "u"):
                     call_args[pname] = np.asarray(val, dtype=want)
 
+        return spec_compiled, call_args, launch_wait
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        spec_compiled, call_args, launch_wait = self._prepare_dispatch(
+            queue, wait_for, arguments
+        )
         out = spec_compiled(
-            queue=queue, wait_for=launch_wait or None, **call_args
+            queue=queue, wait_for=_dedup_events(launch_wait), **call_args
         )
         self.last_event = spec_compiled.last_event
         return out
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Dispatch to the matching specialization and return its ``cl.Event``."""
+        arguments = _bind_positional_args(
+            self._pos_names, args, kwargs, self._source.qualname
+        )
+        spec_compiled, call_args, launch_wait = self._prepare_dispatch(
+            queue, wait_for, arguments
+        )
+        event = spec_compiled.launch(
+            queue,
+            wait_for=_dedup_events(launch_wait),
+            auto_events=auto_events,
+            **call_args,
+        )
+        self.last_event = event
+        return event
 
 
 def _bind_host(executor, call):
