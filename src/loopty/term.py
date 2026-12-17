@@ -1233,3 +1233,614 @@ def free_name_sorts_message(
 
 
 # }}}
+
+
+# {{{ term-level reduction expansion
+
+
+@dataclass(frozen=True)
+class ExpandedReduction:
+    """Result of expanding a ``reduce_sum`` into explicit accumulation loops."""
+
+    after: Term
+    stmt_id: str
+    zero_id: str | None
+    array: str
+    exactness: str
+    is_integer: bool
+    reassociates: bool
+    expanded_binders: tuple[str, ...]
+    outer_loops: tuple[str, ...]
+    inner_loops: tuple[str, ...]
+    aliased_binders: tuple[tuple[Binder, str], ...]
+
+
+def _permute_isl_set(
+    domain: isl.Set,
+    old_names: tuple[str, ...],
+    new_names: tuple[str, ...],
+) -> isl.Set:
+    """Permute/project set dimensions of ``domain`` to ``new_names``."""
+    if old_names == new_names:
+        return domain
+    params = [
+        domain.get_dim_name(isl.dim_type.param, i)
+        for i in range(domain.dim(isl.dim_type.param))
+    ]
+    pstr = "[" + ", ".join(params) + "] -> " if params else ""
+    src = ", ".join(f"_a{i}" for i in range(len(old_names)))
+    index = {name: i for i, name in enumerate(old_names)}
+    dst = ", ".join(f"_a{index[name]}" for name in new_names)
+    mapping = isl.Map(f"{pstr}{{ [{src}] -> [{dst}] }}")
+    out = domain.apply(mapping)
+    for i, name in enumerate(new_names):
+        out = out.set_dim_name(isl.dim_type.set, i, name)
+    return out
+
+
+def _rename_isl_set_dims(domain: isl.Set, rename: dict[str, str]) -> isl.Set:
+    """Rename set dimensions of ``domain`` according to ``rename``."""
+    out = domain
+    for i in range(out.dim(isl.dim_type.set)):
+        name = out.get_dim_name(isl.dim_type.set, i)
+        if name in rename:
+            out = out.set_dim_name(isl.dim_type.set, i, rename[name])
+    return out
+
+
+def _fresh_term_name(stem: str, taken: set[str]) -> str:
+    candidate = stem
+    suffix = 0
+    while candidate in taken:
+        candidate = f"{stem}_{suffix}"
+        suffix += 1
+    taken.add(candidate)
+    return candidate
+
+
+def _same_expr(a: Any, b: Any) -> bool:
+    """Structural equality on pymbolic/lanky expressions without symbolic bool."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, prim.Variable):
+        return a.name == b.name
+    if isinstance(a, int | float | complex | str | bool | np.generic):
+        return a == b
+    if isinstance(a, tuple | list):
+        return len(a) == len(b) and all(
+            _same_expr(x, y) for x, y in zip(a, b, strict=True)
+        )
+    if isinstance(a, prim.ExpressionNode):
+        return _same_expr(a.__getinitargs__(), b.__getinitargs__())
+    return repr(a) == repr(b)
+
+
+def _same_subscript(node: Any, assignee: Access) -> bool:
+    if not isinstance(node, prim.Subscript):
+        return False
+    if not isinstance(node.aggregate, prim.Variable):
+        return False
+    if node.aggregate.name != assignee.array:
+        return False
+    return _same_expr(node.index_tuple, assignee.indices)
+
+
+def _extract_top_sum(stmt: Stmt) -> tuple[Reduction, bool]:
+    """Return ``(reduction, is_accumulate)`` for a top-level ``reduce_sum``."""
+    if stmt.kind == "assign":
+        if isinstance(stmt.expr, Reduction) and stmt.expr.op == "sum":
+            return stmt.expr, False
+        raise ValueError(
+            f"expand_reduction requires a statement assigning a top-level "
+            f"reduce_sum(...), not {stmt.text or stmt.id}"
+        )
+    if stmt.kind == "accumulate" and isinstance(stmt.expr, prim.Sum):
+        children = stmt.expr.children
+        if len(children) == 2:
+            left, right = children
+            if _same_subscript(left, stmt.assignee) and (
+                isinstance(right, Reduction) and right.op == "sum"
+            ):
+                return right, True
+            if _same_subscript(right, stmt.assignee) and (
+                isinstance(left, Reduction) and left.op == "sum"
+            ):
+                return left, True
+    raise ValueError(
+        f"expand_reduction requires a statement of the form "
+        f"out[...] = reduce_sum(...) or out[...] += reduce_sum(...), "
+        f"not {stmt.text or stmt.id}"
+    )
+
+
+def _expr_var_names(expr: Any) -> set[str]:
+    """Collect all variable names referenced anywhere inside ``expr``."""
+    out: set[str] = set()
+    stack: list[Any] = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, prim.Variable):
+            out.add(node.name)
+        elif isinstance(node, prim.Subscript):
+            stack.append(node.aggregate)
+            stack.append(node.index)
+        elif isinstance(node, tuple | list):
+            stack.extend(node)
+        elif isinstance(node, prim.ExpressionNode):
+            for arg in node.__getinitargs__():
+                stack.append(arg)
+    return out
+
+
+def _isl_dims_independent(
+    domain: isl.Set,
+    loop: str,
+    others: tuple[str, ...],
+) -> bool:
+    """True when ``domain`` has no constraint coupling ``loop`` with ``others``."""
+    pos = domain.find_dim_by_name(isl.dim_type.set, loop)
+    if pos < 0:
+        return True
+    without_loop = domain.eliminate(isl.dim_type.set, pos, 1)
+    without_others = domain
+    for other in others:
+        opos = without_others.find_dim_by_name(isl.dim_type.set, other)
+        if opos >= 0:
+            without_others = without_others.eliminate(isl.dim_type.set, opos, 1)
+    return bool(domain.is_equal(without_loop.intersect(without_others)))
+
+
+def expand_reduction_term(
+    term: Term,
+    stmt_id: str,
+    *,
+    inner_loops: tuple[str, ...] | None = None,
+    binders: tuple[str, ...] | None = None,
+) -> ExpandedReduction:
+    """Expand a top-level ``reduce_sum`` in ``stmt_id`` into explicit loops.
+
+    Rewrites::
+
+        for ti, h:
+            out[ti, h] = reduce_sum(body for p in ... for m in ...)
+
+    into::
+
+        for ti:
+            for h_zero:
+                out[ti, h_zero] = 0
+            for p:
+                for m:
+                    for h:
+                        out[ti, h] += body
+
+    When the original statement was already ``+=``, no zeroing statement is
+    emitted. Supports both dense and ragged reduction binders and multi-binder
+    reductions.
+    """
+    from dataclasses import replace
+
+    from loopty.compose import rename_expr
+    from loopty.trace import accesses_in
+
+    stmt = term.stmt(stmt_id)
+    red, is_accumulate = _extract_top_sum(stmt)
+
+    # Guard against clobbering: if the summand reads the output array, zeroing
+    # or incrementally updating out[...] before all terms are read changes semantics.
+    if any(a.array == stmt.assignee.array for a in accesses_in(red.body)):
+        raise ValueError(
+            f"cannot expand reduction into {stmt.assignee.array}: the summand "
+            f"reads {stmt.assignee.array}, so initializing or updating cells "
+            "before all terms are evaluated would overwrite values still read"
+        )
+    if (
+        not is_accumulate
+        and stmt.guard is not None
+        and any(a.array == stmt.assignee.array for a in accesses_in(stmt.guard))
+    ):
+        raise ValueError(
+            f"cannot expand reduction into {stmt.assignee.array}: the guard "
+            f"reads {stmt.assignee.array}"
+        )
+
+    if binders is None:
+        expanded_binders = red.inames
+    else:
+        expanded_binders = tuple(binders)
+        if not expanded_binders:
+            raise ValueError("expand_reduction requires at least one reduction binder")
+        if len(set(expanded_binders)) != len(expanded_binders):
+            raise ValueError("expand_reduction names a reduction binder twice")
+        unknown = [b for b in expanded_binders if b not in red.inames]
+        if unknown:
+            raise ValueError(
+                f"expand_reduction: {', '.join(unknown)} is not a binder of the "
+                f"reduction over {', '.join(red.inames)}"
+            )
+    remaining_binders = tuple(b for b in red.inames if b not in expanded_binders)
+    reordered_binders = (expanded_binders + remaining_binders) != red.inames
+    reassociates = is_accumulate or reordered_binders
+
+    # Determine which statement loops have reduction bounds depending on them.
+    check_dom = red.loop_domain if red.loop_domain is not None else red.domain
+    reflected_map = dict(term.reflected)
+    reflected_deps: set[str] = set()
+    for pname in check_dom.get_var_names(isl.dim_type.param):
+        if pname in reflected_map:
+            reflected_deps |= _expr_var_names(reflected_map[pname])
+
+    def can_move_inside(loop: str) -> bool:
+        if loop in reflected_deps:
+            return False
+        return _isl_dims_independent(check_dom, loop, expanded_binders)
+
+    if inner_loops is None:
+        last_dep = -1
+        for idx, loop in enumerate(stmt.inames):
+            if not can_move_inside(loop):
+                last_dep = idx
+        if last_dep >= 0:
+            outer = stmt.inames[: last_dep + 1]
+            inner = stmt.inames[last_dep + 1 :]
+        elif len(stmt.inames) >= 2:
+            outer = stmt.inames[:-1]
+            inner = stmt.inames[-1:]
+        else:
+            outer = ()
+            inner = stmt.inames
+    else:
+        inner = tuple(inner_loops)
+        if len(set(inner)) != len(inner):
+            raise ValueError("expand_reduction names a statement loop twice")
+        unknown = [loop for loop in inner if loop not in stmt.inames]
+        if unknown:
+            raise ValueError(
+                f"expand_reduction: {', '.join(unknown)} is not a loop of "
+                f"{stmt.text or stmt.id}"
+            )
+        for loop in inner:
+            if not can_move_inside(loop):
+                raise ValueError(
+                    f"expand_reduction: the reduction's bounds depend on {loop}, "
+                    f"so {loop} cannot be moved inside {', '.join(expanded_binders)}"
+                )
+        outer = tuple(loop for loop in stmt.inames if loop not in inner)
+        stmt_check_dom = (
+            stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
+        )
+        for oloop in outer:
+            if not _isl_dims_independent(stmt_check_dom, oloop, inner):
+                raise ValueError(
+                    f"expand_reduction: {oloop} and {', '.join(inner)} have "
+                    "coupled bounds and cannot be separated"
+                )
+
+    # Check if any inverted pair of reduction binders has coupled bounds.
+    if reordered_binders:
+        orig_pos = {name: idx for idx, name in enumerate(red.inames)}
+        ordered_binders = (*expanded_binders, *remaining_binders)
+        for i, earlier in enumerate(ordered_binders):
+            for later in ordered_binders[i + 1 :]:
+                if orig_pos[earlier] <= orig_pos[later]:
+                    continue
+                if later in reflected_deps or not _isl_dims_independent(
+                    check_dom, earlier, (later,)
+                ):
+                    raise ValueError(
+                        f"expand_reduction: {earlier} has bounds depending on "
+                        f"{later} and cannot be ordered outside it"
+                    )
+
+    # Collect all taken identifiers so fresh zeroing loops/ids never collide.
+    taken: set[str] = {
+        *(name for name, _ in term.params),
+        *(name for name, _ in term.temporaries),
+        *term.sizes,
+        *(name for name, _ in term.reflected),
+        *(s.id for s in term.stmts),
+        *(b.name for b in term.binders),
+    }
+    for s in term.stmts:
+        taken.update(s.inames)
+
+    acc_inames = (*outer, *expanded_binders, *inner)
+    red_dom_names = tuple(
+        red.domain.get_dim_name(isl.dim_type.set, i)
+        for i in range(red.domain.dim(isl.dim_type.set))
+    )
+    red_loop_names = (
+        None
+        if red.loop_domain is None
+        else tuple(
+            red.loop_domain.get_dim_name(isl.dim_type.set, i)
+            for i in range(red.loop_domain.dim(isl.dim_type.set))
+        )
+    )
+    lhs = prim.Subscript(prim.Variable(stmt.assignee.array), stmt.assignee.indices)
+    if not remaining_binders:
+        acc_domain = _permute_isl_set(red.domain, red_dom_names, acc_inames)
+        acc_loop_domain = (
+            None
+            if red.loop_domain is None or red_loop_names is None
+            else _permute_isl_set(red.loop_domain, red_loop_names, acc_inames)
+        )
+        acc_expr: Any = Add((lhs, red.body))
+        acc_unnarrowed = (*stmt.unnarrowed, *red.unnarrowed)
+    else:
+        acc_domain = _permute_isl_set(red.domain, red_dom_names, acc_inames)
+        acc_loop_domain = (
+            None
+            if red.loop_domain is None or red_loop_names is None
+            else _permute_isl_set(red.loop_domain, red_loop_names, acc_inames)
+        )
+        full_new = (*acc_inames, *remaining_binders)
+        rem_domain = _permute_isl_set(red.domain, red_dom_names, full_new)
+        rem_loop_domain = (
+            None
+            if red.loop_domain is None or red_loop_names is None
+            else _permute_isl_set(red.loop_domain, red_loop_names, full_new)
+        )
+        inner_red = Reduction(
+            op="sum",
+            inames=remaining_binders,
+            domain=rem_domain,
+            body=red.body,
+            exactness=red.exactness,
+            loop_domain=rem_loop_domain,
+            unnarrowed=red.unnarrowed,
+            clause=red.clause,
+            outer=None,
+        )
+        acc_expr = Add((lhs, inner_red))
+        acc_unnarrowed = stmt.unnarrowed
+
+    # Compute statement orders cleanly at depth k = len(outer).
+    k = len(outer)
+    orig_order = stmt.order or (0,) * (len(stmt.inames) + 1)
+    prefix = orig_order[:k]
+    slot = orig_order[k] if k < len(orig_order) else 0
+
+    zero_id: str | None = None
+    s_zero: Stmt | None = None
+    zero_rename: dict[str, str] = {}
+    if not is_accumulate:
+        for loop in inner:
+            zero_rename[loop] = _fresh_term_name(f"{loop}_zero", taken)
+        zero_inames = (*outer, *(zero_rename[loop] for loop in inner))
+        stmt_dom_names = tuple(
+            stmt.domain.get_dim_name(isl.dim_type.set, i)
+            for i in range(stmt.domain.dim(isl.dim_type.set))
+        )
+        ordered_stmt_names = (*outer, *inner)
+        zero_domain = _rename_isl_set_dims(
+            _permute_isl_set(stmt.domain, stmt_dom_names, ordered_stmt_names),
+            zero_rename,
+        )
+        zero_loop_domain = (
+            None
+            if stmt.loop_domain is None
+            else _rename_isl_set_dims(
+                _permute_isl_set(
+                    stmt.loop_domain,
+                    tuple(
+                        stmt.loop_domain.get_dim_name(isl.dim_type.set, i)
+                        for i in range(stmt.loop_domain.dim(isl.dim_type.set))
+                    ),
+                    ordered_stmt_names,
+                ),
+                zero_rename,
+            )
+        )
+        sub_map = {old: prim.Variable(new) for old, new in zero_rename.items()}
+        zero_assignee = Access(
+            stmt.assignee.array,
+            tuple(rename_expr(ix, {}, sub_map) for ix in stmt.assignee.indices),
+        )
+        zero_guard = (
+            None if stmt.guard is None else rename_expr(stmt.guard, {}, sub_map)
+        )
+        zero_path = tuple(
+            (
+                rename_expr(cond, {}, sub_map),
+                _rename_isl_set_dims(
+                    _permute_isl_set(
+                        pdom,
+                        tuple(
+                            pdom.get_dim_name(isl.dim_type.set, i)
+                            for i in range(pdom.dim(isl.dim_type.set))
+                        ),
+                        ordered_stmt_names,
+                    ),
+                    zero_rename,
+                ),
+            )
+            for cond, pdom in stmt.path
+        )
+        zero_id = _fresh_term_name(f"{stmt.id}_zero", taken)
+        zero_order = (*prefix, slot, *(0,) * len(inner))
+        acc_order = (*prefix, slot + 1, *(0,) * (len(expanded_binders) + len(inner)))
+        s_zero = Stmt(
+            id=zero_id,
+            inames=zero_inames,
+            domain=zero_domain,
+            assignee=zero_assignee,
+            expr=0,
+            kind="assign",
+            guard=zero_guard,
+            where=stmt.where,
+            order=zero_order,
+            loop_domain=zero_loop_domain,
+            unnarrowed=stmt.unnarrowed,
+            exactness=None,
+            text=f"{stmt.assignee.array}[...] = 0",
+            spelled=zero_inames,
+            path=zero_path,
+            role="expanded reduction zero",
+        )
+    else:
+        acc_order = (*prefix, slot, *(0,) * (len(expanded_binders) + len(inner)))
+
+    # Map original spelled names onto acc_inames.
+    spelled_map = dict(zip(stmt.inames, stmt.spelled or stmt.inames, strict=False))
+    for binder in term.binders:
+        if binder.name in expanded_binders and binder.name not in spelled_map:
+            spelled_map[binder.name] = binder.binder
+    acc_spelled = tuple(spelled_map.get(name, name) for name in acc_inames)
+
+    # Extend stmt.path domains to acc_inames if guarded.
+    acc_path: tuple[tuple[Expression, isl.Set], ...] = ()
+    if stmt.path:
+        # Intersect each path condition with acc_domain's extra dims when present.
+        acc_path = tuple(
+            (cond, acc_domain) for cond, _pdom in stmt.path
+        )
+
+    s_acc = Stmt(
+        id=stmt.id,
+        inames=acc_inames,
+        domain=acc_domain,
+        assignee=stmt.assignee,
+        expr=acc_expr,
+        kind="accumulate",
+        guard=stmt.guard,
+        where=stmt.where,
+        order=acc_order,
+        loop_domain=acc_loop_domain,
+        unnarrowed=acc_unnarrowed,
+        exactness=red.exactness,
+        text=stmt.text,
+        spelled=acc_spelled,
+        path=acc_path,
+        role=stmt.role,
+    )
+
+    # Rebuild stmts list, shifting any sibling orders at depth k after slot.
+    new_stmts: list[Stmt] = []
+    for other in term.stmts:
+        if other.id == stmt.id:
+            if s_zero is not None:
+                new_stmts.append(s_zero)
+            new_stmts.append(s_acc)
+        else:
+            if s_zero is not None:
+                other_order = other.order or (0,) * (len(other.inames) + 1)
+                if (
+                    len(other_order) > k
+                    and other_order[:k] == prefix
+                    and other_order[k] > slot
+                ):
+                    other = replace(
+                        other,
+                        order=(
+                            *other_order[:k],
+                            other_order[k] + 1,
+                            *other_order[k + 1 :],
+                        ),
+                    )
+            new_stmts.append(other)
+
+    # Update binders: flip expanded sum binders from sum=True -> sum=False and
+    # record the original sum=True Binder so existing loop handles keep working.
+    stmt_scope: tuple[str, ...] = ()
+    for binder in term.binders:
+        if not binder.sum and binder.name in stmt.inames:
+            stmt_scope = binder.scope
+            break
+    aliased: list[tuple[Binder, str]] = []
+    new_binders: list[Binder] = []
+    if term.binders:
+        for binder in term.binders:
+            if (
+                binder.sum
+                and binder.name in expanded_binders
+                and binder.scope == stmt_scope
+            ):
+                aliased.append((binder, binder.name))
+                new_binders.append(replace(binder, sum=False))
+            else:
+                new_binders.append(binder)
+        for zname in zero_rename.values():
+            new_binders.append(
+                Binder(
+                    name=zname,
+                    binder=zname,
+                    where=stmt.where,
+                    sum=False,
+                    scope=stmt_scope,
+                )
+            )
+    else:
+        # Hand-built terms with empty binders: synthesize sum=True aliases for
+        # any handles created from binders_of(term).
+        from loopty.handles import binders_of
+
+        for binder in binders_of(term):
+            if binder.sum and binder.name in expanded_binders:
+                aliased.append((binder, binder.name))
+
+    # Update scopes and calls to include s_zero right before stmt.id.
+    new_scopes = term.scopes
+    new_calls = term.calls
+    if s_zero is not None:
+        if term.scopes:
+            updated_scopes = []
+            for scope in term.scopes:
+                if stmt.id in scope.statements:
+                    pos = scope.statements.index(stmt.id)
+                    updated_scopes.append(
+                        replace(
+                            scope,
+                            statements=(
+                                *scope.statements[:pos],
+                                s_zero.id,
+                                *scope.statements[pos:],
+                            ),
+                        )
+                    )
+                else:
+                    updated_scopes.append(scope)
+            new_scopes = tuple(updated_scopes)
+        if term.calls:
+            updated_calls = []
+            for call in term.calls:
+                if stmt.id in call.statements:
+                    pos = call.statements.index(stmt.id)
+                    updated_calls.append(
+                        replace(
+                            call,
+                            statements=(
+                                *call.statements[:pos],
+                                s_zero.id,
+                                *call.statements[pos:],
+                            ),
+                        )
+                    )
+                else:
+                    updated_calls.append(call)
+            new_calls = tuple(updated_calls)
+
+    is_integer = f"{stmt.id}:0" in term.integer_accumulations
+    after = replace(
+        term,
+        stmts=tuple(new_stmts),
+        binders=tuple(new_binders),
+        scopes=new_scopes,
+        calls=new_calls,
+    )
+    return ExpandedReduction(
+        after=after,
+        stmt_id=stmt.id,
+        zero_id=zero_id,
+        array=stmt.assignee.array,
+        exactness=red.exactness,
+        is_integer=is_integer,
+        reassociates=reassociates,
+        expanded_binders=expanded_binders,
+        outer_loops=outer,
+        inner_loops=inner,
+        aliased_binders=tuple(aliased),
+    )
+
+
+# }}}

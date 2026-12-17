@@ -390,9 +390,13 @@ class StoragePlan:
         stage = self._stages[-1]
         value = self._value
         if self._part is not None:
-            schedule = schedule.precompute(
-                self._part.where, over=self._part.over, name=stage.name
-            )
+            pre_kwargs: dict[str, Any] = {
+                "over": self._part.over,
+                "name": stage.name,
+            }
+            if getattr(self._part, "allow_redundant", False):
+                pre_kwargs["_allow_redundant"] = True
+            schedule = schedule.precompute(self._part.where, **pre_kwargs)
             if not stage.at:
                 return schedule
             # Fuse includes every outer loop. The prefix check above ensures

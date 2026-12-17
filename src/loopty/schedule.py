@@ -312,6 +312,7 @@ from loopty.handles import (
     Loop,
     LoopExpression,
     SizeExpression,
+    Statement,
     _Index,
     _Several,
     binders_of,
@@ -2026,6 +2027,9 @@ def _zeros_tags(
     if draft.kernel is None:
         return {}
     zeros = {insn_ids[stmt_id]: array for stmt_id, array in _zeros_ids(term).items()}
+    for stmt in term.stmts:
+        if stmt.role == "expanded reduction zero" and stmt.id in insn_ids:
+            zeros.setdefault(insn_ids[stmt.id], stmt.assignee.array)
     if not zeros:
         return {}
     entry = draft.kernel.default_entrypoint
@@ -2493,6 +2497,7 @@ def _unbuildable_reason(draft: _Draft) -> str | None:
         _axis_reason,
         _unroll_reason,
         _privatized_reason,
+        _vectorize_stride_reason,
         _sum_place_reason,
         _nest_reason,
         _atomic_reason,
@@ -2941,7 +2946,7 @@ def _nest_reason(draft: _Draft) -> str | None:
     show = draft.show
     around = _enclosing_loops(draft.kernel, show)
     layout = _Layout(stmt_ids=tuple(draft.coords), coords=dict(draft.coords))
-    for nest in _codegen_nests(layout, draft).values():
+    for nest in (*_codegen_nests(layout, draft).values(), *_sum_priorities(draft)):
         for position, loop in enumerate(nest):
             for inner in nest[position + 1 :]:
                 why = around.get(loop, {}).get(inner)
@@ -3403,6 +3408,117 @@ def _privatized_reason(draft: _Draft) -> str | None:
                             "loopy emits the update with that loop variable "
                             "undeclared in OpenCL. Leave the loop sequential, "
                             "or unroll it (unr)"
+                        )
+    return None
+
+
+def _linear_coeff(expr: Any, var: str) -> int | None:
+    """Return integer coefficient of ``var`` if ``expr`` is affine in ``var``."""
+    from loopy.symbolic import get_dependencies
+
+    if var not in get_dependencies(expr):
+        return 0
+    if isinstance(expr, prim.Variable):
+        return 1 if expr.name == var else 0
+    if isinstance(expr, prim.Sum):
+        total = 0
+        for child in expr.children:
+            coeff = _linear_coeff(child, var)
+            if coeff is None:
+                return None
+            total += coeff
+        return total
+    if isinstance(expr, prim.Product):
+        var_coeff: int | None = None
+        const = 1
+        for child in expr.children:
+            if var not in get_dependencies(child):
+                if isinstance(child, int) and not isinstance(child, bool):
+                    const *= child
+                else:
+                    return None
+            else:
+                if var_coeff is not None:
+                    return None
+                var_coeff = _linear_coeff(child, var)
+                if var_coeff is None:
+                    return None
+        return None if var_coeff is None else const * var_coeff
+    return None
+
+
+def _vectorize_stride_reason(draft: _Draft) -> str | None:
+    """An OpenCL ``vec`` loop without unit-stride access on a vectorized array."""
+    if draft.target != "opencl" or draft.kernel is None:
+        return None
+    from loopy.kernel.array import FixedStrideArrayDimTag, VectorArrayDimTag
+    from loopy.kernel.data import VectorizeTag
+    from loopy.symbolic import get_dependencies
+
+    from loopty.lower import walk
+
+    entry = draft.kernel.default_entrypoint
+    tags = _kernel_tags(draft)
+    vectorized = sorted(
+        name
+        for name, found in tags.items()
+        if any(isinstance(tag, VectorizeTag) for tag in found)
+    )
+    if not vectorized:
+        return None
+    for insn in entry.instructions:
+        active = [name for name in vectorized if name in insn.within_inames]
+        if not active:
+            continue
+        roots = (insn.assignee, insn.expression)
+        for v in active:
+            for root in roots:
+                if root is None:
+                    continue
+                for node in walk(root):
+                    if not isinstance(node, prim.Subscript):
+                        continue
+                    if not isinstance(node.aggregate, prim.Variable):
+                        continue
+                    arr_name = node.aggregate.name
+                    arr = entry.arg_dict.get(
+                        arr_name
+                    ) or entry.temporary_variables.get(arr_name)
+                    if arr is None:
+                        continue
+                    indices = node.index_tuple
+                    hit_axes = [
+                        ax
+                        for ax, ix in enumerate(indices)
+                        if v in get_dependencies(ix)
+                    ]
+                    if not hit_axes:
+                        continue
+                    dim_tags = getattr(arr, "dim_tags", None)
+                    bad = len(hit_axes) > 1
+                    if not bad:
+                        ax = hit_axes[0]
+                        ix = indices[ax]
+                        coeff = _linear_coeff(ix, v)
+                        if dim_tags is not None and ax < len(dim_tags):
+                            dtag = dim_tags[ax]
+                            unit_axis = isinstance(dtag, VectorArrayDimTag) or (
+                                isinstance(dtag, FixedStrideArrayDimTag)
+                                and dtag.stride == 1
+                            )
+                        else:
+                            unit_axis = ax == len(indices) - 1
+                        bad = (not unit_axis) or coeff != 1
+                    if bad:
+                        shown_loop = draft.show(v)
+                        shown_arr = draft.show_array(arr_name)
+                        what = _instruction_text(draft, insn.id)
+                        return (
+                            f"the vectorized loop {shown_loop} does not have "
+                            f"unit-stride access to {shown_arr} in {what}; OpenCL "
+                            "vectorization requires contiguous unit-stride access "
+                            "along the vectorized loop. Vectorize the contiguous "
+                            f"inner loop instead, or unroll {shown_loop} (unr)"
                         )
     return None
 
@@ -5839,6 +5955,79 @@ class Schedule:
             loop, "lanes", text=f"simd({loop!r})", recipe=("simd", (loop,), {})
         )
 
+    def unroll(self, loop: Any, factor: int | None = None) -> Schedule:
+        """Unroll ``loop`` completely (``factor=None``) or by ``factor``.
+
+        * ``unroll(k.j)`` tags ``k.j`` with ``"unr"`` (requires a numeric
+          extent at codegen time, checked by :attr:`buildable`).
+        * ``unroll(k.j, factor=4)`` splits ``k.j`` by ``4`` and tags the
+          inner tile ``k.j.inner`` with ``"unr"``.
+        """
+        if isinstance(loop, Mapping):
+            raise TypeError("unroll() takes one loop handle")
+        if factor is None:
+            return self._tag(
+                loop, "unr", text=f"unroll({loop!r})", recipe=("unroll", (loop,), {})
+            )
+        _check_factor(factor)
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            split_sched = self.split(loop, factor)
+            return split_sched.tag(loop.inner, "unr")
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def vectorize(self, loop: Any, width: int | None = None) -> Schedule:
+        """Portably vectorize ``loop`` on C or OpenCL.
+
+        * On C targets: ``width=None`` delegates to :meth:`simd`
+          (``#pragma omp simd``, safe with tails); a positive ``width`` splits
+          ``loop`` by ``width`` and applies ``omp_simd`` when every active
+          block has full lanes (or :meth:`simd` when tails are possible).
+        * On OpenCL: validates ``width in (2, 4, 8, 16)`` (default ``4``),
+          splits ``loop`` by ``width``, and tags ``loop.inner`` with ``"vec"``.
+          Contiguous unit-stride access on vectorized arrays is checked by
+          :attr:`buildable`.
+        """
+        if isinstance(loop, Mapping):
+            raise TypeError("vectorize() takes one loop handle")
+        if width is not None and (
+            isinstance(width, bool) or not isinstance(width, int)
+        ):
+            raise TypeError("vectorize() width must be a positive integer or None")
+        if self._target in _C_TARGETS:
+            if width is None:
+                return self.simd(loop)
+            _check_factor(width)
+            token = _REPLAYED_AT.set(_called_at())
+            try:
+                split_sched = self.split(loop, width)
+                inner_name = split_sched._loop(
+                    loop.inner, f"vectorize({loop!r}, width={width})"
+                )
+                entry = (
+                    None
+                    if split_sched._kernel is None
+                    else split_sched._kernel.default_entrypoint
+                )
+                if entry is not None and _full_simd_lanes(entry, inner_name, width):
+                    return split_sched.tag(loop.inner, "omp_simd")
+                return split_sched.simd(loop.inner)
+            finally:
+                _REPLAYED_AT.reset(token)
+        vec_width = 4 if width is None else width
+        if vec_width not in (2, 4, 8, 16):
+            raise ValueError(
+                f"vectorize() on {self._target!r} requires width in "
+                f"(2, 4, 8, 16), got {vec_width!r}"
+            )
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            split_sched = self.split(loop, vec_width)
+            return split_sched.tag(loop.inner, "vec")
+        finally:
+            _REPLAYED_AT.reset(token)
+
     def with_host_isa(self, *, contract: bool | None = None) -> Schedule:
         """Build for the host's own instruction set: ``-march=native``.
 
@@ -6360,7 +6549,7 @@ class Schedule:
         )
         return self._commit(draft, text, recipe)
 
-    def interchange(self, *loops: Any) -> Schedule:
+    def interchange(self, *loops: Any, accumulate: bool = False) -> Schedule:
         """Reorder the named loops into the order given: ``interchange(k.b, k.a)``.
 
         With two names this is the familiar interchange; with more it is a
@@ -6379,29 +6568,95 @@ class Schedule:
              .split(lpot.s, 256)
              .prioritize(lpot.s.outer, lpot.t.inner))
 
-        adds 256 sources at a time to the sum of each of 16 targets. Each
-        sum still adds its terms in its own order, its loops outer first, so
-        nothing is reassociated, and two loops of one sum are never
-        reordered. What changes is that a loop the sum runs outside of no
-        longer orders the instances in it: the sum of each is computed a
-        block at a time, all of them side by side, so a dependence between
-        two of them is refused, as one between two iterations of an ``ilp``
-        loop is. loopy runs it so only where it keeps an accumulator for each
-        of those instances, on a hardware axis or an ``ilp`` loop; on a loop
-        that runs in sequence it keeps one and drops the order, and the
-        schedule's ``buildable`` fact is refuted with that reason. The loops
-        of a sum run inside every loop of its statement otherwise, and naming
-        a statement loop before a loop of a sum puts the sum's loop back
-        inside it.
+        adds 256 sources at a time to the sum of each of 16 targets. Two loops
+        of the same sum may also be reordered when the reduction is an integer
+        accumulation or its exactness allows reassociation (``"reassoc"`` or
+        ``"approx"``); floating-point ``"exact"`` reductions refuse reordering
+        with a refuted ``exactness`` fact.
+
+        When ``accumulate=True`` and a reduction binder is ordered outside a
+        sequential statement loop, :meth:`expand_reduction` is invoked
+        automatically to rewrite the reduction into explicit accumulation
+        loops before applying the requested order.
         """
-        return self._reorder(loops, "interchange")
+        return self._reorder(loops, "interchange", accumulate=accumulate)
 
-    def prioritize(self, *loops: Any) -> Schedule:
+    def reorder(self, *loops: Any, accumulate: bool = False) -> Schedule:
+        """Ergonomic alias of :meth:`interchange`."""
+        return self._reorder(loops, "reorder", accumulate=accumulate)
+
+    def prioritize(self, *loops: Any, accumulate: bool = False) -> Schedule:
         """Alias of :meth:`interchange`, in loopy's vocabulary."""
-        return self._reorder(loops, "prioritize")
+        return self._reorder(loops, "prioritize", accumulate=accumulate)
 
-    def _reorder(self, handles: Sequence[Any], method: str) -> Schedule:
-        text = f"{method}({', '.join(repr(handle) for handle in handles)})"
+    def _maybe_expand_for_interchange(
+        self, handles: Sequence[Any], inames: Sequence[str], method: str
+    ) -> Schedule | None:
+        """Expand reductions when ``accumulate=True`` moves a binder outside a loop."""
+        keys: list[str] = []
+        for pos, iname in enumerate(inames):
+            if iname not in self._reductions:
+                continue
+            key = self._reductions[iname]
+            if key in keys or key in self._nested_in:
+                continue
+            stmt_id = key.rsplit(":", 1)[0]
+            nest = [n for n in self._order if n in self._layout.coords[stmt_id]]
+            after = [n for n in inames[pos + 1 :] if n in nest]
+            seq_after = [
+                n
+                for n in after
+                if not _hardware_axis(self._tags.get(n) or "for")
+                and self._tags.get(n) not in ("ilp", "ilp.seq")
+            ]
+            if seq_after:
+                keys.append(key)
+        if not keys:
+            return None
+
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            sched = self
+            for key in keys:
+                stmt_id = key.rsplit(":", 1)[0]
+                nest = [
+                    n for n in sched._order if n in sched._layout.coords[stmt_id]
+                ]
+                red_positions = [
+                    i
+                    for i, n in enumerate(inames)
+                    if sched._reductions.get(n) == key
+                ]
+                first_red = min(red_positions)
+                after = [n for n in inames[first_red + 1 :] if n in nest]
+                first = min(nest.index(n) for n in after)
+                inner_names = tuple(nest[first:])
+                inner_handles = tuple(sched._handle_of(n) for n in inner_names)
+                red_handle = handles[first_red]
+                sched = sched.expand_reduction(red_handle, over=inner_handles)
+            resolved = [
+                sched._loop(h, f"{method}(...)")
+                for h in handles
+            ]
+            current = [n for n in sched._order if n in resolved]
+            if current != resolved:
+                sched = sched._reorder(handles, method, accumulate=False)
+            return sched
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def _reorder(
+        self, handles: Sequence[Any], method: str, *, accumulate: bool = False
+    ) -> Schedule:
+        if not isinstance(accumulate, bool):
+            raise TypeError(f"{method}(): accumulate must be a bool")
+        kwargs = {"accumulate": True} if accumulate else {}
+        text = (
+            _call_text((method, tuple(handles), kwargs))
+            if accumulate
+            else f"{method}({', '.join(repr(handle) for handle in handles)})"
+        )
+        recipe = (method, tuple(handles), kwargs)
         inames = [self._loop(handle, text) for handle in handles]
         twice = [name for name in dict.fromkeys(inames) if inames.count(name) > 1]
         if twice:
@@ -6409,28 +6664,39 @@ class Schedule:
                 f"{text}: {', '.join(self._shown(name) for name in twice)} is "
                 "named twice"
             )
+        if accumulate:
+            expanded = self._maybe_expand_for_interchange(handles, inames, method)
+            if expanded is not None:
+                return expanded
         loops = [iname for iname in inames if iname in self._order]
         draft = self._draft()
         positions = sorted(draft.order.index(iname) for iname in loops)
         for position, iname in zip(positions, loops, strict=True):
             draft.order[position] = iname
         if len(loops) < len(inames):
-            self._place_sums(draft, inames, text)
-        return self._commit(draft, text, (method, tuple(handles), {}))
+            self._place_sums(draft, inames, text, recipe)
+        return self._commit(draft, text, recipe)
 
-    def _place_sums(self, draft: _Draft, inames: Sequence[str], text: str) -> None:
+    def _place_sums(
+        self,
+        draft: _Draft,
+        inames: Sequence[str],
+        text: str,
+        recipe: tuple[str, tuple, dict],
+    ) -> None:
         """Record where each loop of a sum in ``inames`` runs; see :meth:`interchange`.
 
         A sum's loop named before loops of its statement runs outside the
         first of them in the statement's nest, and every loop of the
         statement inside that one; one named after them all runs inside
         every loop of its statement, where a sum's loops run unless they are
-        placed. Refused with a ``ValueError``: two loops of one sum out of
-        their order, a statement loop the sum's statement does not run in, a
-        loop of a sum nested in another, and an inner loop of a sum outside
-        a loop its outer loop is not.
+        placed. Two loops of one sum may be reordered when the reduction is an
+        integer accumulation or permits reassociation (``"reassoc"`` or
+        ``"approx"``); floating-point ``"exact"`` reductions refuse reordering
+        with an :class:`IllegalCast` carrying a refuted ``exactness`` fact.
         """
         show = self._shown
+        reordered_keys: set[str] = set()
         for iname in inames:
             if iname not in draft.reductions:
                 continue
@@ -6446,14 +6712,45 @@ class Schedule:
                     "loops of their statement"
                 )
             named = [name for name in inames if draft.reductions.get(name) == key]
-            if named != [name for name in draft.sums[key] if name in named]:
-                raise ValueError(
-                    f"{text}: {', '.join(show(name) for name in named)} are loops "
-                    f"of one sum of {stmt}, which adds its terms in the order of "
-                    "its loops, "
-                    f"outermost first ({binders}); reordering them would "
-                    "reassociate it"
-                )
+            if (
+                key not in reordered_keys
+                and named != [name for name in draft.sums[key] if name in named]
+            ):
+                if key not in self._term.integer_accumulations:
+                    accumulated, exactness = draft.reduction_info[key]
+                    if exactness == "exact":
+                        shown_arr = self._shown_array(accumulated)
+                        named_text = ", ".join(show(name) for name in named)
+                        message = (
+                            f"{text} illegal: {named_text} "
+                            f"are loops of one sum of {stmt}, which adds its terms "
+                            f"outermost first ({binders}); reordering them "
+                            f"reassociates an exact reduction into {shown_arr}"
+                        )
+                        stmt_text = (
+                            f"the accumulation into {shown_arr} may be reassociated"
+                        )
+                        raise IllegalCast(
+                            message,
+                            witness=None,
+                            fact=self._fact(
+                                "exactness",
+                                stmt_text,
+                                status="refuted",
+                                witness=None,
+                                detail=f"the accumulation into {accumulated} is exact",
+                                step=recipe,
+                                reason=message,
+                                about=accumulated,
+                            ),
+                        )
+                    draft.reassoc.add(accumulated)
+                updated = list(draft.sums[key])
+                pos = sorted(updated.index(name) for name in named)
+                for p, name in zip(pos, named, strict=True):
+                    updated[p] = name
+                draft.sums[key] = tuple(updated)
+                reordered_keys.add(key)
             after = [
                 name
                 for name in inames[inames.index(iname) + 1 :]
@@ -10209,9 +10506,14 @@ class Schedule:
         out._tabulates = self.__dict__.get("_tabulates", ())
         out._implementations = self.__dict__.get("_implementations", ())
         out._term_steps = len(out._steps)
-        for name in ("_blocks", "_walk", "_made_by"):
+        out._reassoc = frozenset(self._reassoc)
+        out._facts = tuple(self._facts)
+        for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):
             if name in self.__dict__:
                 out.__dict__[name] = self.__dict__[name]
+        for orig_binder, loop_name in out.__dict__.get("_expanded_aliases", ()):
+            if loop_name in out._order:
+                out._loops.setdefault((orig_binder, None, ()), (loop_name,))
         return out
 
     def _axis_items(
@@ -10733,7 +11035,561 @@ class Schedule:
 
     # }}}
 
-    def precompute(self, where: Any, *, over: Any, name: Any = None) -> Schedule:
+    def expand_reduction(
+        self,
+        stmt_or_out: Any,
+        *,
+        over: Any = None,
+    ) -> Schedule:
+        """Expand a ``reduce_sum`` statement into explicit accumulation loops.
+
+        Rewrites a statement of the form::
+
+            for ti, h:
+                out[ti, h] = reduce_sum(body for p in ... for m in ...)
+
+        into a two-statement :class:`~loopty.term.Term`::
+
+            for ti:
+                for h_zero:
+                    out[ti, h_zero] = 0
+                for p:
+                    for m:
+                        for h:
+                            out[ti, h] += body
+
+        When the original statement already accumulates (``+=``), no zeroing
+        statement is emitted. Supports dense and ragged reduction binders as
+        well as multi-binder reductions.
+
+        Parameters
+        ----------
+        stmt_or_out:
+            An output array handle (``k.u_H``), a statement handle
+            (``k.u_H.writes[0]``), or a reduction binder loop handle
+            (``k.p``) identifying the reduction statement to expand.
+        over:
+            Optional loop handle or tuple of loop handles. When naming
+            statement loop(s) (e.g. ``over=k.h``), those loops move inside the
+            expanded reduction binders; when naming reduction binder(s) (e.g.
+            ``over=(k.m, k.p)`` or ``over=k.p``), those reduction binders are
+            expanded in the given order. When ``None``, all reduction binders
+            are expanded outside the trailing independent statement loop(s).
+        """
+        from loopty.term import Reduction, expand_reduction_term
+
+        kwargs: dict[str, Any] = {}
+        if over is not None:
+            kwargs["over"] = over
+        recipe = ("expand_reduction", (stmt_or_out,), kwargs)
+        text = _call_text(recipe)
+        self._term_step_refused(text, text)
+
+        # Resolve target statement id.
+        if isinstance(stmt_or_out, Statement):
+            self._own(stmt_or_out, text)
+            stmt_id = stmt_or_out.id
+        elif isinstance(stmt_or_out, Loop):
+            iname = self._loop(stmt_or_out, text)
+            if iname not in self._reductions:
+                raise ValueError(
+                    f"{text}: {stmt_or_out!r} is not a reduction binder loop"
+                )
+            key = self._reductions[iname]
+            if key in self._nested_in:
+                raise ValueError(
+                    f"{text}: {stmt_or_out!r} belongs to a nested reduction; "
+                    "only outermost reduce_sum statements can be expanded"
+                )
+            stmt_id = key.rsplit(":", 1)[0]
+        elif isinstance(stmt_or_out, Array | Kept):
+            array = self._array(stmt_or_out, text)
+            candidates = [
+                s
+                for s in self._term.stmts
+                if s.assignee.array == array
+                and (
+                    (isinstance(s.expr, Reduction) and s.expr.op == "sum")
+                    or (
+                        s.kind == "accumulate"
+                        and isinstance(s.expr, prim.Sum)
+                        and any(
+                            isinstance(c, Reduction) and c.op == "sum"
+                            for c in s.expr.children
+                        )
+                    )
+                )
+            ]
+            if not candidates:
+                raise ValueError(
+                    f"{text}: no statement writing {stmt_or_out!r} has a "
+                    "top-level reduce_sum(...)"
+                )
+            if len(candidates) > 1:
+                raise ValueError(
+                    f"{text}: multiple statements write {stmt_or_out!r} with "
+                    "reduce_sum(...); pass a statement handle such as "
+                    f"{stmt_or_out!r}.writes[0]"
+                )
+            stmt_id = candidates[0].id
+        else:
+            raise TypeError(
+                f"{text}: expected an output array, statement, or reduction "
+                f"loop handle, not {stmt_or_out!r}"
+            )
+
+        stmt = self._term.stmt(stmt_id)
+        inner_loops: tuple[str, ...] | None = None
+        binders: tuple[str, ...] | None = None
+        if over is not None:
+            raw_over = tuple(over) if isinstance(over, tuple | list) else (over,)
+            if not raw_over:
+                raise ValueError(f"{text}: over= cannot be empty")
+            resolved_over = tuple(self._loop(h, text) for h in raw_over)
+            in_stmt = [n for n in resolved_over if n in stmt.inames]
+            in_red = [
+                n
+                for n in resolved_over
+                if self._reductions.get(n) == f"{stmt_id}:0"
+            ]
+            if len(in_stmt) == len(resolved_over):
+                inner_loops = resolved_over
+            elif len(in_red) == len(resolved_over):
+                # Map lowered reduction inames back to term reduction binder names.
+                red_map: dict[str, str] = {}
+                key0 = f"{stmt_id}:0"
+                lowered_names = self._lowering.reduction_inames.get(key0)
+                red_node = (
+                    stmt.expr
+                    if isinstance(stmt.expr, Reduction)
+                    else next(
+                        c
+                        for c in stmt.expr.children
+                        if isinstance(c, Reduction) and c.op == "sum"
+                    )
+                )
+                if lowered_names is not None:
+                    for orig, low in zip(
+                        red_node.inames, lowered_names, strict=True
+                    ):
+                        red_map[low] = orig
+                binders = tuple(red_map.get(n, n) for n in resolved_over)
+            else:
+                raise ValueError(
+                    f"{text}: over= must name either statement loops of "
+                    f"{self._stmt_shown(stmt_id)} or reduction binders of its "
+                    "reduce_sum, not a mix or unrelated loops"
+                )
+
+        expanded = expand_reduction_term(
+            self._term,
+            stmt_id,
+            inner_loops=inner_loops,
+            binders=binders,
+        )
+
+        # Apply the exactness gate when expanding reassociates floating-point sums.
+        if expanded.reassociates and not expanded.is_integer:
+            if expanded.exactness == "exact":
+                shown = self._shown_array(expanded.array)
+                message = (
+                    f"{text} illegal: expanding the reduction into {shown} "
+                    "changes its accumulation order, which reassociates an "
+                    "exact reduction"
+                )
+                raise IllegalCast(
+                    message,
+                    witness=None,
+                    fact=self._fact(
+                        "exactness",
+                        f"the accumulation into {shown} may be reassociated",
+                        status="refuted",
+                        witness=None,
+                        detail=f"the accumulation into {expanded.array} is exact",
+                        step=recipe,
+                        reason=message,
+                        about=expanded.array,
+                    ),
+                )
+
+        out = self._from_term(expanded.after, text, recipe)
+        aliases = (
+            *self.__dict__.get("_expanded_aliases", ()),
+            *expanded.aliased_binders,
+        )
+        out._expanded_aliases = aliases
+        for orig_binder, loop_name in aliases:
+            if loop_name in out._order:
+                out._loops.setdefault((orig_binder, None, ()), (loop_name,))
+        if expanded.reassociates and not expanded.is_integer:
+            if expanded.array not in out._reassoc:
+                out._reassoc = frozenset((*out._reassoc, expanded.array))
+                shown = self._shown_array(expanded.array)
+                out._facts = (
+                    *out._facts,
+                    out._fact(
+                        "exactness",
+                        f"the accumulation into {shown} is reassociated by "
+                        f"{text}, so its result is compared at 'reassoc'",
+                        status="decided",
+                        witness=None,
+                        detail=f"exactness of {expanded.array} lowered to reassoc",
+                        step=recipe,
+                        about=expanded.array,
+                    ),
+                )
+        return out
+
+    def cache_local(
+        self,
+        handle: Any,
+        *,
+        at: Any = None,
+        axes: Any = None,
+        name: str | None = None,
+        placement: Any = None,
+    ) -> Schedule:
+        """Cache ``handle`` in OpenCL ``__local`` memory scoped to ``at``.
+
+        * For a :class:`~loopty.precompute.Part` or program-local intermediate
+          array, lowers through :meth:`storage` and :meth:`materialize` with
+          ``memory="local"``, verified by the cooperative barrier checker.
+        * For a read-only input array (e.g. a small ``(p, q)`` matrix or box
+          slice) or read handle ``out.read(inp)``, inserts a verified scoped
+          fill inside ``at`` and contracts it into OpenCL ``__local`` storage.
+        """
+        return self._cache(
+            handle, "local", at=at, axes=axes, name=name, placement=placement
+        )
+
+    def cache_private(
+        self,
+        handle: Any,
+        *,
+        at: Any = None,
+        axes: Any = None,
+        name: str | None = None,
+        placement: Any = None,
+    ) -> Schedule:
+        """Cache ``handle`` in per-work-item / thread-private memory scoped to ``at``.
+
+        * For a :class:`~loopty.precompute.Part` or program-local intermediate
+          array, lowers through :meth:`storage` and :meth:`materialize` with
+          ``memory="private"``.
+        * For a read-only input array or read handle ``out.read(inp)``, inserts
+          a verified scoped fill inside ``at`` and contracts it into private
+          storage.
+        """
+        return self._cache(
+            handle, "private", at=at, axes=axes, name=name, placement=placement
+        )
+
+    def _fresh_cache_name(self, stem: str) -> str:
+        taken = {
+            *(n for n, _ in self._term.params),
+            *(n for n, _ in self._term.temporaries),
+            *self._term.sizes,
+            *(n for n, _ in self._term.reflected),
+            *vars(self),
+            *dir(type(self)),
+        }
+        candidate = stem
+        suffix = 0
+        while (
+            not candidate.isidentifier()
+            or candidate.startswith("_")
+            or candidate in taken
+        ):
+            candidate = f"{stem}_{suffix}"
+            suffix += 1
+        return candidate
+
+    def _cache(
+        self,
+        handle: Any,
+        memory: str,
+        *,
+        at: Any = None,
+        axes: Any = None,
+        name: str | None = None,
+        placement: Any = None,
+    ) -> Schedule:
+        from loopty.precompute import Part, statement_of
+        from loopty.storage import UnsupportedStoragePlan
+        from loopty.term import _expr_var_names
+        from loopty.trace import accesses_in
+
+        method = "cache_local" if memory == "local" else "cache_private"
+        text = f"{method}({handle!r})"
+        if memory == "local":
+            if self._target != "opencl":
+                raise UnsupportedStoragePlan("work-group local storage requires OpenCL")
+            if any(
+                (_grid_axis(tag, lname) or "").startswith("l.")
+                for lname, tag in self._tags.items()
+            ):
+                raise UnsupportedStoragePlan(
+                    "place the scratchpad before mapping work items"
+                )
+        if name is not None and (not isinstance(name, str) or not name.isidentifier()):
+            raise ValueError(f"{text}: name must be a Python identifier")
+
+        at_tuple: tuple[Any, ...] = (
+            ()
+            if at is None
+            else (at,)
+            if isinstance(at, Loop)
+            else tuple(at)
+        )
+
+        # Case A1: Part handle -> ergonomic wrapper over storage() + materialize().
+        if isinstance(handle, Part):
+            if handle.schedule is not self:
+                raise ValueError(
+                    "the part belongs to a different schedule snapshot; take it "
+                    "again with schedule.part(...)"
+                )
+            if axes is not None:
+                raise ValueError(
+                    f"{text}: axes= is already specified by the Part's over="
+                )
+            arr_hint = self._part_array(handle.where, text)
+            stage_name = name or self._fresh_cache_name(f"{arr_hint}_{memory}")
+            token = _REPLAYED_AT.set(_called_at())
+            try:
+                plan = self.storage(handle)
+                if (
+                    isinstance(handle.where, Expression)
+                    and handle.where.function is None
+                    and handle.where.reading.name in dict(self._term.params)
+                ):
+                    src = plan.stage(
+                        name=self._fresh_cache_name(f"{stage_name}_src"),
+                        memory="global",
+                    )
+                    plan.stage(
+                        name=stage_name,
+                        source=src,
+                        memory=memory,
+                        at=at_tuple,
+                        placement=placement,
+                    )
+                else:
+                    plan.stage(
+                        name=stage_name,
+                        memory=memory,
+                        at=at_tuple,
+                        placement=placement,
+                    )
+                return self.materialize(plan)
+            finally:
+                _REPLAYED_AT.reset(token)
+
+        # Case A2: Intermediate / program-local array -> fuse at= + materialize.
+        if isinstance(handle, Array | Kept):
+            arr_name = self._array(handle, text)
+            if arr_name in dict(self._term.temporaries):
+                if axes is not None:
+                    raise ValueError(
+                        f"{text}: axes= applies when caching a read-only input, "
+                        "not an intermediate array"
+                    )
+                token = _REPLAYED_AT.set(_called_at())
+                try:
+                    sched = self
+                    if len(at_tuple) >= 2:
+                        resolved = [sched._loop(h, text) for h in at_tuple]
+                        if len(set(resolved)) > 1:
+                            sched = sched.fuse(*at_tuple)
+                    elif len(at_tuple) == 1:
+                        sched._loop(at_tuple[0], text)
+                    stage_name = name or sched._fresh_cache_name(
+                        f"{arr_name}_{memory}"
+                    )
+                    plan = sched.storage(handle)
+                    plan.stage(
+                        name=stage_name, memory=memory, placement=placement
+                    )
+                    return sched.materialize(plan)
+                finally:
+                    _REPLAYED_AT.reset(token)
+
+        # Case B: Read-only input Array or Expression (e.g. out.read(M)).
+        if not at_tuple:
+            raise ValueError(
+                f"{text}: caching a read-only input requires at= naming the "
+                "enclosing loop(s)"
+            )
+        at_inames = tuple(self._loop(h, text) for h in at_tuple)
+        if isinstance(handle, Expression):
+            where = handle
+            consumer_array = self._part_array(handle, text)
+            input_name = (
+                handle.reading.name
+                if getattr(handle, "reading", None) is not None
+                else consumer_array
+            )
+            reader_stmt = statement_of(self._term, consumer_array, text, repr(handle))
+        elif isinstance(handle, Array):
+            input_name = self._array(handle, text)
+            written = {s.assignee.array for s in self._term.stmts}
+            if input_name in written or input_name not in dict(self._term.params):
+                raise ValueError(
+                    f"{text}: {handle!r} is written by the kernel; only read-only "
+                    "inputs or intermediate arrays can be cached"
+                )
+            readers = [
+                s
+                for s in self._term.stmts
+                if any(a.array == input_name for a in accesses_in(s.expr))
+                and all(an in self._layout.coords.get(s.id, ()) for an in at_inames)
+            ]
+            if not readers:
+                raise ValueError(
+                    f"{text}: no statement inside "
+                    f"{', '.join(repr(h) for h in at_tuple)} reads {handle!r}"
+                )
+            if len(readers) > 1:
+                raise ValueError(
+                    f"{text}: multiple statements read {handle!r} inside "
+                    f"{', '.join(repr(h) for h in at_tuple)}; pass an explicit "
+                    f"read handle such as <out>.read({handle!r})"
+                )
+            (reader_stmt,) = readers
+            arr_out = reader_stmt.assignee.array
+            out_handle = Array(self._handles, (), arr_out, arr_out)
+            where = Expression(out_handle, None, handle)
+        else:
+            raise TypeError(
+                f"{text}: expected an array, read expression, or Part handle, "
+                f"not {handle!r}"
+            )
+
+        # Build over= axes: at_tuple prefix followed by tile axes.
+        if axes is not None:
+            raw_axes = (
+                (axes,)
+                if isinstance(axes, Loop | Array | Kept)
+                else tuple(axes)
+            )
+            over_handles = (
+                *at_tuple,
+                *(a for a in raw_axes if a not in at_tuple),
+            )
+        else:
+            used_vars: set[str] = set()
+            for acc in accesses_in(reader_stmt.expr):
+                if acc.array == input_name:
+                    for ix in acc.indices:
+                        used_vars |= _expr_var_names(ix)
+            # Order candidate axes by statement loops then reduction binders.
+            stmt_red_inames: list[str] = []
+            for red, _enc in _reduction_nesting(reader_stmt.expr):
+                for b in red.inames:
+                    if b not in stmt_red_inames:
+                        stmt_red_inames.append(b)
+            at_source_names = {
+                h.binder.name
+                for h in at_tuple
+                if isinstance(h, Loop) and h.binder is not None
+            }
+            candidate_names = [
+                n
+                for n in (*reader_stmt.inames, *stmt_red_inames)
+                if n in used_vars and n not in at_source_names
+            ]
+            # Resolve source handles for each candidate loop.
+            inner_handles: list[Any] = []
+            for cname in candidate_names:
+                try:
+                    inner_handles.append(self._handle_of(cname))
+                except ValueError:
+                    # Fallback for reduction binders renamed during lowering.
+                    low_names = [
+                        low
+                        for low, key in self._reductions.items()
+                        if key.startswith(f"{reader_stmt.id}:")
+                    ]
+                    matched = None
+                    for low in low_names:
+                        h = self._handle_of(low)
+                        if h.binder is not None and h.binder.name == cname:
+                            matched = h
+                            break
+                    if matched is None:
+                        raise
+                    inner_handles.append(matched)
+            over_handles = (*at_tuple, *inner_handles)
+
+        cache_name = name or self._fresh_cache_name(f"{input_name}_{memory}")
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            term_steps = self.__dict__.get("_term_steps", 0)
+            if term_steps == len(self._steps):
+                part = Part(self, where, over_handles, allow_redundant=True)
+                plan = self.storage(part)
+                if (
+                    isinstance(where, Expression)
+                    and where.function is None
+                    and where.reading.name in dict(self._term.params)
+                ):
+                    src = plan.stage(
+                        name=self._fresh_cache_name(f"{cache_name}_src"),
+                        memory="global",
+                    )
+                    plan.stage(
+                        name=cache_name,
+                        source=src,
+                        memory=memory,
+                        at=at_tuple,
+                        placement=placement,
+                    )
+                else:
+                    plan.stage(
+                        name=cache_name,
+                        memory=memory,
+                        at=at_tuple,
+                        placement=placement,
+                    )
+                return self.materialize(plan)
+
+            # Cast steps have already been taken (e.g. chaining cache_local calls).
+            # Insert the precompute at the term-step boundary and replay cast steps,
+            # then fuse and contract the newly precomputed buffer.
+            base = Schedule(
+                self._source,
+                target=self._target,
+                sizes=dict(self._sizes),
+                _layouts=dict(self._layouts),
+            )
+            base = _replaying(
+                base, self._steps[:term_steps], self._steps_at[:term_steps]
+            )
+            staged = base.precompute(
+                where,
+                over=over_handles,
+                name=cache_name,
+                _allow_redundant=True,
+            )
+            staged = _replaying(
+                staged, self._steps[term_steps:], self._steps_at[term_steps:]
+            )
+            kept = getattr(staged, cache_name)
+            inner = at_tuple[-1]
+            fill = getattr(kept.loops, inner.binder.binder)
+            staged = staged.fuse(fill, inner)
+            return staged.contract(kept, placement, memory=memory)
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def precompute(
+        self,
+        where: Any,
+        *,
+        over: Any,
+        name: Any = None,
+        _allow_redundant: bool = False,
+    ) -> Schedule:
         """Store a part of what ``where`` stores in a table over ``over``, once.
 
         ``Schedule(pairs).precompute(pairs.y, over=(pairs.cls, pairs.q,
@@ -10771,6 +11627,8 @@ class Schedule:
         kwargs: dict[str, Any] = {"over": over}
         if name is not None:
             kwargs["name"] = name
+        if _allow_redundant:
+            kwargs["_allow_redundant"] = True
         recipe = ("precompute", (where,), kwargs)
         text = _call_text(recipe)
         array = self._part_array(where, text)
@@ -10787,7 +11645,15 @@ class Schedule:
         )
         at = _called_at()
         done = precompute_term(
-            self._term, array, items, names, text, shown, at, selector=selector
+            self._term,
+            array,
+            items,
+            names,
+            text,
+            shown,
+            at,
+            selector=selector,
+            allow_redundant=_allow_redundant,
         )
         out = self._from_term(done.after, text, recipe)
         steps = out._steps
@@ -11995,7 +12861,8 @@ class Schedule:
                 ):
                     kept.append(dep)
                     continue
-                same_aligned, rel_aligned = isl.align_two(same, dep.relation)
+                same_aligned = same.align_params(dep.relation.get_space())
+                rel_aligned = dep.relation.align_params(same_aligned.get_space())
                 mine = rel_aligned.intersect(same_aligned).coalesce()
                 apart = rel_aligned.subtract(same_aligned).coalesce()
                 if not mine.is_empty():
@@ -12008,7 +12875,8 @@ class Schedule:
             if needed is not None:
                 removed = removed.subtract(needed)
             cur_deps = tuple(kept)
-            cur_total, removed = isl.align_two(cur_total, removed)
+            cur_total = cur_total.align_params(removed.get_space())
+            removed = removed.align_params(cur_total.get_space())
             cur_total = cur_total.subtract(removed).coalesce()
         return cur_deps, cur_total
 
