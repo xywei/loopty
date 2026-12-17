@@ -355,6 +355,159 @@ __all__ = [
 #: Lock protecting per-Schedule weak launch caches.
 _SCHEDULE_LAUNCH_LOCK = threading.RLock()
 
+
+@dataclass(frozen=True)
+class _WorkgroupPlan:
+    """Deferred adaptive OpenCL work-group packing plan attached to a Schedule."""
+
+    base: Schedule
+    loops: tuple[Any, ...]
+    prefer_inner: bool = True
+    fallback: str = "shrink"
+    device: Any = None
+    target_wg: int | None = None
+
+
+def _resolve_device_object(device: Any) -> Any:
+    """Extract an OpenCL device-like object from a Device, Queue, or Context."""
+    if device is None or isinstance(device, str):
+        return None
+    if hasattr(device, "device"):
+        return device.device
+    if hasattr(device, "devices") and device.devices:
+        return device.devices[0]
+    return device
+
+
+def _is_cpu_device(device: Any) -> bool:
+    """Whether ``device`` represents an OpenCL CPU device or ``"cpu"``."""
+    if device == "cpu":
+        return True
+    resolved = _resolve_device_object(device)
+    if resolved is None:
+        return False
+    dev_type = getattr(resolved, "type", 0)
+    # OpenCL CL_DEVICE_TYPE_CPU == 2, CL_DEVICE_TYPE_GPU == 4
+    return isinstance(dev_type, int) and bool(dev_type & 2) and not bool(dev_type & 4)
+
+
+def _prev_pow2(n: int) -> int:
+    """Largest power of two ``<= n`` (at least 1)."""
+    if n <= 1:
+        return 1
+    return 1 << (n.bit_length() - 1)
+
+
+def _clamp_2d_tile(
+    tile: tuple[int, int], device: Any, *, prefer_inner: bool = True
+) -> tuple[int, int]:
+    """Clamp a concrete ``(in_wg, out_wg)`` tile to ``device`` work-group limits."""
+    in_wg, out_wg = max(1, int(tile[0])), max(1, int(tile[1]))
+    resolved = _resolve_device_object(device)
+    if resolved is None:
+        return (in_wg, out_wg)
+    max_wg = getattr(resolved, "max_work_group_size", None)
+    if not (isinstance(max_wg, int) and max_wg >= 1):
+        max_wg = None
+    if max_wg is not None and max_wg <= 1:
+        return (1, 1)
+    max_items = getattr(resolved, "max_work_item_sizes", None)
+    max_l0: int | None = None
+    max_l1: int | None = None
+    if isinstance(max_items, Sequence) and not isinstance(max_items, str | bytes):
+        if len(max_items) >= 1 and isinstance(max_items[0], int):
+            max_l0 = max(1, int(max_items[0]))
+        if len(max_items) >= 2 and isinstance(max_items[1], int):
+            max_l1 = max(1, int(max_items[1]))
+    if prefer_inner:
+        if max_l0 is not None and in_wg > max_l0:
+            in_wg = _prev_pow2(max_l0)
+        out_lim = max_l0 if in_wg == 1 else max_l1
+        if out_lim is not None and out_wg > out_lim:
+            out_wg = _prev_pow2(out_lim)
+    else:
+        if max_l0 is not None and out_wg > max_l0:
+            out_wg = _prev_pow2(max_l0)
+        in_lim = max_l0 if out_wg == 1 else max_l1
+        if in_lim is not None and in_wg > in_lim:
+            in_wg = _prev_pow2(in_lim)
+    if max_wg is not None and in_wg * out_wg > max_wg:
+        if prefer_inner:
+            if out_wg > 1:
+                budget = max_wg // in_wg
+                out_wg = _prev_pow2(budget) if budget >= 2 else 1
+            if in_wg * out_wg > max_wg and in_wg > 1:
+                budget = max_wg // out_wg
+                in_wg = _prev_pow2(budget) if budget >= 2 else 1
+        else:
+            if in_wg > 1:
+                budget = max_wg // out_wg
+                in_wg = _prev_pow2(budget) if budget >= 2 else 1
+            if in_wg * out_wg > max_wg and out_wg > 1:
+                budget = max_wg // in_wg
+                out_wg = _prev_pow2(budget) if budget >= 2 else 1
+    return (in_wg, out_wg)
+
+
+def _apply_wg_tile(
+    base: Schedule,
+    loops: tuple[Any, ...],
+    tile: tuple[int, int],
+    *,
+    prefer_inner: bool = True,
+) -> Schedule:
+    """Apply concrete ``(in_wg, out_wg)`` work-group packing onto ``base``."""
+    in_wg, out_wg = int(tile[0]), int(tile[1])
+    if len(loops) == 1:
+        (outer,) = loops
+        if out_wg <= 1:
+            return base.on_groups(outer)
+        return (
+            base.split(outer, out_wg)
+            .on_groups(outer.outer, axis=0)
+            .on_items(outer.inner, axis=0)
+        )
+    outer, inner = loops
+    if in_wg <= 1 and out_wg <= 1:
+        return base.on_groups(outer)
+    if in_wg <= 1 and out_wg > 1:
+        return (
+            base.split(outer, out_wg)
+            .on_groups(outer.outer, axis=0)
+            .on_items(outer.inner, axis=0)
+        )
+    if in_wg > 1 and out_wg <= 1:
+        if prefer_inner:
+            return (
+                base.split(inner, in_wg)
+                .on_groups(inner.outer, axis=0)
+                .on_groups(outer, axis=1)
+                .on_items(inner.inner, axis=0)
+            )
+        return (
+            base.split(inner, in_wg)
+            .on_groups(outer, axis=0)
+            .on_groups(inner.outer, axis=1)
+            .on_items(inner.inner, axis=0)
+        )
+    if prefer_inner:
+        return (
+            base.split(outer, out_wg)
+            .split(inner, in_wg)
+            .on_groups(inner.outer, axis=0)
+            .on_groups(outer.outer, axis=1)
+            .on_items(inner.inner, axis=0)
+            .on_items(outer.inner, axis=1)
+        )
+    return (
+        base.split(outer, out_wg)
+        .split(inner, in_wg)
+        .on_groups(outer.outer, axis=0)
+        .on_groups(inner.outer, axis=1)
+        .on_items(outer.inner, axis=0)
+        .on_items(inner.inner, axis=1)
+    )
+
 #: Iname tags that impose no order: two instances differing only in such an
 #: iname may run in either order, or at the same time. ``ilp`` and ``vec`` are
 #: among them although neither is launched in parallel: loopy runs such a loop
@@ -4019,6 +4172,7 @@ class Schedule:
         self._storage_binding = object()
         self._launch_cache: weakref.WeakKeyDictionary[Any, dict[Any, Any]] | None = None
         self._host_launch_cache: dict[Any, Any] | None = None
+        self._workgroup_plan: _WorkgroupPlan | None = None
         #: The term the kernel's body traces, which postconditions, cited
         #: theorems and ``trace-faithful`` are about (:attr:`traced`), and the
         #: term the schedule compiles, the same unless a math step rewrote it
@@ -4260,12 +4414,28 @@ class Schedule:
         From its kernel, which is never a schedule, since a schedule built
         from one is built from its kernel; see the class.
         """
-        out = Schedule(
-            schedule._source,
-            target=schedule._target if target is None else target,
-            sizes=dict(schedule._sizes) if sizes is None else sizes,
-        )
-        out = _replaying(out, schedule._steps, schedule._steps_at)
+        plan = schedule._workgroup_plan
+        if plan is not None:
+            base = Schedule(
+                plan.base._source,
+                target=schedule._target if target is None else target,
+                sizes=dict(schedule._sizes) if sizes is None else sizes,
+            )
+            base = _replaying(base, plan.base._steps, plan.base._steps_at)
+            loops_arg = plan.loops if len(plan.loops) > 1 else plan.loops[0]
+            out = base.parallel_for(
+                loops_arg,
+                device=plan.device if plan.device is not None else "auto",
+                prefer_inner=plan.prefer_inner,
+                fallback=plan.fallback,
+            )
+        else:
+            out = Schedule(
+                schedule._source,
+                target=schedule._target if target is None else target,
+                sizes=dict(schedule._sizes) if sizes is None else sizes,
+            )
+            out = _replaying(out, schedule._steps, schedule._steps_at)
         if schedule._examples is not None:
             out = out.example(**schedule._examples)
         self.__dict__.update(out.__dict__)
@@ -4278,6 +4448,7 @@ class Schedule:
         other._storage_binding = object()
         other._launch_cache = None
         other._host_launch_cache = None
+        other._workgroup_plan = None
         return other
 
     def _draft(self) -> _Draft:
@@ -4444,10 +4615,12 @@ class Schedule:
         ``schedule.compiled()`` for a C schedule: numpy arrays in, used as
         they are, the build kept between calls.
         """
-        from loopty.compiled import Compiled, PolymorphicCompiled
+        from loopty.compiled import AdaptiveCompiled, Compiled, PolymorphicCompiled
 
         if getattr(self._source, "is_generic", False):
             return PolymorphicCompiled(self, queue)
+        if self._workgroup_plan is not None and self._target == "opencl":
+            return AdaptiveCompiled(self, queue)
         return Compiled(self, queue)
 
     def launch(
@@ -4550,6 +4723,19 @@ class Schedule:
         specialized_source = self._source.specialize(mapping, **bindings)
         if specialized_source is self._source:
             return self
+        if self._workgroup_plan is not None:
+            plan = self._workgroup_plan
+            base_spec = plan.base.specialize(mapping, **bindings)
+            loops_arg = plan.loops if len(plan.loops) > 1 else plan.loops[0]
+            out = base_spec.parallel_for(
+                loops_arg,
+                device=plan.device if plan.device is not None else "auto",
+                prefer_inner=plan.prefer_inner,
+                fallback=plan.fallback,
+            )
+            if self._examples is not None:
+                out = out.example(**self._examples)
+            return out
         out = Schedule(
             specialized_source,
             target=self._target,
@@ -4585,52 +4771,193 @@ class Schedule:
 
     def parallel_for(
         self,
-        loop: Any,
+        loops: Any,
         *,
         device: Any = None,
-        local_size: int | None = None,
+        local_size: int | Sequence[int] | None = None,
+        prefer_inner: bool = True,
+        fallback: str = "shrink",
     ) -> Schedule:
-        """Schedule ``loop`` adaptively for ``device`` (CPU vs GPU work-group size).
+        """Schedule one loop or a 2D ``(outer, inner)`` pair for OpenCL work-groups.
 
-        * On a CPU device, when ``local_size == 1``, or when neither ``device``
-          nor ``local_size`` is given, applies ``on_groups(loop)``.
+        Single-loop form ``parallel_for(loop, ...)``:
+
+        * On a CPU device (``device="cpu"`` or ``CL_DEVICE_TYPE_CPU``), when
+          ``local_size == 1``, or when neither ``device`` nor ``local_size`` is
+          given, applies ``on_groups(loop)``.
         * On a GPU device (or when ``local_size > 1``), clamps ``wg`` to
           ``device.max_work_group_size`` (largest power of two fitting) and
           applies ``split(loop, wg).on_groups(loop.outer).on_items(loop.inner)``.
-        ``device`` may be a ``pyopencl.Device``, ``CommandQueue``, or ``Context``.
+        * When ``device="auto"`` and ``local_size is None``, eagerly checks
+          independence of ``loop`` via isl and attaches an adaptive
+          work-group plan so :meth:`compiled` returns
+          :class:`~loopty.compiled.AdaptiveCompiled`.
+
+        Two-loop form ``parallel_for((outer, inner), ...)``:
+
+        * Eagerly verifies independence of **both** ``outer`` and ``inner``
+          symbolically via isl at schedule construction time, raising
+          :class:`IllegalCast` immediately for dependent loop nests.
+        * Uses an affine 2D split mapping (with ``prefer_inner=True`` placing
+          ``inner`` on ``l.0`` for coalesced memory access and ``outer`` on
+          ``l.1`` to fill warps/wavefronts when ``inner`` is small).
+        * ``local_size``, when given as a 2-tuple, follows the order of
+          ``loops``: ``(outer_wg, inner_wg)`` (or ``1`` as shorthand for
+          ``(1, 1)``), building the concrete 2D-packed schedule directly
+          (clamped to ``device`` limits when a device/queue/context is passed).
+        * On a CPU device (``device="cpu"`` or ``CL_DEVICE_TYPE_CPU``) with
+          ``local_size=None``, packs ``(1, 1)`` → ``on_groups(outer)`` so
+          ``inner`` stays sequential for cache locality and SIMD.
+        * When ``device="auto"`` or ``local_size is None`` on a non-CPU
+          target, attaches an adaptive work-group plan so :meth:`compiled`
+          returns :class:`~loopty.compiled.AdaptiveCompiled` and
+          :meth:`launch` selects and caches portable tiles per runtime extents.
+
+        ``device`` may be ``None``, ``"auto"``, ``"cpu"``, or a
+        ``pyopencl.Device``, ``CommandQueue``, or ``Context``.
+        ``fallback`` may be ``"shrink"`` (default) or ``"error"``.
         """
-        if local_size is not None and (
-            not isinstance(local_size, int)
-            or isinstance(local_size, bool)
-            or local_size < 1
-        ):
+        if fallback not in ("shrink", "error"):
             raise ValueError(
-                f"local_size must be a positive integer, got {local_size!r}"
+                f"fallback must be 'shrink' or 'error', got {fallback!r}"
             )
-        resolved_device = device
-        if resolved_device is not None:
-            if hasattr(resolved_device, "device"):
-                resolved_device = resolved_device.device
-            elif hasattr(resolved_device, "devices") and resolved_device.devices:
-                resolved_device = resolved_device.devices[0]
-        is_cpu = False
-        if resolved_device is not None:
-            dev_type = getattr(resolved_device, "type", 0)
-            # OpenCL CL_DEVICE_TYPE_CPU == 1 << 1 == 2
-            is_cpu = bool(dev_type & 2)
-        if local_size is not None:
-            wg = local_size
-        elif is_cpu or resolved_device is None:
-            wg = 1
+        if isinstance(device, str) and device not in ("auto", "cpu"):
+            raise ValueError(
+                f"device string must be 'auto' or 'cpu', got {device!r}"
+            )
+        if isinstance(loops, Sequence) and not isinstance(loops, str | bytes | Handle):
+            loop_tuple = tuple(loops)
+            if len(loop_tuple) == 0:
+                raise ValueError("parallel_for() requires at least one loop")
+            if len(loop_tuple) > 2:
+                raise ValueError(
+                    f"parallel_for() supports 1 or 2 loops, got {len(loop_tuple)}"
+                )
         else:
-            wg = 64
-        if resolved_device is not None and wg > 1:
-            max_wg = getattr(resolved_device, "max_work_group_size", None)
-            if isinstance(max_wg, int) and max_wg >= 1 and wg > max_wg:
-                wg = 1 << (max_wg.bit_length() - 1)
-        if wg <= 1:
-            return self.on_groups(loop)
-        return self.split(loop, wg).on_groups(loop.outer).on_items(loop.inner)
+            loop_tuple = (loops,)
+
+        resolved_device = _resolve_device_object(device)
+        is_cpu = _is_cpu_device(device)
+
+        if len(loop_tuple) == 1:
+            (loop,) = loop_tuple
+            ls_1d: int | None
+            if local_size is None:
+                ls_1d = None
+            elif isinstance(local_size, Sequence) and not isinstance(
+                local_size, str | bytes
+            ):
+                if len(local_size) != 1:
+                    raise ValueError(
+                        "local_size for a 1D parallel_for must be a positive "
+                        f"integer or 1-tuple, got {local_size!r}"
+                    )
+                val = local_size[0]
+                if not isinstance(val, int) or isinstance(val, bool) or val < 1:
+                    raise ValueError(
+                        f"local_size must be a positive integer, got {local_size!r}"
+                    )
+                ls_1d = val
+            elif (
+                isinstance(local_size, int)
+                and not isinstance(local_size, bool)
+                and local_size >= 1
+            ):
+                ls_1d = local_size
+            else:
+                raise ValueError(
+                    f"local_size must be a positive integer, got {local_size!r}"
+                )
+
+            if device == "auto" and ls_1d is None:
+                probe = self.on_groups(loop)
+                out = probe._clone()
+                out._workgroup_plan = _WorkgroupPlan(
+                    base=self,
+                    loops=(loop,),
+                    prefer_inner=prefer_inner,
+                    fallback=fallback,
+                    device="auto",
+                )
+                return out
+
+            if ls_1d is not None:
+                wg = ls_1d
+            elif is_cpu or resolved_device is None:
+                wg = 1
+            else:
+                wg = 64
+            if resolved_device is not None and wg > 1:
+                max_wg = getattr(resolved_device, "max_work_group_size", None)
+                if isinstance(max_wg, int) and max_wg >= 1 and wg > max_wg:
+                    wg = _prev_pow2(max_wg)
+            if wg <= 1:
+                return self.on_groups(loop)
+            return self.split(loop, wg).on_groups(loop.outer).on_items(loop.inner)
+
+        # 2D multi-axis parallel_for((outer, inner), ...)
+        outer, inner = loop_tuple
+        outer_iname = self._loop(outer, f"parallel_for(({outer!r}, {inner!r}))")
+        inner_iname = self._loop(inner, f"parallel_for(({outer!r}, {inner!r}))")
+        if outer_iname == inner_iname:
+            raise ValueError(
+                f"parallel_for(({outer!r}, {inner!r})) requires two distinct loops"
+            )
+
+        def _probe_2d() -> Schedule:
+            if prefer_inner:
+                return self.on_groups(inner, axis=0).on_groups(outer, axis=1)
+            return self.on_groups(outer, axis=0).on_groups(inner, axis=1)
+
+        if local_size is not None:
+            if (
+                isinstance(local_size, int)
+                and not isinstance(local_size, bool)
+                and local_size == 1
+            ):
+                out_wg, in_wg = 1, 1
+            elif (
+                isinstance(local_size, Sequence)
+                and not isinstance(local_size, str | bytes)
+                and len(local_size) == 2
+                and all(
+                    isinstance(v, int) and not isinstance(v, bool) and v >= 1
+                    for v in local_size
+                )
+            ):
+                # Convention: local_size matches loops order = (outer_wg, inner_wg)
+                out_wg, in_wg = int(local_size[0]), int(local_size[1])
+            else:
+                raise ValueError(
+                    "for 2D parallel_for((outer, inner), ...), local_size must be "
+                    "a (outer_wg, inner_wg) pair of positive integers, 1, or None; "
+                    f"got {local_size!r}"
+                )
+            tile = _clamp_2d_tile(
+                (in_wg, out_wg), resolved_device, prefer_inner=prefer_inner
+            )
+            if tile[0] <= 1:
+                # Verify independence of BOTH outer and inner eagerly via isl
+                # even though the concrete schedule keeps inner sequential.
+                _probe_2d()
+            return _apply_wg_tile(
+                self, (outer, inner), tile, prefer_inner=prefer_inner
+            )
+
+        # local_size is None: eagerly check independence of BOTH loops via isl.
+        probe = _probe_2d()
+        if is_cpu:
+            return self.on_groups(outer)
+
+        out = probe._clone()
+        out._workgroup_plan = _WorkgroupPlan(
+            base=self,
+            loops=(outer, inner),
+            prefer_inner=prefer_inner,
+            fallback=fallback,
+            device=device,
+        )
+        return out
 
     @property
     def cached(self) -> bool:
@@ -4745,6 +5072,19 @@ class Schedule:
         """
         if target == self._target:
             return self
+        if self._workgroup_plan is not None:
+            plan = self._workgroup_plan
+            base_ret = plan.base.retarget(target)
+            loops_arg = plan.loops if len(plan.loops) > 1 else plan.loops[0]
+            out = base_ret.parallel_for(
+                loops_arg,
+                device=plan.device if plan.device is not None else "auto",
+                prefer_inner=plan.prefer_inner,
+                fallback=plan.fallback,
+            )
+            if self._examples is not None:
+                out = out.example(**self._examples)
+            return out
         out = Schedule(self._source, target=target, sizes=dict(self._sizes))
         out._made_at = self._made_at
         out = _replaying(out, self._steps, self._steps_at)
@@ -4764,6 +5104,7 @@ class Schedule:
         # Example inputs change diagnostics and sampling, not the symbolic
         # kernel or its transformation evidence. Retargeting also uses this.
         other._storage_binding = self._storage_binding
+        other._workgroup_plan = self._workgroup_plan
         return other
 
     @property
