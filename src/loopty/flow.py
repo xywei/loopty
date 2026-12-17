@@ -1378,10 +1378,19 @@ def footprints(term: Term) -> tuple[Footprint, ...]:
                 return into_instances.apply_range(relation)
 
             sources, at = index_coordinates(indices, term.distinct_inputs, inames)
-            input_cells = padded(at) if sources else None
+            scope_vars = tuple(prim.Variable(name) for name in term.scope_of(array))
+            logical_indices = (*scope_vars, *indices) if scope_vars else indices
+            logical_at = (*scope_vars, *at) if scope_vars else at
+            input_cells = padded(logical_at) if sources else None
             out.append(
                 Footprint(
-                    stmt.id, index, array, kind, padded(indices), sources, input_cells
+                    stmt.id,
+                    index,
+                    array,
+                    kind,
+                    padded(logical_indices),
+                    sources,
+                    input_cells,
                 )
             )
     return tuple(out)
@@ -1488,10 +1497,18 @@ def definedness(
 
     named = statement_names(term)
     arrtype = term.array_types[array]
+    scope = term.scope_of(array)
+    scope_vars = tuple(prim.Variable(iname) for iname in scope)
     # one name per axis, the axes of a domain's points included, none a size
     avoid = _names_in(arrtype.shape_terms)
-    names = dimension_names(arrtype.ndim, avoid)
-    universe = cell_set(arrtype, names=names)
+    names = dimension_names(len(scope) + arrtype.ndim, avoid)
+    if scope:
+        base_cells = cell_set(arrtype, names=names[len(scope) :])
+        universe = base_cells.insert_dims(isl.dim_type.set, 0, len(scope))
+        for k, dim in enumerate(names[: len(scope)]):
+            universe = universe.set_dim_name(isl.dim_type.set, k, dim)
+    else:
+        universe = cell_set(arrtype, names=names)
     #: What cannot be listed, in words: every read, and every write.
     unlisted_reads: dict[str, list[str]] = {}
     unlisted_writes: list[str] = []
@@ -1550,7 +1567,8 @@ def definedness(
                 )
                 if writing:
                     continue
-            reached = access_relation(inames, domain, indices).range()
+            logical = (*scope_vars, *indices) if scope_vars else indices
+            reached = access_relation(inames, domain, logical).range()
             for k, dim in enumerate(names):
                 reached = reached.set_dim_name(isl.dim_type.set, k, dim)
             reached = _align(reached, universe.get_space())

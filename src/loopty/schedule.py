@@ -1079,6 +1079,16 @@ def _index_text(expr: Any, renaming: dict[str, Any], allowed: set[str]) -> str |
         return None
 
 
+def _scoped_indices(
+    term: Term, array: str, indices: Sequence[Any]
+) -> tuple[Any, ...]:
+    """Prepend enclosing scope loop variables for a ``ScopedTemp`` array."""
+    scope = term.scope_of(array)
+    if not scope:
+        return tuple(indices)
+    return (*(prim.Variable(name) for name in scope), *indices)
+
+
 def _same_cell(
     a: Stmt,
     b: Stmt,
@@ -1170,7 +1180,15 @@ def _dependences(
     # Select the statement ids only after computing this family relation.
     listed = [
         [
-            (kind, name, indices, part, _direct_axes(layout.coords[stmt.id], indices))
+            (
+                kind,
+                name,
+                indices,
+                part,
+                _direct_axes(
+                    layout.coords[stmt.id], _scoped_indices(term, name, indices)
+                ),
+            )
             for kind, name, indices, part in _accesses(stmt, term)
         ]
         for stmt in term.stmts
@@ -1210,8 +1228,8 @@ def _dependences(
                             _same_cell(
                                 a,
                                 b,
-                                a_indices,
-                                b_indices,
+                                _scoped_indices(term, a_array, a_indices),
+                                _scoped_indices(term, b_array, b_indices),
                                 layout,
                                 params,
                                 term.distinct_inputs,
@@ -1283,7 +1301,12 @@ def _updates(
                 continue
             relation = (
                 _same_cell(
-                    a, b, a.assignee.indices, b.assignee.indices, layout, params,
+                    a,
+                    b,
+                    _scoped_indices(term, array, a.assignee.indices),
+                    _scoped_indices(term, array, b.assignee.indices),
+                    layout,
+                    params,
                     term.distinct_inputs,
                 )
                 .intersect_domain(instances)
@@ -1356,7 +1379,12 @@ def _within_instances(
                 if len(r_indices) != len(w_indices):
                     continue
                 relation = _same_cell(
-                    stmt, stmt, r_indices, w_indices, layout, params
+                    stmt,
+                    stmt,
+                    _scoped_indices(term, r_array, r_indices),
+                    _scoped_indices(term, w_array, w_indices),
+                    layout,
+                    params,
                 ).intersect(identity)
                 if relation.is_empty():
                     continue
@@ -2154,6 +2182,70 @@ def _full_simd_lanes(entry, iname, width):
         if not domain.is_equal(whole):
             return False
     return True
+
+
+def _materialize_scoped_temps(
+    kernel: Any, term: Term, memory_overrides: Mapping[str, str]
+) -> Any:
+    """Update OpenCL address space and bounded shapes for ``ScopedTemp`` arrays."""
+    if kernel is None or not term.scoped_temporaries:
+        return kernel
+    from loopty.backend import bounded_extents
+
+    entry = kernel.default_entrypoint
+    assumptions = entry.assumptions
+    temps = dict(entry.temporary_variables)
+    changed = False
+    for st in term.scoped_temporaries:
+        tv = temps.get(st.name)
+        if tv is None:
+            continue
+        mem = memory_overrides.get(st.name, st.memory)
+        space = (
+            lp.AddressSpace.LOCAL if mem == "local" else lp.AddressSpace.PRIVATE
+        )
+        new_shape = tv.shape
+        if any(not isinstance(ext, int) for ext in st.typ.axes):
+            bounded = bounded_extents(assumptions, st.typ.axes)
+            if bounded is not None:
+                new_shape = bounded
+        else:
+            new_shape = tuple(max(1, int(ext)) for ext in st.typ.axes)
+        if tv.address_space != space or tv.shape != new_shape:
+            temps[st.name] = tv.copy(address_space=space, shape=new_shape)
+            changed = True
+    if not changed:
+        return kernel
+    return kernel.with_kernel(entry.copy(temporary_variables=temps))
+
+
+def _scoped_opencl_reason(kernel: Any, term: Term) -> str | None:
+    """Return why an OpenCL ``ScopedTemp`` cannot be built yet, or ``None``."""
+    if kernel is None or not term.scoped_temporaries:
+        return None
+    entry = kernel.default_entrypoint
+    touched: set[str] = set()
+    for insn in entry.instructions:
+        touched |= insn.dependency_names()
+        touched |= set(insn.assignee_var_names())
+    for st in term.scoped_temporaries:
+        if st.name not in touched:
+            continue
+        tv = entry.temporary_variables.get(st.name)
+        if tv is None:
+            continue
+        if tv.address_space not in (lp.AddressSpace.PRIVATE, lp.AddressSpace.LOCAL):
+            continue
+        if any(not isinstance(ext, int) for ext in (tv.shape or ())):
+            space_name = (
+                "local" if tv.address_space == lp.AddressSpace.LOCAL else "private"
+            )
+            return (
+                f"OpenCL {space_name} scratch array {st.name!r} has symbolic "
+                f"shape {tv.shape} without a finite constant bound; use "
+                "Const[int] or schedule.assume(... <= MAX)"
+            )
+    return None
 
 
 def _unbuildable_reason(draft: _Draft) -> str | None:
@@ -4137,7 +4229,19 @@ class Schedule:
         #: a read may see them; the first are not zeroed (#290).
         self._unseen: dict[str, Any] = {}
         self._kept: dict[str, tuple[str, str]] = {}
+        self._scoped_memory: dict[str, str] = {}
+        self._iname_origin: dict[str, str] = {}
         self._drop_unseen_zeros()
+        if self._target == "opencl" and self._term.scoped_temporaries:
+            self._kernel = _materialize_scoped_temps(
+                self._kernel, self._term, self._scoped_memory
+            )
+            self._code = _materialize_scoped_temps(
+                self._code, self._term, self._scoped_memory
+            )
+            self._unbuildable = _scoped_opencl_reason(
+                self._code or self._kernel, self._term
+            )
 
     # {{{ plumbing
 
@@ -5242,6 +5346,10 @@ class Schedule:
                 )
             draft.reassoc.add(accumulated)
         draft.tags.update(inames)
+        if draft.target == "opencl" and self._term.scoped_temporaries:
+            self._check_local_scoped_tags(
+                draft.tags, self._iname_origin, text, recipe=recipe
+            )
         # the zeros of an array the program makes go where it is stored
         zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
         draft.tags.update(zeros)
@@ -8958,7 +9066,14 @@ class Schedule:
                 for other, stored in accesses:
                     if other != "write" or len(stored) != len(read):
                         continue
-                    pairs = _same_cell(stmt, stmt, read, stored, layout, self._params)
+                    pairs = _same_cell(
+                        stmt,
+                        stmt,
+                        _scoped_indices(term, array, read),
+                        _scoped_indices(term, array, stored),
+                        layout,
+                        self._params,
+                    )
                     pairs = pairs.intersect(isl.Map.identity(pairs.get_space()))
                     origin = self._origin.align_params(pairs.get_space())
                     pairs = pairs.align_params(origin.get_space()).intersect_domain(
@@ -9036,7 +9151,14 @@ class Schedule:
                     for index, value in zip(stored, at, strict=True)
                 }
                 to_producer = (
-                    _same_cell(reader, producer, at, stored, layout, params)
+                    _same_cell(
+                        reader,
+                        producer,
+                        _scoped_indices(term, array, at),
+                        _scoped_indices(term, array, stored),
+                        layout,
+                        params,
+                    )
                     .intersect_domain(instances)
                     .intersect_range(instances)
                 )
@@ -9051,7 +9173,14 @@ class Schedule:
                         if written != read or len(cells) != len(moved):
                             continue
                         same = (
-                            _same_cell(reader, writer, moved, cells, layout, params)
+                            _same_cell(
+                                reader,
+                                writer,
+                                _scoped_indices(term, read, moved),
+                                _scoped_indices(term, written, cells),
+                                layout,
+                                params,
+                            )
                             .intersect_domain(instances)
                             .intersect_range(instances)
                         )
@@ -10192,7 +10321,20 @@ class Schedule:
                 f"{type(condition).__name__} {condition!r}"
             )
         root = condition.root
-        if root is not self._source and _term_of(root) is not self._term:
+        source_origin = getattr(self._source, "_origin", None)
+        root_origin = getattr(root, "_origin", None)
+        same_family = (
+            root is self._source
+            or _term_of(root) is self._term
+            or (source_origin is not None and root is source_origin)
+            or (root_origin is not None and root_origin is self._source)
+            or (
+                source_origin is not None
+                and root_origin is not None
+                and source_origin is root_origin
+            )
+        )
+        if not same_family:
             raise ValueError(
                 f"assume({condition!r}) is a condition of the sizes of "
                 f"{getattr(root, '__name__', None) or _term_of(root).name}, and "
@@ -10228,6 +10370,13 @@ class Schedule:
         )
         other._kernel = _transformed(self._kernel, lp.assume, text)
         other._code = _transformed(self._code, lp.assume, text)
+        if self._target == "opencl" and self._term.scoped_temporaries:
+            other._kernel = _materialize_scoped_temps(
+                other._kernel, self._term, other._scoped_memory
+            )
+            other._code = _materialize_scoped_temps(
+                other._code, self._term, other._scoped_memory
+            )
         recipe = ("assume", (condition,), {})
         fact = Fact(
             id=self._fact_id("assumption", (*self._steps, recipe), target=False),
@@ -10253,8 +10402,126 @@ class Schedule:
         other._steps = (*self._steps, recipe)
         other._steps_at = (*self._steps_at, _called_at())
         other._history = (*self._history, f"assume({shown})")
+        if self._target == "opencl" and self._term.scoped_temporaries:
+            other._refresh_scoped_buildability(f"assume({shown})", recipe)
         other._bind_exchange(unchanged_order_from=self)
         return other
+
+    def set_memory(self, array: Any, memory: str) -> Schedule:
+        """Override the memory space of a ``scratch(...)`` array.
+
+        ``memory`` is ``"auto"``, ``"private"``, or ``"local"`` (OpenCL
+        work-group local memory). On OpenCL, a ``"local"`` scratch array is
+        shared across work-items in each work-group, so loops in its enclosing
+        scope may run on groups (``on_groups``) or sequentially, never on
+        work-items (``l.*``).
+        """
+        if memory not in ("auto", "private", "local"):
+            raise ValueError(
+                f"set_memory() memory must be 'auto', 'private' or 'local', "
+                f"got {memory!r}"
+            )
+        text = f"set_memory({array!r}, {memory!r})"
+        name = self._array(array, text)
+        scoped = self._term.scoped_temp(name)
+        if scoped is None:
+            raise ValueError(
+                f"{text}: {self._shown_array(name)} is not a scratch(...) array"
+            )
+        recipe = ("set_memory", (array, memory), {})
+        other = self._clone()
+        other._scoped_memory = {**self._scoped_memory, name: memory}
+        if self._target == "opencl":
+            if memory == "local":
+                other._check_local_scoped_tags(
+                    other._tags, other._iname_origin, text, recipe=None
+                )
+            other._kernel = _materialize_scoped_temps(
+                other._kernel, self._term, other._scoped_memory
+            )
+            other._code = _materialize_scoped_temps(
+                other._code, self._term, other._scoped_memory
+            )
+        other._steps = (*self._steps, recipe)
+        other._steps_at = (*self._steps_at, _called_at())
+        other._history = (*self._history, text)
+        if self._target == "opencl":
+            other._refresh_scoped_buildability(text, recipe)
+        other._bind_exchange(unchanged_order_from=self)
+        return other
+
+    def _check_local_scoped_tags(
+        self,
+        tags: Mapping[str, str],
+        iname_origin: Mapping[str, str],
+        text: str,
+        *,
+        recipe: tuple[str, tuple, dict] | None,
+    ) -> None:
+        """Refuse mapping a ``local`` scratch's scope loop onto work-items ``l.*``."""
+        for st in self._term.scoped_temporaries:
+            mem = self._scoped_memory.get(st.name, st.memory)
+            if mem != "local" or not st.scope:
+                continue
+            for iname, tag in tags.items():
+                if not tag.startswith("l."):
+                    continue
+                origin = iname_origin.get(iname, iname)
+                if origin in st.scope:
+                    shown = self._shown_array(st.name)
+                    message = (
+                        f"{text} illegal: local scratch array {shown} is scoped to "
+                        f"{st.scope}, so {self._shown(iname)} cannot be tagged {tag!r} "
+                        "(work-items in one work-group share local memory); map the "
+                        "scope loop to groups with on_groups(...) or use "
+                        "memory='private'"
+                    )
+                    if recipe is None:
+                        raise ValueError(message)
+                    raise IllegalCast(
+                        message,
+                        witness=None,
+                        fact=self._fact(
+                            "local-scope",
+                            f"local scratch {shown} is not shared across work-items "
+                            "of its enclosing scope",
+                            status="refuted",
+                            witness=None,
+                            detail=message,
+                            step=recipe,
+                            reason=message,
+                            about=st.name,
+                        ),
+                    )
+
+    def _refresh_scoped_buildability(
+        self, text: str, recipe: tuple[str, tuple, dict]
+    ) -> None:
+        """Re-evaluate OpenCL buildability for scoped scratch bounds and memory."""
+        reason = _scoped_opencl_reason(self._code or self._kernel, self._term)
+        if (
+            reason is None
+            and self._unbuildable
+            and "scratch array" in self._unbuildable
+        ):
+            self._unbuildable = None
+            self._facts = tuple(f for f in self._facts if f.kind != "buildable")
+        elif reason is not None and reason != self._unbuildable:
+            self._unbuildable = reason
+            self._facts = (
+                *(f for f in self._facts if f.kind != "buildable"),
+                self._fact(
+                    "buildable",
+                    f"{self._target} code can be generated for "
+                    f"{self._term.name} after {text}",
+                    status="refuted",
+                    witness=None,
+                    detail=reason,
+                    step=recipe,
+                    oracle="loopy-target",
+                    reason=reason,
+                ),
+            )
 
     def _condition_wanted(self, condition: str) -> str:
         """Why a string is refused by :meth:`assume`, with it written in handles."""
@@ -10716,6 +10983,13 @@ class Schedule:
         other._reindex = reindex
         other._order = list(draft.order)
         other._tags = dict(draft.tags)
+        if draft.children:
+            origins = dict(self._iname_origin)
+            for parent, kids in draft.children.items():
+                root_origin = origins.get(parent, parent)
+                for kid in kids:
+                    origins[kid] = root_origin
+            other._iname_origin = origins
         other._kernel = _transformed(
             draft.kernel,
             _with_priority,
@@ -10821,6 +11095,10 @@ class Schedule:
             reason = draft.unbuildable or self._unbuildable
         else:
             reason = _unbuildable_reason(draft)
+            if reason is None and draft.target == "opencl":
+                reason = _scoped_opencl_reason(
+                    other._code or other._kernel, self._term
+                )
             for iname, tag in draft.tags.items():
                 if reason or tag not in _C_SIMD_TAGS:
                     continue

@@ -192,6 +192,7 @@ from loopty.term import (
     Reduction,
     Requirement,
     Scope,
+    ScopedTemp,
     Stmt,
     Term,
     declared_layout,
@@ -1470,6 +1471,7 @@ class _Composer:
         self.reflected: list[tuple[str, Any]] = []
         self.made: dict[str, _Made] = {}
         self.kernel_locals: list[str] = []
+        self.scoped_temporaries: list[ScopedTemp] = []
         #: Every program array something has written so far, with what wrote
         #: it first: a call, or the ``Arr.zeros_like`` that made it.
         self.writers: dict[str, str] = {}
@@ -1879,6 +1881,15 @@ class _Composer:
         for name in _own_names(term):
             if name not in names and name not in exprs:
                 names[name] = self.fresh(name)
+        for st in term.scoped_temporaries:
+            self.scoped_temporaries.append(
+                ScopedTemp(
+                    name=names[st.name],
+                    typ=_rename_type(st.typ, names, exprs),
+                    scope=tuple(names[iname] for iname in st.scope),
+                    memory=st.memory,
+                )
+            )
         for symbol, expr in term.reflected:
             spelled = _reflected_spelling(rename_expr(expr, names, exprs))
             names[symbol] = self.fresh(spelled or symbol)
@@ -2801,6 +2812,10 @@ class _Composer:
             temporaries=(
                 *((name, _rename_type(t, {}, resolved)) for name, t in temporaries),
                 *flags,
+            ),
+            scoped_temporaries=tuple(
+                dataclasses.replace(st, typ=_rename_type(st.typ, {}, resolved))
+                for st in self.scoped_temporaries
             ),
             offsets=tuple(self.layout.items()),
             where=self.recorder.where,

@@ -72,6 +72,7 @@ _EXPORTS = {
     "Reduction": "loopty.term",
     "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
+    "ScopedTemp": "loopty.term",
     "Sigma": "loopty.domain",
     "Stmt": "loopty.term",
     "Table": "loopty.table",
@@ -90,6 +91,7 @@ _EXPORTS = {
     "reduce_sum": "loopty.reduction",
     "running_max": "loopty.streaming",
     "scope": "loopty.handles",
+    "scratch": "loopty.arr",
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
@@ -125,6 +127,7 @@ __all__ = [
     "Reduction",
     "Rows",
     "Schedule",
+    "ScopedTemp",
     "Sigma",
     "Stmt",
     "Table",
@@ -144,6 +147,7 @@ __all__ = [
     "reduce_sum",
     "running_max",
     "scope",
+    "scratch",
     "table",
     "tested",
     "trace",
@@ -192,7 +196,7 @@ class _Package(ModuleType):
 sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
-    from loopty.arr import Arr, Ragged, Scratch
+    from loopty.arr import Arr, Ragged, Scratch, scratch
     from loopty.compiled import Rows
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
@@ -207,7 +211,7 @@ if TYPE_CHECKING:
     from loopty.specialize import Const, DType
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
-    from loopty.term import Access, ArrType, Reduction, Stmt, Term
+    from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.tested import tested
     from loopty.trace import TraceError, trace, when
     from loopty.typing import facts_for

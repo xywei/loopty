@@ -197,8 +197,11 @@ def _phase_terms(
 
     promoted: list[tuple[str, ArrType, bool]] = []
     promoted_names: set[str] = set()
+    scoped_names = {st.name for st in term.scoped_temporaries}
     all_stmt_ids = {s.id for s in term.stmts}
     for tname, ttype in term.temporaries:
+        if tname in scoped_names:
+            continue
         if (
             isinstance(ttype, ArrType)
             and ttype.domain is None
@@ -270,6 +273,9 @@ def _phase_terms(
             for tname, ttype in term.temporaries
             if tname not in promoted_names and tname in referenced
         )
+        p_scoped = tuple(
+            st for st in term.scoped_temporaries if st.name in referenced
+        )
 
         # Collect sizes mentioned by phase params, temps, or statements
         p_size_names: set[str] = set()
@@ -311,6 +317,7 @@ def _phase_terms(
                 name=f"{term.name}_phase_{p_idx}",
                 params=tuple(p_params),
                 temporaries=p_temps,
+                scoped_temporaries=p_scoped,
                 sizes=p_sizes,
                 stmts=tuple(p_stmts),
                 post=None,

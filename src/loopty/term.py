@@ -45,6 +45,7 @@ __all__ = [
     "Reduction",
     "Requirement",
     "Scope",
+    "ScopedTemp",
     "Stmt",
     "Term",
     "commutes",
@@ -780,6 +781,32 @@ class Call:
 
 
 @dataclass(frozen=True)
+class ScopedTemp:
+    """A scratch array declared with ``scratch(...)``, scoped to enclosing loops.
+
+    Logically fresh on every iteration of ``scope`` (enclosing loop inames,
+    outermost first; ``()`` for a top-level ``scratch(...)``). Two accesses to
+    ``name`` touch the same logical cell only when their ``scope`` iteration
+    vectors match, so distinct iterations of any loop in ``scope`` carry zero
+    dependence through ``name``.
+
+    ``memory`` is ``"auto"``, ``"private"``, or ``"local"``.
+    """
+
+    name: str
+    typ: ArrType
+    scope: tuple[str, ...] = ()
+    memory: str = "auto"
+
+    def __post_init__(self) -> None:
+        if self.memory not in ("auto", "private", "local"):
+            raise ValueError(
+                f"ScopedTemp memory must be 'auto', 'private', or 'local', "
+                f"got {self.memory!r}"
+            )
+
+
+@dataclass(frozen=True)
 class Term:
     """A traced kernel.
 
@@ -888,6 +915,10 @@ class Term:
     #: The temporaries a kernel declares ``Scratch[...]``: its own arrays, which
     #: no caller passes and which it reads only where it wrote them.
     scratch: tuple[str, ...] = ()
+    #: Loop-scoped (or top-level) scratch arrays declared via ``scratch(...)``.
+    #: Each entry is also listed in ``temporaries`` for its ``ArrType``, while
+    #: this record carries its enclosing ``scope`` and ``memory`` preference.
+    scoped_temporaries: tuple[ScopedTemp, ...] = ()
     offsets: tuple[tuple[str, str | None], ...] = ()
     where: str = ""
     temporaries_like: tuple[tuple[str, str], ...] = ()
@@ -1115,6 +1146,18 @@ class Term:
             if stmt.id == stmt_id:
                 return stmt
         raise KeyError(stmt_id)
+
+    def scoped_temp(self, name: str) -> ScopedTemp | None:
+        """The :class:`ScopedTemp` record for ``name``, or ``None``."""
+        for temp in self.scoped_temporaries:
+            if temp.name == name:
+                return temp
+        return None
+
+    def scope_of(self, name: str) -> tuple[str, ...]:
+        """Enclosing loop inames scoping ``name``, or ``()`` if not loop-scoped."""
+        temp = self.scoped_temp(name)
+        return () if temp is None else temp.scope
 
 
 # {{{ sorts that are free names

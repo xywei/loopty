@@ -8,7 +8,7 @@ from a failed check: failures never select a weaker implementation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,26 +48,56 @@ class StorageResult:
     evidence_limit: str | None = None
 
 
-def _bounded_shape(request: WindowRequest) -> tuple[int, ...] | None:
-    """OpenCL private and local arrays need a constant allocation bound."""
-    assumed = as_isl_set(request.kernel.default_entrypoint.assumptions)
-    shape = []
-    for extent in request.extents:
+def bounded_extents(
+    assumptions: Any, extents: Sequence[Any]
+) -> tuple[int, ...] | None:
+    """Resolve finite constant upper bounds for ``extents`` under ``assumptions``."""
+    from loopty.flow import NonAffine, expr_text, free_names
+
+    assumed = as_isl_set(assumptions)
+    shape: list[int] = []
+    for extent in extents:
         if isinstance(extent, int):
-            shape.append(extent)
+            # OpenCL C has no zero-sized array, including an always-empty row.
+            shape.append(max(1, extent))
             continue
-        if not isinstance(extent, p.Variable):
+        if isinstance(extent, p.Variable):
+            axis = assumed.find_dim_by_name(isl.dim_type.param, extent.name)
+            if axis < 0:
+                return None
+            values = assumed.move_dims(isl.dim_type.set, 0, isl.dim_type.param, axis, 1)
+            largest = values.dim_max_val(0)
+            if not largest.is_int():
+                return None
+            shape.append(max(1, int(largest.to_python())))
+            continue
+        try:
+            text = expr_text(extent, None, None)
+        except (NonAffine, TypeError, ValueError):
             return None
-        axis = assumed.find_dim_by_name(isl.dim_type.param, extent.name)
-        if axis < 0:
+        params = sorted(free_names(text))
+        if not params or any(
+            assumed.find_dim_by_name(isl.dim_type.param, name) < 0 for name in params
+        ):
             return None
-        values = assumed.move_dims(isl.dim_type.set, 0, isl.dim_type.param, axis, 1)
-        largest = values.dim_max_val(0)
+        head = f"[{', '.join(params)}] -> "
+        bound_set = isl.Set(f"{head}{{ [v_] : v_ = {text} }}")
+        bound_set = bound_set.align_params(assumed.get_space())
+        bound_set = bound_set.intersect_params(
+            assumed.align_params(bound_set.get_space())
+        )
+        largest = bound_set.dim_max_val(0)
         if not largest.is_int():
             return None
-        # OpenCL C has no zero-sized array, including an always-empty row.
         shape.append(max(1, int(largest.to_python())))
     return tuple(shape)
+
+
+def _bounded_shape(request: WindowRequest) -> tuple[int, ...] | None:
+    """OpenCL private and local arrays need a constant allocation bound."""
+    return bounded_extents(
+        request.kernel.default_entrypoint.assumptions, request.extents
+    )
 
 
 def lower_window(request: WindowRequest) -> StorageResult:
