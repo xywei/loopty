@@ -94,13 +94,17 @@ _EXPORTS = {
     "Where": "loopty.domain",
     "bench": "loopty.bench",
     "clear_tune_cache": "loopty.tune",
+    "compact": "loopty.algorithms",
+    "compact_indices": "loopty.algorithms",
     "compare_schedules": "loopty.bench",
+    "csr_bin": "loopty.algorithms",
     "declare_domain": "loopty.domain",
     "device_fingerprint": "loopty.tune",
     "dims": "lanky.terms",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
+    "last_event": "loopty.compiled",
     "layout": "loopty.layout",
     "let": "loopty.math",
     "library": "loopty.library",
@@ -109,6 +113,7 @@ _EXPORTS = {
     "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
     "running_max": "loopty.streaming",
+    "scan_sum": "loopty.algorithms",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
     "store": "loopty.arr",
@@ -172,13 +177,17 @@ __all__ = [
     "__version__",
     "bench",
     "clear_tune_cache",
+    "compact",
+    "compact_indices",
     "compare_schedules",
+    "csr_bin",
     "declare_domain",
     "device_fingerprint",
     "dims",
     "facts_for",
     "invalidate_checked",
     "kernel",
+    "last_event",
     "layout",
     "let",
     "library",
@@ -187,6 +196,7 @@ __all__ = [
     "reduce_min",
     "reduce_sum",
     "running_max",
+    "scan_sum",
     "scope",
     "scratch",
     "store",
@@ -251,6 +261,7 @@ if TYPE_CHECKING:
 
     from lanky.terms import Dim, dims
 
+    from loopty.algorithms import compact, compact_indices, csr_bin, scan_sum
     from loopty.arr import Ragged, RaggedFamily, scratch, store
     from loopty.bench import (
         BenchResult,
@@ -259,7 +270,7 @@ if TYPE_CHECKING:
         bench,
         compare_schedules,
     )
-    from loopty.compiled import Rows
+    from loopty.compiled import Rows, last_event
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope

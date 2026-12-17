@@ -61,8 +61,28 @@ __all__ = [
     "Rows",
     "SlowCall",
     "compiled_only",
+    "last_event",
     "on_a_device",
 ]
+
+
+#: Thread-local record of the calling thread's most recent OpenCL event across
+#: compiled launches and algorithm primitives.
+_LAST_EVENT_TLS = threading.local()
+
+
+def last_event() -> Any:
+    """Return the OpenCL ``cl.Event`` from the calling thread's last device op.
+
+    Updated by compiled kernel launches and :mod:`loopty.algorithms` device
+    primitives. Returns ``None`` on host calls or before any device launch on
+    the current thread.
+    """
+    return getattr(_LAST_EVENT_TLS, "event", None)
+
+
+def _set_last_event(event: Any) -> None:
+    _LAST_EVENT_TLS.event = event
 
 
 class SlowCall(UserWarning):
@@ -1325,6 +1345,7 @@ class Compiled:
     @last_event.setter
     def last_event(self, value: Any) -> None:
         self._tls.last_event = value
+        _set_last_event(value)
 
     @property
     def queue(self) -> Any:
@@ -2711,6 +2732,7 @@ class PolymorphicCompiled:
     @last_event.setter
     def last_event(self, value: Any) -> None:
         self._tls.last_event = value
+        _set_last_event(value)
 
     @property
     def queue(self) -> Any:
@@ -3067,6 +3089,7 @@ class AdaptiveCompiled:
     @last_event.setter
     def last_event(self, value: Any) -> None:
         self._tls.last_event = value
+        _set_last_event(value)
 
     @property
     def queue(self) -> Any:

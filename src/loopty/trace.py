@@ -1131,7 +1131,10 @@ class Tracer:
             np.complex128,
             np.int32,
             np.int64,
+            np.uint32,
+            np.uint64,
             np.int8,
+            np.uint8,
             np.bool_,
         ) or not storage.isnative:
             raise TraceError(f"unsupported scratch storage dtype {storage}")
