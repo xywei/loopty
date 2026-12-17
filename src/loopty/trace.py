@@ -5307,6 +5307,18 @@ class SymArr:
         self._refuse_whole(key, where, write=True)
         self._store(_index_tuple(key), value, where, frame_statement_text(frame))
 
+    def _store_at(
+        self, key: Any, value: Any, *, accumulate: bool, frame: Any
+    ) -> None:
+        """Write or accumulate ``value`` at ``key``, recording ``frame``'s location."""
+        where = _location(frame)
+        self.tracer._check_scoped_live(self.name, where)
+        key = _exact_key(key, self.tracer)
+        self._refuse_whole(key, where, write=True)
+        indices = _index_tuple(key)
+        rhs = self._read(indices, where) + value if accumulate else value
+        self._store(indices, rhs, where, frame_statement_text(frame))
+
     def _store(
         self, indices: tuple[Any, ...], value: Any, where: str, text: str = ""
     ) -> None:
@@ -5745,6 +5757,12 @@ def _truth_valued(value: Any, params: Mapping[str, Any]) -> bool:
         return _truth_valued(value.child, params)
     if isinstance(value, prim.Comparison | PropositionMixin):
         return True
+    if (
+        isinstance(value, prim.Call)
+        and isinstance(value.function, prim.Variable)
+        and value.function.name == "isfinite"
+    ):
+        return True
     if isinstance(value, prim.Subscript) and isinstance(value.aggregate, prim.Variable):
         typ = params.get(value.aggregate.name)
         return isinstance(typ, ArrType) and _holds_truth(typ.dtype)
@@ -6114,14 +6132,67 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
     operand_types = [_one_dtype(promotion.types(p)[0]) for p in node.parameters]
     operands = [_written(p) for p in node.parameters]
     shown = f"{name}({', '.join(operands)})"
-    if function.name in ("floor", "ceil", "atan2"):
+    if function.name in (
+        "bit_and",
+        "bit_or",
+        "bit_xor",
+        "lshift",
+        "rshift",
+        "popcount",
+        "clz",
+    ):
+        for operand, param, dtype in zip(
+            operands, node.parameters, operand_types, strict=True
+        ):
+            _, compiled = promotion.types(param)
+            effective = dtype if dtype is not None else compiled
+            if effective is not None and effective.kind not in "iu":
+                raise TraceError(
+                    f"{shown} at {where}: loopty.math.{name} requires integer "
+                    f"operands, not {effective} ({operand})"
+                )
+        if function.name in ("bit_and", "bit_or", "bit_xor", "lshift", "rshift"):
+            samples = [
+                sample
+                for param in node.parameters
+                for sample in promotion.types(param)[0] or ()
+                if isinstance(sample, np.integer)
+            ]
+            unsigned64 = [
+                sample
+                for sample in samples
+                if isinstance(sample, np.unsignedinteger)
+                and sample.dtype.itemsize == 8
+            ]
+            signed = [
+                sample for sample in samples if isinstance(sample, np.signedinteger)
+            ]
+            if unsigned64 and signed:
+                raise TraceError(
+                    f"{shown} at {where}: loopty.math.{name} mixes uint64 and "
+                    f"signed integer ({signed[0].dtype}); give both operands one sign"
+                )
+        if function.name in ("lshift", "rshift") and len(node.parameters) == 2:
+            shiftee, shift = node.parameters
+            if isinstance(shift, int) and not isinstance(shift, bool):
+                past = function.name == "lshift" and shift >= _SHIFT_WIDTH
+                if shift < 0 or past:
+                    native_shiftee = promotion.types(shiftee)[0]
+                    if native_shiftee and not _numpy_integer(native_shiftee):
+                        raise TraceError(
+                            f"{shown} at {where}: shift of a Python int by {shift} "
+                            "differs between Python and fixed-width 64-bit compiled "
+                            "integers"
+                        )
+        return
+    if function.name in ("floor", "ceil", "rint", "atan2"):
         for operand, dtype in zip(operands, operand_types, strict=True):
             if dtype is not None and dtype.kind == "c":
                 raise TraceError(
                     f"{shown} at {where}: numpy.{name} requires real operands; "
                     f"write real({operand}) to use its real part"
                 )
-    if function.name in ("erf", "erfc"):
+    if function.name in ("erf", "erfc", "exp1"):
         for operand, dtype in zip(operands, operand_types, strict=True):
             if dtype is not None and dtype.kind == "c":
                 raise TraceError(
@@ -6510,6 +6581,14 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
             return (node.numerator, node.denominator)
         if isinstance(node, prim.Comparison):
             return (node.left, node.right)
+        if (
+            isinstance(node, prim.Call)
+            and isinstance(node.function, prim.Variable)
+            and node.function.name
+            in ("bit_and", "bit_or", "bit_xor", "lshift", "rshift")
+            and len(node.parameters) == 2
+        ):
+            return tuple(node.parameters)
         return None
 
     def converted(node: Any, position: int) -> bool:

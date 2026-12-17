@@ -94,6 +94,7 @@ _EXPORTS = {
     "running_max": "loopty.streaming",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
+    "store": "loopty.arr",
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
@@ -152,6 +153,7 @@ __all__ = [
     "running_max",
     "scope",
     "scratch",
+    "store",
     "table",
     "tested",
     "trace",
@@ -200,7 +202,7 @@ class _Package(ModuleType):
 sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
-    from loopty.arr import Arr, Ragged, Scratch, scratch
+    from loopty.arr import Arr, Ragged, Scratch, scratch, store
     from loopty.compiled import Rows
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
