@@ -45,7 +45,7 @@ import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 #: When this process imported loopty, on the clock file times are kept in.
 #: A source file changed after it may not be the code the process runs,
@@ -62,6 +62,7 @@ _EXPORTS = {
     "ArrType": "loopty.term",
     "Const": "loopty.specialize",
     "DType": "loopty.specialize",
+    "Dim": "lanky.terms",
     "Distinct": "loopty.idx",
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
@@ -76,6 +77,7 @@ _EXPORTS = {
     "ParityReport": "loopty.inspect_tools",
     "Program": "loopty.kernel",
     "Ragged": "loopty.arr",
+    "RaggedFamily": "loopty.arr",
     "Reduction": "loopty.term",
     "RooflineEstimate": "loopty.bench",
     "Rows": "loopty.compiled",
@@ -86,11 +88,16 @@ _EXPORTS = {
     "Table": "loopty.table",
     "Term": "loopty.term",
     "TraceError": "loopty.trace",
+    "TuneCandidate": "loopty.tune",
+    "TuneResult": "loopty.tune",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
     "bench": "loopty.bench",
+    "clear_tune_cache": "loopty.tune",
     "compare_schedules": "loopty.bench",
     "declare_domain": "loopty.domain",
+    "device_fingerprint": "loopty.tune",
+    "dims": "lanky.terms",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
@@ -108,6 +115,7 @@ _EXPORTS = {
     "tested": "loopty.tested",
     "trace": "loopty.trace",
     "trace_launches": "loopty.launch_trace",
+    "tune": "loopty.tune",
     "upstream": "loopty.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when).
@@ -129,6 +137,7 @@ __all__ = [
     "CompareReport",
     "Const",
     "DType",
+    "Dim",
     "Scratch",
     "Distinct",
     "Fin",
@@ -144,6 +153,7 @@ __all__ = [
     "ParityReport",
     "Program",
     "Ragged",
+    "RaggedFamily",
     "Reduction",
     "RooflineEstimate",
     "Rows",
@@ -154,12 +164,17 @@ __all__ = [
     "Table",
     "Term",
     "TraceError",
+    "TuneCandidate",
+    "TuneResult",
     "UnbuildableSchedule",
     "Where",
     "__version__",
     "bench",
+    "clear_tune_cache",
     "compare_schedules",
     "declare_domain",
+    "device_fingerprint",
+    "dims",
     "facts_for",
     "invalidate_checked",
     "kernel",
@@ -177,6 +192,7 @@ __all__ = [
     "tested",
     "trace",
     "trace_launches",
+    "tune",
     "upstream",
     "when",
 ]
@@ -188,7 +204,14 @@ def __getattr__(name: str) -> Any:
     module = _EXPORTS.get(exported)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(importlib.import_module(module), exported)
+    mod = importlib.import_module(module)
+    if not hasattr(mod, exported):
+        if module == "lanky.terms" and exported in ("Dim", "dims"):
+            raise ImportError(
+                f"loopty.{name} requires lanky>=0.8.0 (missing {module}.{exported})"
+            )
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(mod, exported)
     globals()[name] = value
     return value
 
@@ -222,7 +245,11 @@ class _Package(ModuleType):
 sys.modules[__name__].__class__ = _Package
 
 if TYPE_CHECKING:
-    from loopty.arr import Arr, Ragged, Scratch, scratch
+    from typing import Annotated, TypeVar
+
+    from lanky.terms import Dim, dims
+
+    from loopty.arr import Ragged, RaggedFamily, scratch
     from loopty.bench import (
         BenchResult,
         CompareReport,
@@ -234,7 +261,6 @@ if TYPE_CHECKING:
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
     from loopty.handles import scope
-    from loopty.idx import Distinct, Fin
     from loopty.inspect_tools import InspectReport, OutputParity, ParityReport
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.launch_trace import LaunchRecord, LaunchTracer, trace_launches
@@ -245,13 +271,31 @@ if TYPE_CHECKING:
     from loopty.reduction import reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
-    from loopty.specialize import Const, DType
+    from loopty.specialize import DType
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.tested import tested
     from loopty.trace import TraceError, trace, when
+    from loopty.tune import (
+        TuneCandidate,
+        TuneResult,
+        clear_tune_cache,
+        device_fingerprint,
+        tune,
+    )
     from loopty.typing import facts_for
     from loopty.upstream import upstream
+
+    _ConstT = TypeVar("_ConstT")
+    Const = Annotated[_ConstT, "Const"]
+    # Dependent index/array annotation constructors accept symbolic value
+    # expressions (Dim, Fin[n + 1], RaggedSpec, DType) inside [...]; exposing
+    # them as Any keeps downstream kernel signatures clean under mypy/pyright
+    # while runtime constructors (Arr.zeros, Arr.ragged, Fin.loop) remain usable.
+    Arr: Any
+    Scratch: Any
+    Fin: Any
+    Distinct: Any
 
     sum = reduce_sum

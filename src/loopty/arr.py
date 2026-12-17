@@ -34,6 +34,7 @@ does not depend on which.
 
 from __future__ import annotations
 
+import keyword
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -54,6 +55,7 @@ __all__ = [
     "Dom",
     "LayoutError",
     "Ragged",
+    "RaggedFamily",
     "RaggedSpec",
     "Scratch",
     "scratch",
@@ -105,14 +107,29 @@ class LayoutError(IndexError):
         self.array = array
 
 
+def _validate_ragged_family(family: Any, *, caller: str) -> str:
+    """Validate a named count-free ragged family identifier."""
+    if not isinstance(family, str):
+        raise TypeError(
+            f"{caller} family name must be a string, got {type(family).__name__}"
+        )
+    if not family or not family.isidentifier() or keyword.iskeyword(family):
+        raise ValueError(
+            f"{caller} family name must be a valid non-empty Python identifier, "
+            f"got {family!r}"
+        )
+    return family
+
+
 @dataclass(frozen=True)
 class RaggedSpec:
-    """The written form ``Ragged``, ``Ragged["family"]``, or ``Ragged[starts]``.
+    """Written form ``Ragged``, ``Ragged("fam")``, ``Ragged["fam"]``, or ``Ragged[s]``.
 
     Declares a count-free ragged (CSR) fiber axis without requiring a separate
     per-row counts array parameter. ``family`` names a shared offset family
-    (or an explicit offsets parameter when it matches a parameter of the
-    kernel); ``None`` marks an anonymous family unique to the array parameter.
+    (or an explicit offsets parameter when ``explicit=True`` and it matches a
+    parameter of the kernel); ``None`` marks an anonymous family unique to the
+    array parameter.
     """
 
     family: str | None = None
@@ -126,43 +143,72 @@ class RaggedSpec:
         return f"Ragged[{self.family!r}]"
 
 
-class Ragged:
+class _RaggedType:
     """A count-free CSR ragged fiber axis: ``Arr[Fin[n], Ragged, Real]``.
 
     * ``Ragged``: an anonymous ragged axis whose row starts are carried by
       :class:`~loopty.compiled.Rows` or :meth:`Arr.ragged`.
+    * ``Ragged("family")`` / ``RaggedFamily("family")``: a typed count-free
+      ragged family token usable directly as an axis (``Arr[Fin[n], pairs,
+      Real]``) or inside ``Ragged[pairs]``, always with ``explicit=False``.
     * ``Ragged["family"]``: a named ragged family shared across multiple
       ragged arguments (e.g. ``col`` and ``val`` sharing one CSR ``offsets``).
-    * ``Ragged[starts]``: a ragged axis tied to a named family or an explicit
-      offsets parameter ``starts: Arr[Fin[n + 1], Nat]``.
+    * ``Ragged[starts]``: a ragged axis tied to an explicit offsets parameter
+      ``starts: Arr[Fin[n + 1], Nat]`` (or preserving ``explicit=False`` when
+      ``starts`` is a :class:`RaggedSpec`).
     """
 
-    def __class_getitem__(cls, item: Any) -> RaggedSpec:
+    def __call__(self, family: str) -> RaggedSpec:
+        name = _validate_ragged_family(family, caller="Ragged(...)")
+        return RaggedSpec(family=name, explicit=False)
+
+    def __getitem__(self, item: Any) -> RaggedSpec:
+        if isinstance(item, RaggedSpec):
+            return item
         if isinstance(item, str):
-            if not item.isidentifier():
-                raise ValueError(
-                    f"Ragged[...] family name must be a valid identifier, got {item!r}"
-                )
-            return RaggedSpec(family=item, explicit=False)
-        name = getattr(item, "name", None)
-        if isinstance(name, str) and name.isidentifier():
-            return RaggedSpec(family=name, explicit=True)
+            name = _validate_ragged_family(item, caller="Ragged[...]")
+            return RaggedSpec(family=name, explicit=False)
+        attr_name = getattr(item, "name", None)
+        if (
+            isinstance(attr_name, str)
+            and attr_name.isidentifier()
+            and not keyword.iskeyword(attr_name)
+        ):
+            return RaggedSpec(family=attr_name, explicit=True)
         raise TypeError(
-            "Ragged[...] expects a family name (str) or offsets parameter name, "
-            f"got {item!r}"
+            "Ragged[...] expects a family name (str), RaggedSpec, or offsets "
+            f"parameter name, got {item!r}"
         )
 
+    def __repr__(self) -> str:
+        return "Ragged"
 
-@dataclass(frozen=True)
+
+#: Count-free CSR ragged fiber axis token and family constructor.
+Ragged: _RaggedType = _RaggedType()
+
+
+def RaggedFamily(family: str) -> RaggedSpec:
+    """Create a typed count-free ragged family token ``RaggedFamily("pairs")``.
+
+    Equivalent to ``Ragged("pairs")``: returns ``RaggedSpec(family=family,
+    explicit=False)`` usable directly as an axis in ``Arr[Fin[n], pairs, Real]``
+    or via ``Arr[Fin[n], Ragged[pairs], Real]``.
+    """
+    name = _validate_ragged_family(family, caller="RaggedFamily(...)")
+    return RaggedSpec(family=name, explicit=False)
+
+
+@dataclass(frozen=True, eq=False)
 class ArrSpec:
     """The written form ``Arr[Fin[n], Fin[cnt], Real]`` of an array type.
 
     Annotations are evaluated, not parsed, so ``Arr[...]`` has to produce an
-    object. This is that object: the axes as written (index types or terms) and
-    the element sort. Turning it into an :class:`~loopty.term.ArrType`, which
-    needs to know which axes are ragged, is the tracer's job, because
-    raggedness is visible only once the axis names are matched against the other
-    parameters.
+    object. This is that object: the axes as written (index types, ragged specs,
+    or terms) and the element sort. Turning it into an
+    :class:`~loopty.term.ArrType`, which needs to know which axes are ragged,
+    is the tracer's job, because raggedness is visible only once the axis names
+    are matched against the other parameters.
     """
 
     axes: tuple[Any, ...]
@@ -170,6 +216,21 @@ class ArrSpec:
     layout: Layout | None = None
     #: Written ``Scratch[...]``: the kernel's own array, which no caller passes.
     scratch: bool = False
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ArrSpec):
+            return NotImplemented
+        from lanky.terms import structurally_equal
+
+        return (
+            self.scratch == other.scratch
+            and self.layout == other.layout
+            and structurally_equal(self.dtype, other.dtype)
+            and structurally_equal(self.axes, other.axes)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.axes, self.dtype, self.layout, self.scratch))
 
     def __repr__(self) -> str:
         inner = ", ".join(repr(a) for a in (*self.axes, self.dtype))

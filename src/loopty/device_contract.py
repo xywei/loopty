@@ -346,24 +346,37 @@ class CallContract:
         types: Mapping[str, Any],
         queue: Any = None,
         once: Iterable[str] = (),
+        wide_indices: Iterable[str] = (),
     ) -> None:
         self.types = dict(types)
         self.queue = queue
         self.once = frozenset(once)
+        self.wide_indices = frozenset(wide_indices)
         self.wait_for: Any = None
         #: By argument, how many calls checked its values.
         self.runs: Counter[str] = Counter()
 
     def checking_once(self, names: Iterable[str]) -> CallContract:
         """A contract like this one that checks ``names`` once per buffer."""
-        return CallContract(self.types, self.queue, self.once | frozenset(names))
+        return CallContract(
+            self.types, self.queue, self.once | frozenset(names), self.wide_indices
+        )
 
-    def for_call(self, *, queue: Any = None, wait_for: Any = None) -> CallContract:
-        """A per-call view binding ``queue`` and ``wait_for`` without mutating self."""
+    def for_call(
+        self,
+        *,
+        queue: Any = None,
+        wait_for: Any = None,
+        wide_indices: Iterable[str] | None = None,
+    ) -> CallContract:
+        """A per-call view binding ``queue``, ``wait_for``, and ``wide_indices``."""
         view = CallContract.__new__(CallContract)
         view.types = self.types
         view.queue = queue if queue is not None else self.queue
         view.once = self.once
+        view.wide_indices = (
+            self.wide_indices if wide_indices is None else frozenset(wide_indices)
+        )
         view.wait_for = wait_for
         view.runs = self.runs
         return view
@@ -445,7 +458,9 @@ class CallContract:
             isinstance(_base_sort(sort), Distinct) if is_integral else False
         )
         is_32bit_index = (
-            _index_sort(sort) and dtype.itemsize * 8 > 32
+            _index_sort(sort)
+            and dtype.itemsize * 8 > 32
+            and name not in self.wide_indices
             if is_integral
             else False
         )
@@ -575,11 +590,13 @@ class CallContract:
                 self, types, supplied, offsets_args, written, deferred_counts,
                 assumed, sizes, extents,
                 queue=effective_queue, wait_for=effective_wait,
+                wide_indices=self.wide_indices,
             )
         else:
             _on_the_host(
                 types, supplied, offsets_args, written, deferred_counts,
                 assumed, sizes, extents,
+                wide_indices=self.wide_indices,
             )
         with _CHECK_CACHE_LOCK:
             checked_valued: list[str] = []
@@ -616,6 +633,8 @@ def _on_the_host(
     assumed: frozenset[str],
     sizes: Mapping[str, int],
     extents: tuple[tuple[Any, int], ...],
+    *,
+    wide_indices: frozenset[str] = frozenset(),
 ) -> None:
     """:func:`loopty.contract.check_arguments`' checks of a C call's numpy arrays.
 
@@ -646,10 +665,11 @@ def _on_the_host(
     ragged_arguments(ragged, view, offsets_args, deferred_counts)
     # the host's own shape checks, so that a compiled call makes every one
     loopty.contract.shape_checks(types, supplied, sizes)
-    element_types(
-        {name: typ for name, typ in types.items() if name not in assumed},
-        view, sizes, extents,
-    )
+    elem_types = {name: typ for name, typ in types.items() if name not in assumed}
+    if wide_indices:
+        element_types(elem_types, view, sizes, extents, wide_indices=wide_indices)
+    else:
+        element_types(elem_types, view, sizes, extents)
     scalar_parameters(types, supplied, sizes, extents)
     if written is not None:
         writeable_outputs(types, buffers, written)
@@ -1178,6 +1198,8 @@ def _check_elements(
     value: Any,
     sizes: Mapping[str, int],
     extents: tuple[tuple[Any, int], ...],
+    *,
+    wide_indices: frozenset[str] = frozenset(),
 ) -> None:
     """Enqueue the checks of ``name``'s elements against its sort."""
     from loopty.idx import Distinct
@@ -1244,7 +1266,11 @@ def _check_elements(
         pending.add("elements", result, judge_range)
     if isinstance(_base_sort(sort), Distinct):
         _check_distinct(pending, name, sort, flat, limits, wait_for=local_wait)
-    if _index_sort(sort) and dtype.itemsize * 8 > 32:
+    if (
+        _index_sort(sort)
+        and dtype.itemsize * 8 > 32
+        and name not in wide_indices
+    ):
         low, high = INDEX_RANGE
         bounds = (low, high, 1)
         result = pending.reduce(
@@ -1319,6 +1345,7 @@ def _on_the_device(
     *,
     queue: Any = None,
     wait_for: Any = None,
+    wide_indices: frozenset[str] = frozenset(),
 ) -> None:
     """:func:`loopty.contract.check_arguments`' checks, on the device, in its order.
 
@@ -1384,7 +1411,12 @@ def _on_the_device(
             continue
         value = supplied[name]
         if isinstance(value, Rows) or on_a_device(value):
-            _check_elements(pending, name, typ, value, sizes, extents)
+            if name in wide_indices:
+                _check_elements(
+                    pending, name, typ, value, sizes, extents, wide_indices=wide_indices
+                )
+            else:
+                _check_elements(pending, name, typ, value, sizes, extents)
     pending.judge("rows")
     # the host's own shape checks, so that a compiled call makes every one
     loopty.contract.shape_checks(types, supplied, sizes)

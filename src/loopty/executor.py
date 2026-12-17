@@ -726,7 +726,11 @@ def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
     from loopty.named import domains_of
 
     entry = lowering.kernel.default_entrypoint
-    if any(insn.predicates and insn.reduction_inames() for insn in entry.instructions):
+    sched = kernel.default_entrypoint
+    if any(
+        insn.predicates and insn.reduction_inames()
+        for insn in (*entry.instructions, *sched.instructions)
+    ):
         return True
     if not lowering.row_length_inits:
         return False
@@ -739,7 +743,6 @@ def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
     }
     if not ragged_inames:
         return False
-    sched = kernel.default_entrypoint
     from loopy.kernel.data import GroupInameTag, LocalInameTag
 
     hw_inames = {
