@@ -818,9 +818,19 @@ def _fresh(name: str, taken: set[str]) -> str:
     return name
 
 
+_OPENCL_MANGLER_PREFIXES = ("M_", "FLT_", "DBL_", "INT_", "LONG_")
+
+
 def window_name(array: str, taken: set[str]) -> str:
-    """``f_window``: the temporary a window of ``f`` is kept in."""
-    return _fresh(f"{array}_window", set(taken))
+    """``f_window``: the temporary a window of ``f`` is kept in.
+
+    Avoids Loopy's OpenCL C-math symbol mangler prefixes (e.g. ``M_``), which
+    would override the temporary's declared dtype during type inference.
+    """
+    stem = f"{array}_window"
+    if stem.startswith(_OPENCL_MANGLER_PREFIXES):
+        stem = f"w_{stem}"
+    return _fresh(stem, set(taken))
 
 
 def _offset(index: Any, loop: str) -> int | None:

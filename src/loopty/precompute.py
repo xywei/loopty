@@ -163,10 +163,18 @@ class Part:
     explicit fill context ``at=``, the stage also fuses and contracts the table.
     """
 
-    def __init__(self, schedule: Any, where: Any, over: tuple[Any, ...]) -> None:
+    def __init__(
+        self,
+        schedule: Any,
+        where: Any,
+        over: tuple[Any, ...],
+        *,
+        allow_redundant: bool = False,
+    ) -> None:
         self.schedule = schedule
         self.where = where
         self.over = over
+        self.allow_redundant = allow_redundant
 
     def __repr__(self) -> str:
         axes = ", ".join(repr(item) for item in self.over)
@@ -755,6 +763,7 @@ def precompute_term(
     at: str = "",
     *,
     selector: Expression | None = None,
+    allow_redundant: bool = False,
 ) -> Precomputed:
     """``term`` with the parts of ``array``'s statement over ``items`` in tables.
 
@@ -835,14 +844,17 @@ def precompute_term(
             f"has {len(groups)} parts over these axes ({listed})"
         )
     taken |= set(given)
-    for group in groups:
-        missing = [axis.spelled for axis in axes if axis.name not in group.reads.hit]
-        if missing:
-            raise IllegalPrecompute(
-                f"{text}: {_shown(group.part)} reads no {', '.join(missing)}, so "
-                f"a table over {', '.join(missing)} would repeat it; drop "
-                f"{', '.join(missing)} from over="
-            )
+    if not allow_redundant:
+        for group in groups:
+            missing = [
+                axis.spelled for axis in axes if axis.name not in group.reads.hit
+            ]
+            if missing:
+                raise IllegalPrecompute(
+                    f"{text}: {_shown(group.part)} reads no {', '.join(missing)}, so "
+                    f"a table over {', '.join(missing)} would repeat it; drop "
+                    f"{', '.join(missing)} from over="
+                )
     where = at or stmt.where
     promotion = selection.promotion
     fills: list[Stmt] = []
