@@ -101,6 +101,7 @@ _EXPORTS = {
     "running_max": "loopty.streaming",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
+    "store": "loopty.arr",
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
@@ -167,6 +168,7 @@ __all__ = [
     "running_max",
     "scope",
     "scratch",
+    "store",
     "table",
     "tested",
     "trace",
@@ -227,7 +229,7 @@ if TYPE_CHECKING:
 
     from lanky.terms import Dim, dims
 
-    from loopty.arr import Ragged, RaggedFamily, scratch
+    from loopty.arr import Ragged, RaggedFamily, scratch, store
     from loopty.compiled import Rows
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain
