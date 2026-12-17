@@ -410,10 +410,20 @@ def commutes(stmt: Stmt, term: Term | None = None) -> bool:
     An update (:attr:`Stmt.exactness`) whose class allows a reassociation:
     ``reassoc`` or ``approx``. Two such updates of one cell are no
     dependence of each other (:func:`loopty.flow.dependences`), since either
-    order gives the sum to that class. Integral additions give the same bits
-    in every order, including at overflow. When the term provides the types,
-    its integral updates therefore commute even at ``exact``.
+    order gives the sum to that class. Integral additions and bitwise OR give
+    the same bits in every order, including at overflow. ``min`` and ``max``
+    updates round nothing and commute even at ``exact``. When the term
+    provides the types, its integral updates therefore commute even at
+    ``exact``.
     """
+    from lanky.terms import Extremum
+
+    if (
+        stmt.exactness is not None
+        and isinstance(stmt.expr, Extremum)
+        and stmt.expr.function in ("min", "max")
+    ):
+        return True
     return stmt.exactness in ("reassoc", "approx") or (
         stmt.exactness == "exact"
         and term is not None

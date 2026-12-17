@@ -527,6 +527,9 @@ _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 # full-width split requirement checked on every subsequent schedule step.
 _HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes, "omp_simd": HostLanes}
 
+#: Host vector-lane tags that cannot host OpenMP atomic updates.
+_HOST_SIMD_TAGS = {"lanes", "omp_simd"}
+
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
 
@@ -2138,7 +2141,11 @@ def data_dependent_inames(
     is a loop variable of the statement. Only a parameter that is none of
     these, and not a size, is read out of an array.
     """
-    sizes = set(term.sizes)
+    from loopty.term import ArrType
+
+    sizes = set(term.sizes) | {
+        name for name, typ in term.params if not isinstance(typ, ArrType)
+    }
     renamed = reduction_inames or {}
     out: set[str] = set()
     for stmt in term.stmts:
@@ -3559,9 +3566,12 @@ def _atomic_kernel(kernel: Any, array: str, updates: Collection[str]) -> Any:
         AtomicUpdate,
     )
     from loopy.symbolic import IdentityMapper, TypeCast
-    from loopy.types import to_loopy_type
+    from loopy.types import AtomicType, to_loopy_type
 
     entry = kernel.default_entrypoint
+    existing = entry.arg_dict.get(array) or entry.temporary_variables.get(array)
+    if existing is not None and isinstance(existing.dtype, AtomicType):
+        return kernel
     plain: list[np.dtype] = []
 
     def held(var: Any) -> Any:
@@ -3618,7 +3628,14 @@ def _atomic_reason(draft: _Draft) -> str | None:
     ``NotImplementedError`` for any other when it generates the code. The C
     target needs none (see :meth:`Schedule.atomic`).
     """
-    if draft.target in _C_TARGETS or draft.kernel is None or not draft.atomic:
+    has_c_threads = draft.target in _C_TARGETS and any(
+        tag == "threads" for tag in draft.tags.values()
+    )
+    if (
+        (draft.target in _C_TARGETS and not has_c_threads)
+        or draft.kernel is None
+        or not draft.atomic
+    ):
         return None
     entry = draft.kernel.default_entrypoint
     for array in sorted(draft.atomic):
@@ -6247,7 +6264,7 @@ class Schedule:
                     f"on {draft.target!r} put {self._shown(name)} on a hardware "
                     f"axis, on_groups({given[name]!r})"
                 )
-            if value in _HOST_TAGS and self._atomic and draft.target in _C_TARGETS:
+            if value in _HOST_SIMD_TAGS and self._atomic and draft.target in _C_TARGETS:
                 raise ValueError(
                     f"{text}: the C target makes updates atomic in one thread "
                     f"only, and {', '.join(sorted(self._atomic))} is updated "
@@ -6330,6 +6347,24 @@ class Schedule:
         )
         if any(value in _HOST_TAGS for value in inames.values()):
             draft.kernel = _transformed(draft.kernel, with_host_flags)
+        if (
+            draft.target in _C_TARGETS
+            and draft.atomic
+            and any(value == "threads" for value in inames.values())
+        ):
+            reordered_any = False
+            for array in sorted(draft.atomic):
+                updates = [
+                    stmt
+                    for stmt in self._term.stmts
+                    if stmt.assignee.array == array and stmt.exactness is not None
+                ]
+                ids = {self._lowering.insn_ids[stmt.id] for stmt in updates}
+                draft.kernel = _transformed(draft.kernel, _atomic_kernel, array, ids)
+                if len(updates) > 1:
+                    reordered_any = True
+            if reordered_any and draft.kernel is not None:
+                draft.kernel = self._ordered_by_dependences(draft)
         draft.kernel = _transformed(
             draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
         )
@@ -12730,15 +12765,20 @@ class Schedule:
             )
             raise IllegalCast(message, witness=None, fact=fact)
         draft = self._draft()
-        host = sorted(name for name, tag in draft.tags.items() if tag in _HOST_TAGS)
-        if host and draft.target in _C_TARGETS:
+        simd_host = sorted(
+            name for name, tag in draft.tags.items() if tag in _HOST_SIMD_TAGS
+        )
+        if simd_host and draft.target in _C_TARGETS:
             raise ValueError(
                 f"{text}: the C target's updates are atomic in one thread only, "
-                f"and {', '.join(map(self._shown, host))} runs on the host's "
+                f"and {', '.join(map(self._shown, simd_host))} runs on the host's "
                 "threads or lanes. Run in sequence or update distinct cells"
             )
         draft.atomic.add(array)
-        if draft.target not in _C_TARGETS:
+        has_c_threads = draft.target in _C_TARGETS and any(
+            tag == "threads" for tag in draft.tags.values()
+        )
+        if draft.target not in _C_TARGETS or has_c_threads:
             ids = {self._lowering.insn_ids[stmt.id] for stmt in updates}
             draft.kernel = _transformed(draft.kernel, _atomic_kernel, array, ids)
             # Two statements that update one cell are ordered by no
@@ -13404,6 +13444,17 @@ class Schedule:
                         break
                     pairs = conflict
                 else:
+                    if (
+                        dep.kind == "update"
+                        and draft.tags.get(name) == "threads"
+                        and dep.array in draft.atomic
+                    ):
+                        if not dep.relation.intersect(siblings).is_empty() and (
+                            dep.source not in self._term.integer_accumulations
+                            or dep.sink not in self._term.integer_accumulations
+                        ):
+                            draft.reassoc.add(dep.array)
+                        continue
                     pairs = dep.relation.intersect(siblings)
                     if (
                         pairs.is_empty()
@@ -13428,7 +13479,15 @@ class Schedule:
                 why = (
                     "the private window does not survive between invocations"
                     if lost
-                    else "different iterations run in no order"
+                    else (
+                        "different iterations run in no order; make the updates "
+                        f"atomic, with atomic({draft.show_array(dep.array)}) "
+                        "before this step"
+                        if dep is not None
+                        and dep.kind == "update"
+                        and draft.tags.get(name) == "threads"
+                        else "different iterations run in no order"
+                    )
                 )
                 detail = f"{reason}. On {draft.show(name)}, {why}"
                 message = f"{text} illegal: {detail}"

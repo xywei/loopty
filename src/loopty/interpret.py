@@ -1333,7 +1333,7 @@ class _Run:
         evaluated at the points where the clause's condition holds, the
         subset the native run adds, and only there.
         """
-        if node.op not in ("sum", "max", "min"):
+        if node.op not in ("sum", "max", "min", "argmin", "argmax"):
             raise InterpretError(f"no meaning for a reduction of kind {node.op!r}")
         known = {**self._known(), **env}
         body = node.body
@@ -1343,6 +1343,34 @@ class _Run:
         # condition is never read. Not numpy's where, which computes both.
         condition = body.condition if isinstance(body, Masked) else None
         summand = body.then if condition is not None else body
+        if node.op in ("argmin", "argmax"):
+            if len(node.inames) != 1:
+                raise InterpretError(
+                    f"{node.op} expects a single 1-D index binder, got {node.inames!r}"
+                )
+            binder = node.inames[0]
+            is_min = node.op == "argmin"
+            best_idx: int | None = None
+            best_val: Any = None
+            for point in self.points(node.domain, known):
+                self.spend()
+                at = {**env, **point}
+                if condition is not None and not self.truth(condition, at):
+                    continue
+                val = self.value(summand, at)
+                idx = int(point[binder])
+                if best_idx is None:
+                    best_idx = idx
+                    best_val = val
+                elif (val < best_val) if is_min else (val > best_val):
+                    best_idx = idx
+                    best_val = val
+            if best_idx is None:
+                raise InterpretError(
+                    f"the {node.op} over {binder} has no term at "
+                    f"{dict(env)}: a {node.op} of nothing has no value"
+                )
+            return best_idx
         terms = []
         for point in self.points(node.domain, known):
             self.spend()

@@ -538,7 +538,14 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
         head = "omp simd"
     else:
         return None
+    from loopy.types import AtomicType
+
     temporaries = set(kernel.temporary_variables)
+    atomic_temps = {
+        name
+        for name, tvar in kernel.temporary_variables.items()
+        if isinstance(tvar.dtype, AtomicType)
+    }
     inside: set[str] = set()
     outside: set[str] = set()
     reads_outside: set[str] = set()
@@ -549,6 +556,7 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
         else:
             outside |= written
             reads_outside.update(insn.read_dependency_names())
+    inside -= atomic_temps
     shared = inside & (outside | reads_outside)
     if head == "omp simd" and shared:
         scalar_shared = {
@@ -661,6 +669,193 @@ class _CCode(CASTBuilder):
 
     def get_c_expression_to_code_mapper(self) -> Any:
         return _CText()
+
+    def emit_atomic_init(
+        self,
+        codegen_state: Any,
+        lhs_atomicity: Any,
+        lhs_var: Any,
+        lhs_expr: Any,
+        rhs_expr: Any,
+        lhs_dtype: Any,
+        rhs_type_context: str | None,
+    ) -> Any:
+        from cgen import Assign, Block, Pragma
+        from loopy.target.c import POD
+        from pymbolic.mapper.stringifier import PREC_NONE
+
+        plain_dtype = NumpyType(lhs_dtype.numpy_dtype)
+        ecm = codegen_state.expression_to_code_mapper
+        init_var = codegen_state.var_name_generator("loopy_init_val")
+        lhs_code = ecm(lhs_expr, prec=PREC_NONE, type_context=None)
+        rhs_code = ecm(
+            rhs_expr,
+            prec=PREC_NONE,
+            type_context=rhs_type_context,
+            needed_dtype=plain_dtype,
+        )
+        return Block(
+            [
+                POD(self, plain_dtype, init_var),
+                Assign(init_var, rhs_code),
+                Pragma("omp atomic write"),
+                Assign(lhs_code, init_var),
+            ]
+        )
+
+    def emit_atomic_update(
+        self,
+        codegen_state: Any,
+        lhs_atomicity: Any,
+        lhs_var: Any,
+        lhs_expr: Any,
+        rhs_expr: Any,
+        lhs_dtype: Any,
+        rhs_type_context: str | None,
+    ) -> Any:
+        from cgen import Assign, Block, DoWhile, Line, Pragma, Statement
+        from loopy.kernel.data import TemporaryVariable
+        from loopy.symbolic import SubstitutionMapper
+        from loopy.target.c import POD
+        from pymbolic import var
+        from pymbolic.mapper.stringifier import PREC_NONE
+        from pymbolic.mapper.substitutor import make_subst_func
+
+        np_dtype = lhs_dtype.numpy_dtype
+        if np_dtype not in (np.int32, np.int64, np.float32, np.float64):
+            raise NotImplementedError(f"C atomic update for '{lhs_dtype}'")
+        plain_dtype = NumpyType(np_dtype)
+        ecm = codegen_state.expression_to_code_mapper
+        lhs_code = ecm(lhs_expr, prec=PREC_NONE, type_context=None)
+
+        direct = _c_direct_atomic_op(lhs_expr, rhs_expr, np_dtype)
+        if direct is not None:
+            op_sym, delta_expr = direct
+            delta_var = codegen_state.var_name_generator("loopy_delta")
+            delta_code = ecm(
+                delta_expr,
+                prec=PREC_NONE,
+                type_context=rhs_type_context,
+                needed_dtype=plain_dtype,
+            )
+            return Block(
+                [
+                    POD(self, plain_dtype, delta_var),
+                    Assign(delta_var, delta_code),
+                    Pragma("omp atomic update"),
+                    Statement(f"{lhs_code} {op_sym} {delta_var}"),
+                ]
+            )
+
+        old_val_var = codegen_state.var_name_generator("loopy_old_val")
+        new_val_var = codegen_state.var_name_generator("loopy_new_val")
+        ptr_var = codegen_state.var_name_generator("loopy_ptr")
+        sub_ecm = ecm.with_assignments(
+            {
+                old_val_var: TemporaryVariable(old_val_var, plain_dtype, shape=()),
+                new_val_var: TemporaryVariable(new_val_var, plain_dtype, shape=()),
+            }
+        )
+        subst = SubstitutionMapper(make_subst_func({lhs_expr: var(old_val_var)}))
+        rhs_code = sub_ecm(
+            subst(rhs_expr),
+            prec=PREC_NONE,
+            type_context=rhs_type_context,
+            needed_dtype=plain_dtype,
+        )
+        ctype = self.target.dtype_to_typename(plain_dtype)
+        if np_dtype.kind in "iu":
+            return Block(
+                [
+                    Statement(f"{ctype} *{ptr_var} = &({lhs_code})"),
+                    POD(self, plain_dtype, old_val_var),
+                    POD(self, plain_dtype, new_val_var),
+                    DoWhile(
+                        Line(
+                            f"!__atomic_compare_exchange_n({ptr_var}, "
+                            f"&{old_val_var}, {new_val_var}, 0, "
+                            "__ATOMIC_RELAXED, __ATOMIC_RELAXED)"
+                        ),
+                        Block(
+                            [
+                                Statement(
+                                    f"{old_val_var} = __atomic_load_n("
+                                    f"{ptr_var}, __ATOMIC_RELAXED)"
+                                ),
+                                Assign(new_val_var, rhs_code),
+                            ]
+                        ),
+                    ),
+                ]
+            )
+        uint_ctype = "uint32_t" if np_dtype == np.float32 else "uint64_t"
+        old_u_var = codegen_state.var_name_generator("loopy_old_u")
+        new_u_var = codegen_state.var_name_generator("loopy_new_u")
+        return Block(
+            [
+                Statement(f"{ctype} *{ptr_var} = &({lhs_code})"),
+                Statement(f"union {{ {ctype} f; {uint_ctype} u; }} {old_u_var}"),
+                Statement(f"union {{ {ctype} f; {uint_ctype} u; }} {new_u_var}"),
+                POD(self, plain_dtype, old_val_var),
+                POD(self, plain_dtype, new_val_var),
+                DoWhile(
+                    Line(
+                        f"!__atomic_compare_exchange_n(({uint_ctype} *) {ptr_var}, "
+                        f"&{old_u_var}.u, {new_u_var}.u, 0, "
+                        "__ATOMIC_RELAXED, __ATOMIC_RELAXED)"
+                    ),
+                    Block(
+                        [
+                            Statement(
+                                f"{old_u_var}.u = __atomic_load_n("
+                                f"({uint_ctype} *) {ptr_var}, __ATOMIC_RELAXED)"
+                            ),
+                            Statement(f"{old_val_var} = {old_u_var}.f"),
+                            Assign(new_val_var, rhs_code),
+                            Statement(f"{new_u_var}.f = {new_val_var}"),
+                        ]
+                    ),
+                ),
+            ]
+        )
+
+
+def _expr_contains(expr: Any, target: Any) -> bool:
+    """Whether ``target`` appears anywhere inside pymbolic expression ``expr``."""
+    return any(type(node) is type(target) and node == target for node in walk(expr))
+
+
+def _c_direct_atomic_op(
+    lhs_expr: Any, rhs_expr: Any, np_dtype: np.dtype
+) -> tuple[str, Any] | None:
+    """Detect ``lhs += delta`` or ``lhs |= delta`` for ``#pragma omp atomic``."""
+    if isinstance(rhs_expr, prim.Sum):
+        matches = [
+            k
+            for k, child in enumerate(rhs_expr.children)
+            if type(child) is type(lhs_expr) and child == lhs_expr
+        ]
+        if len(matches) != 1:
+            return None
+        rest = tuple(c for k, c in enumerate(rhs_expr.children) if k != matches[0])
+        if any(_expr_contains(c, lhs_expr) for c in rest):
+            return None
+        delta = rest[0] if len(rest) == 1 else prim.Sum(rest)
+        return "+=", delta
+    if isinstance(rhs_expr, prim.BitwiseOr) and np_dtype in (np.int32, np.int64):
+        matches = [
+            k
+            for k, child in enumerate(rhs_expr.children)
+            if type(child) is type(lhs_expr) and child == lhs_expr
+        ]
+        if len(matches) != 1:
+            return None
+        rest = tuple(c for k, c in enumerate(rhs_expr.children) if k != matches[0])
+        if any(_expr_contains(c, lhs_expr) for c in rest):
+            return None
+        delta = rest[0] if len(rest) == 1 else prim.BitwiseOr(rest)
+        return "|=", delta
+    return None
 
 
 class _ExecutableCCode(_CCode):
@@ -1620,6 +1815,7 @@ def _arrays_read_in_loopy_expr(expr: Any, builder: _Builder) -> frozenset[str]:
         | set(builder.ragged.values())
         | set(builder.shared_sums)
         | set(builder.shared_scalars)
+        | set(builder.argext_temps)
     )
     return frozenset(_names_in(expr) & known)
 
@@ -1646,8 +1842,11 @@ def _hoist_lets(
     if not builder.statement_lets:
         return insns
     stmt_by_insn = {insn_ids[stmt.id]: stmt for stmt in term.stmts}
-    taken = {insn.id for insn in insns} | set(builder.shared_sums) | set(
-        builder.shared_scalars
+    taken = (
+        {insn.id for insn in insns}
+        | set(builder.shared_sums)
+        | set(builder.shared_scalars)
+        | set(builder.argext_temps)
     )
     key = _Keys()
 
@@ -2169,6 +2368,53 @@ class ExpressionLowerer(Mapper):
         renaming = self.lowering.reduction_rename(expr)
         inames = tuple(renaming.get(name, name) for name in expr.inames)
         self.lowering.add_reduction_domain(expr, inames)
+        if expr.op in ("argmin", "argmax"):
+            if len(inames) != 1:
+                raise LoweringError(
+                    f"{expr.op} expects a 1-D reduction domain, got {inames!r}"
+                )
+            (j_name,) = inames
+            self.lowering.argext_inames.append(j_name)
+            try:
+                if not renaming:
+                    lowered_body = self.rec(expr.body)
+                else:
+                    self.lowering.push_renaming(renaming)
+                    try:
+                        lowered_body = self.rec(expr.body)
+                    finally:
+                        self.lowering.pop_renaming()
+            finally:
+                self.lowering.argext_inames.pop()
+            val_dtype = np.dtype(np.int64)
+            if self.lowering.promotion is not None:
+                native_types, compiled_dtype = self.lowering.promotion.types(expr.body)
+                if compiled_dtype is not None:
+                    val_dtype = np.dtype(compiled_dtype)
+                elif native_types:
+                    val_dtype = np.result_type(*native_types)
+            best_idx = self.lowering.fresh_argument(f"{expr.op}_idx")
+            best_val = self.lowering.fresh_argument(f"{expr.op}_val")
+            cur_val = self.lowering.fresh_argument(f"{expr.op}_cur")
+            take_flag = self.lowering.fresh_argument(f"{expr.op}_take")
+            self.lowering.argext_temps[best_idx] = np.dtype(np.int64)
+            self.lowering.argext_temps[best_val] = val_dtype
+            self.lowering.argext_temps[cur_val] = val_dtype
+            self.lowering.argext_temps[take_flag] = np.dtype(np.int32)
+            self.lowering.pending_argexts.append(
+                (
+                    expr.op,
+                    j_name,
+                    tuple(self.lowering.argext_inames),
+                    lowered_body,
+                    val_dtype,
+                    best_idx,
+                    best_val,
+                    cur_val,
+                    take_flag,
+                )
+            )
+            return prim.Variable(best_idx)
         operation = _OPERATIONS.get(expr.op, expr.op)
         if not renaming:
             result = LoopyReduction(operation, inames, self._summed(expr))
@@ -2438,6 +2684,9 @@ class ExpressionLowerer(Mapper):
         return self._operation(
             expr, expr.children, lambda ops: prim.BitwiseOr(tuple(ops))
         )
+
+    def map_bitwise_not(self, expr: Any) -> prim.Expression:
+        return prim.BitwiseNot(self.rec(expr.child))
 
     def map_bitwise_xor(self, expr: Any) -> prim.Expression:
         """``a ^ b``, which C computes as numpy does in the type numpy does (#107)."""
@@ -3802,6 +4051,10 @@ class _Builder:
         #: (:func:`_shared_sums`).
         self.shared_sums: set[str] = set()
         self.shared_scalars: set[str] = set()
+        #: Private scalar temporaries and per-statement specs for argmin/argmax.
+        self.argext_temps: dict[str, np.dtype] = {}
+        self.pending_argexts: list[tuple[Any, ...]] = []
+        self.argext_inames: list[str] = []
         #: Cross-statement and explicit-``let`` reduction hoisting plan;
         #: populated by :meth:`_plan_shared_reductions`.
         self.forced_hoisted_reductions: dict[tuple[str, int], str] = {}
@@ -4286,7 +4539,8 @@ class _Builder:
             while stack:
                 node, uncond = stack.pop()
                 if isinstance(node, Reduction):
-                    found.append((node, uncond))
+                    if node.op not in ("argmin", "argmax"):
+                        found.append((node, uncond))
                     continue
                 if (
                     isinstance(node, prim.Call)
@@ -5620,6 +5874,8 @@ def lower_generic(
         builder.statement = stmt.id
         builder.used_shared_reductions.clear()
         builder.forced_loopy_sums.clear()
+        builder.pending_argexts.clear()
+        builder.argext_inames.clear()
         if zeroes_union:
             # The compiler-generated initialization visits all pieces in one
             # logical statement. Each piece has its own base and row table.
@@ -5720,6 +5976,125 @@ def lower_generic(
         # another: two instructions that reduce over one iname, one after the
         # other, are a cycle to loopy (note 8 in docs/loopy-notes.md).
         before = frozenset(depends)
+        argext_done: dict[str, str] = {}
+        for position, (
+            arg_op,
+            j_name,
+            nested_outer,
+            arg_body,
+            val_dtype,
+            best_idx_name,
+            best_val_name,
+            cur_val_name,
+            take_name,
+        ) in enumerate(builder.pending_argexts):
+            outer_set = frozenset((*stmt.inames, *nested_outer))
+            inner_set = frozenset((*outer_set, j_name))
+            prefix = f"{insn_id}_arg{position}"
+            init_idx_id = f"{prefix}_init_idx"
+            init_val_id = f"{prefix}_init_val"
+            eval_id = f"{prefix}_eval"
+            cmp_id = f"{prefix}_cmp"
+            upd_val_id = f"{prefix}_upd_val"
+            upd_idx_id = f"{prefix}_upd_idx"
+            inner_deps = set(before)
+            for name in _names_in(arg_body):
+                if name in argext_done:
+                    inner_deps.add(argext_done[name])
+            op_cmp = "<" if arg_op == "argmin" else ">"
+            arg_insns = [
+                lp.Assignment(
+                    assignee=prim.Variable(best_idx_name),
+                    expression=np.int64(-1),
+                    id=init_idx_id,
+                    within_inames=outer_set,
+                    within_inames_is_final=True,
+                    depends_on=before,
+                    depends_on_is_final=True,
+                    predicates=predicates,
+                ),
+                lp.Assignment(
+                    assignee=prim.Variable(best_val_name),
+                    expression=val_dtype.type(0),
+                    id=init_val_id,
+                    within_inames=outer_set,
+                    within_inames_is_final=True,
+                    depends_on=before,
+                    depends_on_is_final=True,
+                    predicates=predicates,
+                ),
+                lp.Assignment(
+                    assignee=prim.Variable(cur_val_name),
+                    expression=arg_body,
+                    id=eval_id,
+                    within_inames=inner_set,
+                    within_inames_is_final=True,
+                    depends_on=frozenset(inner_deps | {init_idx_id, init_val_id}),
+                    depends_on_is_final=True,
+                    predicates=predicates,
+                ),
+                lp.Assignment(
+                    assignee=prim.Variable(take_name),
+                    expression=prim.If(
+                        prim.LogicalOr(
+                            (
+                                prim.Comparison(
+                                    prim.Variable(best_idx_name), "<", np.int64(0)
+                                ),
+                                prim.Comparison(
+                                    prim.Variable(cur_val_name),
+                                    op_cmp,
+                                    prim.Variable(best_val_name),
+                                ),
+                            )
+                        ),
+                        np.int32(1),
+                        np.int32(0),
+                    ),
+                    id=cmp_id,
+                    within_inames=inner_set,
+                    within_inames_is_final=True,
+                    depends_on=frozenset({eval_id}),
+                    depends_on_is_final=True,
+                    predicates=predicates,
+                ),
+                lp.Assignment(
+                    assignee=prim.Variable(best_val_name),
+                    expression=prim.If(
+                        prim.Comparison(prim.Variable(take_name), "!=", np.int32(0)),
+                        prim.Variable(cur_val_name),
+                        prim.Variable(best_val_name),
+                    ),
+                    id=upd_val_id,
+                    within_inames=inner_set,
+                    within_inames_is_final=True,
+                    depends_on=frozenset({cmp_id}),
+                    depends_on_is_final=True,
+                    predicates=predicates,
+                ),
+                lp.Assignment(
+                    assignee=prim.Variable(best_idx_name),
+                    expression=prim.If(
+                        prim.Comparison(prim.Variable(take_name), "!=", np.int32(0)),
+                        _converted(prim.Variable(j_name), np.dtype(np.int64)),
+                        prim.Variable(best_idx_name),
+                    ),
+                    id=upd_idx_id,
+                    within_inames=inner_set,
+                    within_inames_is_final=True,
+                    depends_on=frozenset({cmp_id, upd_val_id}),
+                    depends_on_is_final=True,
+                    predicates=predicates,
+                ),
+            ]
+            insns.extend(arg_insns)
+            for arg_insn in arg_insns:
+                own_domains[arg_insn.id] = own_domains[_sanitize(stmt.id)]
+                sum_statements[arg_insn.id] = stmt.id
+            for array in _arrays_read_in_loopy_expr(arg_body, builder):
+                reads_before.setdefault(array, []).append(eval_id)
+            argext_done[best_idx_name] = upd_idx_id
+            depends.add(upd_idx_id)
         for position, (name, reduction, where) in enumerate(sums):
             sum_id = f"{insn_id}_sum{position}"
             insns.append(
@@ -6494,6 +6869,7 @@ def _arguments(
         and name not in tables
         and name not in builder.shared_sums
         and name not in builder.shared_scalars
+        and name not in builder.argext_temps
     ]
     scalars = {name for name, typ in term.params if not isinstance(typ, ArrType)}
 
@@ -6663,6 +7039,13 @@ def _arguments(
         args.append(
             lp.TemporaryVariable(
                 name, None, shape=(), address_space=lp.AddressSpace.PRIVATE
+            )
+        )
+        declared.add(name)
+    for name, temp_dtype in sorted(builder.argext_temps.items()):
+        args.append(
+            lp.TemporaryVariable(
+                name, temp_dtype, shape=(), address_space=lp.AddressSpace.PRIVATE
             )
         )
         declared.add(name)
@@ -6965,7 +7348,7 @@ def _moved_off_the_stack(
     moved = {
         name: lp.GlobalArg(
             name,
-            temporaries[name].dtype.numpy_dtype,
+            temporaries[name].dtype,
             shape=temporaries[name].shape,
             dim_tags=temporaries[name].dim_tags,
             is_input=True,

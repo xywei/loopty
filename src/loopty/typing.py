@@ -3179,7 +3179,12 @@ def reduction_facts(
 
 
 #: The word a row uses for a reduction that is not a sum, by its operation.
-_EXTREME_WORDS = {"max": "maximum", "min": "minimum"}
+_EXTREME_WORDS = {
+    "max": "maximum",
+    "min": "minimum",
+    "argmin": "argmin",
+    "argmax": "argmax",
+}
 
 
 def nonempty_fact(

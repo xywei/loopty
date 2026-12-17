@@ -1056,6 +1056,9 @@ class Promotion:
         ``Fin[m]`` array's or of a binder leaves 32 bits as readily.
         """
         body_native, compiled = self.types(body)
+        if getattr(expr, "op", "sum") in ("argmin", "argmax"):
+            # Returns an index in Fin[n]: int64 natively and compiled.
+            return (np.int64(0),), np.dtype(np.int64)
         if getattr(expr, "op", "sum") in ("max", "min"):
             # A maximum is one of its terms, in their type, natively (the fmax
             # of numpy from a weak -inf) and compiled (loopy's, in the body's).
