@@ -80,9 +80,13 @@ _EXPORTS = {
     "Table": "loopty.table",
     "Term": "loopty.term",
     "TraceError": "loopty.trace",
+    "TuneCandidate": "loopty.tune",
+    "TuneResult": "loopty.tune",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
+    "clear_tune_cache": "loopty.tune",
     "declare_domain": "loopty.domain",
+    "device_fingerprint": "loopty.tune",
     "dims": "lanky.terms",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
@@ -100,6 +104,7 @@ _EXPORTS = {
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
+    "tune": "loopty.tune",
     "upstream": "loopty.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when).
@@ -140,10 +145,14 @@ __all__ = [
     "Table",
     "Term",
     "TraceError",
+    "TuneCandidate",
+    "TuneResult",
     "UnbuildableSchedule",
     "Where",
     "__version__",
+    "clear_tune_cache",
     "declare_domain",
+    "device_fingerprint",
     "dims",
     "facts_for",
     "invalidate_checked",
@@ -161,6 +170,7 @@ __all__ = [
     "table",
     "tested",
     "trace",
+    "tune",
     "upstream",
     "when",
 ]
@@ -236,6 +246,13 @@ if TYPE_CHECKING:
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.tested import tested
     from loopty.trace import TraceError, trace, when
+    from loopty.tune import (
+        TuneCandidate,
+        TuneResult,
+        clear_tune_cache,
+        device_fingerprint,
+        tune,
+    )
     from loopty.typing import facts_for
     from loopty.upstream import upstream
 
