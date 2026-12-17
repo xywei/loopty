@@ -918,7 +918,9 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
             signed = (value + half) % (2 * half) - half
             return self.rec(dtype.type(signed), type_context)
         # uint avoids the promotion of ushort * ushort to signed int.
-        name = self.kernel.target.dtype_to_typename(self.infer_type(expr))
+        # Unwrap AtomicNumpyType so OpenCL emits as_int/as_long rather than
+        # invalid `as_volatile int(...)` inside AtomicUpdate expressions.
+        name = self.kernel.target.dtype_to_typename(lp.types.NumpyType(dtype))
         work = "ulong" if dtype.itemsize == 8 else "uint"
         convert = prim.Variable(f"convert_{work}")
         operands = tuple(

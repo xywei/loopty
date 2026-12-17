@@ -82,11 +82,15 @@ _EXPORTS = {
     "TraceError": "loopty.trace",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
+    "compact": "loopty.stdlib.algorithms",
+    "compact_indices": "loopty.stdlib.algorithms",
+    "csr_bin": "loopty.stdlib.algorithms",
     "declare_domain": "loopty.domain",
     "dims": "lanky.terms",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
+    "last_event": "loopty.stdlib.algorithms",
     "layout": "loopty.layout",
     "let": "loopty.math",
     "library": "loopty.library",
@@ -95,6 +99,7 @@ _EXPORTS = {
     "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
     "running_max": "loopty.streaming",
+    "scan_sum": "loopty.stdlib.algorithms",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
     "table": "loopty.table",
@@ -143,11 +148,15 @@ __all__ = [
     "UnbuildableSchedule",
     "Where",
     "__version__",
+    "compact",
+    "compact_indices",
+    "csr_bin",
     "declare_domain",
     "dims",
     "facts_for",
     "invalidate_checked",
     "kernel",
+    "last_event",
     "layout",
     "let",
     "library",
@@ -156,6 +165,7 @@ __all__ = [
     "reduce_min",
     "reduce_sum",
     "running_max",
+    "scan_sum",
     "scope",
     "scratch",
     "table",
@@ -231,6 +241,13 @@ if TYPE_CHECKING:
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.specialize import DType
+    from loopty.stdlib.algorithms import (
+        compact,
+        compact_indices,
+        csr_bin,
+        last_event,
+        scan_sum,
+    )
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
