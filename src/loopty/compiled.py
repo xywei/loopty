@@ -41,10 +41,11 @@ array; ``Rows.numpy()`` makes the host copy, when one is wanted.
 
 from __future__ import annotations
 
+import math
 import sys
 import threading
 import weakref
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from ctypes import addressof, c_char
 from dataclasses import dataclass, field
 from typing import Any
@@ -52,6 +53,7 @@ from typing import Any
 import numpy as np
 
 __all__ = [
+    "AdaptiveCompiled",
     "Compiled",
     "PolymorphicCompiled",
     "Prepared",
@@ -335,6 +337,192 @@ def _with_variant(
     return kernel.copy(callables_table=type(kernel.callables_table)(callables))
 
 
+#: Per-device (keyed by ``device.int_ptr``) cached preferred WG multiple.
+_DEVICE_PREF_WG_LOCK = threading.RLock()
+_DEVICE_PREFERRED_WG_MULTIPLE: dict[int, int] = {}
+
+
+def _next_pow2(n: int) -> int:
+    """Smallest power of two ``>= n`` (at least 1)."""
+    if n <= 1:
+        return 1
+    return 1 << (n - 1).bit_length()
+
+
+def _prev_pow2(n: int) -> int:
+    """Largest power of two ``<= n`` (at least 1)."""
+    if n <= 1:
+        return 1
+    return 1 << (n.bit_length() - 1)
+
+
+def _record_preferred_wg_multiple(info: Any, device: Any) -> None:
+    """Cache ``CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE`` per device pointer."""
+    if device is None or not hasattr(info, "cl_kernels"):
+        return
+    ptr = getattr(device, "int_ptr", None)
+    if not isinstance(ptr, int):
+        return
+    with _DEVICE_PREF_WG_LOCK:
+        if ptr in _DEVICE_PREFERRED_WG_MULTIPLE:
+            return
+    import pyopencl as cl
+
+    for obj in vars(info.cl_kernels).values():
+        if isinstance(obj, cl.Kernel):
+            try:
+                pref = int(
+                    obj.get_work_group_info(
+                        cl.kernel_work_group_info.PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
+                        device,
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                continue
+            if pref >= 1:
+                with _DEVICE_PREF_WG_LOCK:
+                    _DEVICE_PREFERRED_WG_MULTIPLE.setdefault(ptr, pref)
+                return
+
+
+def _preferred_wg_multiple(device: Any) -> int | None:
+    """Return cached or device-reported preferred WG multiple, if available."""
+    if device is None:
+        return None
+    for attr in (
+        "preferred_work_group_size_multiple",
+        "warp_size",
+        "wavefront_width",
+    ):
+        val = getattr(device, attr, None)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+            return val
+    ptr = getattr(device, "int_ptr", None)
+    if isinstance(ptr, int):
+        with _DEVICE_PREF_WG_LOCK:
+            return _DEVICE_PREFERRED_WG_MULTIPLE.get(ptr)
+    return None
+
+
+def _choose_wg_tile(
+    device: Any,
+    outer_extent: int | None,
+    inner_extent: int | None,
+    *,
+    prefer_inner: bool = True,
+    target_wg: int | None = None,
+) -> tuple[int, int]:
+    """Choose a portable ``(in_wg, out_wg)`` work-group tile for ``device``.
+
+    Returns ``(in_wg, out_wg)`` where ``in_wg`` tiles the ``inner`` loop (on
+    ``l.0`` when ``prefer_inner=True``) and ``out_wg`` tiles the ``outer`` loop
+    (on ``l.1`` when ``in_wg > 1``, or ``l.0`` when ``in_wg == 1``).
+
+    * On CPU devices (``CL_DEVICE_TYPE_CPU``) or ``device is None``, returns
+      ``(1, 1)`` (``on_groups(outer)``, keeping ``inner`` sequential for CPU
+      cache locality and LLVM/PoCL SIMD).
+    * On GPU devices, packs ``inner`` first (when ``prefer_inner=True``) for
+      coalesced memory access and fills remaining warp/wavefront lanes with
+      ``outer`` without exceeding ``max_work_group_size`` or
+      ``max_work_item_sizes[0..1]``.
+    """
+    if device is None:
+        return (1, 1)
+    dev_type = getattr(device, "type", 0)
+    # OpenCL CL_DEVICE_TYPE_CPU == 2, CL_DEVICE_TYPE_GPU == 4
+    if isinstance(dev_type, int) and bool(dev_type & 2) and not bool(dev_type & 4):
+        return (1, 1)
+
+    max_wg_raw = getattr(device, "max_work_group_size", None)
+    max_wg = (
+        int(max_wg_raw)
+        if isinstance(max_wg_raw, int)
+        and not isinstance(max_wg_raw, bool)
+        and max_wg_raw >= 1
+        else 256
+    )
+    if max_wg <= 1:
+        return (1, 1)
+
+    max_items = getattr(device, "max_work_item_sizes", None)
+    max_l0 = max_wg
+    max_l1 = max_wg
+    if isinstance(max_items, Sequence) and not isinstance(max_items, str | bytes):
+        if len(max_items) >= 1 and isinstance(max_items[0], int):
+            max_l0 = min(max_wg, max(1, int(max_items[0])))
+        if len(max_items) >= 2 and isinstance(max_items[1], int):
+            max_l1 = min(max_wg, max(1, int(max_items[1])))
+        elif len(max_items) == 1:
+            max_l1 = 1
+
+    if target_wg is not None:
+        target = _prev_pow2(min(max_wg, max(1, int(target_wg))))
+    else:
+        pref = _preferred_wg_multiple(device)
+        desired = min(256, max(64, pref)) if pref is not None else 64
+        target = _prev_pow2(min(max_wg, desired))
+
+    if (outer_extent is not None and outer_extent <= 0) or (
+        inner_extent is not None and inner_extent <= 0
+    ):
+        return (1, 1)
+
+    outer_cap = _next_pow2(int(outer_extent)) if outer_extent is not None else target
+    inner_cap = _next_pow2(int(inner_extent)) if inner_extent is not None else target
+
+    if prefer_inner:
+        in_wg = _prev_pow2(min(target, max_l0, inner_cap))
+        rem = max(1, target // in_wg)
+        out_axis_limit = max_l0 if in_wg == 1 else max_l1
+        out_wg = _prev_pow2(min(rem, out_axis_limit, outer_cap))
+    else:
+        out_wg = _prev_pow2(min(target, max_l0, outer_cap))
+        rem = max(1, target // out_wg)
+        in_axis_limit = max_l0 if out_wg == 1 else max_l1
+        in_wg = _prev_pow2(min(rem, in_axis_limit, inner_cap))
+
+    return (in_wg, out_wg)
+
+
+def _shrink_tile(
+    tile: tuple[int, int], *, prefer_inner: bool = True
+) -> tuple[int, int] | None:
+    """Return the next smaller ``(in_wg, out_wg)`` tile, or ``None`` at ``(1, 1)``."""
+    in_wg, out_wg = int(tile[0]), int(tile[1])
+    if in_wg <= 1 and out_wg <= 1:
+        return None
+    if prefer_inner:
+        if out_wg > 1:
+            return (in_wg, max(1, out_wg // 2))
+        return (max(1, in_wg // 2), 1)
+    if in_wg > 1:
+        return (max(1, in_wg // 2), out_wg)
+    return (1, max(1, out_wg // 2))
+
+
+def _is_wg_launch_error(exc: Exception) -> bool:
+    """Whether ``exc`` is an OpenCL work-group / resource launch failure."""
+    cl = sys.modules.get("pyopencl")
+    if cl is None:
+        return False
+    if not isinstance(exc, cl.Error):
+        return False
+    code = getattr(exc, "code", None)
+    wg_codes = {
+        getattr(cl.status_code, "INVALID_WORK_GROUP_SIZE", -54),
+        getattr(cl.status_code, "INVALID_WORK_ITEM_SIZE", -55),
+        getattr(cl.status_code, "OUT_OF_RESOURCES", -5),
+    }
+    if code in wg_codes:
+        return True
+    msg = str(exc).upper()
+    return (
+        "INVALID_WORK_GROUP_SIZE" in msg
+        or "INVALID_WORK_ITEM_SIZE" in msg
+        or "OUT_OF_RESOURCES" in msg
+    )
+
+
 def _query_kernel_max_wg(info: Any, device: Any) -> int | None:
     """Minimum ``CL_KERNEL_WORK_GROUP_SIZE`` across compiled OpenCL kernels."""
     if device is None or not hasattr(info, "cl_kernels"):
@@ -378,58 +566,158 @@ def _static_local_wg_size(kernel: Any) -> int | None:
 
 
 def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
-    """Re-replay ``schedule`` with a split factor ``<= max_wg``, or ``on_groups``."""
+    """Re-replay ``schedule`` with local split product ``<= max_wg``.
+
+    Handles both 1D single-split and 2D multi-split schedules. For 2D local
+    splits, shrinks the higher local axis (``l.1``, typically ``outer``) first
+    before shrinking ``l.0`` (typically ``inner``), compacting remaining local
+    axes so hardware axes stay numbered from 0 with none skipped.
+    """
     from loopty.schedule import Schedule, _replaying
 
     if not isinstance(schedule, Schedule):
         return None
     steps = list(schedule._steps)
     at = list(schedule._steps_at)
-    # Find the last split whose inner child is tagged on items
-    split_indices = [i for i, (m, _a, _kw) in enumerate(steps) if m == "split"]
-    if not split_indices:
+
+    # Identify all local-axis tags (`on_items` or `tag` with `"l.<k>"`).
+    local_axes: dict[Any, int] = {}
+    for m, a, kw in steps:
+        if m == "on_items" and a:
+            axis = int(kw.get("axis", 0))
+            for h in a:
+                local_axes[h] = axis
+        elif m == "tag" and a:
+            if isinstance(a[0], Mapping):
+                for h, t in a[0].items():
+                    if isinstance(t, str) and t.startswith("l."):
+                        try:
+                            local_axes[h] = int(t[2:])
+                        except ValueError:
+                            continue
+            elif len(a) >= 2 and isinstance(a[1], str) and a[1].startswith("l."):
+                try:
+                    local_axes[a[0]] = int(a[1][2:])
+                except ValueError:
+                    continue
+
+    # Match splits whose `.inner` child is tagged on a local axis.
+    local_splits: list[tuple[int, Any, int, int]] = []
+    for idx, (m, a, _kw) in enumerate(steps):
+        if (
+            m == "split"
+            and len(a) >= 2
+            and isinstance(a[1], int)
+            and not isinstance(a[1], bool)
+            and a[1] > 1
+        ):
+            loop_handle = a[0]
+            inner_h = getattr(loop_handle, "inner", None)
+            if inner_h is not None and inner_h in local_axes:
+                local_splits.append((idx, loop_handle, int(a[1]), local_axes[inner_h]))
+
+    if not local_splits:
         return None
-    new_wg = 1 << (max_wg.bit_length() - 1) if max_wg >= 1 else 1
-    idx = split_indices[-1]
-    _method, sargs, skwargs = steps[idx]
-    if len(sargs) < 2 or not isinstance(sargs[1], int):
+
+    # Sort descending by local_axis so l.1 (outer) shrinks before l.0 (inner).
+    local_splits.sort(key=lambda item: (item[3], item[0]), reverse=True)
+    current_factors = {idx: factor for idx, _h, factor, _ax in local_splits}
+    if math.prod(current_factors.values()) <= max_wg:
         return None
-    loop_handle, old_factor = sargs[0], sargs[1]
-    if old_factor <= 1:
-        return None
-    if new_wg >= 2 and new_wg < old_factor:
-        new_steps = list(steps)
-        new_steps[idx] = ("split", (loop_handle, new_wg, *sargs[2:]), skwargs)
-        new_at = list(at)
-    else:
-        # Fall back to on_groups(loop) by dropping split & on_items(loop.inner)
-        # and rewriting on_groups(loop.outer) -> on_groups(loop).
-        new_steps = []
-        new_at = []
-        for i, ((m, a, kw), line) in enumerate(zip(steps, at, strict=True)):
-            if i == idx:
+
+    for idx, _h, _old_f, _ax in local_splits:
+        total = math.prod(current_factors.values())
+        if total <= max_wg:
+            break
+        cur = current_factors[idx]
+        if cur <= 1:
+            continue
+        other = total // cur
+        budget = max_wg // other if other > 0 else 0
+        new_f = _prev_pow2(budget) if budget >= 2 else 1
+        if new_f >= cur:
+            new_f = _prev_pow2(cur - 1) if cur > 2 else 1
+        current_factors[idx] = new_f
+
+    remaining_axes = sorted({
+        ax for idx, _h, _f, ax in local_splits if current_factors[idx] >= 2
+    })
+    axis_remap = {old_ax: new_ax for new_ax, old_ax in enumerate(remaining_axes)}
+
+    dropped_handles = {
+        h for idx, h, _f, _ax in local_splits if current_factors[idx] <= 1
+    }
+    dropped_inners = {h.inner for h in dropped_handles}
+    dropped_outers = {h.outer: h for h in dropped_handles}
+    resized_splits = {
+        idx: (h, current_factors[idx])
+        for idx, h, _f, _ax in local_splits
+        if current_factors[idx] >= 2
+    }
+
+    def _remap_local_tag(tag_str: str) -> str:
+        if tag_str.startswith("l."):
+            try:
+                old_ax = int(tag_str[2:])
+            except ValueError:
+                return tag_str
+            return f"l.{axis_remap.get(old_ax, old_ax)}"
+        return tag_str
+
+    new_steps: list[tuple[str, tuple, dict]] = []
+    new_at: list[str] = []
+    for i, ((m, a, kw), line) in enumerate(zip(steps, at, strict=True)):
+        if i in resized_splits:
+            h, new_f = resized_splits[i]
+            new_steps.append(("split", (h, new_f, *a[2:]), kw))
+            new_at.append(line)
+            continue
+        if m == "split" and a and a[0] in dropped_handles:
+            continue
+        if m == "on_items" and a:
+            kept = tuple(h for h in a if h not in dropped_inners)
+            if not kept:
                 continue
-            if m == "on_items" and a and a[0] == loop_handle.inner:
-                continue
-            if m == "on_groups" and a and a[0] == loop_handle.outer:
-                new_steps.append(("on_groups", (loop_handle, *a[1:]), kw))
-                new_at.append(line)
-                continue
-            if m == "tag" and a and isinstance(a[0], Mapping):
+            old_ax = int(kw.get("axis", 0))
+            new_ax = axis_remap.get(old_ax, old_ax)
+            new_kw = (
+                {**kw, "axis": new_ax}
+                if new_ax
+                else {k: v for k, v in kw.items() if k != "axis"}
+            )
+            new_steps.append((m, kept, new_kw))
+            new_at.append(line)
+            continue
+        if m == "on_groups" and a:
+            replaced = tuple(dropped_outers.get(h, h) for h in a)
+            new_steps.append((m, replaced, kw))
+            new_at.append(line)
+            continue
+        if m == "tag" and a:
+            if isinstance(a[0], Mapping):
                 cleaned = {}
                 for k, v in a[0].items():
-                    if k == loop_handle.inner:
+                    if k in dropped_inners:
                         continue
-                    if k == loop_handle.outer:
-                        cleaned[loop_handle] = v
-                    else:
-                        cleaned[k] = v
+                    target_h = dropped_outers.get(k, k)
+                    cleaned[target_h] = (
+                        _remap_local_tag(v) if isinstance(v, str) else v
+                    )
                 if cleaned:
                     new_steps.append((m, (cleaned, *a[1:]), kw))
                     new_at.append(line)
                 continue
-            new_steps.append((m, a, kw))
-            new_at.append(line)
+            if len(a) >= 2:
+                if a[0] in dropped_inners:
+                    continue
+                target_h = dropped_outers.get(a[0], a[0])
+                new_tag = _remap_local_tag(a[1]) if isinstance(a[1], str) else a[1]
+                new_steps.append((m, (target_h, new_tag, *a[2:]), kw))
+                new_at.append(line)
+                continue
+        new_steps.append((m, a, kw))
+        new_at.append(line)
+
     rebuilt = Schedule(
         schedule._source,
         target=schedule._target,
@@ -755,6 +1043,8 @@ class Compiled:
                     )
                     built_executor = built_kernel.executor(exec_ctx)
                     info = self._build(built_executor)
+                    if info is not None and device is not None:
+                        _record_preferred_wg_multiple(info, device)
                     # WORK_GROUP_SIZE safeguard: never crash with
                     # INVALID_WORK_GROUP_SIZE
                     if plan is None and device is not None and info is not None:
@@ -2131,7 +2421,7 @@ class PolymorphicCompiled:
             if found is not None:
                 return found
             spec_sched = self._schedule.specialize(type_bindings, **const_values)
-            compiled = Compiled(spec_sched, self._ctx_or_queue)
+            compiled = spec_sched.compiled(self._ctx_or_queue)
             if self._once_all:
                 compiled = compiled.checking_once()
             elif self._once:
@@ -2241,6 +2531,475 @@ class PolymorphicCompiled:
         )
         self.last_event = event
         return event
+
+
+def _extract_loop_extent(
+    domains_for_loop: Sequence[tuple[Any, int]],
+    sizes: Mapping[str, int],
+) -> int | None:
+    """Compute the concrete integer extent of a loop given runtime ``sizes``."""
+    import islpy as isl
+
+    if not domains_for_loop:
+        return None
+    best: int | None = None
+    for domain, dim_idx in domains_for_loop:
+        dom = domain
+        ctx = dom.get_ctx()
+        nparam = dom.dim(isl.dim_type.param)
+        for p_idx in range(nparam):
+            pname = dom.get_dim_name(isl.dim_type.param, p_idx)
+            if pname in sizes:
+                dom = dom.fix_val(
+                    isl.dim_type.param,
+                    p_idx,
+                    isl.Val.int_from_si(ctx, int(sizes[pname])),
+                )
+        if dom.is_empty():
+            extent = 0
+        else:
+            lo = dom.dim_min_val(dim_idx)
+            hi = dom.dim_max_val(dim_idx)
+            if not (lo.is_int() and hi.is_int()):
+                return None
+            extent = int(hi.to_python()) - int(lo.to_python()) + 1
+        if best is None or extent > best:
+            best = extent
+    return best
+
+
+class AdaptiveCompiled:
+    """Adaptive OpenCL compiled callable for multi-axis / auto ``parallel_for``.
+
+    Exposes the same interface as :class:`Compiled`:
+    ``__call__(..., queue=..., wait_for=..., **args)``,
+    ``launch(queue, *args, wait_for=..., auto_events=..., **kwargs)``,
+    ``.checking_once(...)``, ``.last_event``, ``.dtypes``, ``.offsets_dtypes``,
+    ``.contract``, ``.facts()``, ``.queue``, ``.context``, and ``.target``.
+
+    At launch time, computes runtime loop extents from call arguments, selects
+    a portable ``(in_wg, out_wg)`` tile via :func:`_choose_wg_tile`, compiles
+    and caches the corresponding checked :class:`Schedule` per ``(ctx, tile)``
+    under an ``RLock``, and—when ``fallback == "shrink"``—automatically shrinks
+    and caches a working fallback tile down to ``(1, 1)`` (``on_groups(outer)``)
+    on OpenCL work-group launch errors.
+    """
+
+    def __init__(
+        self,
+        schedule: Any,
+        ctx_or_queue: Any = None,
+        *,
+        _once: tuple[str, ...] = (),
+        _once_all: bool = False,
+    ) -> None:
+        from loopty.device_contract import CallContract
+        from loopty.executor import ArgumentPlan, _entry_offsets
+        from loopty.schedule import _resolve_device_object
+
+        plan = getattr(schedule, "_workgroup_plan", None)
+        if plan is None:
+            raise TypeError(
+                f"{schedule!r} does not carry an adaptive work-group plan"
+            )
+        if schedule.target != "opencl":
+            raise TypeError(
+                f"{schedule!r} is a {schedule.target!r} schedule; "
+                "AdaptiveCompiled requires target='opencl'"
+            )
+        schedule.require_buildable()
+        if ctx_or_queue is None:
+            raise TypeError(
+                f"{schedule!r} runs on an OpenCL device, and a compiled "
+                "call needs a context or queue: compiled(queue) or "
+                "compiled(context), with a pyopencl.CommandQueue or "
+                "pyopencl.Context"
+            )
+        bound_queue, context, device = _resolve_opencl_binding(ctx_or_queue)
+
+        base = plan.base
+        term = base._term
+        lowering = base._lowering
+        names = [name for name, _ in term.params]
+        if "wait_for" in names:
+            raise TypeError(
+                f"{term.name} has a parameter called wait_for, which a compiled "
+                "call keeps for the events it waits for. Rename the parameter"
+            )
+        if "queue" in names:
+            raise TypeError(
+                f"{term.name} has a parameter called queue, which a compiled "
+                "OpenCL call keeps for the command queue. Rename the parameter"
+            )
+
+        self._schedule = schedule
+        self._workgroup_plan = plan
+        self._base = base
+        self._loops = plan.loops
+        self._prefer_inner = bool(plan.prefer_inner)
+        self._fallback = plan.fallback
+        self._plan_device = _resolve_device_object(plan.device)
+        self._target_wg = plan.target_wg
+        self._source = schedule._source
+        self._term = term
+        self._lowering = lowering
+        self._target = schedule.target
+        self._plan = ArgumentPlan(term, lowering)
+        self._offsets_args = _entry_offsets(term, lowering)
+        self._ctx_or_queue = ctx_or_queue
+        self._queue = bound_queue
+        self._context = context
+        self._device = device
+        self._once = tuple(_once)
+        self._once_all = bool(_once_all)
+        self._lock = threading.RLock()
+        self._variants: dict[tuple[int, int], Compiled] = {}
+        self._once_variants: dict[
+            tuple[tuple[int, int], tuple[str, ...], bool], Compiled
+        ] = {}
+        self._fallback_map: dict[tuple[int, int], tuple[int, int]] = {}
+        self._extent_cache: dict[
+            tuple[tuple[str, int], ...], tuple[int | None, int | None]
+        ] = {}
+        self._tls = threading.local()
+
+        # Pre-collect statement domains and size parameters for fast extent queries.
+        import islpy as isl
+
+        loop_inames = tuple(
+            base._loop(h, "parallel_for") for h in self._loops
+        )
+        self._loop_domains: tuple[tuple[tuple[Any, int], ...], ...] = tuple(
+            tuple(
+                (base._domains[sid], coords.index(iname))
+                for sid, coords in base._layout.coords.items()
+                if iname in coords and sid in base._domains
+            )
+            for iname in loop_inames
+        )
+        extent_params: set[str] = set()
+        for group in self._loop_domains:
+            for dom, _dim in group:
+                extent_params.update(dom.get_var_names(isl.dim_type.param))
+        self._extent_params: tuple[str, ...] = tuple(sorted(extent_params))
+
+        contract = CallContract(dict(self._term.params), self._queue)
+        if self._once_all:
+            known = [
+                n for n in self._plan.names if contract.properties(n)
+            ]
+            contract = contract.checking_once(known)
+        elif self._once:
+            contract = contract.checking_once(self._once)
+        self._contract = contract
+
+    def _copy(self, **changes: Any) -> AdaptiveCompiled:
+        """Shallow copy sharing compiled tile & fallback caches."""
+        other = object.__new__(AdaptiveCompiled)
+        other.__dict__.update(self.__dict__)
+        other.__dict__.update(changes)
+        other._tls = threading.local()
+        return other
+
+    @property
+    def last_event(self) -> Any:
+        """The OpenCL event of the calling thread's last launch."""
+        return getattr(self._tls, "last_event", None)
+
+    @last_event.setter
+    def last_event(self, value: Any) -> None:
+        self._tls.last_event = value
+
+    @property
+    def queue(self) -> Any:
+        return self._queue
+
+    @property
+    def context(self) -> Any:
+        return self._context
+
+    @property
+    def target(self) -> str:
+        return self._target
+
+    @property
+    def dtypes(self) -> dict[str, np.dtype]:
+        from loopty.term import ArrType
+
+        return {
+            name: self._plan.dtypes[name]
+            for name, typ in self._plan.types.items()
+            if isinstance(typ, ArrType) and name in self._plan.dtypes
+        }
+
+    @property
+    def offsets_dtypes(self) -> dict[str, np.dtype]:
+        return {
+            name: self._plan.dtypes[offsets]
+            for name, offsets in self._lowering.ragged.items()
+            if name in self._plan.types and offsets in self._plan.dtypes
+        }
+
+    @property
+    def contract(self) -> tuple[str, ...]:
+        return tuple(
+            f"{fact.statement} ({fact.status.value})" for fact in self.facts()
+        )
+
+    def facts(self) -> list[Any]:
+        from lanky.ledger import Fact, Status, fact_id
+
+        from loopty.schedule import Schedule, definition_of
+
+        rows = []
+        for name in self._plan.names:
+            properties = self._contract.properties(name)
+            if not properties:
+                continue
+            once = name in self._contract.once
+            how = (
+                "checked on first use of this buffer, assumed unchanged since"
+                if once
+                else "checked on the device at every call"
+            )
+            if isinstance(self._schedule, Schedule):
+                identifier = self._schedule.fact_id("argument", detail=name)
+                at = self._schedule.where
+            else:
+                identifier = fact_id(
+                    "argument",
+                    **definition_of(self._source, self._term),
+                    detail=name,
+                )
+                at = self._term.where
+            rows.append(
+                Fact(
+                    id=identifier,
+                    kind="argument",
+                    statement=f"{name}: {', '.join(properties)}, {how}",
+                    status=Status.ASSUMED if once else Status.TESTED,
+                    decided_by=None if once else "contract",
+                    provenance={"target": self._target, "once": once},
+                    where=at,
+                    owner=self._term.name,
+                )
+            )
+        return rows
+
+    def checking_once(self, *names: str) -> AdaptiveCompiled:
+        """Return a copy checking ``names`` on first use of each buffer only."""
+        known = [
+            name for name in self._plan.names if self._contract.properties(name)
+        ]
+        if not names:
+            return self._copy(
+                _once=tuple(known),
+                _once_all=True,
+                _contract=self._contract.checking_once(known),
+            )
+        unknown = [name for name in names if name not in known]
+        if unknown:
+            raise ValueError(
+                f"{unknown[0]} is not an argument of {self._term.name} whose values "
+                "a call checks; those are "
+                + (", ".join(known) if known else "none")
+            )
+        merged = tuple(dict.fromkeys((*self._once, *names)))
+        return self._copy(
+            _once=merged,
+            _contract=self._contract.checking_once(merged),
+        )
+
+    def __repr__(self) -> str:
+        if self._device is not None:
+            where = f"on {self._device.name.strip()}"
+        else:
+            where = "on OpenCL"
+        once = sorted(self._contract.once)
+        checking = f", checking {', '.join(once)} once per buffer" if once else ""
+        return f"<adaptive compiled {self._schedule!r} {where}{checking}>"
+
+    def _resolve_call_queue(self, queue: Any, supplied: Mapping[str, Any]) -> Any:
+        """Resolve the OpenCL ``CommandQueue`` for a call and validate its context."""
+        if queue is not None:
+            if not hasattr(queue, "context"):
+                raise TypeError(
+                    "an OpenCL call expects a pyopencl.CommandQueue for queue=, "
+                    f"got {type(queue).__name__}"
+                )
+            if queue.context != self._context:
+                raise TypeError(
+                    "the queue passed to this compiled call belongs to another "
+                    "OpenCL context than the one it was compiled for"
+                )
+            return queue
+        if self._queue is not None:
+            return self._queue
+        for value in supplied.values():
+            arr = value.values if isinstance(value, Rows) else value
+            if on_a_device(arr):
+                q = getattr(arr, "queue", None)
+                if q is not None:
+                    if q.context != self._context:
+                        raise TypeError(
+                            "the device array's queue belongs to another OpenCL "
+                            "context than the one this call was compiled for"
+                        )
+                    return q
+        raise TypeError(
+            f"{self._schedule!r} was compiled with an OpenCL Context and no "
+            "default queue: pass queue=... or device arrays with an attached queue"
+        )
+
+    def _select_device(self, queue: Any) -> Any:
+        if self._plan_device is not None:
+            return self._plan_device
+        if queue is not None and hasattr(queue, "device"):
+            return queue.device
+        return self._device
+
+    def _extract_extents(
+        self, arguments: Mapping[str, Any]
+    ) -> tuple[int | None, int | None]:
+        """Extract runtime ``(outer_extent, inner_extent)`` cached by size params."""
+        from loopty.contract import resolve_sizes
+
+        try:
+            sizes = resolve_sizes(dict(self._term.params), arguments)
+        except Exception:  # noqa: BLE001
+            # Let the variant's full validation raise the standard loopty error.
+            return (None, 1 if len(self._loops) == 1 else None)
+
+        key = tuple(
+            (p, int(sizes[p])) for p in self._extent_params if p in sizes
+        )
+        with self._lock:
+            cached = self._extent_cache.get(key)
+            if cached is not None:
+                return cached
+
+        outer_ext = _extract_loop_extent(self._loop_domains[0], sizes)
+        inner_ext = (
+            1
+            if len(self._loop_domains) == 1
+            else _extract_loop_extent(self._loop_domains[1], sizes)
+        )
+        result = (outer_ext, inner_ext)
+        with self._lock:
+            if len(self._extent_cache) >= _SIZED_KEPT:
+                self._extent_cache.clear()
+            self._extent_cache[key] = result
+        return result
+
+    def _get_variant(self, tile: tuple[int, int]) -> Compiled:
+        """Build or fetch the cached :class:`Compiled` variant for ``tile``."""
+        from loopty.schedule import _apply_wg_tile
+
+        once_key = (tile, self._once, self._once_all)
+        with self._lock:
+            found = self._once_variants.get(once_key)
+            if found is not None:
+                return found
+            base_compiled = self._variants.get(tile)
+            if base_compiled is None:
+                sched = _apply_wg_tile(
+                    self._base,
+                    self._loops,
+                    tile,
+                    prefer_inner=self._prefer_inner,
+                )
+                binding = (
+                    self._queue
+                    if self._queue is not None
+                    else _inner_context(self._context)
+                )
+                base_compiled = Compiled(sched, binding)
+                self._variants[tile] = base_compiled
+            if self._once_all:
+                variant = base_compiled.checking_once()
+            elif self._once:
+                variant = base_compiled.checking_once(*self._once)
+            else:
+                variant = base_compiled
+            self._once_variants[once_key] = variant
+            return variant
+
+    def _invoke_adaptive(
+        self,
+        queue: Any,
+        wait_for: Any,
+        arguments: Mapping[str, Any],
+        *,
+        auto_events: bool,
+        return_outputs: bool,
+    ) -> Any:
+        q = self._resolve_call_queue(queue, arguments)
+        dev = self._select_device(q)
+        outer_ext, inner_ext = self._extract_extents(arguments)
+        original_tile = _choose_wg_tile(
+            dev,
+            outer_ext,
+            inner_ext,
+            prefer_inner=self._prefer_inner,
+            target_wg=self._target_wg,
+        )
+        with self._lock:
+            cur_tile = self._fallback_map.get(original_tile, original_tile)
+
+        while True:
+            variant = self._get_variant(cur_tile)
+            try:
+                out = variant._invoke(
+                    q,
+                    wait_for,
+                    arguments,
+                    skip_contract=False,
+                    auto_events=auto_events,
+                    return_outputs=return_outputs,
+                )
+            except Exception as exc:
+                if self._fallback == "shrink" and _is_wg_launch_error(exc):
+                    nxt = _shrink_tile(cur_tile, prefer_inner=self._prefer_inner)
+                    if nxt is not None:
+                        cur_tile = nxt
+                        continue
+                raise
+            if cur_tile != original_tile:
+                with self._lock:
+                    self._fallback_map[original_tile] = cur_tile
+            self.last_event = variant.last_event
+            return out
+
+    def __call__(
+        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+    ) -> dict[str, Any]:
+        return self._invoke_adaptive(
+            queue,
+            wait_for,
+            arguments,
+            auto_events=False,
+            return_outputs=True,
+        )
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Select/compile the best tile, enqueue on ``queue``, return ``cl.Event``."""
+        arguments = _bind_positional_args(
+            self._plan.names, args, kwargs, self._term.name
+        )
+        return self._invoke_adaptive(
+            queue,
+            wait_for,
+            arguments,
+            auto_events=auto_events,
+            return_outputs=False,
+        )
 
 
 def _bind_host(executor, call):
