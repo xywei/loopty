@@ -17,7 +17,7 @@ import loopy as lp
 import pymbolic.primitives as p
 
 from loopty import window as win
-from loopty.named import as_isl, as_isl_set, domains_of
+from loopty.named import as_isl, as_isl_set, domains_of, to_named
 
 
 @dataclass(frozen=True)
@@ -556,7 +556,7 @@ def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResul
     silenced = entry.silenced_warnings | frozenset({f"write_race({wb.id})"})
 
     new_entry = entry.copy(
-        domains=new_domains,
+        domains=[to_named(d) for d in new_domains],
         instructions=new_insns,
         temporary_variables=temps,
         loop_priority=new_prios,
