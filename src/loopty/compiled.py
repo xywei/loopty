@@ -245,7 +245,12 @@ def _with_auto_offsets(kernel: Any, lowering: Any) -> Any:
                 changed = True
             new_args.append(arg)
         if changed:
-            callables[name] = clbl.copy(subkernel=sub.copy(args=new_args))
+            updated_sub = sub.copy(args=new_args)
+            if updated_sub.state >= lp.KernelState.PREPROCESSED:
+                from loopy.preprocess import make_args_for_offsets_and_strides
+
+                updated_sub = make_args_for_offsets_and_strides(updated_sub)
+            callables[name] = clbl.copy(subkernel=updated_sub)
             updated = True
     if not updated:
         return kernel
@@ -328,9 +333,14 @@ def _with_variant(
                     new_temp_vars[tname] = tvar.copy(dtype=np.dtype(np.int64))
                     changed = True
         if changed:
-            callables[cname] = clbl.copy(
-                subkernel=sub.copy(args=new_args, temporary_variables=new_temp_vars)
+            updated_sub = sub.copy(
+                args=new_args, temporary_variables=new_temp_vars
             )
+            if updated_sub.state >= lp.KernelState.PREPROCESSED:
+                from loopy.preprocess import make_args_for_offsets_and_strides
+
+                updated_sub = make_args_for_offsets_and_strides(updated_sub)
+            callables[cname] = clbl.copy(subkernel=updated_sub)
             updated = True
     if not updated:
         return kernel

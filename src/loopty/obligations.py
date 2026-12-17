@@ -2675,7 +2675,14 @@ def _monotone_parts(
             name = f"{found.name}_work_item"
             bindings.work[name] = {}
             # A separate local-barriers prerequisite checks the launch.
-            exchange = steps[-1].exchange == found.first[1] and a.id != b.id
+            exchanged = steps[-1].exchange
+            if isinstance(exchanged, str):
+                exchanged = (exchanged,)
+            exchange = (
+                bool(exchanged)
+                and found.first[1] in exchanged
+                and a.id != b.id
+            )
             together = _work_item_goal(
                 claim,
                 work,
