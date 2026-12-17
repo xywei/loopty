@@ -62,6 +62,7 @@ __all__ = [
     "atomic_min",
     "atomic_or",
     "scratch",
+    "store",
 ]
 
 
@@ -1422,3 +1423,41 @@ def atomic_or(arr: Any, idx: Any, val: Any) -> None:
         hook(idx, "or", val, sys._getframe(1))
         return
     _native_atomic_update(arr, idx, "or", val)
+
+
+def store(out: Any, idx: Any, val: Any, *, accumulate: bool = False) -> None:
+    """Write or accumulate ``val`` into ``out[idx]``.
+
+    When ``accumulate`` is ``True``, executes ``out[idx] += val`` (recording an
+    accumulation statement with ``Stmt.kind == "accumulate"`` when traced,
+    preserving ``Schedule.atomic`` and exact accumulation semantics). When
+    ``False``, executes ``out[idx] = val`` (recording an assignment).
+
+    Supports scalar indices (``store(out, i, val, accumulate=acc)``) and tuple
+    indices (``store(out, (b, o, r), val, accumulate=acc)``), and folds
+    statically when ``accumulate`` is annotated ``Const[bool]``.
+    """
+    if isinstance(accumulate, bool | np.bool_):
+        acc = bool(accumulate)
+    elif isinstance(accumulate, int | np.integer):
+        acc = bool(accumulate)
+    else:
+        from pymbolic.primitives import ExpressionNode
+
+        if isinstance(accumulate, ExpressionNode):
+            from loopty.trace import TraceError
+
+            raise TraceError(
+                "loopty.store(..., accumulate=...) requires a compile-time "
+                "bool (annotate the parameter with Const[bool])"
+            )
+        acc = bool(accumulate)
+
+    hook = getattr(type(out), "_store_at", None)
+    if hook is not None:
+        hook(out, idx, val, accumulate=acc, frame=sys._getframe(1))
+        return
+    if acc:
+        out[idx] += val
+    else:
+        out[idx] = val

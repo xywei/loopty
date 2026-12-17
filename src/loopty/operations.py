@@ -36,12 +36,15 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import pymbolic.primitives as prim
+from constantdict import constantdict
 from loopy.codegen import SeenFunction
 from loopy.expression import dtype_to_type_context
+from loopy.kernel.function_interface import ScalarCallable
 from loopy.symbolic import TypeCast
 from loopy.types import NumpyType
 from pymbolic import var
@@ -50,14 +53,36 @@ from pymbolic.primitives import Power, expr_dataclass
 __all__ = [
     "CODE_DIGEST",
     "OPERATIONS",
+    "LooptyIntrinsicCallable",
     "NumpyArithmetic",
     "definition",
+    "intrinsic_callables",
+    "intrinsic_definition",
     "numpy_arithmetic_preambles",
     "operation_name",
 ]
 
 #: The operations, by the name of the C functions that compute them.
-OPERATIONS = ("loopty_floor_div", "loopty_mod", "loopty_lshift", "loopty_rshift")
+OPERATIONS = (
+    "loopty_floor_div",
+    "loopty_mod",
+    "loopty_lshift",
+    "loopty_rshift",
+    "loopty_popcount",
+    "loopty_clz",
+    "loopty_isfinite",
+    "loopty_rint",
+    "loopty_exp1",
+)
+
+#: Unary math/bitwise intrinsics lowered through LooptyIntrinsicCallable and preambles.
+_INTRINSIC_NAMES = frozenset({
+    "loopty_popcount",
+    "loopty_clz",
+    "loopty_isfinite",
+    "loopty_rint",
+    "loopty_exp1",
+})
 
 #: numpy's integer floor division (``floor_div_@TYPE@``): ``0`` for a zero
 #: divisor, and the smallest integer for the smallest integer by ``-1``, which
@@ -263,6 +288,222 @@ def definition(operation: str, dtype: np.dtype, target: Any) -> str:
     return "#include <stdint.h>\n#include <math.h>" + code
 
 
+def _intrinsic_signature(
+    name: str, arg_dtype: np.dtype, opencl: bool
+) -> tuple[np.dtype, np.dtype, str]:
+    """Return ``(arg_dtype, result_dtype, name_in_target)`` for a loopty intrinsic."""
+    arg_dtype = np.dtype(arg_dtype)
+    if name in ("loopty_popcount", "loopty_clz"):
+        if arg_dtype.kind not in "iu":
+            raise TypeError(f"{name} requires an integer operand, got {arg_dtype}")
+        return arg_dtype, np.dtype(np.int32), operation_name(name, arg_dtype)
+    if name == "loopty_isfinite":
+        real = arg_dtype if arg_dtype.kind == "f" else np.dtype(np.float64)
+        return real, np.dtype(np.bool_), operation_name(name, real)
+    if name == "loopty_rint":
+        real = arg_dtype if arg_dtype.kind == "f" else np.dtype(np.float64)
+        symbol = "rintf" if (not opencl and real == np.float32) else "rint"
+        return real, real, symbol
+    if name == "loopty_exp1":
+        real = arg_dtype if arg_dtype.kind == "f" else np.dtype(np.float64)
+        return real, real, operation_name(name, real)
+    raise ValueError(f"unknown loopty intrinsic {name!r}")
+
+
+def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
+    """The C99 / OpenCL C inline helper definition for a loopty math intrinsic."""
+    from loopy.target.opencl import OpenCLTarget
+
+    dtype = np.dtype(dtype)
+    opencl = isinstance(target, OpenCLTarget)
+    qualifier = "inline" if opencl else "static inline"
+    t_name = target.dtype_to_typename(NumpyType(dtype))
+    c_name = operation_name(operation, dtype)
+
+    if operation == "loopty_popcount":
+        if opencl:
+            return (
+                f"\ninline int {c_name}({t_name} x)\n"
+                "{\n  return (int) popcount(x);\n}"
+            )
+        if dtype.itemsize == 8:
+            body = "return __builtin_popcountll((unsigned long long) (uint64_t) x);"
+        elif dtype.itemsize == 4:
+            body = "return __builtin_popcount((uint32_t) x);"
+        elif dtype.itemsize == 2:
+            body = "return __builtin_popcount((unsigned int) (uint16_t) x);"
+        else:
+            body = "return __builtin_popcount((unsigned int) (uint8_t) x);"
+        return (
+            f"#include <stdint.h>\nstatic inline int32_t {c_name}({t_name} x)\n"
+            f"{{\n  {body}\n}}"
+        )
+
+    if operation == "loopty_clz":
+        if opencl:
+            return f"\ninline int {c_name}({t_name} x)\n{{\n  return (int) clz(x);\n}}"
+        if dtype.itemsize == 8:
+            body = (
+                "uint64_t u = (uint64_t) x;\n"
+                "  return u == 0 ? 64 : __builtin_clzll((unsigned long long) u);"
+            )
+        elif dtype.itemsize == 4:
+            body = (
+                "uint32_t u = (uint32_t) x;\n"
+                "  return u == 0 ? 32 : __builtin_clz(u);"
+            )
+        elif dtype.itemsize == 2:
+            body = (
+                "uint16_t u = (uint16_t) x;\n"
+                "  return u == 0 ? 16 : __builtin_clz((unsigned int) u) - 16;"
+            )
+        else:
+            body = (
+                "uint8_t u = (uint8_t) x;\n"
+                "  return u == 0 ? 8 : __builtin_clz((unsigned int) u) - 24;"
+            )
+        return (
+            f"#include <stdint.h>\nstatic inline int32_t {c_name}({t_name} x)\n"
+            f"{{\n  {body}\n}}"
+        )
+
+    if operation == "loopty_isfinite":
+        if opencl:
+            return (
+                f"\ninline char {c_name}({t_name} x)\n"
+                "{\n  return (char) (isfinite(x) != 0);\n}"
+            )
+        return (
+            "#include <stdbool.h>\n#include <math.h>\n"
+            f"static inline bool {c_name}({t_name} x)\n"
+            "{\n  return isfinite(x) != 0;\n}"
+        )
+
+    if operation == "loopty_exp1":
+        header = "" if opencl else "#include <math.h>\n"
+        if dtype == np.float32:
+            f = "" if opencl else "f"
+            return (
+                f"{header}{qualifier} float {c_name}(float x)\n"
+                "{\n"
+                "  if (isnan(x) || x < 0.0f)\n"
+                "    return (float) NAN;\n"
+                "  if (x == 0.0f)\n"
+                "    return (float) INFINITY;\n"
+                "  if (x <= 1.0f) {\n"
+                "    float term = x;\n"
+                "    float s = x;\n"
+                "    for (int k = 2; k <= 12; ++k) {\n"
+                "      float kf = (float) k;\n"
+                "      term = -term * x / kf;\n"
+                "      s += term / kf;\n"
+                "    }\n"
+                f"    return -0.57721566f - log{f}(x) + s;\n"
+                "  }\n"
+                "  if (x > 104.0f)\n"
+                "    return 0.0f;\n"
+                "  int depth = x <= 2.0f ? 45 : (x <= 4.0f ? 24 :\n"
+                "    (x <= 10.0f ? 15 : 10));\n"
+                "  float d = x + (float) (2 * depth + 1);\n"
+                "  for (int k = depth; k >= 1; --k)\n"
+                "    d = x + (float) (2 * k - 1) - (float) (k * k) / d;\n"
+                f"  return exp{f}(-x) / d;\n"
+                "}"
+            )
+        return (
+            f"{header}{qualifier} double {c_name}(double x)\n"
+            "{\n"
+            "  if (isnan(x) || x < 0.0)\n"
+            "    return (double) NAN;\n"
+            "  if (x == 0.0)\n"
+            "    return (double) INFINITY;\n"
+            "  if (x <= 1.0) {\n"
+            "    double term = x;\n"
+            "    double s = x;\n"
+            "    for (int k = 2; k <= 22; ++k) {\n"
+            "      double kd = (double) k;\n"
+            "      term = -term * x / kd;\n"
+            "      s += term / kd;\n"
+            "    }\n"
+            "    return -0.57721566490153286061 - log(x) + s;\n"
+            "  }\n"
+            "  if (x > 746.0)\n"
+            "    return 0.0;\n"
+            "  int depth = x <= 2.0 ? 90 : (x <= 4.0 ? 52 :\n"
+            "    (x <= 10.0 ? 32 : (x <= 40.0 ? 18 : 12)));\n"
+            "  double d = x + (double) (2 * depth + 1);\n"
+            "  for (int k = depth; k >= 1; --k)\n"
+            "    d = x + (double) (2 * k - 1) - (double) (k * k) / d;\n"
+            "  return exp(-x) / d;\n"
+            "}"
+        )
+
+    raise ValueError(f"no preamble definition for intrinsic {operation!r}")
+
+
+@dataclass(frozen=True, init=False)
+class LooptyIntrinsicCallable(ScalarCallable):
+    """Loopy scalar callable for Loopty bitwise and special math intrinsics."""
+
+    opencl: bool
+
+    def __init__(
+        self,
+        name: str,
+        opencl: bool = False,
+        arg_id_to_dtype: Any = None,
+        arg_id_to_descr: Any = None,
+        name_in_target: str | None = None,
+    ) -> None:
+        super().__init__(
+            name,
+            arg_id_to_dtype=arg_id_to_dtype,
+            arg_id_to_descr=arg_id_to_descr,
+            name_in_target=name_in_target,
+        )
+        object.__setattr__(self, "opencl", bool(opencl))
+
+    def with_types(
+        self, arg_id_to_dtype: Mapping[Any, Any], clbl_inf_ctx: Any
+    ) -> tuple[LooptyIntrinsicCallable, Any]:
+        given = {
+            key: value
+            for key, value in arg_id_to_dtype.items()
+            if isinstance(key, int) and key >= 0
+        }
+        if 0 not in given or given[0] is None:
+            return self.copy(arg_id_to_dtype=constantdict(given)), clbl_inf_ctx
+        arg_dtype, res_dtype, c_name = _intrinsic_signature(
+            self.name, given[0].numpy_dtype, self.opencl
+        )
+        typed = {0: NumpyType(arg_dtype), -1: NumpyType(res_dtype)}
+        return (
+            self.copy(name_in_target=c_name, arg_id_to_dtype=constantdict(typed)),
+            clbl_inf_ctx,
+        )
+
+    def generate_preambles(self, target: Any) -> Iterator[tuple[str, str]]:
+        if self.name == "loopty_rint":
+            if not self.opencl:
+                yield ("50_cmath", "#include <math.h>")
+            return
+        if self.arg_id_to_dtype is None or self.name_in_target is None:
+            return
+        arg_dtype = self.arg_id_to_dtype[0].numpy_dtype
+        yield (
+            f"{_TAG}_{self.name_in_target}",
+            intrinsic_definition(self.name, arg_dtype, target),
+        )
+
+
+def intrinsic_callables(*, opencl: bool) -> dict[str, LooptyIntrinsicCallable]:
+    """Return the known callable table entries for Loopty's built-in intrinsics."""
+    return {
+        name: LooptyIntrinsicCallable(name, opencl=opencl)
+        for name in sorted(_INTRINSIC_NAMES)
+    }
+
+
 def numpy_arithmetic_preambles(preamble_info: Any) -> Iterator[tuple[str, str]]:
     """The definitions of the operations a kernel's code calls.
 
@@ -319,6 +560,19 @@ inline {signed} {function.c_name}({signed} value, {exponent} power)
   return as_{signed}((u{signed}) result);
 }}
 """
+            continue
+        if function.name in _INTRINSIC_NAMES:
+            if function.name == "loopty_rint":
+                from loopy.target.opencl import OpenCLTarget
+
+                if not isinstance(target, OpenCLTarget):
+                    yield ("50_cmath", "#include <math.h>")
+                continue
+            arg_dtype = function.arg_dtypes[0].numpy_dtype
+            yield (
+                f"{_TAG}_{function.c_name}",
+                intrinsic_definition(function.name, arg_dtype, target),
+            )
             continue
         if function.name not in _DEFINITIONS:
             continue
@@ -399,20 +653,49 @@ class NumpyArithmetic:
     def map_product(self, expr: Any, type_context: Any) -> Any:
         return super().map_product(expr, self._literal_context(expr, type_context))
 
-    def map_bitwise_or(self, expr: Any, type_context: Any) -> Any:
-        return super().map_bitwise_or(
-            expr, self._literal_context(expr, type_context)
-        )
-
     def map_bitwise_and(self, expr: Any, type_context: Any) -> Any:
         return super().map_bitwise_and(
             expr, self._literal_context(expr, type_context)
         )
 
+    def map_bitwise_or(self, expr: Any, type_context: Any) -> Any:
+        return super().map_bitwise_or(
+            expr, self._literal_context(expr, type_context)
+        )
     def map_bitwise_xor(self, expr: Any, type_context: Any) -> Any:
         return super().map_bitwise_xor(
             expr, self._literal_context(expr, type_context)
         )
+
+    def map_call(self, expr: Any, type_context: Any) -> Any:
+        if (
+            isinstance(expr.function, prim.Variable)
+            and expr.function.name in _INTRINSIC_NAMES
+            and len(expr.parameters) == 1
+        ):
+            name = expr.function.name
+            arg = expr.parameters[0]
+            raw_dtype = self.infer_type(arg).numpy_dtype
+            table = self.codegen_state.callables_table
+            if name in table and table[name].is_ready_for_codegen():
+                from loopy.target.opencl import OpenCLTarget
+
+                opencl = isinstance(self.kernel.target, OpenCLTarget)
+                expected_arg, _, _ = _intrinsic_signature(name, raw_dtype, opencl)
+                if table[name].arg_id_to_dtype[0].numpy_dtype == expected_arg:
+                    return super().map_call(expr, type_context)
+            from loopy.target.opencl import OpenCLTarget
+
+            opencl = isinstance(self.kernel.target, OpenCLTarget)
+            arg_dtype, res_dtype, c_name = _intrinsic_signature(name, raw_dtype, opencl)
+            arg_type = NumpyType(arg_dtype)
+            res_type = NumpyType(res_dtype)
+            self.codegen_state.seen_functions.add(
+                SeenFunction(name, c_name, (arg_type,), (res_type,))
+            )
+            context = dtype_to_type_context(self.kernel.target, arg_type)
+            return var(c_name)(self.rec(arg, context, arg_type))
+        return super().map_call(expr, type_context)
 
     def map_comparison(self, expr: Any, type_context: Any) -> Any:
         """A comparison, its literals written as :meth:`_literal_context` says.

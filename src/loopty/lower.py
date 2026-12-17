@@ -116,6 +116,7 @@ from loopty.operations import (
     OPERATIONS,
     NumpyArithmetic,
     ScalarLiteral,
+    intrinsic_callables,
     numpy_arithmetic_preambles,
 )
 from loopty.promotion import MATH_FUNCTIONS, Promotion
@@ -638,6 +639,12 @@ class _CCode(CASTBuilder):
     on the host's threads or lanes gets its OpenMP pragma
     (:func:`_host_pragma`).
     """
+
+    @property
+    def known_callables(self) -> Any:
+        callables = super().known_callables
+        callables.update(intrinsic_callables(opencl=False))
+        return callables
 
     def preamble_generators(self) -> Any:
         return [*super().preamble_generators(), numpy_arithmetic_preambles]
@@ -1222,6 +1229,12 @@ def _natural_power(base: Any, n: int) -> Any:
 
 class _OpenCLCode(PyOpenCLCASTBuilder):
     """The kernel code of :class:`InKernelOpenCLTarget`; see :class:`_CCode`."""
+
+    @property
+    def known_callables(self) -> Any:
+        callables = super().known_callables
+        callables.update(intrinsic_callables(opencl=True))
+        return callables
 
     def preamble_generators(self) -> Any:
         return [*super().preamble_generators(), numpy_arithmetic_preambles]
@@ -2660,14 +2673,14 @@ class ExpressionLowerer(Mapper):
             expr, (expr.base, expr.exponent), lambda ops: prim.Power(*ops)
         )
 
-    def map_bitwise_or(self, expr: Any) -> prim.Expression:
-        return self._operation(
-            expr, expr.children, lambda ops: prim.BitwiseOr(tuple(ops))
-        )
-
     def map_bitwise_and(self, expr: Any) -> prim.Expression:
         return self._operation(
             expr, expr.children, lambda ops: prim.BitwiseAnd(tuple(ops))
+        )
+
+    def map_bitwise_or(self, expr: Any) -> prim.Expression:
+        return self._operation(
+            expr, expr.children, lambda ops: prim.BitwiseOr(tuple(ops))
         )
 
     def map_bitwise_not(self, expr: Any) -> prim.Expression:
@@ -2700,6 +2713,14 @@ class ExpressionLowerer(Mapper):
             and len(expr.parameters) == 1
         ):
             return self._absolute(expr, expr.parameters[0])
+        if (
+            isinstance(function, prim.Variable)
+            and function.name in _BITWISE_LOWER
+            and len(expr.parameters) == 2
+        ):
+            return self._operation(
+                expr, expr.parameters, _BITWISE_LOWER[function.name]
+            )
         if (
             isinstance(function, prim.Variable)
             and function.name in MATH_FUNCTIONS
@@ -2773,9 +2794,42 @@ class ExpressionLowerer(Mapper):
         """
         promotion = self.lowering.promotion
         if promotion is None:
-            return prim.Call(prim.Variable(name), (self.rec(operand),))
-        compiled = promotion.types(operand)[1]
+            lowered_name = (
+                f"loopty_{name}"
+                if name in ("popcount", "clz", "isfinite", "rint", "exp1")
+                else name
+            )
+            return prim.Call(prim.Variable(lowered_name), (self.rec(operand),))
+        native_arg, compiled = promotion.types(operand)
         target = promotion.types(expr)[1]
+        if name in ("popcount", "clz"):
+            from loopty.promotion import _weak_integers
+
+            lowered = self.rec(operand)
+            if (
+                _weak_integers(native_arg)
+                and compiled is not None
+                and compiled.itemsize < 8
+            ):
+                lowered = self._convert(lowered, np.dtype(np.int64))
+            return prim.Call(prim.Variable(f"loopty_{name}"), (lowered,))
+        if name == "isfinite":
+            lowered = self.rec(operand)
+            if self._in_guard:
+                if compiled is not None and compiled.kind in "biu":
+                    return 1
+                if compiled is not None and compiled.kind == "f":
+                    return _real_isfinite(lowered, compiled)
+            if compiled is not None and compiled.kind == "c":
+                re = prim.Call(prim.Variable("real"), (lowered,))
+                im = prim.Call(prim.Variable("imag"), (lowered,))
+                return prim.LogicalAnd((
+                    prim.Call(prim.Variable("loopty_isfinite"), (re,)),
+                    prim.Call(prim.Variable("loopty_isfinite"), (im,)),
+                ))
+            if compiled is not None and compiled.kind in "biu":
+                lowered = self._convert(lowered, np.dtype(np.float64))
+            return prim.Call(prim.Variable("loopty_isfinite"), (lowered,))
         if compiled is not None and compiled.kind != "c":
             if name == "imag":
                 return (target if target is not None else compiled).type(0)
@@ -2786,7 +2840,10 @@ class ExpressionLowerer(Mapper):
                 return lowered
         lowered = self.rec(operand)
         if compiled is None or target is None:
-            return prim.Call(prim.Variable(name), (lowered,))
+            lowered_name = (
+                f"loopty_{name}" if name in ("rint", "exp1") else name
+            )
+            return prim.Call(prim.Variable(lowered_name), (lowered,))
         if compiled.kind == "c":
             if name in ("asin", "acos", "atan") and self.lowering.target == "opencl":
                 from loopty.math import _PUBLIC_NAME
@@ -2808,6 +2865,8 @@ class ExpressionLowerer(Mapper):
             lowered = self._convert(lowered, target)
         if name in ("floor", "ceil") and target.kind in "biu":
             return lowered
+        if name in ("rint", "exp1"):
+            return prim.Call(prim.Variable(f"loopty_{name}"), (lowered,))
         if (
             name in ("log2", "exp2")
             and self.lowering.target == "c"
@@ -3046,6 +3105,21 @@ class ExpressionLowerer(Mapper):
         raise LoweringError(
             f"cannot lower {type(expr).__name__} into a loopy expression: {expr!r}"
         )
+
+
+def _real_isfinite(operand: Any, dtype: np.dtype) -> prim.Expression:
+    """``isfinite`` of a real ``operand`` of ``dtype``, written without a call.
+
+    Used in guards where loopy does not resolve scalar callables (note 20):
+    ``-MAX <= x && x <= MAX`` is true for every finite IEEE-754 value
+    (including ``+-0.0``, subnormals, and ``+-MAX``) and false for ``+-inf``
+    and ``NaN``.
+    """
+    limit = dtype.type(np.finfo(dtype).max)
+    return prim.LogicalAnd((
+        prim.Comparison(ScalarLiteral.of(-limit), "<=", operand),
+        prim.Comparison(operand, "<=", ScalarLiteral.of(limit)),
+    ))
 
 
 def _real_absolute(operand: Any, dtype: np.dtype) -> prim.Expression:
@@ -3507,8 +3581,17 @@ _OPENCL_WORK_ITEM = frozenset(
 #: ``loopy_floor_div_pos_b_int32``, ``loopy_pow_int32_int32``,
 #: ``loopty_mod_int64``. A name with anything after the types is not one, so
 #: the ``_knl`` a clash adds ends the clash.
+_BITWISE_LOWER: dict[str, Any] = {
+    "bit_and": lambda ops: prim.BitwiseAnd(tuple(ops)),
+    "bit_or": lambda ops: prim.BitwiseOr(tuple(ops)),
+    "bit_xor": lambda ops: prim.BitwiseXor(tuple(ops)),
+    "lshift": lambda ops: prim.LeftShift(*ops),
+    "rshift": lambda ops: prim.RightShift(*ops),
+}
+
 _HELPER_FUNCTION = re.compile(
-    r"loopt?y_(floor_div(_pos_b)?|mod(_pos_b)?|pow|lshift|rshift)"
+    r"loopt?y_(floor_div(_pos_b)?|mod(_pos_b)?|pow|lshift|rshift"
+    r"|popcount|clz|isfinite|rint|exp1)"
     r"(_(u?int|float|complex)\d+)+$"
 )
 

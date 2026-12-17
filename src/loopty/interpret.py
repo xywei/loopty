@@ -78,7 +78,19 @@ from loopty.contract import (
 )
 from loopty.flow import bounds_dimension, ragged_bound_params
 from loopty.library import native_function
-from loopty.math import erf_native, erfc_native, integer_power
+from loopty.math import (
+    bit_and_native,
+    bit_or_native,
+    bit_xor_native,
+    clz_native,
+    erf_native,
+    erfc_native,
+    exp1_native,
+    integer_power,
+    lshift_native,
+    popcount_native,
+    rshift_native,
+)
 from loopty.names import check_names, rename
 from loopty.promotion import closed_constant
 from loopty.term import (
@@ -142,6 +154,16 @@ _FUNCTIONS = {
     # by cell, as the native run computes them.
     "erf": erf_native,
     "erfc": erfc_native,
+    "exp1": exp1_native,
+    "isfinite": np.isfinite,
+    "rint": np.rint,
+    "bit_and": bit_and_native,
+    "bit_or": bit_or_native,
+    "bit_xor": bit_xor_native,
+    "lshift": lshift_native,
+    "rshift": rshift_native,
+    "popcount": popcount_native,
+    "clz": clz_native,
     "sinh": np.sinh,
     "cosh": np.cosh,
     "tanh": np.tanh,
@@ -1162,6 +1184,10 @@ class _Run:
             rule = _RULES[kind] = _rule_of(node)
         if rule is not None:
             return rule(self, node, env)
+        if isinstance(node, prim.BitwiseAnd):
+            return _fold(operator.and_, [self.value(c, env) for c in node.children])
+        if isinstance(node, prim.BitwiseOr):
+            return _fold(operator.or_, [self.value(c, env) for c in node.children])
         if isinstance(node, prim.BitwiseXor):
             return _fold(operator.xor, [self.value(c, env) for c in node.children])
         if isinstance(node, prim.LeftShift | prim.RightShift):

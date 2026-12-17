@@ -123,11 +123,21 @@ _ARITHMETIC: dict[type, Callable[[Any, Any], Any]] = {
     prim.FloorDiv: operator.floordiv,
     prim.Remainder: operator.mod,
     prim.Power: operator.pow,
-    prim.BitwiseOr: operator.or_,
     prim.BitwiseAnd: operator.and_,
+    prim.BitwiseOr: operator.or_,
     prim.BitwiseXor: operator.xor,
     prim.LeftShift: operator.lshift,
     prim.RightShift: operator.rshift,
+}
+
+#: Binary bitwise math calls planned with the exact same integer promotion
+#: rules as arithmetic operators: ``(native_op, kind, uses_helper)``.
+_BITWISE_CALLS: dict[str, tuple[Callable[[Any, Any], Any], str, bool]] = {
+    "bit_and": (operator.and_, "bounded", False),
+    "bit_or": (operator.or_, "bounded", False),
+    "bit_xor": (operator.xor, "bounded", False),
+    "lshift": (operator.lshift, "growing", True),
+    "rshift": (operator.rshift, "bounded", True),
 }
 
 
@@ -226,8 +236,8 @@ def _operands(expr: Any) -> tuple[Any, ...]:
         expr,
         prim.Sum
         | prim.Product
-        | prim.BitwiseOr
         | prim.BitwiseAnd
+        | prim.BitwiseOr
         | prim.BitwiseXor,
     ):
         return tuple(expr.children)
@@ -1263,6 +1273,16 @@ class Promotion:
             self.types(expr.parameters[0])
             dtype = CONVERSIONS[name]
             return (_sample(dtype, False),), dtype
+        if name in _BITWISE_CALLS and len(expr.parameters) == 2:
+            function, kind, helper = _BITWISE_CALLS[name]
+            left_expr, right_expr = expr.parameters
+            left = self.types(left_expr)
+            right = self.types(right_expr)
+            literals = (_literal_of(left_expr), _literal_of(right_expr))
+            native = _apply(function, left[0], right[0])
+            step = _plan(left, right, native, native, kind, helper, literals)
+            self._steps[id(expr)] = (step,)
+            return step.native, step.compiled
         operands = [self.types(parameter) for parameter in expr.parameters]
         library = library_types(name, operands)  # a function of a target's library
         if library is not None:
@@ -1272,6 +1292,10 @@ class Promotion:
             if numpy_function is None
             else _apply(numpy_function, *(native for native, _ in operands))
         )
+        if name in ("popcount", "clz") and len(operands) == 1:
+            return native, (np.dtype(np.int32) if native is not None else None)
+        if name == "isfinite" and len(operands) == 1:
+            return native, (np.dtype(np.bool_) if native is not None else None)
         if name in MATH_FUNCTIONS:
             if len(operands) == 1:
                 return native, _math_compiled(name, native, operands[0][1])

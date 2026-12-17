@@ -334,16 +334,6 @@ def _extreme(gen: Iterable[Any], node: type[Extreme]) -> Any:
         return node(driven.binders, driven.body, driven.guard)
     _refuse_a_dropped_guard(driven, name)
     values = list(driven.values)
-    if any(isinstance(value, prim.ExpressionNode) for value in values):
-        from loopty.trace import TraceError
-
-        over = f" over {unrolled[0]} in Fin[{unrolled[1]}]" if unrolled else ""
-        raise TraceError(
-            f"{name}{over}{where} has a domain of a number, which lanky walks "
-            "point by point, and its terms are not folded into one reduction "
-            f"yet. Take the {node.op} over a domain with a symbolic bound, or "
-            f"write the terms out with fmax and fmin from loopty.math"
-        )
     if not values:
         binders = _binder_names(gen)
         over = f" over {', '.join(binders)}" if binders else ""
@@ -353,7 +343,58 @@ def _extreme(gen: Iterable[Any], node: type[Extreme]) -> Any:
             "statement where the domain has a point, under an if that says so "
             "(if n > 0:)"
         )
+    if any(isinstance(value, prim.ExpressionNode) for value in values):
+        return _unrolled_extreme(values, node, unrolled, where)
     return _folded(values, node.op, name)
+
+
+def _unrolled_extreme(
+    values: list[Any],
+    node: type[Extreme],
+    unrolled: tuple[str, int] | None,
+    where: str,
+) -> Any:
+    """Fold constant-extent ``reduce_max`` / ``reduce_min`` via ``fmax`` / ``fmin``."""
+    from loopty.math import fmax, fmin
+    from loopty.trace import TraceError, _extreme_kind, current_tracer
+
+    name = f"reduce_{node.op}"
+    tracer = current_tracer()
+    over = f" over {unrolled[0]} in Fin[{unrolled[1]}]" if unrolled else ""
+    for value in values:
+        kind: str | None = None
+        if isinstance(value, bool | np.bool_):
+            kind = "b"
+        elif isinstance(value, complex | np.complexfloating):
+            kind = "c"
+        elif tracer is not None and isinstance(value, prim.ExpressionNode):
+            kind = _extreme_kind(value, tracer)
+        if kind in ("b", "c"):
+            given = "truth values" if kind == "b" else "complex numbers"
+            raise TraceError(
+                f"{name}{over}{where} takes the {_word(node)} of {given}: "
+                "complex numbers have no order, and the largest of truth values "
+                "is any(...). Take it of integers or real numbers"
+            )
+    combine = fmax if node.op == "max" else fmin
+    layer = list(values)
+    while len(layer) > 1:
+        nxt = [
+            combine(layer[idx], layer[idx + 1])
+            for idx in range(0, len(layer) - 1, 2)
+        ]
+        if len(layer) % 2:
+            nxt.append(layer[-1])
+        layer = nxt
+    result = layer[0]
+    if (
+        unrolled is not None
+        and len(values) == unrolled[1]
+        and isinstance(result, prim.ExpressionNode)
+        and tracer is not None
+    ):
+        tracer.unrolled_sum(result, *unrolled)
+    return result
 
 
 def _word(node: type[Extreme]) -> str:
