@@ -139,6 +139,11 @@ from lanky.terms import (
     structurally_equal,
 )
 
+try:
+    from lanky.terms import Dim as _DIM_TYPE
+except ImportError:  # lanky < 0.8.0
+    _DIM_TYPE = None  # type: ignore[assignment,misc]
+
 from loopty.arr import Arr, ArrSpec, Ragged, RaggedSpec
 from loopty.bytecode import (
     UNKNOWN_CALL,
@@ -7817,6 +7822,44 @@ def _builtin_name(value: Any) -> str | None:
     return None
 
 
+def _is_dim(value: Any) -> bool:
+    """Whether ``value`` is a ``lanky.Dim`` symbolic dimension token."""
+    return _DIM_TYPE is not None and isinstance(value, _DIM_TYPE)
+
+
+def _normalize_dim(expr: Any) -> Any:
+    """Lower ``Dim(name)`` tokens to plain ``Var(name)`` inside traced types."""
+    if _DIM_TYPE is None:
+        return expr
+    if isinstance(expr, _DIM_TYPE):
+        return Var(expr.name)
+    if isinstance(expr, FinType):
+        new_bound = _normalize_dim(expr.bound)
+        if new_bound is not expr.bound:
+            return type(expr)(new_bound)
+        return expr
+    if isinstance(expr, prim.ExpressionNode):
+        args = init_args(expr)
+        new_args = tuple(
+            tuple(_normalize_dim(item) for item in arg)
+            if isinstance(arg, tuple)
+            else _normalize_dim(arg)
+            for arg in args
+        )
+        changed = any(
+            (
+                len(na) != len(a)
+                or any(x is not y for x, y in zip(na, a, strict=True))
+                if isinstance(a, tuple) and isinstance(na, tuple)
+                else na is not a
+            )
+            for na, a in zip(new_args, args, strict=True)
+        )
+        if changed:
+            return type(expr)(*new_args)
+    return expr
+
+
 def _ragged_spec(axis: Any) -> RaggedSpec | None:
     """Return a :class:`~loopty.arr.RaggedSpec` when ``axis`` writes ``Ragged[...]``."""
     if axis is Ragged:
@@ -7834,23 +7877,27 @@ def _ragged_family_name(
     """Resolve ``spec`` to ``(family_name, explicit_offsets_param_or_None)``.
 
     For ``Ragged`` (anonymous), creates a synthetic non-parameter family name
-    unique to ``param_name``. For ``Ragged["csr"]`` or ``Ragged[csr]`` where
-    ``csr`` is not an array parameter, uses ``csr`` as a count-free family.
-    For ``Ragged[starts]`` where ``starts`` IS an array parameter, uses a
-    deterministic synthetic family name paired with explicit offsets ``starts``.
+    unique to ``param_name``. For ``Ragged("csr")``, ``RaggedFamily("csr")``,
+    and ``Ragged["csr"]`` (``explicit=False``), always uses a count-free
+    synthetic family (never binding to an explicit offsets parameter, avoiding
+    any parameter-name or isl-keyword collision deterministically). For
+    ``Ragged[starts]`` (``explicit=True``) where ``starts`` IS an array
+    parameter, uses a deterministic synthetic family name paired with explicit
+    offsets ``starts``; when ``starts`` is not an array parameter, uses it as a
+    count-free family.
     """
     if spec.family is None:
         base = f"ragged_{param_name or 'rows'}"
         while base in parameters or is_isl_keyword(base):
             base = f"{base}_"
         return base, None
-    if isinstance(parameters.get(spec.family), ArrSpec):
+    if spec.explicit and isinstance(parameters.get(spec.family), ArrSpec):
         base = f"ragged_{spec.family}"
         while base in parameters or is_isl_keyword(base):
             base = f"{base}_"
         return base, spec.family
     family = spec.family
-    if is_isl_keyword(family):
+    if family in parameters or is_isl_keyword(family):
         family = f"ragged_{family}"
         while family in parameters or is_isl_keyword(family):
             family = f"{family}_"
@@ -7884,22 +7931,36 @@ def array_type(
     parameter of this kernel is ragged: writing ``val: Arr[Fin[n], Fin[cnt],
     Real]`` next to ``cnt: Arr[Fin[n], Nat]`` says that row ``r`` of ``val`` has
     ``cnt[r]`` entries, which is the dependent sum spelled point-free. Writing
-    ``val: Arr[Fin[n], Ragged, Real]``, ``Ragged["family"]``, or
-    ``Ragged[starts]`` declares a count-free CSR ragged axis whose row lengths
-    come from the offsets directly. Any other symbolic size is an ordinary size
-    parameter, uniform across rows.
+    ``val: Arr[Fin[n], Ragged, Real]``, ``Ragged("family")`` /
+    ``RaggedFamily("family")``, ``Ragged["family"]``, or ``Ragged[starts]``
+    declares a count-free CSR ragged axis whose row lengths come from the
+    offsets directly. Any other symbolic size is an ordinary size parameter,
+    uniform across rows.
 
     A polyhedral domain, ``Where[...]``, ``Sigma[...]`` or a sum of pieces
     (:mod:`loopty.domain`), may be a factor beside dense axes. The type keeps the
     combined index set in ``domain``.
     """
+    if _is_dim(spec.dtype):
+        at = f" of {name}" if name else ""
+        raise TypeError(
+            f"the type{at}, {spec!r}, uses Dim({spec.dtype.name!r}) as an element "
+            f"sort; write Fin[{spec.dtype.name}] for an index element type or Real"
+        )
+    if spec.dtype is Ragged or isinstance(spec.dtype, RaggedSpec):
+        at = f" of {name}" if name else ""
+        raise TraceError(
+            f"the type{at}, {spec!r}, uses {spec.dtype!r} as an element sort; "
+            "write Arr[Fin[n], Ragged, Real] with an element sort last"
+        )
+    dtype = _normalize_dim(spec.dtype)
     if any(isinstance(axis, Polyhedron | Union | SumType) for axis in spec.axes):
         at = f" of {name}" if name else ""
         try:
             domain = index_domain(spec.axes)
         except TypeError as exc:
             raise TraceError(f"the type{at}, {spec!r}: {exc}") from exc
-        return ArrType((), spec.dtype, (), domain, spec.layout)
+        return ArrType((), dtype, (), domain, spec.layout)
     axes_list: list[Any] = []
     ragged: list[bool] = []
     for position, axis in enumerate(spec.axes):
@@ -7918,7 +7979,7 @@ def array_type(
             axes_list.append(Var(family))
             ragged.append(True)
             continue
-        size = _axis_size(axis)
+        size = _normalize_dim(_axis_size(axis))
         if not isinstance(size, int | np.integer | prim.ExpressionNode):
             at = f" of {name}" if name else ""
             builtin = _builtin_name(size)
@@ -7944,7 +8005,7 @@ def array_type(
         )
     axes = tuple(axes_list)
     _refuse_unbuilt_ragged(spec, axes, ragged, parameters, name)
-    return ArrType(axes=axes, dtype=spec.dtype, ragged=tuple(ragged))
+    return ArrType(axes=axes, dtype=dtype, ragged=tuple(ragged))
 
 
 def _refuse_unbuilt_ragged(
