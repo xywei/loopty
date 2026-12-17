@@ -1444,6 +1444,8 @@ def element_types(
     supplied: Mapping[str, Any],
     sizes: Mapping[str, int] | None = None,
     extents: tuple[tuple[Any, int], ...] | None = None,
+    *,
+    wide_indices: Iterable[str] = (),
 ) -> None:
     """Refuse an argument holding a value its declared element type excludes.
 
@@ -1482,6 +1484,7 @@ def element_types(
 
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
     extents = axis_extents(types, supplied) if extents is None else extents
+    wide = frozenset(wide_indices)
     for name, typ in types.items():
         if not isinstance(typ, ArrType):
             continue
@@ -1575,7 +1578,7 @@ def element_types(
             if repeated.size:
                 raise ValueError(distinct_message(name, typ.dtype, repeated[0]))
         if integral_sort(typ.dtype):
-            low, high = integral_range(typ.dtype)
+            low, high = INTEGRAL_RANGE if name in wide else integral_range(typ.dtype)
             offenders = np.flatnonzero((flat < low) | (flat >= high))
             if offenders.size:
                 position = int(offenders[0])

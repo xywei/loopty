@@ -45,7 +45,7 @@ import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 #: When this process imported loopty, on the clock file times are kept in.
 #: A source file changed after it may not be the code the process runs,
@@ -80,6 +80,8 @@ _EXPORTS = {
     "Table": "loopty.table",
     "Term": "loopty.term",
     "TraceError": "loopty.trace",
+    "TuneCandidate": "loopty.tune",
+    "TuneResult": "loopty.tune",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
     "argmax": "loopty.reduction",
@@ -87,7 +89,9 @@ _EXPORTS = {
     "atomic_max": "loopty.arr",
     "atomic_min": "loopty.arr",
     "atomic_or": "loopty.arr",
+    "clear_tune_cache": "loopty.tune",
     "declare_domain": "loopty.domain",
+    "device_fingerprint": "loopty.tune",
     "dims": "lanky.terms",
     "domain_product": "loopty.domain",
     "facts_for": "loopty.typing",
@@ -106,6 +110,7 @@ _EXPORTS = {
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
+    "tune": "loopty.tune",
     "upstream": "loopty.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when).
@@ -146,6 +151,8 @@ __all__ = [
     "Table",
     "Term",
     "TraceError",
+    "TuneCandidate",
+    "TuneResult",
     "UnbuildableSchedule",
     "Where",
     "__version__",
@@ -154,7 +161,9 @@ __all__ = [
     "atomic_max",
     "atomic_min",
     "atomic_or",
+    "clear_tune_cache",
     "declare_domain",
+    "device_fingerprint",
     "dims",
     "domain_product",
     "facts_for",
@@ -173,6 +182,7 @@ __all__ = [
     "table",
     "tested",
     "trace",
+    "tune",
     "upstream",
     "when",
 ]
@@ -255,6 +265,13 @@ if TYPE_CHECKING:
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.tested import tested
     from loopty.trace import TraceError, trace, when
+    from loopty.tune import (
+        TuneCandidate,
+        TuneResult,
+        clear_tune_cache,
+        device_fingerprint,
+        tune,
+    )
     from loopty.typing import facts_for
     from loopty.upstream import upstream
 

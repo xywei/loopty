@@ -270,10 +270,10 @@ def test_a_compiled_c_call_refuses_what_it_would_have_to_copy() -> None:
         call(**single)
 
     col = good["col"]
-    wide = dict(good, col=Rows(col.values.astype(np.int64), offsets=col.offsets))
-    with pytest.raises(TypeError, match=r"col holds int64, and the kernel reads col "
+    narrow = dict(good, col=Rows(col.values.astype(np.int16), offsets=col.offsets))
+    with pytest.raises(TypeError, match=r"col holds int16, and the kernel reads col "
                        r"as int32.*col\.astype\(np\.int32\)"):
-        call(**wide)
+        call(**narrow)
 
     offsets = dict(good, col=Rows(col.values, offsets=col.offsets.astype(np.int64)))
     with pytest.raises(TypeError, match=r"offsets of col are int64.*as int32"):
