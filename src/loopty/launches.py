@@ -517,12 +517,14 @@ class _MultiPhaseCompiled:
         from lanky.terms import evaluate
 
         from loopty.compiled import (
+            Rows,
             _attach_output_event,
             _collect_arg_events,
             _dedup_events,
             _normalize_wait_for,
+            on_a_device,
         )
-        from loopty.contract import compiled_storage, resolve_sizes
+        from loopty.contract import _index_sort, compiled_storage, resolve_sizes
 
         unknown = [name for name in arguments if name not in self._arg_plan.names]
         if unknown:
@@ -544,20 +546,49 @@ class _MultiPhaseCompiled:
         cur_wait: list[Any] = _normalize_wait_for(wait_for)
         if auto_events:
             _collect_arg_events(arguments, cur_wait)
-        self._contract.check(
+        checked_arrays = getattr(self._term, "checked_arrays", ())
+        wide_list: list[str] = []
+        for pname, ptyp in self._arg_plan.types.items():
+            if (
+                pname not in arguments
+                or not isinstance(ptyp, ArrType)
+                or not _index_sort(ptyp.dtype)
+                or pname in checked_arrays
+            ):
+                continue
+            pval = arguments[pname]
+            raw = pval.values if isinstance(pval, Rows) else pval
+            if (isinstance(raw, np.ndarray) or on_a_device(raw)) and np.dtype(
+                raw.dtype
+            ) == np.dtype(np.int64):
+                wide_list.append(pname)
+        wide_indices = frozenset(wide_list)
+        call_wait = _dedup_events(cur_wait)
+        contract_call = (
+            self._contract.for_call(
+                queue=q, wait_for=call_wait, wide_indices=wide_indices
+            )
+            if wide_indices
+            else self._contract
+        )
+        contract_call.check(
             dict(self._term.params),
             arguments,
             self._offsets_args,
             self._results,
             self._term.deferred_counts,
             queue=q,
-            wait_for=_dedup_events(cur_wait),
+            wait_for=call_wait,
         )
         sizes = resolve_sizes(dict(self._term.params), arguments)
         all_args = dict(arguments)
         for tname, ttype, needs_zero in self._promoted:
             shape = tuple(int(evaluate(axis, sizes)) for axis in ttype.shape_terms)
-            dtype = compiled_storage(ttype.dtype)
+            dtype = (
+                np.dtype(np.int64)
+                if wide_indices and _index_sort(ttype.dtype)
+                else compiled_storage(ttype.dtype)
+            )
             assert dtype is not None
             all_args[tname] = self._get_temp_buffer(
                 tname, shape, dtype, q, needs_zero, cur_wait
