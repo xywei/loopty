@@ -483,9 +483,9 @@ def _mul(a: Any, b: Any) -> Any:
     """Multiply, folding the integer cases so strides stay literals when they can."""
     if isinstance(a, int) and isinstance(b, int):
         return a * b
-    if a == 1:
+    if isinstance(a, int) and not isinstance(a, bool) and a == 1:
         return b
-    if b == 1:
+    if isinstance(b, int) and not isinstance(b, bool) and b == 1:
         return a
     return a * b
 
@@ -531,7 +531,11 @@ def linearize(indices: Sequence[Any], shape: Sequence[Axis], order: str = "C") -
     total: Any = 0
     for index, stride in zip(indices, strides, strict=True):
         term = _mul(index, stride)
-        total = term if total == 0 else total + term
+        total = (
+            term
+            if isinstance(total, int) and not isinstance(total, bool) and total == 0
+            else total + term
+        )
     return total
 
 
@@ -552,7 +556,11 @@ def delinearize(flat: Any, shape: Sequence[Axis], order: str = "C") -> tuple[Any
     outermost = 0 if order == "C" else len(sizes) - 1
     out: list[Any] = []
     for k, (stride, size) in enumerate(zip(strides, sizes, strict=True)):
-        quotient = _floordiv(flat, stride) if stride != 1 else flat
+        quotient = (
+            flat
+            if isinstance(stride, int) and not isinstance(stride, bool) and stride == 1
+            else _floordiv(flat, stride)
+        )
         out.append(quotient if k == outermost else _mod(quotient, size))
     return tuple(out)
 

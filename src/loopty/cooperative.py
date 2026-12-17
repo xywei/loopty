@@ -351,12 +351,36 @@ def checked_exchange(schedule: Schedule, arrays: str | Sequence[str]):
 def _bind_exchange(
     schedule: Schedule, arrays: str | Sequence[str]
 ) -> _CheckedExchange:
-    from loopty.hoist import hoist_invariants
-
     array_names = (
         (arrays,) if isinstance(arrays, str) else tuple(dict.fromkeys(arrays))
     )
-    _require(bool(array_names), "at least one scratchpad array")
+    local_temps = tuple(getattr(schedule, "_parallel_reduce_temps", ()))
+    return verify_local_barriers(
+        schedule, arrays=array_names, local_temps=local_temps
+    )
+
+
+def verify_local_barriers(
+    schedule: Schedule,
+    arrays: Sequence[str] = (),
+    local_temps: Sequence[str] = (),
+) -> _CheckedExchange:
+    """Verify uniform barriers and race-free ``__local`` reuse for a schedule.
+
+    Covers both contracted scratchpad windows (``arrays``) and internal
+    ``__local`` buffers created by :meth:`Schedule.parallel_reduce`
+    (``local_temps``), plus any aliased ``base_storage`` groups.
+    """
+    from loopy.isl_helpers import static_max_of_pw_aff
+
+    from loopty.hoist import hoist_invariants
+
+    array_names = tuple(dict.fromkeys(arrays))
+    temp_names_req = tuple(dict.fromkeys(local_temps))
+    _require(
+        bool(array_names) or bool(temp_names_req),
+        "at least one scratchpad array or local reduction buffer",
+    )
     _require(
         schedule.target == "opencl"
         and schedule._code is not None
@@ -397,10 +421,21 @@ def _bind_exchange(
             try:
                 width = entry.get_constant_iname_length(iname)
             except StaticValueFindingError as exc:
-                raise UnsupportedStoragePlan(
-                    "scratchpad exchange requires constant local axis "
-                    f"length for {iname}"
-                ) from exc
+                try:
+                    max_aff = as_isl(
+                        static_max_of_pw_aff(
+                            entry.get_iname_bounds(iname).size, constants_only=True
+                        )
+                    )
+                    max_val = max_aff.get_constant_val()
+                    if not max_val.is_int():
+                        raise StaticValueFindingError("non-integer bound") from exc
+                    width = int(max_val.to_python())
+                except StaticValueFindingError:
+                    raise UnsupportedStoragePlan(
+                        "scratchpad exchange requires constant local axis "
+                        f"length for {iname}"
+                    ) from exc
             _require(
                 isinstance(width, int) and width >= 1,
                 f"positive constant local axis length for {iname}",
@@ -438,12 +473,18 @@ def _bind_exchange(
                         )
             uniform_fences.append((pos, b_stack))
 
-        # Resolve each exchanged scratchpad array to its LOCAL temporary and verify
-        # every instruction accessing it covers all active local axes.
+        # Resolve each exchanged scratchpad array to its LOCAL temporary.
         array_to_temp: dict[str, str] = {}
         for array in array_names:
             temp_name = _resolve_temp_name(schedule, entry, array)
             array_to_temp[array] = temp_name
+
+        for temp_name in temp_names_req:
+            tv = entry.temporary_variables.get(temp_name)
+            _require(
+                tv is not None and tv.address_space == lp.AddressSpace.LOCAL,
+                f"a local reduction buffer temporary {temp_name}",
+            )
 
         # Group ALL local temporaries in the kernel by physical base_storage so
         # aliased scratchpads (alias_shared=True) are always barrier-verified too.
@@ -453,8 +494,8 @@ def _bind_exchange(
                 base = tv.base_storage or tname
                 storage_groups.setdefault(base, []).append(tname)
 
-        # Verify barrier separation per exchanged scratchpad array AND per physical
-        # base_storage group (when alias_shared reuses one __local buffer).
+        # Verify barrier separation per exchanged scratchpad array, per internal
+        # local reduction buffer, AND per physical base_storage group.
         witnesses: list[BarrierWitness] = []
         used_barriers: set[int] = set()
 
@@ -469,7 +510,7 @@ def _bind_exchange(
                 r_temps = temp_names & set(insn.read_dependency_names())
                 if not w_temps and not r_temps:
                     continue
-                # Verify every instruction touching a scratchpad runs on all local axes.
+                # Verify every instruction touching a local buffer covers all axes.
                 insn_axes = {
                     local_iname_axis[i]
                     for i in (set(insn.within_inames) | set(insn.reduction_inames()))
@@ -498,6 +539,23 @@ def _bind_exchange(
                 reads,
                 uniform_fences,
                 check_waw=_has_cross_statement_waw(schedule, array),
+            )
+            witnesses.append(witness)
+            used_barriers.update(pos for _, _, pos in witness.intra_barriers)
+            used_barriers.update(pos for _, _, _, pos in witness.reuse_barriers)
+
+        checked_temps = set(array_to_temp.values())
+        for temp_name in temp_names_req:
+            if temp_name in checked_temps:
+                continue
+            writes, reads = collect_sites({temp_name})
+            witness = _verify_pair_barriers(
+                temp_name,
+                temp_name,
+                writes,
+                reads,
+                uniform_fences,
+                check_waw=True,
             )
             witnesses.append(witness)
             used_barriers.update(pos for _, _, pos in witness.intra_barriers)

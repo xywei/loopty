@@ -726,41 +726,53 @@ def test_a_loop_a_sum_runs_outside_of_orders_none_of_its_instances() -> None:
     assert sink_at["t"] == source_at["t"] + 1
 
 
-@pytest.mark.parametrize(
-    ("steps", "message"),
-    [
-        (
-            lambda p: [
-                ("split", (p.s, 2)),
-                ("prioritize", (p.s.inner, p.s.outer)),
-            ],
-            "potential.s.inner, potential.s.outer are loops of one sum of "
-            "out[t] = reduce_sum(...) ({}), which adds its terms in the order of "
-            "its loops, outermost first (potential.s.outer, potential.s.inner); "
-            "reordering them would reassociate it",
-        ),
-        (
-            lambda p: [
-                ("split", (p.t, 2)),
-                ("split", (p.s, 2)),
-                ("prioritize", (p.s.inner, p.t.inner)),
-            ],
-            "potential.s.inner runs inside potential.s.outer in the sum over "
-            "potential.s.outer, potential.s.inner in out[t] = reduce_sum(...) "
-            "({}), so it can run outside potential.t.inner only where "
-            "potential.s.outer does; name potential.s.outer first",
-        ),
-    ],
-)
-def test_a_sum_keeps_the_order_of_its_own_loops(steps, message: str) -> None:
-    schedule = Schedule(potential, target="c")
-    *before, (method, args) = steps(potential)
-    for name, arguments in before:
-        schedule = getattr(schedule, name)(*arguments)
+def test_a_sum_keeps_the_order_of_its_own_loops() -> None:
+    # Putting an inner loop of a sum outside a statement loop without its
+    # outer loop is still refused.
+    schedule = (
+        Schedule(potential, target="c").split(potential.t, 2).split(potential.s, 2)
+    )
     with pytest.raises(ValueError) as caught:
-        getattr(schedule, method)(*args)
+        schedule.prioritize(potential.s.inner, potential.t.inner)
     statement = where(potential, "out[t] = reduce_sum(")
-    assert str(caught.value).endswith(message.format(statement))
+    assert str(caught.value).endswith(
+        "potential.s.inner runs inside potential.s.outer in the sum over "
+        "potential.s.outer, potential.s.inner in out[t] = reduce_sum(...) "
+        f"({statement}), so it can run outside potential.t.inner only where "
+        "potential.s.outer does; name potential.s.outer first"
+    )
+
+    # Reordering two loops of an approx sum is allowed and marks it reassociated.
+    reordered = (
+        Schedule(potential, target="c")
+        .split(potential.s, 2)
+        .prioritize(potential.s.inner, potential.s.outer)
+    )
+    assert reordered.reassociated == frozenset({"out"})
+    assert ("s_inner", "s_outer") in reordered.kernel.default_entrypoint.loop_priority
+    exactness_facts = [f for f in reordered.facts() if f.kind == "exactness"]
+    assert exactness_facts and exactness_facts[-1].status.value == "decided"
+
+    # Reordering two loops of an exact floating-point sum is refused with an
+    # exactness fact.
+    @kernel
+    def potential_exact(
+        z: Arr[Fin[n], Real.exact],  # noqa: F821
+        y: Arr[Fin[m], Real.exact],  # noqa: F821
+        w: Arr[Fin[m], Real.exact],  # noqa: F821
+        out: Arr[Fin[n], Real.exact],  # noqa: F821
+    ):
+        for t in out.dom:
+            out[t] = reduce_sum(
+                w[s] * (z[t] - y[s]) * (z[t] - y[s]) for s in y.dom
+            )
+
+    exact_sched = Schedule(potential_exact, target="c").split(potential_exact.s, 2)
+    with pytest.raises(IllegalCast) as refused:
+        exact_sched.prioritize(potential_exact.s.inner, potential_exact.s.outer)
+    assert refused.value.fact.kind == "exactness"
+    assert refused.value.fact.status.value == "refuted"
+    assert "reassociates an exact reduction" in str(refused.value)
 
 
 def test_a_loop_a_kernel_does_not_have_is_refused_naming_what_it_has() -> None:

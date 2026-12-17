@@ -6,6 +6,45 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+- **Requires `lanky>=0.8.0`** (for `Dim`/`dims` symbolic dimension tokens and
+  Lean 4/Mathlib-proved `expand_reduction` & `strided_partition_sum` lemmas).
+- **Thread-local event chaining, zero-overhead `.launch(...)`, and buffer-keyed `checking_once`** (#592):
+  - Added thread-local `loopty.last_event()` tracking, direct `cl.Event`-returning
+    `Compiled.launch(...)` and `Schedule.launch(...)` with `auto_events=True`,
+    and weak `_BufferToken`-keyed `checking_once` caching with
+    `loopty.invalidate_checked(...)`.
+- **Hardened complex lowering, explicit `let()`, cross-statement CSE, and CFG liveness** (#593):
+  - Hardened real-typed `real`/`imag`/`conj` lowering, added explicit `let()`
+    bindings, cross-statement reduction CSE, and CFG liveness analysis for
+    pre-loop write-before-read scalars.
+- **Loop-scoped `scratch(...)` temporaries** (#594):
+  - Added `ScopedTemp` via `loopty.scratch(...)` with scope-aware flow analysis
+    and `PRIVATE`/`LOCAL` OpenCL lowering.
+- **Multi-stage `__local` fusion (`Schedule.fuse_stages`, `alias_scratchpads`) and generalized barrier verifier** (#595):
+  - Added `Schedule.fuse_stages(...)` and `Schedule.alias_scratchpads(...)` to
+    fuse multi-stage `@program` pipelines into single `__local`-memory GPU
+    kernels, backed by a generalized multi-phase cooperative barrier verifier.
+- **Multi-axis adaptive GPU/CPU `Schedule.parallel_for` & `AdaptiveCompiled`** (#596):
+  - Extended `Schedule.parallel_for((outer, inner), device="auto")` with
+    portable 2D work-group sizing, `AdaptiveCompiled` device dispatch, and
+    runtime `CL_INVALID_WORK_GROUP_SIZE` shrink fallback.
+- **Reduction-binder reordering, `expand_reduction`, `cache_local`/`cache_private`, and portable `unroll`/`vectorize`** (#597):
+  - Added `Schedule.reorder`, lifted inexact/integer reduction-binder reordering,
+    added `Schedule.expand_reduction` and `interchange(..., accumulate=True)`
+    (dense & ragged CSR), verified `cache_local`/`cache_private`, and portable
+    `unroll` & `vectorize` scheduling primitives.
+- **Work-group parallel reduction (`Schedule.parallel_reduce`)** (#598):
+  - Added verified work-group tree/strided parallel reduction scheduling for
+    OpenCL and C targets (`Schedule.parallel_reduce`), compatible with both
+    `loopy 2025.2` and `loopy main` (`namedisl`).
+- **Typed `Ragged("name")` / `RaggedFamily`, `Dim`/`dims` re-exports, and clean typing stubs** (#599):
+  - Added typed count-free ragged family tokens `Ragged("name")` and
+    `RaggedFamily("name")`, lazy top-level `Dim`/`dims` re-exports from
+    `lanky>=0.8.0`, local annotation token capture under postponed annotations,
+    and clean static typing stubs (`# noqa: F821, UP037`-free kernels).
+
 ## [0.8.0] - 2026-12-16
 
 - **Polymorphic `DType` + compile-time `Const` + unified `.specialize(...)`**:

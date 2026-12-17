@@ -186,7 +186,10 @@ def inspect_reductions(
 
 
 def local_reduction_endpoints(
-    kernel: Any, ids: Mapping[str, str], summed: Mapping[str, Any]
+    kernel: Any,
+    ids: Mapping[str, str],
+    summed: Mapping[str, Any],
+    parallel_reduce_axes: Mapping[str, Any] | None = None,
 ) -> ReductionEndpoints:
     """Read the exact reduction realization when the OpenCL backend supplies it."""
     if kernel is None or not isinstance(
@@ -195,12 +198,21 @@ def local_reduction_endpoints(
         return ReductionEndpoints()
     if not any(axis.startswith("l.") for axes in summed.values() for axis in axes):
         return ReductionEndpoints()
+    endpoints = ReductionEndpoints()
+    if parallel_reduce_axes:
+        # Two-phase parallel_reduce always writes back on lane 0 (tid == 0).
+        for stmt, axes in parallel_reduce_axes.items():
+            for axis in axes:
+                if axis.startswith("l."):
+                    endpoints.writers[stmt, axis] = 0
     try:
         realized = lp.realize_reduction(kernel)
-        return inspect_reductions(
+        observed = inspect_reductions(
             kernel.default_entrypoint, realized.default_entrypoint, ids, summed
         )
+        observed.writers.update(endpoints.writers)
+        return observed
     except (lp.LoopyError, isl.Error, ValueError, NotImplementedError):
         # A reduction the backend cannot realize still has its conservative
         # source check and its independent buildability verdict.
-        return ReductionEndpoints()
+        return endpoints
