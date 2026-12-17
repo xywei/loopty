@@ -127,30 +127,14 @@ def _annotations(fn: Any) -> dict[str, Any]:
 
 
 def _is_annotation_token(value: Any) -> bool:
-    """Whether a local variable holds an immutable annotation token or constructor."""
+    """Whether a local variable holds an immutable annotation token value."""
     from lanky.prelude import FinType, LankyType, SumType
     from lanky.terms import Var
 
-    from loopty.arr import Ragged, RaggedFamily, RaggedSpec, Scratch
-    from loopty.domain import Polyhedron, Sigma, Union, Where
-    from loopty.idx import Distinct, Fin
+    from loopty.arr import RaggedSpec
+    from loopty.domain import Polyhedron, Union
     from loopty.layout import Layout
-    from loopty.specialize import Const
 
-    # Use identity (`is`) rather than `in` because `Var`/`Dim` override `__eq__`.
-    for ctor in (
-        Arr,
-        Scratch,
-        Ragged,
-        RaggedFamily,
-        Fin,
-        Distinct,
-        Const,
-        Where,
-        Sigma,
-    ):
-        if value is ctor:
-            return True
     if isinstance(
         value,
         (
