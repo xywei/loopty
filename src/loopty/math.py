@@ -104,6 +104,7 @@ from __future__ import annotations
 
 import builtins
 import math as python_math
+import operator
 from collections.abc import Callable
 from typing import Any
 
@@ -116,10 +117,11 @@ from loopty.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
 
 __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
-    "bessel_j", "bessel_y", "ceil", "conj", "cos", "cosh", "erf", "erfc", "exp",
-    "exp2", "expm1", "floor", "fmax", "fmin", "hypot", "imag", "integer_power", "ipow",
-    "let", "log", "log1p", "log2", "log10", "pow", "real", "sin", "sinh", "sqrt", "tan",
-    "tanh", "where",
+    "bessel_j", "bessel_y", "bit_and", "bit_or", "bit_xor", "ceil", "clz", "conj",
+    "cos", "cosh", "erf", "erfc", "exp", "exp1", "exp2", "expm1", "floor", "fmax",
+    "fmin", "hypot", "imag", "integer_power", "ipow", "isfinite", "let", "log",
+    "log1p", "log2", "log10", "lshift", "popcount", "pow", "real", "rint", "rshift",
+    "sin", "sinh", "sqrt", "tan", "tanh", "where",
 ]
 
 def integer_power(x: Any, n: Any) -> Any:
@@ -203,6 +205,109 @@ def _real_library(name: str, scalar: Callable[[float], float]) -> Callable[..., 
 erf_native = _real_library("erf", python_math.erf)
 erfc_native = _real_library("erfc", python_math.erfc)
 
+#: Euler-Mascheroni constant for the exponential integral ``E_1(x)``.
+_EULER_GAMMA = 0.57721566490153286061
+
+
+def _exp1_scalar(x: float) -> float:
+    """Exponential integral ``E_1(x)`` for real ``x``."""
+    if python_math.isnan(x) or x < 0.0:
+        return python_math.nan
+    if x == 0.0:
+        return python_math.inf
+    if x <= 1.0:
+        term = x
+        total = x
+        for k in range(2, 23):
+            term = -term * x / k
+            total += term / k
+        return -_EULER_GAMMA - python_math.log(x) + total
+    if x > 746.0:
+        return 0.0
+    if x <= 2.0:
+        depth = 90
+    elif x <= 4.0:
+        depth = 52
+    elif x <= 10.0:
+        depth = 32
+    elif x <= 40.0:
+        depth = 18
+    else:
+        depth = 12
+    denom = x + (2 * depth + 1)
+    for k in range(depth, 0, -1):
+        denom = x + (2 * k - 1) - (k * k) / denom
+    return python_math.exp(-x) / denom
+
+
+#: Exponential integral E_1(x) without requiring scipy.
+exp1_native = _real_library("exp1", _exp1_scalar)
+
+
+def _check_integer_value(name: str, value: Any) -> None:
+    """Refuse non-integer or boolean operands for bitwise math intrinsics."""
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind not in "iu":
+            raise TypeError(
+                f"loopty.math.{name} takes integer operands, not {value.dtype}"
+            )
+        return
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | np.integer):
+        raise TypeError(
+            f"loopty.math.{name} takes integer operands, not {value!r} "
+            f"({type(value).__name__})"
+        )
+
+
+def _bitwise_binary_native(
+    name: str, op: Callable[[Any, Any], Any]
+) -> Callable[[Any, Any], Any]:
+    """Native integer bitwise operation preserving Python/NumPy NEP 50 types."""
+
+    def native(a: Any, b: Any) -> Any:
+        _check_integer_value(name, a)
+        _check_integer_value(name, b)
+        return op(a, b)
+
+    native.__name__ = f"{name}_native"
+    native.__qualname__ = f"{name}_native"
+    return native
+
+
+bit_and_native = _bitwise_binary_native("bit_and", operator.and_)
+bit_or_native = _bitwise_binary_native("bit_or", operator.or_)
+bit_xor_native = _bitwise_binary_native("bit_xor", operator.xor)
+lshift_native = _bitwise_binary_native("lshift", operator.lshift)
+rshift_native = _bitwise_binary_native("rshift", operator.rshift)
+
+
+def popcount_native(x: Any) -> Any:
+    """Number of 1-bits in the fixed-width representation of integer ``x``."""
+    _check_integer_value("popcount", x)
+    if isinstance(x, np.ndarray):
+        bits = 8 * x.dtype.itemsize
+        mask = (1 << bits) - 1
+        vals = [(int(v) & mask).bit_count() for v in x.reshape(-1)]
+        out = np.array(vals, dtype=np.int32).reshape(x.shape)
+        return out[()] if out.ndim == 0 else out
+    bits = 8 * x.dtype.itemsize if isinstance(x, np.integer) else 64
+    mask = (1 << bits) - 1
+    return np.int32((int(x) & mask).bit_count())
+
+
+def clz_native(x: Any) -> Any:
+    """Count leading zero bits in the fixed-width representation of integer ``x``."""
+    _check_integer_value("clz", x)
+    if isinstance(x, np.ndarray):
+        bits = 8 * x.dtype.itemsize
+        mask = (1 << bits) - 1
+        vals = [bits - (int(v) & mask).bit_length() for v in x.reshape(-1)]
+        out = np.array(vals, dtype=np.int32).reshape(x.shape)
+        return out[()] if out.ndim == 0 else out
+    bits = 8 * x.dtype.itemsize if isinstance(x, np.integer) else 64
+    mask = (1 << bits) - 1
+    return np.int32(bits - (int(x) & mask).bit_length())
+
 
 def _real_part(x: Any) -> Any:
     """``numpy.real``: the real part, as a plain function a claim's check copies."""
@@ -239,6 +344,16 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "atan2": np.arctan2,
     "erf": erf_native,
     "erfc": erfc_native,
+    "exp1": exp1_native,
+    "isfinite": np.isfinite,
+    "rint": np.rint,
+    "bit_and": bit_and_native,
+    "bit_or": bit_or_native,
+    "bit_xor": bit_xor_native,
+    "lshift": lshift_native,
+    "rshift": rshift_native,
+    "popcount": popcount_native,
+    "clz": clz_native,
     "log2": np.log2,
     "log10": np.log10,
     "floor": np.floor,
@@ -681,6 +796,72 @@ def where(condition: Any, then: Any, otherwise: Any) -> Any:
 
         return Chosen(condition, then, otherwise)
     return then if condition else otherwise
+
+
+def _applied_bitwise(name: str, *operands: Any) -> Any:
+    """Apply an integer bitwise intrinsic natively or build a traced call."""
+    for operand in operands:
+        if _holds_cells(operand):
+            cells = "a[i], b[i]" if len(operands) == 2 else "a[i]"
+            raise TypeError(
+                f"loopty.math.{name} takes one value per operand, such as "
+                f"{name}({cells}), and not an array: a kernel computes cell by cell"
+            )
+        if not isinstance(operand, prim.ExpressionNode):
+            _check_integer_value(name, operand)
+    if any(isinstance(operand, prim.ExpressionNode) for operand in operands):
+        return Call(Var(name), operands)
+    return FUNCTIONS[name](*operands)
+
+
+def bit_and(a: Any, b: Any) -> Any:
+    """Bitwise AND of two integers (``a & b`` in C99 / OpenCL C)."""
+    return _applied_bitwise("bit_and", a, b)
+
+
+def bit_or(a: Any, b: Any) -> Any:
+    """Bitwise OR of two integers (``a | b`` in C99 / OpenCL C)."""
+    return _applied_bitwise("bit_or", a, b)
+
+
+def bit_xor(a: Any, b: Any) -> Any:
+    """Bitwise XOR of two integers (``a ^ b`` in C99 / OpenCL C)."""
+    return _applied_bitwise("bit_xor", a, b)
+
+
+def lshift(a: Any, k: Any) -> Any:
+    """Bitwise left shift of integer ``a`` by ``k`` bits."""
+    return _applied_bitwise("lshift", a, k)
+
+
+def rshift(a: Any, k: Any) -> Any:
+    """Bitwise right shift of integer ``a`` by ``k`` bits."""
+    return _applied_bitwise("rshift", a, k)
+
+
+def popcount(a: Any) -> Any:
+    """Population count (number of 1-bits) of fixed-width integer ``a``."""
+    return _applied_bitwise("popcount", a)
+
+
+def clz(a: Any) -> Any:
+    """Count leading zero bits of fixed-width integer ``a`` (width when ``a == 0``)."""
+    return _applied_bitwise("clz", a)
+
+
+def isfinite(x: Any) -> Any:
+    """Boolean finiteness predicate (C99 / OpenCL ``isfinite``)."""
+    return _applied("isfinite", x)
+
+
+def rint(x: Any) -> Any:
+    """Round ``x`` to nearest integer (ties to even; C99 / OpenCL ``rint``)."""
+    return _applied("rint", x)
+
+
+def exp1(x: Any) -> Any:
+    """Exponential integral ``E_1(x)`` for ``x > 0`` (< 1e-14 in float64)."""
+    return _applied("exp1", x)
 
 
 def let(x: Any) -> Any:
