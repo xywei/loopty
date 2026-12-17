@@ -44,6 +44,7 @@ from __future__ import annotations
 import math
 import sys
 import threading
+import time
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from ctypes import addressof, c_char
@@ -1028,6 +1029,8 @@ class _CompiledCore:
     kernel: Any
     executor: Any
     device: Any
+    build_info: Any = None
+    resplit_applied: bool = False
     variants: dict[tuple[Any, ...], Any] = field(default_factory=dict)
     pads: dict[np.dtype, Any] = field(default_factory=dict)
     fixed_device: dict[tuple[Any, ...], dict[str, Any]] = field(default_factory=dict)
@@ -1186,6 +1189,7 @@ class Compiled:
                         _record_preferred_wg_multiple(info, device)
                     # WORK_GROUP_SIZE safeguard: never crash with
                     # INVALID_WORK_GROUP_SIZE
+                    resplit_applied = False
                     if plan is None and device is not None and info is not None:
                         cur_source = obj
                         for _ in range(4):
@@ -1196,6 +1200,7 @@ class Compiled:
                             rebuilt = _resplit_schedule_for_wg(cur_source, max_wg)
                             if rebuilt is None:
                                 break
+                            resplit_applied = True
                             cur_source = rebuilt
                             with declining():
                                 term, kernel, lowering, _t = _resolve(cur_source)
@@ -1217,6 +1222,8 @@ class Compiled:
                         kernel=built_kernel,
                         executor=built_executor,
                         device=device,
+                        build_info=info,
+                        resplit_applied=resplit_applied,
                     )
                     if cache_key is not None and bucket is not None:
                         bucket[cache_key] = core
@@ -1231,6 +1238,8 @@ class Compiled:
             self._executor = core.executor
             self._variants = core.variants
             self._pads = core.pads
+            self._resplit_applied = core.resplit_applied
+            self._build_info = core.build_info
         else:
             if queue is not None:
                 raise TypeError(
@@ -1245,6 +1254,8 @@ class Compiled:
             self._lock = threading.RLock()
             self._kernel = kernel
             self._executor = None
+            self._resplit_applied = False
+            self._build_info = None
             if not term.temporaries:
                 self._executor = kernel.executor()
                 self._build(self._executor)
@@ -1586,6 +1597,34 @@ class Compiled:
             return_outputs=False,
         )
 
+    def inspect(self) -> Any:
+        """Inspect generated code, memory footprint, barriers, and device occupancy."""
+        from loopty.inspect_tools import inspect_schedule
+
+        return inspect_schedule(self)
+
+    def check_against_native(
+        self,
+        *args: Any,
+        queue: Any = None,
+        rtol: float | None = None,
+        atol: float | None = None,
+        strict: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Compare this compiled kernel against the native Python reference."""
+        from loopty.inspect_tools import check_against_native
+
+        return check_against_native(
+            self,
+            *args,
+            queue=queue,
+            rtol=rtol,
+            atol=atol,
+            strict=strict,
+            **kwargs,
+        )
+
     def _invoke(
         self,
         queue: Any,
@@ -1595,18 +1634,34 @@ class Compiled:
         skip_contract: bool = False,
         auto_events: bool = False,
         return_outputs: bool = True,
+        _trace_spec: str = "",
+        _trace_contract_override: Mapping[str, Any] | None = None,
     ) -> Any:
         from loopty.contract import check_arguments, resolve_sizes
         from loopty.executor import _quiet_parameter_finder
         from loopty.isl_reading import declining
+        from loopty.launch_trace import _ACTIVE_TRACER
         from loopty.refusal import naming_the_fix
+
+        tracer = _ACTIVE_TRACER.get()
+        t_start_ns = time.perf_counter_ns() if tracer is not None else 0
+        contract_check_ms = 0.0
+        checked_args: tuple[str, ...] = ()
+        unchecked_args: tuple[str, ...] = ()
 
         term, lowering = self._term, self._lowering
         q = self._resolve_call_queue(queue, arguments)
+        run_q = q
+        if tracer is not None and self._context is not None and q is not None:
+            run_q = tracer.profiling_queue_for(q)
         launch_wait: list[Any] = _normalize_wait_for(wait_for)
         if auto_events and self._context is not None:
             _collect_arg_events(arguments, launch_wait)
-        supplied = self._supplied(arguments, q, launch_wait)
+        if run_q is not q and q is not None:
+            import pyopencl as cl
+
+            launch_wait.append(cl.enqueue_marker(q))
+        supplied = self._supplied(arguments, run_q, launch_wait)
         key = None if skip_contract else self._layout_key(supplied)
         checked = self._checked
         strided_ranks: tuple[tuple[str, int], ...] = ()
@@ -1631,19 +1686,40 @@ class Compiled:
                 call_wait = _dedup_events(launch_wait)
                 contract_call = (
                     self._contract.for_call(
-                        queue=q, wait_for=call_wait, wide_indices=wide_indices
+                        queue=run_q, wait_for=call_wait, wide_indices=wide_indices
                     )
                     if wide_indices
-                    else self._contract.for_call(queue=q, wait_for=call_wait)
+                    else self._contract.for_call(queue=run_q, wait_for=call_wait)
                 )
-                check_arguments(
-                    dict(term.params),
-                    supplied,
-                    self._offsets_args,
-                    written=lowering.results,
-                    deferred_counts=term.deferred_counts,
-                    checks=contract_call,
-                )
+                if tracer is not None:
+                    from loopty.launch_trace import _CONTRACT_SINK
+
+                    sink: dict[str, Any] = {}
+                    tok = _CONTRACT_SINK.set(sink)
+                    tc0 = time.perf_counter()
+                    try:
+                        check_arguments(
+                            dict(term.params),
+                            supplied,
+                            self._offsets_args,
+                            written=lowering.results,
+                            deferred_counts=term.deferred_counts,
+                            checks=contract_call,
+                        )
+                    finally:
+                        contract_check_ms = (time.perf_counter() - tc0) * 1e3
+                        _CONTRACT_SINK.reset(tok)
+                    checked_args = sink.get("checked_args", ())
+                    unchecked_args = sink.get("unchecked_args", ())
+                else:
+                    check_arguments(
+                        dict(term.params),
+                        supplied,
+                        self._offsets_args,
+                        written=lowering.results,
+                        deferred_counts=term.deferred_counts,
+                        checks=contract_call,
+                    )
             sizes = resolve_sizes(dict(term.params), supplied)
             if key is not None:
                 self._checked = (
@@ -1653,11 +1729,11 @@ class Compiled:
                     offset_dtypes,
                     index_dtypes,
                 )
-        sized = self._sized_at(sizes, supplied, q)
+        sized = self._sized_at(sizes, supplied, run_q)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)
-            self._refuse_on_values(supplied)
-        call, flags = self._call(supplied, sized, q, launch_wait)
+            self._refuse_on_values(supplied, sized=sized, sizes=sizes)
+        call, flags = self._call(supplied, sized, run_q, launch_wait)
         base_executor = sized.get("executor") or self._executor
         base_kernel = sized.get("kernel") or self._kernel
         heap_key = frozenset(sized.get("heap", ()))
@@ -1672,7 +1748,11 @@ class Compiled:
         effective_wait = _dedup_events(launch_wait)
         with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
             if self._context is not None:
-                event, _out = executor(q, wait_for=effective_wait, **call)
+                event, _out = executor(run_q, wait_for=effective_wait, **call)
+                if run_q is not q and q is not None and event is not None:
+                    import pyopencl as cl
+
+                    cl.enqueue_marker(q, wait_for=[event])
                 self.last_event = event
             else:
                 executor(**call)
@@ -1683,13 +1763,51 @@ class Compiled:
                 event.wait()
             for flag, message in lowering.checks.items():
                 held = flags[flag]
-                raised = held.get(queue=q) if self._context is not None else held
+                raised = held.get(queue=run_q) if self._context is not None else held
                 if np.asarray(raised).reshape(-1)[0]:
                     # A checked point of a program: the statements after it did not
                     # run, as natively.
                     raise ValueError(message)
         if auto_events and self._context is not None and event is not None:
             _attach_output_event(supplied, lowering.results, event)
+        if tracer is not None:
+            from loopty.launch_trace import (
+                LaunchRecord,
+                extract_grid_sizes,
+                extract_shapes,
+                format_specialization,
+            )
+
+            t_end_ns = time.perf_counter_ns()
+            if _trace_contract_override is not None:
+                contract_check_ms = float(
+                    _trace_contract_override.get("contract_check_ms", contract_check_ms)
+                )
+                checked_args = tuple(
+                    _trace_contract_override.get("checked_args", checked_args)
+                )
+                unchecked_args = tuple(
+                    _trace_contract_override.get("unchecked_args", unchecked_args)
+                )
+            if self._context is not None:
+                g_size, l_size = extract_grid_sizes(base_kernel, sizes, call)
+            else:
+                g_size, l_size = None, None
+            rec = LaunchRecord(
+                kernel_name=term.name,
+                specialization=format_specialization(self._source, _trace_spec),
+                shapes=extract_shapes(supplied),
+                global_size=g_size,
+                local_size=l_size,
+                host_ms=(t_end_ns - t_start_ns) * 1e-6,
+                device_ms=None,
+                contract_check_ms=contract_check_ms,
+                unchecked_args=unchecked_args,
+                checked_args=checked_args,
+                _host_start_ns=t_start_ns,
+                _host_end_ns=t_end_ns,
+            )
+            tracer.record(rec, event=event)
         if return_outputs:
             return {name: supplied[name] for name in lowering.results}
         return event
@@ -2273,13 +2391,10 @@ class Compiled:
                 self._heaps[moved] = executor
             return executor
 
-    def _say_slow(self, sized: Mapping[str, Any], sizes: Mapping[str, int]) -> None:
-        """Say once per compiled call that it replays the body (:class:`SlowCall`)."""
-        if self._said_slow[0]:
-            return
-        self._said_slow[0] = True
-        import warnings
-
+    def _value_check_causes(
+        self, sized: Mapping[str, Any], sizes: Mapping[str, int]
+    ) -> list[str]:
+        """Describe the accesses, spans, or conversions needing value checks."""
         from loopty.refusal import (
             _listed,
             _said,
@@ -2291,7 +2406,7 @@ class Compiled:
 
         term = self._term
         stmt = sized.get("replayed_for", term.name)
-        causes = []
+        causes: list[str] = []
         wrapped = wrapping_conditions(term, sizes, of_sum=False)
         if wrapped:
             what = "; ".join(why for _stmt, why in wrapped[:2]) + (
@@ -2358,6 +2473,16 @@ class Compiled:
                     f"what {term.name} reads at these sizes, which the walk "
                     "could not decide from the sizes alone"
                 )
+        return causes
+
+    def _say_slow(self, sized: Mapping[str, Any], sizes: Mapping[str, int]) -> None:
+        """Say once per compiled call that it replays the body (:class:`SlowCall`)."""
+        if self._said_slow[0]:
+            return
+        self._said_slow[0] = True
+        import warnings
+
+        causes = self._value_check_causes(sized, sizes)
         why = ". It also checks ".join(causes)
         warnings.warn(
             SlowCall(
@@ -2367,7 +2492,13 @@ class Compiled:
             stacklevel=3,
         )
 
-    def _refuse_on_values(self, supplied: Mapping[str, Any]) -> None:
+    def _refuse_on_values(
+        self,
+        supplied: Mapping[str, Any],
+        *,
+        sized: Mapping[str, Any] | None = None,
+        sizes: Mapping[str, int] | None = None,
+    ) -> None:
         """A call whose refusal question its values decide: the host's, or none.
 
         On the host the body is replayed on the arguments, as
@@ -2378,6 +2509,16 @@ class Compiled:
         from loopty.refusal import refuse_where_native_does
 
         if self._context is not None:
+            detail = ""
+            if sized is not None and sizes is not None:
+                causes = self._value_check_causes(sized, sizes)
+                locs: list[str] = []
+                for s in self._term.stmts:
+                    if s.where and s.where not in locs:
+                        locs.append(s.where)
+                loc_str = f" (at {', '.join(locs[:3])})" if locs else ""
+                if causes:
+                    detail = f"\nOffending checks{loc_str}: " + "; ".join(causes)
             raise ValueError(
                 f"{self._term.name} has an access or a conversion whose safety "
                 "its argument values decide at these sizes, which the native "
@@ -2385,7 +2526,7 @@ class Compiled:
                 "device does not copy its arguments to the host to do that: "
                 "run it with LoopyExecutor(queue=queue).run(...) on numpy "
                 "arrays, or state the bound that decides it (lanky check "
-                "names the access)"
+                f"names the access){detail}"
             )
         host = {
             name: value.numpy() if isinstance(value, Rows) else value
@@ -3196,6 +3337,7 @@ class AdaptiveCompiled:
                     skip_contract=False,
                     auto_events=auto_events,
                     return_outputs=return_outputs,
+                    _trace_spec=f"tile={cur_tile}",
                 )
             except Exception as exc:
                 if self._fallback == "shrink" and _is_wg_launch_error(exc):
@@ -3239,6 +3381,34 @@ class AdaptiveCompiled:
             arguments,
             auto_events=auto_events,
             return_outputs=False,
+        )
+
+    def inspect(self) -> Any:
+        """Inspect generated code, memory footprint, barriers, and device occupancy."""
+        from loopty.inspect_tools import inspect_schedule
+
+        return inspect_schedule(self)
+
+    def check_against_native(
+        self,
+        *args: Any,
+        queue: Any = None,
+        rtol: float | None = None,
+        atol: float | None = None,
+        strict: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Compare this adaptive compiled kernel against native Python on copies."""
+        from loopty.inspect_tools import check_against_native
+
+        return check_against_native(
+            self,
+            *args,
+            queue=queue,
+            rtol=rtol,
+            atol=atol,
+            strict=strict,
+            **kwargs,
         )
 
 

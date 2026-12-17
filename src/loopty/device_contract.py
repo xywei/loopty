@@ -599,9 +599,18 @@ class CallContract:
                 wide_indices=self.wide_indices,
             )
         with _CHECK_CACHE_LOCK:
+            checked_valued: list[str] = []
             for name in checked:
                 if self.properties(name):
                     self.runs[name] += 1
+                    checked_valued.append(name)
+        from loopty.launch_trace import _CONTRACT_SINK
+
+        sink = _CONTRACT_SINK.get()
+        if sink is not None:
+            unchecked_valued = [name for name in assumed if self.properties(name)]
+            sink["checked_args"] = tuple(checked_valued)
+            sink["unchecked_args"] = tuple(sorted(unchecked_valued))
         self._remember(keys)
 
 
