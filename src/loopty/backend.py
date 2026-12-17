@@ -8,8 +8,8 @@ from a failed check: failures never select a weaker implementation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import islpy as isl
@@ -17,7 +17,7 @@ import loopy as lp
 import pymbolic.primitives as p
 
 from loopty import window as win
-from loopty.named import as_isl_set
+from loopty.named import as_isl, as_isl_set, domains_of
 
 
 @dataclass(frozen=True)
@@ -179,3 +179,426 @@ def lower_window(request: WindowRequest) -> StorageResult:
 
     evidence = check_modulo_window(request, kernel, name, space)
     return StorageResult(kernel, evidence=evidence)
+
+
+@dataclass(frozen=True)
+class ParallelReduceRequest:
+    """A checked reduction binder to lower into a two-phase work-group tree."""
+
+    kernel: Any
+    iname: str
+    width: int
+    axis: int
+    reuse_tid: str | None = None
+    row_length_inits: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ParallelReduceResult:
+    """The lowered two-phase parallel reduction kernel and its new names."""
+
+    kernel: Any
+    tid_iname: str
+    counter_iname: str
+    partial_name: str
+    stmt_insn_id: str
+
+
+def _ensure_param(
+    dom: isl.Set,
+    name: str,
+    lower: int | None = None,
+    upper: int | None = None,
+) -> tuple[isl.Set, int]:
+    idx = dom.find_dim_by_name(isl.dim_type.param, name)
+    if idx < 0:
+        idx = dom.dim(isl.dim_type.param)
+        dom = dom.insert_dims(isl.dim_type.param, idx, 1).set_dim_name(
+            isl.dim_type.param, idx, name
+        )
+    if lower is not None:
+        dom = dom.lower_bound_val(isl.dim_type.param, idx, lower)
+    if upper is not None:
+        dom = dom.upper_bound_val(isl.dim_type.param, idx, upper)
+    return dom, idx
+
+
+def _substitute_iname_in_domain(
+    dom: Any,
+    old_name: str,
+    bk_name: str,
+    tid_name: str,
+    width: int,
+) -> Any:
+    """Rewrite ``old_name = width * bk_name + tid_name`` in one ISL domain.
+
+    Works identically for constant, dense symbolic, ragged (temporary-bounded),
+    and multi-binder or triangular domains: substituting a unimodular equality
+    into a convex ``BasicSet`` introduces no divisibility constraint and stays
+    a single ``BasicSet``.
+    """
+    d = as_isl(dom)
+    if isinstance(d, isl.BasicSet):
+        d = d.to_set()
+    set_idx = d.find_dim_by_name(isl.dim_type.set, old_name)
+    param_idx = d.find_dim_by_name(isl.dim_type.param, old_name)
+    if set_idx < 0 and param_idx < 0:
+        return dom
+    if set_idx >= 0:
+        d, p_tid = _ensure_param(d, tid_name, 0, width - 1)
+        s_bk = d.dim(isl.dim_type.set)
+        d = d.insert_dims(isl.dim_type.set, s_bk, 1).set_dim_name(
+            isl.dim_type.set, s_bk, bk_name
+        )
+        ls = isl.LocalSpace.from_space(d.get_space())
+        c = isl.Constraint.equality_alloc(ls)
+        c = c.set_coefficient_val(isl.dim_type.set, set_idx, -1)
+        c = c.set_coefficient_val(isl.dim_type.set, s_bk, width)
+        c = c.set_coefficient_val(isl.dim_type.param, p_tid, 1)
+        d = d.add_constraint(c).project_out(isl.dim_type.set, set_idx, 1).coalesce()
+    else:
+        d, p_tid = _ensure_param(d, tid_name, 0, width - 1)
+        d, p_bk = _ensure_param(d, bk_name)
+        ls = isl.LocalSpace.from_space(d.get_space())
+        c = isl.Constraint.equality_alloc(ls)
+        c = c.set_coefficient_val(isl.dim_type.param, param_idx, -1)
+        c = c.set_coefficient_val(isl.dim_type.param, p_bk, width)
+        c = c.set_coefficient_val(isl.dim_type.param, p_tid, 1)
+        d = d.add_constraint(c).project_out(isl.dim_type.param, param_idx, 1).coalesce()
+    bsets = d.get_basic_sets()
+    if len(bsets) == 1:
+        return bsets[0]
+    if not bsets:
+        return isl.BasicSet.empty(d.get_space())
+    return d.convex_hull()
+
+
+def _find_target_reduction(expr: Any, iname: str) -> Any:
+    """Return the unique non-nested ``SumReductionOperation`` containing ``iname``."""
+    from loopy.library.reduction import SumReductionOperation
+    from loopy.symbolic import WalkMapper
+
+    found: list[tuple[Any, int]] = []
+
+    class _Finder(WalkMapper):
+        def __init__(self) -> None:
+            super().__init__()
+            self.depth = 0
+
+        def map_reduction(self, node: Any) -> None:
+            if iname in node.inames:
+                found.append((node, self.depth))
+            self.depth += 1
+            try:
+                self.rec(node.expr)
+            finally:
+                self.depth -= 1
+
+    _Finder()(expr)
+    if len(found) != 1:
+        raise ValueError(
+            f"expected one reduction over {iname!r}, found {len(found)}"
+        )
+    node, depth = found[0]
+    if depth > 0:
+        raise ValueError(
+            f"cannot parallel_reduce nested reduction binder {iname!r}"
+        )
+    if not isinstance(node.operation, SumReductionOperation):
+        raise ValueError(
+            f"parallel_reduce supports reduce_sum only, not {node.operation}"
+        )
+    return node
+
+
+def _replace_reduction(expr: Any, target: Any, replacement: Any) -> Any:
+    """Replace one ``LoopyReduction`` node inside ``expr`` with ``replacement``."""
+    from loopy.symbolic import IdentityMapper
+
+    class _Replacer(IdentityMapper):
+        def __init__(self) -> None:
+            super().__init__()
+            self.replaced = False
+
+        def map_reduction(self, node: Any) -> Any:
+            if not self.replaced and (node is target or node == target):
+                self.replaced = True
+                return replacement
+            return super().map_reduction(node)
+
+    replacer = _Replacer()
+    result = replacer(expr)
+    if not replacer.replaced:
+        raise ValueError("failed to replace reduction node in expression")
+    return result
+
+
+def _enclosing_local_axes(
+    entry: Any, insn: Any, axis: int, reuse_tid: str | None
+) -> list[tuple[int, str, int, int]]:
+    """Sorted ``(axis_num, iname, max_extent, base)`` for enclosing ``l.*`` loops."""
+    from loopy.diagnostic import StaticValueFindingError
+    from loopy.isl_helpers import static_max_of_pw_aff
+    from loopy.kernel.data import LocalInameTag
+    from loopy.kernel.tools import get_hw_axis_base_for_codegen
+
+    locals_found: list[tuple[int, str, int, int]] = []
+    for name in sorted(insn.within_inames):
+        if name == reuse_tid:
+            continue
+        ltags = entry.iname_tags_of_type(name, LocalInameTag)
+        if not ltags:
+            continue
+        (ltag,) = ltags
+        if ltag.axis == axis:
+            raise ValueError(
+                f"local axis l.{axis} is already used by enclosing loop {name}"
+            )
+        size = entry.get_iname_bounds(name).size
+        try:
+            max_aff = as_isl(static_max_of_pw_aff(size, constants_only=True))
+            max_val = max_aff.get_constant_val()
+            if not max_val.is_int():
+                raise StaticValueFindingError("non-integer constant upper bound")
+            extent = max(1, int(max_val.to_python()))
+        except StaticValueFindingError as exc:
+            raise ValueError(
+                f"enclosing local axis loop {name} (l.{ltag.axis}) must have a "
+                "constant upper bound for __local parallel reduction"
+            ) from exc
+        base = 0
+        try:
+            raw_base = as_isl(get_hw_axis_base_for_codegen(entry, name))
+            if isinstance(raw_base, isl.Aff) and raw_base.is_cst():
+                val = raw_base.get_constant_val()
+                if val.is_int():
+                    base = int(val.to_python())
+        except Exception:  # noqa: BLE001 - fall back to zero base
+            base = 0
+        locals_found.append((ltag.axis, name, extent, base))
+    locals_found.sort(key=lambda item: item[0])
+    return locals_found
+
+
+def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResult:
+    """Lower one reduction binder into a two-phase work-group tree reduction.
+
+    Phase 1 runs a strided sequential partial sum per lane ``0 <= tid < W``
+    (with ``iname = W * k + tid``) into ``__local`` storage. Because ``tid``
+    has a static constant domain ``[0, W)``, dense symbolic and ragged CSR
+    reductions both satisfy Loopy's data-dependent and constant-extent rules
+    (including empty ``B == 0`` and short ``B < W`` rows).
+
+    Phase 2 performs an unrolled power-of-two halving tree in ``__local``
+    memory with unpredicated ``barrier(CLK_LOCAL_MEM_FENCE)`` fences inserted
+    by Loopy outside every ``if (tid < stride)`` predicate, followed by a
+    ``tid == 0`` predicated writeback applying any outer scalar expression or
+    ``+=`` accumulation.
+    """
+    from loopy.symbolic import Reduction as LoopyReduction
+    from loopy.symbolic import SubstitutionMapper
+    from pymbolic.mapper.substitutor import make_subst_func
+
+    entry = request.kernel.default_entrypoint
+    matching = [
+        insn
+        for insn in entry.instructions
+        if request.iname in insn.reduction_inames()
+    ]
+    if len(matching) != 1 or not isinstance(matching[0], lp.Assignment):
+        raise ValueError(
+            f"expected one assignment reducing over {request.iname!r}, "
+            f"found {len(matching)}"
+        )
+    target_insn = matching[0]
+    target_red = _find_target_reduction(target_insn.expression, request.iname)
+
+    enclosing_locals = _enclosing_local_axes(
+        entry, target_insn, request.axis, request.reuse_tid
+    )
+    enclosing_shape = tuple(extent for _, _, extent, _ in enclosing_locals)
+    enclosing_indices = tuple(
+        p.Sum((p.Variable(name), -base)) if base else p.Variable(name)
+        for _, name, _, base in enclosing_locals
+    )
+
+    fresh_var = entry.get_var_name_generator()
+    fresh_id = entry.get_instruction_id_generator()
+    tid = (
+        request.reuse_tid
+        if request.reuse_tid is not None
+        else fresh_var(f"{request.iname}_tid")
+    )
+    bk = fresh_var(f"{request.iname}_k")
+    partial_name = fresh_var(f"_pr_{request.iname}")
+    partial_shape = (*enclosing_shape, request.width)
+
+    orig_domains = domains_of(entry)
+    orig_parents = entry.parents_per_domain()
+    tid_dom = (
+        isl.BasicSet(f"{{ [{tid}] : 0 <= {tid} < {request.width} }}")
+        if request.reuse_tid is None
+        else None
+    )
+    new_domains: list[Any] = []
+    tid_inserted = tid_dom is None
+    for dom_idx, dom in enumerate(orig_domains):
+        d_set = as_isl(dom)
+        if isinstance(d_set, isl.BasicSet):
+            d_set = d_set.to_set()
+        has_iname = d_set.find_dim_by_name(isl.dim_type.set, request.iname) >= 0
+        if not tid_inserted and has_iname and orig_parents[dom_idx] is None:
+            new_domains.append(tid_dom)
+            tid_inserted = True
+        new_domains.append(
+            _substitute_iname_in_domain(dom, request.iname, bk, tid, request.width)
+        )
+    if not tid_inserted:
+        new_domains.insert(0, tid_dom)
+
+    tid_var = p.Variable(tid)
+    bk_var = p.Variable(bk)
+    subst = SubstitutionMapper(
+        make_subst_func({request.iname: request.width * bk_var + tid_var})
+    )
+    new_body = subst(target_red.expr)
+    new_red_inames = tuple(
+        bk if name == request.iname else name for name in target_red.inames
+    )
+
+    partial_var = p.Variable(partial_name)
+    partial_at_tid = p.Subscript(partial_var, (*enclosing_indices, tid_var))
+    partial_at_zero = p.Subscript(partial_var, (*enclosing_indices, 0))
+
+    lane_zero_pred = p.Comparison(tid_var, "==", 0)
+    if request.reuse_tid is not None:
+        base_predicates = frozenset(
+            pred for pred in target_insn.predicates if pred != lane_zero_pred
+        )
+    else:
+        base_predicates = target_insn.predicates
+
+    all_within = target_insn.within_inames | frozenset({tid})
+
+    p1_id = fresh_id(f"{target_insn.id}_pr_part")
+    p1 = lp.Assignment(
+        id=p1_id,
+        assignee=partial_at_tid,
+        expression=LoopyReduction(
+            target_red.operation,
+            new_red_inames,
+            new_body,
+            allow_simultaneous=target_red.allow_simultaneous,
+        ),
+        within_inames=all_within,
+        depends_on=target_insn.depends_on,
+        predicates=base_predicates,
+        within_inames_is_final=True,
+        depends_on_is_final=True,
+    )
+
+    stage_insns: list[Any] = []
+    prev_id = p1_id
+    stride = request.width // 2
+    stage = 0
+    while stride >= 1:
+        st_id = fresh_id(f"{target_insn.id}_pr_s{stage}")
+        partner = p.Subscript(
+            partial_var,
+            (*enclosing_indices, p.Sum((tid_var, stride))),
+        )
+        stage_insns.append(
+            lp.Assignment(
+                id=st_id,
+                assignee=partial_at_tid,
+                expression=p.Sum((partial_at_tid, partner)),
+                within_inames=all_within,
+                depends_on=frozenset({prev_id}),
+                predicates=base_predicates
+                | frozenset({p.Comparison(tid_var, "<", stride)}),
+                within_inames_is_final=True,
+                depends_on_is_final=True,
+            )
+        )
+        prev_id = st_id
+        stride //= 2
+        stage += 1
+
+    wb_expr = _replace_reduction(target_insn.expression, target_red, partial_at_zero)
+    wb = target_insn.copy(
+        expression=wb_expr,
+        within_inames=all_within,
+        depends_on=target_insn.depends_on | frozenset({prev_id}),
+        predicates=base_predicates | frozenset({lane_zero_pred}),
+    )
+
+    new_insns: list[Any] = []
+    for insn in entry.instructions:
+        if insn.id == target_insn.id:
+            new_insns.append(p1)
+            new_insns.extend(stage_insns)
+            new_insns.append(wb)
+        else:
+            new_insns.append(insn)
+
+    temps = dict(entry.temporary_variables)
+    temps[partial_name] = lp.TemporaryVariable(
+        partial_name,
+        dtype=None,
+        shape=partial_shape,
+        address_space=lp.AddressSpace.LOCAL,
+    )
+
+    new_prios = frozenset(
+        tuple(bk if name == request.iname else name for name in prio)
+        for prio in entry.loop_priority
+    )
+    silenced = entry.silenced_warnings | frozenset({f"write_race({wb.id})"})
+
+    new_entry = entry.copy(
+        domains=new_domains,
+        instructions=new_insns,
+        temporary_variables=temps,
+        loop_priority=new_prios,
+        silenced_warnings=silenced,
+    )
+    new_knl = request.kernel.with_kernel(new_entry)
+    if request.reuse_tid is None:
+        new_knl = lp.tag_inames(new_knl, {tid: f"l.{request.axis}"})
+
+    if request.row_length_inits:
+        from loopty.schedule import _replicate_row_lengths
+
+        new_knl = _replicate_row_lengths(new_knl, request.row_length_inits)
+
+    return ParallelReduceResult(
+        kernel=new_knl,
+        tid_iname=tid,
+        counter_iname=bk,
+        partial_name=partial_name,
+        stmt_insn_id=wb.id,
+    )
+
+
+def privatize_parallel_reduce_temps(
+    kernel: Any, iname: str, temp_names: Collection[str]
+) -> Any:
+    """Privatize ``__local`` parallel-reduce buffers along a newly-local loop."""
+    if kernel is None or not temp_names:
+        return kernel
+    entry = kernel.default_entrypoint
+    to_privatize: set[str] = set()
+    for tname in temp_names:
+        if tname not in entry.temporary_variables:
+            continue
+        for insn in entry.instructions:
+            if iname not in insn.within_inames:
+                continue
+            if tname in insn.assignee_var_names():
+                to_privatize.add(tname)
+                break
+    if not to_privatize:
+        return kernel
+    return lp.privatize_temporaries_with_inames(
+        kernel, iname, only_var_names=to_privatize
+    )
