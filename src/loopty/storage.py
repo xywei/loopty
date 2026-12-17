@@ -276,10 +276,30 @@ class StoragePlan:
                 return "a scratchpad cannot use private shift registers"
         if self._part is not None:
             return self._part_limit()
-        if len(self._stages) != 1:
+        if len(self._stages) == 2:
+            source, stage = self._stages
+            if (
+                stage.source is source
+                and source.memory == "global"
+                and not source.at
+                and source.uses is None
+                and source.registers is None
+            ):
+                pass
+            else:
+                return (
+                    "the released backend currently lowers exactly one window stage"
+                )
+        elif len(self._stages) == 1:
+            stage = self._stages[0]
+        else:
             return "the released backend currently lowers exactly one window stage"
-        stage = self._stages[0]
-        if stage.source is not None or stage.at or stage.per or stage.reuse_over:
+        if (
+            (len(self._stages) == 1 and stage.source is not None)
+            or stage.at
+            or stage.per
+            or stage.reuse_over
+        ):
             return "explicit fill contexts and storage owners need a richer backend"
         if stage.uses is not None or self._routes:
             missing = self._coverage(stage)
@@ -362,6 +382,9 @@ class StoragePlan:
         reason = self._limit()
         if reason is not None:
             raise UnsupportedStoragePlan(reason)
+        return self._apply_unchecked(schedule)
+
+    def _apply_unchecked(self, schedule: Any) -> Any:
         # The optional source is the existing input selected by the part.
         # Only the destination needs allocation and a fill.
         stage = self._stages[-1]

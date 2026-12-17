@@ -3655,8 +3655,8 @@ class Step:
     #: Where each instance runs on the launch grid after the step
     #: (:func:`_work_items`), or ``None`` when no loop is on a hardware axis.
     work: Any = None
-    #: A two-phase scratchpad exchange synchronized within one work group.
-    exchange: str | None = None
+    #: Scratchpad arrays synchronized via work-group local barriers after this step.
+    exchange: tuple[str, ...] = ()
     #: Statement loops a prioritized reduction runs outside, which give no order.
     unordered: frozenset[str] = frozenset()
 
@@ -4289,7 +4289,7 @@ class Schedule:
         this.
         """
         made = self.__dict__.get("_hoisted")
-        if self._records and self._records[-1].exchange is not None:
+        if self._records and self._records[-1].exchange:
             # Never fall back to ordinary hoisting for a cast that relies on
             # fences. Only the exact unit checked for this code is valid.
             bound = self.__dict__.get("_checked_exchange")
@@ -6552,6 +6552,294 @@ class Schedule:
             raise TypeError(self._fuse_spelled(loops, spelled))
         return self._fuse(loops, shift, hint=True)
 
+    def fuse_stages(
+        self,
+        loops: Sequence[Any],
+        *,
+        shared: Sequence[Any] = (),
+        memory: str = "auto",
+        group_axis: int | None = 0,
+        local_size: int | bool | None = None,
+        alias_shared: bool = False,
+    ) -> Schedule:
+        """Fuse sequential stages over a shared outer loop and contract intermediates.
+
+        A high-level wrapper over checked :meth:`fuse`, :meth:`contract`,
+        :meth:`on_groups` / :meth:`parallel`, :meth:`split`, :meth:`on_items`,
+        and (optionally) :meth:`alias_scratchpads` steps::
+
+            sched = Schedule(prog, target="opencl").fuse_stages(
+                (prog.s0.b, prog.s1.b, prog.s2.b),
+                shared=(prog.t1, prog.t2),
+                memory="local",
+                group_axis=0,
+                local_size=None,
+                alias_shared=False,
+            )
+
+        Parameters
+        ----------
+        loops:
+            Ordered sequence of two or more outer loop handles (one per stage)
+            to fuse together via :meth:`fuse`.
+        shared:
+            Intermediate program arrays (or a single array handle) to contract
+            along the fused outer loop(s).
+        memory:
+            ``"local"`` (OpenCL ``__local`` work-group scratchpads with
+            verified uniform barriers), ``"private"`` (per-work-item / thread
+            private storage on C or OpenCL), or ``"auto"`` (``"local"`` on
+            OpenCL, ``"private"`` on C).
+        group_axis:
+            Outer parallel axis for the fused loop: ``0`` (default) maps to
+            ``g.0`` on OpenCL or OpenMP :meth:`parallel` on C; higher integers
+            map to ``g.<axis>`` on OpenCL; ``None`` leaves the fused loop
+            sequential.
+        local_size:
+            Work-item mapping on OpenCL ``l.0``. ``None`` (default) maps each
+            stage's innermost spatial loop directly to ``l.0`` when
+            ``memory="local"`` and every stage has a constant-extent inner
+            loop. A positive integer ``WG`` splits each stage's innermost
+            spatial loop by ``WG`` and maps all inner tiles to ``l.0`` (giving
+            a uniform work-group size across stages even when inner extents
+            differ or are symbolic). ``False`` or ``0`` skips automatic ``l.0``
+            mapping so custom :meth:`on_items` / :meth:`tag` steps can follow.
+        alias_shared:
+            When ``True`` on OpenCL with ``memory="local"``, alias strictly
+            non-overlapping scratchpad buffers of matching dtype into shared
+            ``__local`` storage via :meth:`alias_scratchpads`.
+        """
+        from loopy.diagnostic import StaticValueFindingError
+
+        from loopty.storage import UnsupportedStoragePlan
+
+        stage_loops = tuple(loops)
+        if len(stage_loops) < 2:
+            raise ValueError(
+                "fuse_stages() requires a sequence of at least two stage loops"
+            )
+        if isinstance(shared, Array | Kept):
+            shared_handles: tuple[Any, ...] = (shared,)
+        else:
+            shared_handles = tuple(shared)
+        if memory not in ("auto", "local", "private"):
+            raise ValueError(
+                "fuse_stages() memory must be 'auto', 'local', or 'private'"
+            )
+        resolved_memory = (
+            ("local" if self._target == "opencl" else "private")
+            if memory == "auto"
+            else memory
+        )
+        if resolved_memory == "local" and self._target != "opencl":
+            raise UnsupportedStoragePlan("work-group local storage requires OpenCL")
+        if group_axis is not None:
+            if isinstance(group_axis, bool) or not isinstance(group_axis, int):
+                raise TypeError("group_axis must be a non-negative integer or None")
+            if group_axis < 0:
+                raise ValueError("group_axis must be non-negative")
+            if self._target == "c" and group_axis != 0:
+                raise ValueError(
+                    "C target supports only group_axis=0 (OpenMP parallel) or None"
+                )
+        skip_local = local_size is False or local_size == 0
+        if not skip_local and local_size is not None:
+            if isinstance(local_size, bool) or not isinstance(local_size, int):
+                raise TypeError(
+                    "local_size must be a positive integer, None, or False"
+                )
+            if local_size < 1:
+                raise ValueError("local_size must be positive")
+            if self._target != "opencl":
+                raise UnsupportedStoragePlan("local_size requires OpenCL")
+        if not isinstance(alias_shared, bool):
+            raise TypeError("alias_shared must be a bool")
+
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            sched = self.fuse(*stage_loops)
+            for arr_handle in shared_handles:
+                sched = sched.contract(arr_handle, memory=resolved_memory)
+            if group_axis is not None:
+                if self._target == "opencl":
+                    sched = sched.on_groups(stage_loops[0], axis=group_axis)
+                else:
+                    sched = sched.parallel(stage_loops[0])
+
+            if self._target == "opencl" and not skip_local and (
+                local_size is not None or resolved_memory == "local"
+            ):
+                fused_iname = sched._loop(stage_loops[0], "fuse_stages")
+                live_stmts = [
+                    sid
+                    for sid in sched._layout.stmt_ids
+                    if sid not in sched._gone
+                    and fused_iname in sched._layout.coords[sid]
+                ]
+                inner_names: list[str] = []
+                all_have_inner = bool(live_stmts)
+                for sid in live_stmts:
+                    coords = [
+                        loop
+                        for loop in sched._order
+                        if loop in sched._layout.coords[sid]
+                    ]
+                    pos = coords.index(fused_iname)
+                    inner = [
+                        loop
+                        for loop in coords[pos + 1 :]
+                        if loop not in sched._tags
+                    ]
+                    if not inner:
+                        all_have_inner = False
+                        continue
+                    if inner[-1] not in inner_names:
+                        inner_names.append(inner[-1])
+
+                if local_size is not None:
+                    if not all_have_inner or not inner_names:
+                        raise ValueError(
+                            "fuse_stages(..., local_size=...) requires an untagged "
+                            "inner spatial loop in every fused stage"
+                        )
+                    handles = [sched._handle_of(name) for name in inner_names]
+                    for h in handles:
+                        sched = sched.split(h, local_size)
+                    sched = sched.on_items(*(h.inner for h in handles), axis=0)
+                elif (
+                    all_have_inner
+                    and inner_names
+                    and sched._kernel is not None
+                ):
+                    entry = sched._kernel.default_entrypoint
+                    all_const = True
+                    for name in inner_names:
+                        try:
+                            length = entry.get_constant_iname_length(name)
+                            if not isinstance(length, int) or length < 1:
+                                all_const = False
+                                break
+                        except StaticValueFindingError:
+                            all_const = False
+                            break
+                    if all_const:
+                        handles = [sched._handle_of(name) for name in inner_names]
+                        sched = sched.on_items(*handles, axis=0)
+
+            if (
+                alias_shared
+                and self._target == "opencl"
+                and resolved_memory == "local"
+                and len(shared_handles) >= 2
+            ):
+                sched = sched.alias_scratchpads(*shared_handles)
+            return sched
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def alias_scratchpads(self, *handles: Any) -> Schedule:
+        """Alias strictly non-overlapping OpenCL ``__local`` scratchpads.
+
+        Scratchpad windows whose live statement intervals in the current
+        schedule order are strictly disjoint (no statement reads one while
+        writing or reading another) and that share the same element dtype are
+        grouped onto shared ``__local`` storage via ``loopy.alias_temporaries``
+        and re-verified by the cooperative barrier checker.
+        """
+        from loopty.storage import UnsupportedStoragePlan
+
+        if self._target != "opencl":
+            raise UnsupportedStoragePlan("alias_scratchpads requires OpenCL")
+        if len(handles) < 2:
+            return self
+        recipe = ("alias_scratchpads", tuple(handles), {})
+        text = _call_text(recipe)
+        if self._kernel is None:
+            return self
+        entry = self._kernel.default_entrypoint
+
+        # Resolve each handle to
+        # (array_name, temp_name, first_stmt_idx, last_stmt_idx, dtype).
+        records_info: list[tuple[str, str, int, int, Any]] = []
+        seen_arrays: set[str] = set()
+        for handle in handles:
+            arr = self._array(handle, text)
+            if arr in seen_arrays:
+                continue
+            seen_arrays.add(arr)
+            window = self._windows.get(arr)
+            if window is None or not window.scratchpad:
+                raise UnsupportedStoragePlan(
+                    f"{text}: {handle!r} is not an OpenCL local scratchpad window"
+                )
+            temp_name = None
+            for cp in reversed(self._storage_checkpoints):
+                if cp.request.array == arr and cp.result.evidence is not None:
+                    temp_name = cp.result.evidence.storage_name
+                    break
+            if temp_name is None:
+                ids = self._lowering.insn_ids
+                for prod in window.producers:
+                    iid = ids.get(prod.id)
+                    if iid in entry.id_to_insn:
+                        for v in entry.id_to_insn[iid].assignee_var_names():
+                            if (
+                                v in entry.temporary_variables
+                                and entry.temporary_variables[v].address_space
+                                == lp.AddressSpace.LOCAL
+                            ):
+                                temp_name = v
+                                break
+                    if temp_name is not None:
+                        break
+            if temp_name is None or temp_name not in entry.temporary_variables:
+                continue
+            tv = entry.temporary_variables[temp_name]
+            if tv.address_space != lp.AddressSpace.LOCAL:
+                continue
+            touches = [
+                self._layout.index(stmt.id)
+                for stmt in (*window.producers, *window.readers)
+                if stmt.id not in self._gone
+            ]
+            if not touches:
+                continue
+            records_info.append(
+                (arr, temp_name, min(touches), max(touches), tv.dtype)
+            )
+
+        # Greedy interval coloring: alias strictly disjoint intervals (last < first)
+        # of matching dtype.
+        records_info.sort(key=lambda item: (item[2], item[3], item[0]))
+        groups: list[tuple[Any, int, list[tuple[str, str]]]] = []
+        for arr, tname, first, last, dtype in records_info:
+            placed = False
+            for idx_g, (g_dtype, g_last, members) in enumerate(groups):
+                if g_dtype == dtype and g_last < first:
+                    members.append((arr, tname))
+                    groups[idx_g] = (g_dtype, last, members)
+                    placed = True
+                    break
+            if not placed:
+                groups.append((dtype, last, [(arr, tname)]))
+
+        alias_groups = [members for _, _, members in groups if len(members) >= 2]
+        if not alias_groups:
+            return self
+
+        draft = self._draft()
+        assert draft.kernel is not None
+        for members in alias_groups:
+            base_prefix = f"{members[0][0]}_shared"
+            draft.kernel = lp.alias_temporaries(
+                draft.kernel,
+                [tname for _, tname in members],
+                base_name_prefix=base_prefix,
+                synchronize_for_exclusive_use=False,
+            )
+        draft.kernel = lp.allocate_temporaries_for_base_storage(draft.kernel)
+        return self._commit_storage(draft, text, recipe, [])
+
     def _fuse_spelled(self, items: Sequence[Any], spelled: Mapping[str, Any]) -> str:
         """Why 0.3's ``fuse("unpack", "reconstruct", loops=1)`` is refused.
 
@@ -7695,15 +7983,32 @@ class Schedule:
 
         return StoragePlan(self, value)
 
-    def materialize(self, plan: Any) -> Schedule:
-        """Validate and apply a storage plan bound to this schedule snapshot."""
-        from loopty.storage import StoragePlan
+    def materialize(self, *plans: Any) -> Schedule:
+        """Validate and apply one or more storage plans bound to this snapshot."""
+        from loopty.storage import StoragePlan, UnsupportedStoragePlan
 
-        if not isinstance(plan, StoragePlan):
-            raise TypeError("materialize takes a plan built by schedule.storage(value)")
+        if not plans:
+            raise TypeError(
+                "materialize takes at least one plan built by schedule.storage(value)"
+            )
+        for plan in plans:
+            if not isinstance(plan, StoragePlan):
+                raise TypeError(
+                    "materialize takes a plan built by schedule.storage(value)"
+                )
+            if plan._schedule is not self:
+                raise ValueError(
+                    "storage plan belongs to a different schedule snapshot; rebuild it"
+                )
+            reason = plan._limit()
+            if reason is not None:
+                raise UnsupportedStoragePlan(reason)
         token = _REPLAYED_AT.set(_called_at())
         try:
-            return plan.apply(self)
+            current = self
+            for plan in plans:
+                current = plan._apply_unchecked(current)
+            return current
         finally:
             _REPLAYED_AT.reset(token)
 
@@ -8585,7 +8890,7 @@ class Schedule:
             assumptions=self._assumptions,
             gone=gone,
             window=window,
-            exchange=self._records[-1].exchange if self._records else None,
+            exchange=self._records[-1].exchange if self._records else (),
             unordered=unordered,
         )
         loops = self._moved_loops(draft, text)
@@ -10604,6 +10909,7 @@ class Schedule:
         # docstring). A window each work item keeps its own of orders only
         # the accesses on one work item.
         deps, total = self._per_work_item(reindex, work)
+        deps, total = self._per_host_private(layout, draft, reindex, deps, total)
         overall = (
             isl_oracle.is_monotone(schedule, total)
             if total is not None
@@ -10633,17 +10939,13 @@ class Schedule:
         within = "" if work is None else ", within one work item"
         support = self._layout_ids
         if exchanges and not refused:
-            from loopty.storage import UnsupportedStoragePlan
-
-            if len(exchanges) != 1:
-                raise UnsupportedStoragePlan("map one scratchpad exchange at a time")
-            (array,) = exchanges
-            record = dataclasses.replace(record, exchange=array)
+            arrays = tuple(sorted(exchanges))
+            record = dataclasses.replace(record, exchange=arrays)
             records = (*self._records, record)
             within = ", within a group for the exchange and one item otherwise"
             # A candidate is never returned without checking and retaining
             # its Loopy linearization in _bind_exchange below.
-            fence = self._exchange_fact(array, text, recipe, self._assumption_ids)
+            fence = self._exchange_fact(arrays, text, recipe, self._assumption_ids)
             facts.append(fence)
             support = (*support, fence.id)
         facts.append(
@@ -10768,15 +11070,27 @@ class Schedule:
         return other
 
     def _exchange_fact(
-        self, array: str, text: str, recipe: tuple[str, tuple, dict],
+        self,
+        arrays: tuple[str, ...],
+        text: str,
+        recipe: tuple[str, tuple, dict],
         assumptions: tuple[str, ...],
     ) -> Any:
+        names = ", ".join(arrays)
+        detail = (
+            "two uniform phases in one linearized OpenCL launch"
+            if len(arrays) == 1
+            else (
+                f"uniform cooperative phases for {names} "
+                "in one linearized OpenCL launch"
+            )
+        )
         return self._fact(
             "local-barriers",
-            f"the launch after {text} fences {array} before read and any reuse",
+            f"the launch after {text} fences {names} before read and any reuse",
             status="decided",
             witness=None,
-            detail="two uniform phases in one linearized OpenCL launch",
+            detail=detail,
             step=recipe,
             oracle="loopy-linearization",
             rests_on=assumptions,
@@ -10784,16 +11098,16 @@ class Schedule:
 
     def _bind_exchange(self, *, unchanged_order_from: Schedule | None = None) -> None:
         """Check the exact backend schedule passed to code generation."""
-        if self._records and (array := self._records[-1].exchange) is not None:
+        if self._records and (arrays := self._records[-1].exchange):
             from loopty.cooperative import _bind_exchange
 
-            self._checked_exchange = _bind_exchange(self, array)
+            self._checked_exchange = _bind_exchange(self, arrays)
             self._hoisted = (self._code, self._checked_exchange.unit)
             # An assumption or storage step has no new monotone cast, but
             # its code needs a fresh check under the current assumptions.
             if unchanged_order_from is not None:
                 fence = unchanged_order_from._exchange_fact(
-                    array, self._history[-1], self._steps[-1], self._assumption_ids
+                    arrays, self._history[-1], self._steps[-1], self._assumption_ids
                 )
                 self._facts = (*self._facts, fence)
 
@@ -10898,6 +11212,73 @@ class Schedule:
                 at = names.index(name)
                 relation = relation.project_out(isl.dim_type.param, at, 1)
         return relation
+
+    def _per_host_private(
+        self,
+        layout: _Layout,
+        draft: _Draft,
+        reindex: isl.Map,
+        deps: tuple[_Dep, ...],
+        total: isl.Map | None,
+    ) -> tuple[tuple[_Dep, ...], isl.Map | None]:
+        """Drop cross-iteration slot conflicts on host-privatized OpenMP windows.
+
+        On the C target, :func:`loopty.lower._host_pragma` privatizes any
+        temporary written and read strictly inside an OpenMP ``parallel`` or
+        ``simd`` loop (``private(...)``). Storage reuse conflicts (window slot
+        WAW/WAR) between distinct iterations therefore touch distinct copies;
+        RAW value dependences remain intact for :meth:`_check_host_iterations`.
+        """
+        if (
+            self._target != "c"
+            or total is None
+            or not self._windows
+            or not any(tag in _HOST_TAGS for tag in draft.tags.values())
+        ):
+            return deps, total
+        private = self._private_windows()
+        if not private:
+            return deps, total
+        cur_deps = deps
+        cur_total = total
+        for name, _siblings, same in _host_iterations(
+            layout, draft.order, draft.tags, reindex
+        ):
+            local = {
+                array
+                for array, window in self._windows.items()
+                if array in private
+                and all(
+                    name in layout.coords[s.id]
+                    for s in (*window.producers, *window.readers)
+                )
+            }
+            if not local or cur_total is None:
+                continue
+            kept: list[_Dep] = []
+            removed: isl.Map | None = None
+            for dep in cur_deps:
+                if dep.array not in local or (
+                    dep.window is None and dep.kind == "raw"
+                ):
+                    kept.append(dep)
+                    continue
+                same_aligned, rel_aligned = isl.align_two(same, dep.relation)
+                mine = rel_aligned.intersect(same_aligned).coalesce()
+                apart = rel_aligned.subtract(same_aligned).coalesce()
+                if not mine.is_empty():
+                    kept.append(dataclasses.replace(dep, relation=mine))
+                if not apart.is_empty():
+                    removed = apart if removed is None else removed.union(apart)
+            if removed is None:
+                continue
+            needed = _union(dep.relation for dep in kept)
+            if needed is not None:
+                removed = removed.subtract(needed)
+            cur_deps = tuple(kept)
+            cur_total, removed = isl.align_two(cur_total, removed)
+            cur_total = cur_total.subtract(removed).coalesce()
+        return cur_deps, cur_total
 
     def _check_host_iterations(
         self, text, recipe, layout, draft, reindex, deps, total
@@ -11662,13 +12043,17 @@ class Schedule:
                 if dep.relation.intersect(apart).is_empty():
                     continue
                 # Defer only inter-statement, intra-group scratchpad
-                # communication. The backend must exhibit both fences.
+                # communication (including reductions reading/reusing __local).
+                # The backend must exhibit uniform local fences.
                 window = self._windows.get(dep.array)
                 if (
                     exchanges is not None
-                    and window is not None and window.scratchpad
-                    and axis == "l.0" and dep.source != dep.sink
-                    and not dep.source_part and not dep.sink_part
+                    and window is not None
+                    and window.scratchpad
+                    and axis.startswith("l.")
+                    and dep.source != dep.sink
+                    and dep.source_part in ("", "sum")
+                    and dep.sink_part in ("", "sum")
                 ):
                     exchanges.add(dep.array)
                     continue
