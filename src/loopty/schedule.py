@@ -4919,6 +4919,78 @@ class Schedule:
             queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
         )
 
+    def tune(
+        self,
+        transform_fn: Any,
+        inputs: Mapping[str, Any],
+        *,
+        candidates: Mapping[str, Sequence[Any]] | Iterable[Any],
+        queue: Any = None,
+        problem_key: str | None = None,
+        warmup: int = 1,
+        repeat: int = 5,
+        verify: bool = True,
+        rtol: float = 1e-10,
+        atol: float = 1e-12,
+        cache_dir: Any = None,
+        use_cache: bool = True,
+    ) -> Any:
+        """Autotune transformations of this schedule over ``candidates``.
+
+        Wraps :func:`loopty.tune.tune`, binding ``self`` as the first argument
+        to ``transform_fn`` (which may accept ``(sched, **params)`` or
+        ``(sched, params)``). Returns a :class:`~loopty.tune.TuneResult`.
+        """
+        import functools
+        import hashlib
+        import inspect
+
+        from loopty.tune import _canonical_json
+        from loopty.tune import tune as _tune
+
+        h = hashlib.sha256()
+        try:
+            from loopty.build_cache import digest as _term_digest
+
+            td = _term_digest(self.term)
+            h.update((td or self.term.name).encode("utf-8"))
+        except Exception:  # noqa: BLE001
+            h.update(repr(self._source).encode("utf-8"))
+        h.update(b"|")
+        h.update(str(self._target).encode("utf-8"))
+        h.update(b"|")
+        h.update(repr(self._steps).encode("utf-8"))
+        if transform_fn is not None:
+            unwrapped = inspect.unwrap(transform_fn)
+            h.update(b"|")
+            h.update(str(getattr(unwrapped, "__module__", "")).encode("utf-8"))
+            h.update(b"|")
+            h.update(str(getattr(unwrapped, "__qualname__", "")).encode("utf-8"))
+            code = getattr(unwrapped, "__code__", None)
+            if code is not None:
+                h.update(b"|")
+                h.update(code.co_code)
+                h.update(b"|")
+                h.update(_canonical_json(code.co_varnames).encode("utf-8"))
+        factory = (
+            functools.partial(transform_fn, self) if transform_fn is not None else None
+        )
+        return _tune(
+            factory,
+            inputs,
+            candidates=candidates,
+            queue=queue,
+            problem_key=problem_key,
+            warmup=warmup,
+            repeat=repeat,
+            verify=verify,
+            rtol=rtol,
+            atol=atol,
+            cache_dir=cache_dir,
+            use_cache=use_cache,
+            _kernel_digest=h.hexdigest()[:24],
+        )
+
     def specialize(
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Schedule:
