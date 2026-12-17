@@ -100,6 +100,13 @@ def _silence_loopys_own_deprecations() -> Iterator[None]:
             message="Aff.is_equal with implicit conversion",
             category=DeprecationWarning,
         )
+        # Loopy 2025.2's combine_domains calls BasicSet.find_dim_by_name when
+        # a domain carries another root domain's iname as a parameter (islpy 2026.1+).
+        warnings.filterwarnings(
+            "ignore",
+            message="BasicSet.find_dim_by_name with implicit conversion",
+            category=DeprecationWarning,
+        )
         yield
 
 

@@ -589,7 +589,6 @@ def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
         return None
     steps = list(schedule._steps)
     at = list(schedule._steps_at)
-
     # Identify all local-axis tags (`on_items` or `tag` with `"l.<k>"`).
     local_axes: dict[Any, int] = {}
     for m, a, kw in steps:
@@ -627,7 +626,39 @@ def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
                 local_splits.append((idx, loop_handle, int(a[1]), local_axes[inner_h]))
 
     if not local_splits:
-        return None
+        pr_indices = [
+            i for i, (m, _a, _kw) in enumerate(steps) if m == "parallel_reduce"
+        ]
+        if not pr_indices:
+            return None
+        new_wg = 1 << (max_wg.bit_length() - 1) if max_wg >= 1 else 1
+        idx = pr_indices[-1]
+        _method, pargs, pkwargs = steps[idx]
+        old_w = pkwargs.get("width")
+        if not isinstance(old_w, int) or old_w <= 1:
+            return None
+        new_steps = list(steps)
+        new_at = list(at)
+        if new_wg >= 2 and new_wg < old_w:
+            new_kw = dict(pkwargs)
+            new_kw["width"] = new_wg
+            new_steps[idx] = ("parallel_reduce", pargs, new_kw)
+        elif new_wg <= 1:
+            new_steps.pop(idx)
+            new_at.pop(idx)
+        else:
+            return None
+        rebuilt = Schedule(
+            schedule._source,
+            target=schedule._target,
+            sizes=dict(schedule._sizes),
+            _layouts=dict(schedule._layouts) if schedule._layouts else None,
+        )
+        rebuilt._made_at = schedule._made_at
+        try:
+            return _replaying(rebuilt, new_steps, new_at)
+        except Exception:  # noqa: BLE001
+            return None
 
     # Sort descending by local_axis so l.1 (outer) shrinks before l.0 (inner).
     local_splits.sort(key=lambda item: (item[3], item[0]), reverse=True)

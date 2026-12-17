@@ -1804,6 +1804,7 @@ def _work_items(
     taken: set[str],
     sums: Mapping[str, Sequence[str]] | None = None,
     insn_ids: Mapping[str, str] | None = None,
+    parallel_reduce_axes: Mapping[str, Collection[str]] | None = None,
 ) -> _WorkItems | None:
     """Each instance's work item along every hardware axis, or ``None``.
 
@@ -1854,6 +1855,10 @@ def _work_items(
             axis = _grid_axis(tags[name], name) if name in tags else None
             if axis is not None and axis not in mine:
                 summed_on.add(axis)
+        if parallel_reduce_axes:
+            for axis in parallel_reduce_axes.get(stmt_id, ()):
+                if axis not in mine:
+                    summed_on.add(axis)
         summed[stmt_id] = frozenset(summed_on)
     axes = tuple(
         sorted(
@@ -1885,7 +1890,9 @@ def _work_items(
             known.add(name)
             starts[name] = found[:2]
             expressions[name] = found[2]
-    endpoints = local_reduction_endpoints(kernel, insn_ids or {}, summed)
+    endpoints = local_reduction_endpoints(
+        kernel, insn_ids or {}, summed, parallel_reduce_axes
+    )
     # A backend without evidence for one result retains the shared unknown
     # for that axis. Mixed confirmed and unconfirmed results cannot establish
     # that the different statements use the same singleton writer.
@@ -3805,6 +3812,14 @@ class _Draft:
     #: The instructions that compute a statement's sums once, before it, and
     #: the statement (:attr:`loopty.lower.Lowering.sum_statements`).
     sum_statements: dict[str, str] = field(default_factory=dict)
+    #: Internal ``__local`` temporary names created by :meth:`parallel_reduce`.
+    parallel_reduce_temps: list[str] = field(default_factory=list)
+    #: Statement id -> local axes ``"l.<k>"`` driven by :meth:`parallel_reduce`.
+    parallel_reduce_axes: dict[str, set[str]] = field(default_factory=dict)
+    #: ``(stmt_id, axis_num)`` -> ``(tid_iname, width)`` for reusing lane inames.
+    parallel_reduce_lanes: dict[tuple[str, int], tuple[str, int]] = field(
+        default_factory=dict
+    )
 
     def show(self, name: str) -> str:
         """A loop of the draft by its path, as everything printed names it."""
@@ -3974,6 +3989,71 @@ def _axis(axis: Any, method: str, loop: Any) -> int:
             f"{method}({loop!r}, axis={axis!r}): an axis is a whole number from 0"
         )
     return axis
+
+
+def _is_power_of_two(value: Any) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 1
+        and (value & (value - 1)) == 0
+    )
+
+
+def _unwrap_device(device: Any) -> Any:
+    if hasattr(device, "device"):
+        return device.device
+    if hasattr(device, "devices") and device.devices:
+        return device.devices[0]
+    return device
+
+
+def _resolve_parallel_reduce_width(
+    width: int | None, device: Any, target: str, text: str
+) -> int:
+    """Resolve and validate ``parallel_reduce(..., width=, device=)``."""
+    if width is not None:
+        if not _is_power_of_two(width):
+            raise ValueError(
+                f"{text}: width must be a positive power of two, got {width!r}"
+            )
+        wg = width
+        if device is not None and not isinstance(device, str) and wg > 1:
+            resolved = _unwrap_device(device)
+            max_wg = getattr(resolved, "max_work_group_size", None)
+            if isinstance(max_wg, int) and max_wg >= 1 and wg > max_wg:
+                wg = 1 << (max_wg.bit_length() - 1)
+        return wg
+    if isinstance(device, str):
+        low = device.lower()
+        if low == "cpu":
+            return 1
+        if low == "gpu":
+            return 64
+        raise ValueError(
+            f"{text}: device string must be 'cpu' or 'gpu', got {device!r}"
+        )
+    if device is None:
+        return 1 if target in _C_TARGETS else 64
+    resolved = _unwrap_device(device)
+    dev_type = getattr(resolved, "type", 0)
+    # OpenCL CL_DEVICE_TYPE_CPU == 1 << 1 == 2
+    if isinstance(dev_type, int) and bool(dev_type & 2):
+        return 1
+    wg = 64
+    for attr in (
+        "preferred_work_group_size_multiple",
+        "wavefront_width_amd",
+        "warp_size_nv",
+    ):
+        cand = getattr(resolved, attr, None)
+        if _is_power_of_two(cand) and cand >= 1:
+            wg = cand
+            break
+    max_wg = getattr(resolved, "max_work_group_size", None)
+    if isinstance(max_wg, int) and max_wg >= 1 and wg > max_wg:
+        wg = 1 << (max_wg.bit_length() - 1)
+    return wg
 
 
 def _article(word: str) -> str:
@@ -4393,6 +4473,10 @@ class Schedule:
         self._sums: dict[str, tuple[str, ...]] = {}
         #: The loops of its statement each loop of a sum runs outside of.
         self._outside: dict[str, frozenset[str]] = {}
+        #: Internal ``__local`` buffers and lane bindings from :meth:`parallel_reduce`.
+        self._parallel_reduce_temps: tuple[str, ...] = ()
+        self._parallel_reduce_axes: dict[str, frozenset[str]] = {}
+        self._parallel_reduce_lanes: dict[tuple[str, int], tuple[str, int]] = {}
         reduction_inames = self._lowering.reduction_inames
         for stmt in self._term.stmts:
             nesting = _reduction_nesting(stmt.expr)
@@ -4586,6 +4670,12 @@ class Schedule:
             array_shown=self._shown_array,
             stmt_shown=self._stmt_shown,
             sum_statements=dict(self._lowering.sum_statements),
+            parallel_reduce_temps=list(self._parallel_reduce_temps),
+            parallel_reduce_axes={
+                stmt: set(axes)
+                for stmt, axes in self._parallel_reduce_axes.items()
+            },
+            parallel_reduce_lanes=dict(self._parallel_reduce_lanes),
         )
 
     @property
@@ -4689,7 +4779,14 @@ class Schedule:
         this.
         """
         made = self.__dict__.get("_hoisted")
-        if self._records and self._records[-1].exchange:
+        has_exchange = bool(self._records and self._records[-1].exchange)
+        has_pr_barriers = bool(
+            self._parallel_reduce_temps
+            and self._target == "opencl"
+            and self.buildable[0]
+            and not self._strides
+        )
+        if has_exchange or has_pr_barriers:
             # Never fall back to ordinary hoisting for a cast that relies on
             # fences. Only the exact unit checked for this code is valid.
             bound = self.__dict__.get("_checked_exchange")
@@ -5074,6 +5171,199 @@ class Schedule:
             device=device,
         )
         return out
+
+    def parallel_reduce(
+        self,
+        loop: Any,
+        width: int | None = None,
+        axis: int = 0,
+        device: Any = None,
+    ) -> Schedule:
+        """Reduce ``loop`` in parallel across a GPU work-group in ``__local`` memory.
+
+        Lowers any ``reduce_sum`` binder — dense constant, dense symbolic
+        ``Fin[N]``, or ragged CSR ``val.dom[r]``, including one binder of a
+        multi-binder reduction — into a two-phase work-group reduction:
+
+        1. Per-lane strided sequential partial sum over ``0 <= tid < width`` on
+           ``l.<axis>`` (``iname = width * k + tid``) into a ``__local`` buffer.
+           Because ``tid`` has static constant domain ``[0, width)``, both
+           symbolic and ragged bounds satisfy Loopy's static-extent and
+           data-dependent-loop checks, including empty (``B == 0``) and short
+           (``B < width``) rows.
+        2. Unrolled power-of-two halving tree in ``__local`` memory with
+           uniform, unpredicated ``barrier(CLK_LOCAL_MEM_FENCE)`` fences
+           verified by :mod:`loopty.cooperative`, followed by a ``tid == 0``
+           writeback that preserves ``=``, ``+=``, and outer scalar ops.
+
+        Parameters
+        ----------
+        loop:
+            Handle of the reduction binder to reduce in parallel.
+        width:
+            Work-group reduction width: a power of two ``>= 1``, or ``None``
+            to choose automatically from ``device`` (``1`` on CPU, ``32``/``64``
+            on GPU capped by ``max_work_group_size``; defaults to ``64`` on
+            OpenCL when ``device`` is ``None``). ``width == 1`` returns
+            ``self`` unchanged (sequential reduction, zero barrier overhead).
+        axis:
+            Local work-item axis number ``l.<axis>`` (default ``0``).
+        device:
+            Optional ``pyopencl.Device``, ``CommandQueue``, ``Context``, or
+            ``"cpu"`` / ``"gpu"`` selector used when ``width`` is ``None``.
+        """
+        from loopty.backend import ParallelReduceRequest, lower_parallel_reduce
+
+        axis_num = _axis(axis, "parallel_reduce", loop)
+        prelim_text = f"parallel_reduce({loop!r})"
+        resolved_width = _resolve_parallel_reduce_width(
+            width, device, self._target, prelim_text
+        )
+        kwargs: dict[str, Any] = {"width": resolved_width}
+        if axis_num:
+            kwargs["axis"] = axis_num
+        recipe = ("parallel_reduce", (loop,), kwargs)
+        text = _call_text(recipe)
+
+        iname = self._loop(loop, text)
+        if iname not in self._reductions:
+            raise ValueError(
+                f"{text}: {self._shown(iname)} is not a reduction binder of "
+                f"{self._handles.name}"
+            )
+        self._refuse_tagged(
+            (iname,), text, "call parallel_reduce before tagging the binder"
+        )
+        key = self._reductions[iname]
+        if key in self._nested_in:
+            raise ValueError(
+                f"{text}: {self._shown(iname)} belongs to a nested reduction; "
+                "apply parallel_reduce to an outer reduction binder instead"
+            )
+        stmt_id, pos_str = key.rsplit(":", 1)
+        pos = int(pos_str)
+        stmt = next((s for s in self._term.stmts if s.id == stmt_id), None)
+        if stmt is not None:
+            nesting = _reduction_nesting(stmt.expr)
+            if pos < len(nesting):
+                red_op = nesting[pos][0].op
+                if red_op != "sum":
+                    raise ValueError(
+                        f"{text}: parallel_reduce supports reduce_sum only, "
+                        f"not reduce_{red_op}"
+                    )
+
+        if resolved_width == 1:
+            return self
+
+        accumulated, exactness = self._reduction_info[key]
+        is_integer = key in self._term.integer_accumulations
+        shown_arr = self._shown_array(accumulated)
+        if not is_integer and exactness == "exact":
+            message = (
+                f"{text} illegal: it would partition the accumulation into "
+                f"{shown_arr} across {resolved_width} work items and sum them "
+                "in a reduction tree, which reassociates an exact reduction"
+            )
+            fact = self._fact(
+                "exactness",
+                f"the accumulation into {shown_arr} may be reassociated",
+                status="refuted",
+                witness=None,
+                detail=f"the accumulation into {accumulated} is exact",
+                step=recipe,
+                reason=message,
+                about=accumulated,
+            )
+            raise IllegalCast(message, witness=None, fact=fact)
+
+        draft = self._draft()
+        if is_integer:
+            exact_fact = self._fact(
+                "exactness",
+                f"the integer accumulation into {shown_arr} is partitioned "
+                f"across {resolved_width} lanes (j = {resolved_width}*k + tid) "
+                f"and summed in a halving tree by {text}, which is bitwise exact",
+                status="decided",
+                witness=None,
+                detail=(
+                    f"strided partition identity j = {resolved_width}*k + tid "
+                    f"(0 <= tid < {resolved_width}) with power-of-two halving "
+                    f"tree is exact for fixed-width integer addition into "
+                    f"{accumulated}"
+                ),
+                step=recipe,
+                about=accumulated,
+            )
+        else:
+            draft.reassoc.add(accumulated)
+            exact_fact = self._fact(
+                "exactness",
+                f"the accumulation into {shown_arr} is reassociated by {text}, "
+                "so its result is compared at 'reassoc'",
+                status="decided",
+                witness=None,
+                detail=(
+                    f"strided partition identity j = {resolved_width}*k + tid "
+                    f"(0 <= tid < {resolved_width}) with power-of-two halving "
+                    f"tree; exactness of {accumulated} lowered to reassoc"
+                ),
+                step=recipe,
+                about=accumulated,
+            )
+
+        existing_lane = draft.parallel_reduce_lanes.get((stmt_id, axis_num))
+        reuse_tid: str | None = None
+        if existing_lane is not None:
+            existing_tid, existing_width = existing_lane
+            if existing_width != resolved_width:
+                raise ValueError(
+                    f"{text}: statement already uses local axis l.{axis_num} "
+                    f"for parallel_reduce with width={existing_width}, not "
+                    f"{resolved_width}"
+                )
+            reuse_tid = existing_tid
+
+        if draft.kernel is not None:
+            try:
+                result = lower_parallel_reduce(
+                    ParallelReduceRequest(
+                        kernel=draft.kernel,
+                        iname=iname,
+                        width=resolved_width,
+                        axis=axis_num,
+                        reuse_tid=reuse_tid,
+                        row_length_inits=self._lowering.row_length_inits,
+                    )
+                )
+            except ValueError as exc:
+                raise ValueError(f"{text}: {exc}") from exc
+            tid = result.tid_iname
+            bk = result.counter_iname
+            draft.kernel = result.kernel
+            draft.parallel_reduce_temps.append(result.partial_name)
+        else:
+            tid = reuse_tid or f"{iname}_tid"
+            bk = f"{iname}_k"
+
+        draft.children[iname] = (bk, tid)
+        draft.reductions.pop(iname)
+        draft.reductions[bk] = key
+        position = draft.sums[key].index(iname)
+        draft.sums[key] = (
+            *draft.sums[key][:position],
+            bk,
+            *draft.sums[key][position + 1 :],
+        )
+        if iname in draft.outside:
+            draft.outside[bk] = draft.outside.pop(iname)
+        if iname in draft.data_dependent:
+            draft.data_dependent.discard(iname)
+            draft.data_dependent.add(bk)
+        draft.tags[tid] = f"l.{axis_num}"
+        draft.parallel_reduce_axes.setdefault(stmt_id, set()).add(f"l.{axis_num}")
+        draft.parallel_reduce_lanes[(stmt_id, axis_num)] = (tid, resolved_width)
+        return self._commit(draft, text, recipe, leading=(exact_fact,), cast=False)
 
     @property
     def cached(self) -> bool:
@@ -5902,6 +6192,19 @@ class Schedule:
         # the zeros of an array the program makes go where it is stored
         zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
         draft.tags.update(zeros)
+        if draft.parallel_reduce_temps:
+            from loopy.kernel.data import LocalInameTag
+
+            from loopty.backend import privatize_parallel_reduce_temps
+
+            for name, value in inames.items():
+                if isinstance(_loopy_tag(value), LocalInameTag):
+                    draft.kernel = _transformed(
+                        draft.kernel,
+                        privatize_parallel_reduce_temps,
+                        name,
+                        draft.parallel_reduce_temps,
+                    )
         draft.kernel = _transformed(
             draft.kernel,
             lp.tag_inames,
@@ -12409,6 +12712,7 @@ class Schedule:
             set(self._params) | set(self._term.sizes),
             sums,
             self._lowering.insn_ids,
+            draft.parallel_reduce_axes,
         )
         if work is not None:
             # A missing local axis would duplicate a store across the group.
@@ -12630,8 +12934,27 @@ class Schedule:
         other._sums = dict(draft.sums)
         other._outside = dict(draft.outside)
         other._data_dependent = frozenset(draft.data_dependent)
+        other._parallel_reduce_temps = tuple(draft.parallel_reduce_temps)
+        other._parallel_reduce_axes = {
+            stmt: frozenset(axes)
+            for stmt, axes in draft.parallel_reduce_axes.items()
+        }
+        other._parallel_reduce_lanes = dict(draft.parallel_reduce_lanes)
         earlier = self._buildable_into(other, draft, text, recipe, facts)
+        leading_exact = {
+            fact.id
+            for fact in leading
+            if fact.kind == "exactness"
+        }
         for accumulated in sorted(set(draft.reassoc) - set(self._reassoc)):
+            expected_id = self._fact_id(
+                "cast",
+                (*self._steps, recipe),
+                f"exactness:{accumulated}",
+                target=False,
+            )
+            if expected_id in leading_exact:
+                continue
             shown = self._shown_array(accumulated)
             statement = (
                 f"atomic updates of {shown} run at the same time after "
@@ -12692,18 +13015,66 @@ class Schedule:
 
     def _bind_exchange(self, *, unchanged_order_from: Schedule | None = None) -> None:
         """Check the exact backend schedule passed to code generation."""
-        if self._records and (arrays := self._records[-1].exchange):
-            from loopty.cooperative import _bind_exchange
+        arrays = self._records[-1].exchange if self._records else ()
+        pr_temps = (
+            self._parallel_reduce_temps
+            if (
+                self._target == "opencl"
+                and self._code is not None
+                and self.buildable[0]
+                and not self._strides
+            )
+            else ()
+        )
+        if not arrays and not pr_temps:
+            return
+        from loopty.cooperative import verify_local_barriers
 
-            self._checked_exchange = _bind_exchange(self, arrays)
-            self._hoisted = (self._code, self._checked_exchange.unit)
-            # An assumption or storage step has no new monotone cast, but
-            # its code needs a fresh check under the current assumptions.
-            if unchanged_order_from is not None:
-                fence = unchanged_order_from._exchange_fact(
-                    arrays, self._history[-1], self._steps[-1], self._assumption_ids
+        self._checked_exchange = verify_local_barriers(
+            self, arrays=arrays, local_temps=pr_temps
+        )
+        self._hoisted = (self._code, self._checked_exchange.unit)
+        # An assumption or storage step has no new monotone cast, but
+        # its code needs a fresh check under the current assumptions.
+        if unchanged_order_from is not None and arrays:
+            fence = unchanged_order_from._exchange_fact(
+                arrays, self._history[-1], self._steps[-1], self._assumption_ids
+            )
+            self._facts = (*self._facts, fence)
+        elif pr_temps and not arrays:
+            step_recipe = self._steps[-1] if self._steps else None
+            parent = self._records[-1].parent if self._records else None
+            if (
+                parent is not None
+                and self._history
+                and step_recipe is not None
+            ):
+                expected_id = parent._fact_id(
+                    "cast",
+                    (*parent._steps, step_recipe),
+                    "local-barriers",
+                    target=True,
                 )
-                self._facts = (*self._facts, fence)
+                already = any(fact.id == expected_id for fact in self._facts)
+                if not already:
+                    names = ", ".join(pr_temps)
+                    n_bars = len(self._checked_exchange.barrier_positions)
+                    fence = parent._fact(
+                        "local-barriers",
+                        f"the launch after {self._history[-1]} fences local "
+                        f"reduction buffer {names} with {n_bars} uniform "
+                        "barrier(s)",
+                        status="decided",
+                        witness=None,
+                        detail=(
+                            "verified uniform CLK_LOCAL_MEM_FENCE barriers and "
+                            f"race-free tree stages for {names}"
+                        ),
+                        step=step_recipe,
+                        oracle="loopy-linearization",
+                        rests_on=self._assumption_ids,
+                    )
+                    self._facts = (*self._facts, fence)
 
     def _buildable_into(
         self,
