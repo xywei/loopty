@@ -865,144 +865,6 @@ static inline v128_t loopty_wasm_hsum4_i16x8_to_i32x4(
   return wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(u0, u1));
 }"""
 
-_WASM_SIMD_DOT_I8_32 = """\
-static inline int32_t loopty_wasm_dot_i8_32(
-    int8_t const *__restrict__ a, int8_t const *__restrict__ b) {
-  v128_t d0 = wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(a), wasm_i16x8_load8x8(b));
-  v128_t d1 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_load8x8(a + 8), wasm_i16x8_load8x8(b + 8));
-  v128_t d2 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_load8x8(a + 16), wasm_i16x8_load8x8(b + 16));
-  v128_t d3 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_load8x8(a + 24), wasm_i16x8_load8x8(b + 24));
-  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
-_WASM_SIMD_DOT_Q4_I8_32 = """\
-static inline int32_t loopty_wasm_dot_q4_i8_32(
-    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t eight = wasm_i8x16_splat(8);
-  v128_t wb = wasm_v128_load(wq);
-  v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
-  v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-  v128_t d0 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_i8x16(wl), wasm_i16x8_load8x8(xq));
-  v128_t d1 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_i8x16(wl), wasm_i16x8_load8x8(xq + 8));
-  v128_t d2 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_i8x16(wh), wasm_i16x8_load8x8(xq + 16));
-  v128_t d3 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_i8x16(wh), wasm_i16x8_load8x8(xq + 24));
-  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
-_WASM_SIMD_DOT_U4_I8_32_PORTABLE = """\
-static inline int32_t loopty_wasm_dot_u4_i8_32(
-    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t wb = wasm_v128_load(wq);
-  v128_t wl = wasm_v128_and(wb, mask);
-  v128_t wh = wasm_u8x16_shr(wb, 4);
-  v128_t d0 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_u8x16(wl), wasm_i16x8_load8x8(xq));
-  v128_t d1 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_u8x16(wl), wasm_i16x8_load8x8(xq + 8));
-  v128_t d2 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_u8x16(wh), wasm_i16x8_load8x8(xq + 16));
-  v128_t d3 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_u8x16(wh), wasm_i16x8_load8x8(xq + 24));
-  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
-_WASM_SIMD_DOT_U4_I8_32_RELAXED = """\
-static inline int32_t loopty_wasm_dot_u4_i8_32(
-    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t wb = wasm_v128_load(wq);
-  v128_t p0 = wasm_i16x8_relaxed_dot_i8x16_i7x16(
-      wasm_v128_load(xq), wasm_v128_and(wb, mask));
-  v128_t p1 = wasm_i16x8_relaxed_dot_i8x16_i7x16(
-      wasm_v128_load(xq + 16), wasm_u8x16_shr(wb, 4));
-  v128_t s = wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(p0, p1));
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
-_WASM_SIMD_DOT_U4_I8_32_RELAXED_I32 = """\
-static inline int32_t loopty_wasm_dot_u4_i8_32(
-    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t wb = wasm_v128_load(wq);
-  v128_t s = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      wasm_v128_load(xq + 16),
-      wasm_u8x16_shr(wb, 4),
-      wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-          wasm_v128_load(xq), wasm_v128_and(wb, mask), zero));
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
-_WASM_SIMD_DOT_U4_I8_64_PORTABLE = """\
-static inline int32_t loopty_wasm_dot_u4_i8_64(
-    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t wa = wasm_v128_load(wq);
-  v128_t wb = wasm_v128_load(wq + 16);
-  v128_t wal = wasm_v128_and(wa, mask);
-  v128_t wah = wasm_u8x16_shr(wa, 4);
-  v128_t wbl = wasm_v128_and(wb, mask);
-  v128_t wbh = wasm_u8x16_shr(wb, 4);
-  v128_t d0 = wasm_i32x4_add(
-      wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_u8x16(wal), wasm_i16x8_load8x8(xq)),
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_high_u8x16(wal), wasm_i16x8_load8x8(xq + 8)));
-  v128_t d1 = wasm_i32x4_add(
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_low_u8x16(wbl), wasm_i16x8_load8x8(xq + 16)),
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_high_u8x16(wbl), wasm_i16x8_load8x8(xq + 24)));
-  v128_t d2 = wasm_i32x4_add(
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_low_u8x16(wah), wasm_i16x8_load8x8(xq + 32)),
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_high_u8x16(wah), wasm_i16x8_load8x8(xq + 40)));
-  v128_t d3 = wasm_i32x4_add(
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_low_u8x16(wbh), wasm_i16x8_load8x8(xq + 48)),
-      wasm_i32x4_dot_i16x8(
-          wasm_i16x8_extend_high_u8x16(wbh), wasm_i16x8_load8x8(xq + 56)));
-  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
-_WASM_SIMD_DOT_U4_I8_64_RELAXED = """\
-static inline int32_t loopty_wasm_dot_u4_i8_64(
-    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t wa = wasm_v128_load(wq);
-  v128_t wb = wasm_v128_load(wq + 16);
-  v128_t s = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      wasm_v128_load(xq), wasm_v128_and(wa, mask), zero);
-  s = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      wasm_v128_load(xq + 16), wasm_v128_and(wb, mask), s);
-  s = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      wasm_v128_load(xq + 32), wasm_u8x16_shr(wa, 4), s);
-  s = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      wasm_v128_load(xq + 48), wasm_u8x16_shr(wb, 4), s);
-  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
-  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
-}"""
-
 _WASM_SIMD_DOT4_U4_I8_32_PORTABLE = """\
 static inline void loopty_wasm_dot4_u4_i8_32_acc(
     uint8_t const *__restrict__ wq,
@@ -1677,22 +1539,58 @@ def _build_math_preamble(
             parts.append(_WASM_SIMD_HSUM4_I32X4)
         if need_hsum_i16:
             parts.append(_WASM_SIMD_HSUM4_I16X8_TO_I32X4)
+        from loopty.dot_isa import DotSpec, emit_isa_dot_helper
+
         if uses_dot_i8:
-            parts.append(_WASM_SIMD_DOT_I8_32)
+            parts.append(
+                emit_isa_dot_helper(
+                    DotSpec((-128, 127), (-128, 127), 32, isa="wasm_simd128"),
+                    fn_name="loopty_wasm_dot_i8_32",
+                )
+            )
         if uses_dot_q4:
-            parts.append(_WASM_SIMD_DOT_Q4_I8_32)
+            parts.append(
+                emit_isa_dot_helper(
+                    DotSpec(
+                        (-128, 127),
+                        (-8, 7),
+                        32,
+                        isa="wasm_simd128",
+                        packed_nibble=True,
+                        nibble_bias=-8,
+                    ),
+                    fn_name="loopty_wasm_dot_q4_i8_32",
+                )
+            )
         if uses_dot_u4_32:
-            if not relaxed_simd:
-                parts.append(_WASM_SIMD_DOT_U4_I8_32_PORTABLE)
-            elif use_i32_dot32:
-                parts.append(_WASM_SIMD_DOT_U4_I8_32_RELAXED_I32)
-            else:
-                parts.append(_WASM_SIMD_DOT_U4_I8_32_RELAXED)
+            parts.append(
+                emit_isa_dot_helper(
+                    DotSpec(
+                        (-128, 127),
+                        (0, 15),
+                        32,
+                        isa="wasm_relaxed_simd" if relaxed_simd else "wasm_simd128",
+                        packed_nibble=True,
+                        nibble_bias=0,
+                        relaxed_dot_mode=relaxed_dot_mode,
+                    ),
+                    fn_name="loopty_wasm_dot_u4_i8_32",
+                )
+            )
         if uses_dot_u4_64:
             parts.append(
-                _WASM_SIMD_DOT_U4_I8_64_RELAXED
-                if relaxed_simd
-                else _WASM_SIMD_DOT_U4_I8_64_PORTABLE
+                emit_isa_dot_helper(
+                    DotSpec(
+                        (-128, 127),
+                        (0, 15),
+                        64,
+                        isa="wasm_relaxed_simd" if relaxed_simd else "wasm_simd128",
+                        packed_nibble=True,
+                        nibble_bias=0,
+                        relaxed_dot_mode=relaxed_dot_mode,
+                    ),
+                    fn_name="loopty_wasm_dot_u4_i8_64",
+                )
             )
         if uses_dot4_u4_32:
             if not relaxed_simd:
