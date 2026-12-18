@@ -19,7 +19,7 @@ Use the [illustrated glossary](glossary.md) for terminology or browse the [Eleme
 
 [Follow one cell through a schedule](coordinates.md), [compare two edits](interactions.md)
 or try a [custom processor mesh](mesh.md). For CPU performance, see
-[vectorization and repeated calls](host.md).
+[vectorization and repeated calls](host.md); for browsers and Cloudflare Workers, see [WebAssembly & SIMD128](wasm.md).
 
 ## Three views of a computation
 

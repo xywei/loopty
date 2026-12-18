@@ -105,6 +105,7 @@ GROUPS = {
     "Backends": {
         "exchange": "Measure a GPU swap",
         "cuda": "CUDA",
+        "wasm": "WebAssembly & SIMD128",
         "adapter": "Simulated accelerator",
         "device-runs": "Device runs",
         "loopy-extensions": "Benchmarks",

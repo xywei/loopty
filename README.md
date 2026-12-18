@@ -8,7 +8,7 @@
 
 Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
 
-Run a kernel on NumPy or compile it with Loopy for C or OpenCL. If a transformation would make a read run before its write, the diagnostic identifies the two iterations involved.
+Run a kernel on NumPy or compile it with Loopy for C, OpenCL, CUDA, or [standalone WebAssembly + SIMD128](docs/wasm.md). If a transformation would make a read run before its write, the diagnostic identifies the two iterations involved.
 
 [Execution plans](docs/execution.md) connect compiled kernels, transfers and library calls. The [synchronization checker](docs/effects.md) identifies missing handoffs between them.
 
@@ -236,6 +236,7 @@ decided  isl          pairs.py:79  pairs  f[k, p] is in bounds for every instanc
 | Divide work across computers | [Plate cooling](https://xywei.github.io/loopty/step-3.html) |
 | Detect a signal in a noisy recording | [Audio matching](https://xywei.github.io/loopty/step-5.html) |
 | Compare GPU schedules with cuBLAS | [Separable transforms](https://xywei.github.io/loopty/step-6.html) |
+| Run a verified 7 KB Wasm SIMD128 LLM in V8 / Cloudflare Workers | [WebAssembly & SIMD128](docs/wasm.md) |
 
 The [example catalogue](https://github.com/xywei/loopty/blob/main/examples/README.md) gives commands and output for
 the other kernels. For toolchains and compatibility, see [installation and
