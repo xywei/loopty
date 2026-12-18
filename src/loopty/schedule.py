@@ -879,18 +879,34 @@ def _coefficients(
     construction, and it is what makes lexicographic comparison of time vectors
     reproduce the order of the source.
     """
-    counters: dict[tuple, dict[tuple, int]] = {}
+    # Track the most recently opened child at each prefix so non-contiguous
+    # uses of the same loop name (e.g. a loop `e` before and after an expanded
+    # reduction over `j_exp` inside `t`) stay in program order instead of
+    # pulling the later statement backward ahead of the intervening loop.
+    counts: dict[tuple, int] = {}
+    last_key: dict[tuple, tuple] = {}
+    last_idx: dict[tuple, int] = {}
     out: dict[str, tuple[int, ...]] = {}
     for stmt_id in stmt_ids:
         prefix: tuple = ()
         coefficients: list[int] = []
         for iname in nests[stmt_id]:
             key = ("loop", iname)
-            table = counters.setdefault(prefix, {})
-            coefficients.append(table.setdefault(key, len(table)))
-            prefix = (*prefix, key)
-        table = counters.setdefault(prefix, {})
-        coefficients.append(table.setdefault(("stmt", stmt_id), len(table)))
+            if last_key.get(prefix) == key:
+                idx = last_idx[prefix]
+            else:
+                idx = counts.get(prefix, 0)
+                counts[prefix] = idx + 1
+                last_key[prefix] = key
+                last_idx[prefix] = idx
+            coefficients.append(idx)
+            prefix = (*prefix, (idx, key))
+        stmt_key = ("stmt", stmt_id)
+        idx = counts.get(prefix, 0)
+        counts[prefix] = idx + 1
+        last_key[prefix] = stmt_key
+        last_idx[prefix] = idx
+        coefficients.append(idx)
         out[stmt_id] = tuple(coefficients)
     return out
 
@@ -1762,7 +1778,7 @@ def _host_iterations(
     these cases. Loopy's instruction-wise vectors have different semantics.
     """
     for name, tag in tags.items():
-        if tag not in _HOST_TAGS:
+        if tag not in _HOST_TAGS or name not in order:
             continue
         outer = order[: order.index(name)]
         prefixes: dict[tuple[str, ...], int] = {}
@@ -3121,6 +3137,113 @@ def _sum_priorities(draft: _Draft) -> list[tuple[str, ...]]:
     return out
 
 
+def _detach_independent_params(kernel: Any, order: Sequence[str]) -> Any:
+    """Drop redundant outer iname parameters from child domains when reordered.
+
+    When ``order`` places a child domain's loop outside a parameter iname
+    inherited from an enclosing domain, simplify the child domain against its
+    enclosing ancestor domains via ``gist`` and remove any iname parameters
+    that no remaining constraint couples to the child's own loops (verified by
+    exact ISL set equality). Truly coupled domains (triangular masks, ragged
+    fibers) keep their parameters untouched.
+    """
+    if kernel is None:
+        return None
+    entry = kernel.default_entrypoint
+    rank = {name: pos for pos, name in enumerate(order)}
+    all_inames = set(entry.all_inames())
+    domains = domains_of(entry)
+    parents = entry.parents_per_domain()
+    changed = False
+    new_domains = list(domains)
+    for dom_idx, dom in enumerate(domains):
+        parent_idx = parents[dom_idx]
+        if parent_idx is None:
+            continue
+        set_names = list(dom.get_var_names(isl.dim_type.set))
+        if not set_names:
+            continue
+        set_ranks = [rank[n] for n in set_names if n in rank]
+        if not set_ranks:
+            continue
+        earliest = min(set_ranks)
+        param_names = list(dom.get_var_names(isl.dim_type.param))
+        parent_set_vars: set[str] = set()
+        cur_p: int | None = parent_idx
+        while cur_p is not None:
+            parent_set_vars.update(domains[cur_p].get_var_names(isl.dim_type.set))
+            cur_p = parents[cur_p]
+        if not any(
+            p in rank and rank[p] > earliest for p in parent_set_vars
+        ):
+            continue
+        anc_set: isl.Set | None = None
+        cur: int | None = parent_idx
+        while cur is not None:
+            anc = _as_set(domains[cur])
+            n_set = anc.dim(isl.dim_type.set)
+            if n_set > 0:
+                anc = anc.move_dims(
+                    isl.dim_type.param,
+                    anc.dim(isl.dim_type.param),
+                    isl.dim_type.set,
+                    0,
+                    n_set,
+                )
+            if anc_set is None:
+                anc_set = anc
+            else:
+                anc_set, anc = isl.align_two(anc_set, anc)
+                anc_set = anc_set.intersect(anc)
+            cur = parents[cur]
+        if anc_set is None:
+            continue
+        dom_set = _as_set(dom)
+        anc_in_dom = anc_set.align_params(dom_set.get_space())
+        anc_full = anc_in_dom.insert_dims(
+            isl.dim_type.set, 0, dom_set.dim(isl.dim_type.set)
+        )
+        for s_i, s_name in enumerate(set_names):
+            anc_full = anc_full.set_dim_name(isl.dim_type.set, s_i, s_name)
+        anc_full, dom_aligned = isl.align_two(anc_full, dom_set)
+        stripped = dom_aligned.gist(anc_full).coalesce()
+        removable = [
+            p
+            for p in param_names
+            if p in all_inames
+            and (p_pos := stripped.find_dim_by_name(isl.dim_type.param, p)) >= 0
+            and not stripped.involves_dims(isl.dim_type.param, p_pos, 1)
+        ]
+        if not removable:
+            continue
+        reduced = stripped
+        for p in sorted(
+            removable,
+            key=lambda name: reduced.find_dim_by_name(isl.dim_type.param, name),
+            reverse=True,
+        ):
+            p_pos = reduced.find_dim_by_name(isl.dim_type.param, p)
+            if p_pos >= 0:
+                reduced = reduced.remove_dims(isl.dim_type.param, p_pos, 1)
+        reduced = reduced.coalesce()
+        if reduced.n_basic_set() != 1:
+            continue
+        (reduced_bset,) = reduced.get_basic_sets()
+        lhs = (
+            _as_set(reduced_bset)
+            .align_params(anc_full.get_space())
+            .intersect(anc_full)
+        )
+        rhs = dom_aligned.intersect(anc_full)
+        if not lhs.is_equal(rhs):
+            continue
+        new_domains[dom_idx] = reduced_bset
+        changed = True
+    if not changed:
+        return kernel
+    return kernel.with_kernel(with_domains(entry, new_domains))
+
+
 def _nest_reason(draft: _Draft) -> str | None:
     """A loop ordered outside a loop loopy nests it inside, or ``None``.
 
@@ -3278,13 +3401,35 @@ def _axis_reason(draft: _Draft) -> str | None:
         for tag in tags[name]:
             if isinstance(tag, grid_tags):
                 grid.setdefault(tag.key, (tag, name))
+    has_local_temps = any(
+        tv.address_space == lp.AddressSpace.LOCAL
+        for tv in entry.temporary_variables.values()
+    )
+    private_temps = {
+        name
+        for name, tv in entry.temporary_variables.items()
+        if tv.address_space == lp.AddressSpace.PRIVATE
+    }
+
     def _is_private_only(insn: Any) -> bool:
         assignees = insn.assignee_var_names()
         if not assignees:
             return False
+        return all(v in private_temps for v in assignees)
+
+    def _is_replicated_global_commit(insn: Any) -> bool:
+        if not has_local_temps or not (insn.read_dependency_names() & private_temps):
+            return False
+        assignees = insn.assignee_var_names()
+        if not assignees:
+            return False
         return all(
-            v in entry.temporary_variables
-            and entry.temporary_variables[v].address_space == lp.AddressSpace.PRIVATE
+            (v in entry.arg_dict and isinstance(entry.arg_dict[v], lp.ArrayArg))
+            or (
+                v in entry.temporary_variables
+                and entry.temporary_variables[v].address_space
+                == lp.AddressSpace.GLOBAL
+            )
             for v in assignees
         )
 
@@ -3344,7 +3489,9 @@ def _axis_reason(draft: _Draft) -> str | None:
                 )
             )
         statement = _statement_of(draft, insn.id)
-        priv_replicable = statement is not None and _is_private_only(insn)
+        priv_replicable = statement is not None and (
+            _is_private_only(insn) or _is_replicated_global_commit(insn)
+        )
         for subject, over, loops in runs:
             missing = [key for key in grid if key not in axes(loops)]
             if not missing:
@@ -3463,6 +3610,123 @@ def _axis_reason(draft: _Draft) -> str | None:
     return None
 
 
+def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
+    """Find an affine lower bound ``L(outer)`` and constant width ``W`` for ``iname``.
+
+    Loops produced by streaming/tiling (e.g. ``4*t <= j <= 3 + 4*t and j < n``
+    or banded ``4*t <= j <= 3 + 4*t and i - W < j <= i``) have a fixed constant
+    span ``W`` relative to an affine outer lower bound ``L(outer)``, even though
+    projecting out ``t`` leaves ``j`` unbounded. Returning ``(lo_expr, W)``
+    allows zero-basing ``j = L(outer) + j_unr`` (``0 <= j_unr < W``) so Loopy
+    can unroll or vectorize the loop cleanly without modifying Loopy.
+    """
+    from loopy.diagnostic import StaticValueFindingError
+    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
+    from loopy.symbolic import aff_to_expr, get_dependencies
+
+    from loopty.named import as_isl_set
+
+    # Never rewrite an iname that another domain references as a parameter.
+    for dom_raw in domains_of(entry):
+        if iname in set(dom_raw.get_var_names(isl.dim_type.param)):
+            return None
+
+    arg_names = set(entry.arg_dict)
+    avail: set[str] | None = None
+    for insn in entry.instructions:
+        if iname in insn.within_inames or iname in insn.reduction_inames():
+            here = (
+                set(insn.within_inames) | set(insn.reduction_inames()) | arg_names
+            ) - {iname}
+            avail = here if avail is None else (avail & here)
+    if avail is None:
+        return None
+
+    try:
+        dom = as_isl_set(entry.get_inames_domain(frozenset({iname})))
+        assumptions = as_isl_set(entry.assumptions)
+        dom, assumed = isl.align_two(dom, assumptions)
+        dom = dom.intersect_params(assumed).coalesce()
+        pos = dom.find_dim_by_name(isl.dim_type.set, iname)
+        if pos < 0:
+            return None
+        for idx in range(dom.dim(isl.dim_type.set) - 1, -1, -1):
+            if idx != pos:
+                dom = dom.move_dims(
+                    isl.dim_type.param,
+                    dom.dim(isl.dim_type.param),
+                    isl.dim_type.set,
+                    idx,
+                    1,
+                )
+        if dom.is_empty():
+            return None
+
+        dim_min = dom.dim_min(0).coalesce()
+        dim_max = dom.dim_max(0).coalesce()
+        candidates: list[Any] = []
+        if dim_min.n_piece() == 1:
+            dim_min.foreach_piece(lambda _s, aff: candidates.append(aff))
+
+        hull = dom.simple_hull()
+        param_space = dom.get_space().params()
+        local_param_space = isl.LocalSpace.from_space(param_space)
+        n_params = dom.dim(isl.dim_type.param)
+        for c in hull.get_constraints():
+            n_divs = c.dim(isl.dim_type.div)
+            if c.is_equality() or (
+                n_divs > 0 and c.involves_dims(isl.dim_type.div, 0, n_divs)
+            ):
+                continue
+            if c.get_coefficient_val(isl.dim_type.set, 0).to_python() != 1:
+                continue
+            aff = isl.Aff.zero_on_domain(local_param_space)
+            aff = aff.set_constant_val(c.get_constant_val().neg())
+            for p_idx in range(n_params):
+                coeff = c.get_coefficient_val(isl.dim_type.param, p_idx)
+                if not coeff.is_zero():
+                    aff = aff.set_coefficient_val(
+                        isl.dim_type.param, p_idx, coeff.neg()
+                    )
+            candidates.append(aff)
+
+        for lo_aff in candidates:
+            n_aff_divs = lo_aff.dim(isl.dim_type.div)
+            has_div = any(
+                not lo_aff.get_coefficient_val(isl.dim_type.div, di).is_zero()
+                for di in range(n_aff_divs)
+            )
+            if has_div or lo_aff.get_denominator_val().to_python() != 1:
+                continue
+            lo_expr = aff_to_expr(to_named(lo_aff))
+            dep_names = {
+                v.name if isinstance(v, prim.Variable) else str(v)
+                for v in get_dependencies(lo_expr)
+            }
+            if not (dep_names <= avail):
+                continue
+            lo_pw = isl.PwAff.from_aff(lo_aff)
+            min_diff = static_min_of_pw_aff(
+                (dim_min - lo_pw).coalesce(), constants_only=True
+            )
+            if (
+                not min_diff.is_cst()
+                or int(min_diff.get_constant_val().to_python()) < 0
+            ):
+                continue
+            max_span = static_max_of_pw_aff(
+                (dim_max - lo_pw + 1).coalesce(), constants_only=True
+            )
+            if not max_span.is_cst():
+                continue
+            width = int(max_span.get_constant_val().to_python())
+            if width >= 1:
+                return lo_expr, width
+    except (isl.Error, StaticValueFindingError, ValueError, TypeError):
+        return None
+    return None
+
+
 def _has_numeric_length(kernel: Any, iname: str) -> bool:
     """Does ``iname`` run a number of times known when the code is generated?
 
@@ -3472,6 +3736,8 @@ def _has_numeric_length(kernel: Any, iname: str) -> bool:
     other loop projected out, which isl cannot bound when a size is free
     (``unbounded optimum``, raised from inside code generation, naming no
     loop). A triangle ``j < i + 1`` inside ``i < 8`` has one: at most 8.
+    A loop with a parametric affine lower bound and constant width
+    (e.g. ``4*t <= j <= 3 + 4*t``) also has one via :func:`_constant_width_offset`.
     """
     from loopy.diagnostic import StaticValueFindingError
     from loopy.isl_helpers import static_max_of_pw_aff
@@ -3480,9 +3746,9 @@ def _has_numeric_length(kernel: Any, iname: str) -> bool:
     try:
         size = entry.get_iname_bounds(iname, constants_only=True).size
         static_max_of_pw_aff(size, constants_only=True)
+        return True
     except (isl.Error, StaticValueFindingError):
-        return False
-    return True
+        return _constant_width_offset(entry, iname) is not None
 
 
 def _extent_text(kernel: Any, iname: str) -> str:
@@ -4705,11 +4971,35 @@ class Schedule:
         self._origin = self._instances
         self._origin_layout = self._layout
 
-        order: list[str] = []
+        seen_order: list[str] = []
+        edges: dict[str, set[str]] = {}
+        indeg: dict[str, int] = {}
         for stmt in self._term.stmts:
             for iname in stmt.inames:
-                if iname not in order:
-                    order.append(iname)
+                if iname not in indeg:
+                    seen_order.append(iname)
+                    edges[iname] = set()
+                    indeg[iname] = 0
+            for prev_name, next_name in zip(
+                stmt.inames, stmt.inames[1:], strict=False
+            ):
+                if next_name not in edges[prev_name]:
+                    edges[prev_name].add(next_name)
+                    indeg[next_name] += 1
+        # Topological order with first-seen tie-breaking so every statement's
+        # loop nesting (e.g. expanded reduction binder outside a shared inner
+        # loop) is respected without disturbing terms already in order.
+        order: list[str] = []
+        remaining = list(seen_order)
+        while remaining:
+            ready = next((n for n in remaining if indeg[n] == 0), None)
+            if ready is None:
+                order.extend(remaining)
+                break
+            order.append(ready)
+            remaining.remove(ready)
+            for nxt in edges[ready]:
+                indeg[nxt] -= 1
         self._order = order
         #: The loop order the term was written in, which the source order of
         #: its instances is read in (:func:`_time_map`), and every step's
@@ -5054,7 +5344,6 @@ class Schedule:
             self._parallel_reduce_temps
             and self._target == "opencl"
             and self.buildable[0]
-            and not self._strides
         )
         if has_exchange or has_pr_barriers:
             # Never fall back to ordinary hoisting for a cast that relies on
@@ -6432,13 +6721,11 @@ class Schedule:
                     f"only, and {', '.join(sorted(self._atomic))} is updated "
                     "atomically; run its updates in sequence"
                 )
-            if value in _HOST_TAGS and name in draft.reductions:
+            if value == "threads" and name in draft.reductions:
                 raise ValueError(
                     f"{text}: {self._shown(name)} is the loop of a sum, whose "
                     "iterations add into one accumulator; run the loop of the "
-                    "statement around it on the host's "
-                    + ("threads" if value == "threads" else "lanes")
-                    + " instead"
+                    "statement around it on the host's threads instead"
                 )
         for name, value in inames.items():
             if name not in draft.reductions or not parallel_tag(value):
@@ -7290,6 +7577,8 @@ class Schedule:
             draft.order[position] = iname
         if len(loops) < len(inames):
             self._place_sums(draft, inames, text, recipe)
+        if draft.kernel is not None:
+            draft.kernel = _detach_independent_params(draft.kernel, draft.order)
         return self._commit(draft, text, recipe)
 
     def _place_sums(
@@ -12114,8 +12403,8 @@ class Schedule:
                 and (
                     (isinstance(s.expr, Reduction) and s.expr.op == "sum")
                     or (
-                        s.kind == "accumulate"
-                        and isinstance(s.expr, prim.Sum)
+                        isinstance(s.expr, prim.Sum)
+                        and len(s.expr.children) == 2
                         and any(
                             isinstance(c, Reduction) and c.op == "sum"
                             for c in s.expr.children
@@ -12216,6 +12505,12 @@ class Schedule:
                 )
 
         out = self._from_term(expanded.after, text, recipe)
+        valid_names = set(out._order) | set(out._reductions)
+        for key, names in self._loops.items():
+            if isinstance(names, tuple) and names and all(
+                n in valid_names for n in names
+            ):
+                out._loops.setdefault(key, names)
         aliases = (
             *self.__dict__.get("_expanded_aliases", ()),
             *expanded.aliased_binders,
@@ -12224,6 +12519,9 @@ class Schedule:
         for orig_binder, loop_name in aliases:
             if loop_name in out._order:
                 out._loops.setdefault((orig_binder, None, ()), (loop_name,))
+        for loop_name in out._order:
+            if loop_name not in self._order:
+                out._loops.setdefault((None, loop_name, ()), (loop_name,))
         if expanded.reassociates and not expanded.is_integer:
             if expanded.array not in out._reassoc:
                 out._reassoc = frozenset((*out._reassoc, expanded.array))
@@ -14469,7 +14767,9 @@ class Schedule:
                 if window.scratchpad:
                     for axis in work.axes:
                         if axis.startswith("l.") and any(
-                            work.loops[p.id][axis] is None for p in window.producers
+                            work.loops[p.id][axis] is None
+                            and axis not in work.summed.get(p.id, ())
+                            for p in window.producers
                         ):
                             from loopty.storage import UnsupportedStoragePlan
 
@@ -14771,7 +15071,6 @@ class Schedule:
                 self._target == "opencl"
                 and self._code is not None
                 and self.buildable[0]
-                and not self._strides
             )
             else ()
         )
@@ -17716,21 +18015,134 @@ def _stepped(
             renamed[name] = counter
             shown[name] = _stepped_text(stride, counter, offset, order)
         domains[position] = domain
-    if not renamed:
-        return kernel, {}
-    insns = [
-        insn.copy(
-            within_inames=frozenset(renamed.get(n, n) for n in insn.within_inames)
+    if renamed:
+        insns = [
+            insn.copy(
+                within_inames=frozenset(renamed.get(n, n) for n in insn.within_inames)
+            )
+            if insn.within_inames & set(renamed)
+            else insn
+            for insn in entry.instructions
+        ]
+        priority = frozenset(
+            tuple(renamed.get(name, name) for name in nest)
+            for nest in entry.loop_priority
         )
-        if insn.within_inames & set(renamed)
-        else insn
-        for insn in entry.instructions
-    ]
+        entry = with_domains(
+            entry, domains, instructions=insns, loop_priority=priority
+        )
+        context = SubstitutionRuleMappingContext(
+            entry.substitutions, entry.get_var_name_generator()
+        )
+        mapper = RuleAwareSubstitutionMapper(
+            context, make_subst_func(substitution), within=parse_stack_match(None)
+        )
+        entry = context.finish_kernel(
+            mapper.map_kernel(entry, map_args=False, map_tvs=False)
+        )
+        kernel = kernel.with_kernel(entry)
+    return _zero_base_unrolled(kernel), shown
+
+
+def _zero_base_unrolled(kernel: Any) -> Any:
+    """Zero-base unrolled/vectorized loops that have parametric affine lower bounds.
+
+    When a loop tagged ``unr``/``ilp``/``vec`` has domain
+    ``L(outer) <= j < L(outer) + W`` for constant ``W``, substitute
+    ``j = L(outer) + j_unr`` (``0 <= j_unr < W``) so Loopy's unroller or
+    vectorizer sees constant bounds ``[0, W)``.
+    """
+    if kernel is None:
+        return None
+    from loopy.diagnostic import StaticValueFindingError
+    from loopy.isl_helpers import static_max_of_pw_aff
+    from loopy.kernel.data import UnrolledIlpTag, UnrollTag, VectorizeTag
+    from loopy.match import parse_stack_match
+    from loopy.symbolic import (
+        IdentityMapper,
+        RuleAwareSubstitutionMapper,
+        SubstitutionRuleMappingContext,
+    )
+    from pymbolic.mapper.substitutor import make_subst_func
+
+    entry = kernel.default_entrypoint
+    unroll_types = (UnrollTag, UnrolledIlpTag, VectorizeTag)
+    targets: list[tuple[str, Any, frozenset[Any]]] = []
+    for name in sorted(entry.all_inames()):
+        itags = entry.inames[name].tags if name in entry.inames else frozenset()
+        if not any(isinstance(t, unroll_types) for t in itags):
+            continue
+        try:
+            size = entry.get_iname_bounds(name, constants_only=True).size
+            static_max_of_pw_aff(size, constants_only=True)
+            continue
+        except (isl.Error, StaticValueFindingError):
+            pass
+        found = _constant_width_offset(entry, name)
+        if found is None:
+            continue
+        lo_expr, _width = found
+        targets.append((name, lo_expr, itags))
+
+    if not targets:
+        return kernel
+
+    fresh = entry.get_var_name_generator()
+    domains = list(domains_of(entry))
+    substitution: dict[str, Any] = {}
+    renamed: dict[str, str] = {}
+    new_tags: dict[str, frozenset[Any]] = {}
+    for name, lo_expr, itags in targets:
+        off = fresh(f"{name}_unr")
+        val = lo_expr + prim.Variable(off)
+        updated_doms = list(domains)
+        applied = False
+        for pos, dom in enumerate(domains):
+            if _as_set(dom).find_dim_by_name(isl.dim_type.set, name) >= 0:
+                counted = _counted(dom, name, off, val)
+                if counted is None:
+                    applied = False
+                    break
+                updated_doms[pos] = counted
+                applied = True
+        if not applied:
+            continue
+        domains = updated_doms
+        substitution[name] = val
+        renamed[name] = off
+        new_tags[off] = itags
+
+    if not renamed:
+        return kernel
+
+    class _RenameRedInames(IdentityMapper):
+        def map_reduction(self, expr: Any) -> Any:
+            new_inames = tuple(renamed.get(n, n) for n in expr.inames)
+            return type(expr)(
+                expr.operation,
+                new_inames,
+                self.rec(expr.expr),
+                allow_simultaneous=expr.allow_simultaneous,
+            )
+
+    renamer = _RenameRedInames()
+    insns = []
+    for insn in entry.instructions:
+        if insn.within_inames & set(renamed):
+            insn = insn.copy(
+                within_inames=frozenset(renamed.get(n, n) for n in insn.within_inames)
+            )
+        if insn.reduction_inames() & set(renamed):
+            insn = insn.with_transformed_expressions(renamer)
+        insns.append(insn)
+
     priority = frozenset(
         tuple(renamed.get(name, name) for name in nest)
         for nest in entry.loop_priority
     )
-    entry = with_domains(entry, domains, instructions=insns, loop_priority=priority)
+    entry = with_domains(
+        entry, domains, instructions=insns, loop_priority=priority
+    )
     context = SubstitutionRuleMappingContext(
         entry.substitutions, entry.get_var_name_generator()
     )
@@ -17740,7 +18152,11 @@ def _stepped(
     entry = context.finish_kernel(
         mapper.map_kernel(entry, map_args=False, map_tvs=False)
     )
-    return kernel.with_kernel(entry), shown
+    out = kernel.with_kernel(entry)
+    for off, itags in new_tags.items():
+        for tag in itags:
+            out = lp.tag_inames(out, {off: tag})
+    return out
 
 
 def _prepare_opencl_local(kernel: Any) -> Any:
@@ -18149,17 +18565,35 @@ def _prepare_opencl_local(kernel: Any) -> Any:
             break
         wg_size[ax] = max(wg_size.get(ax, 0), bnds[1])
 
+    private_temps = {
+        name
+        for name, tv in entry.temporary_variables.items()
+        if tv.address_space == lp.AddressSpace.PRIVATE
+    }
+
     def _priv_only(insn: Any) -> bool:
         assignees = insn.assignee_var_names()
         if not assignees:
             return False
+        return all(v in private_temps for v in assignees)
+
+    def _replicated_global_commit(insn: Any) -> bool:
+        if not has_local_temps or not (insn.read_dependency_names() & private_temps):
+            return False
+        assignees = insn.assignee_var_names()
+        if not assignees:
+            return False
         return all(
-            v in entry.temporary_variables
-            and entry.temporary_variables[v].address_space == lp.AddressSpace.PRIVATE
+            (v in entry.arg_dict and isinstance(entry.arg_dict[v], lp.ArrayArg))
+            or (
+                v in entry.temporary_variables
+                and entry.temporary_variables[v].address_space
+                == lp.AddressSpace.GLOBAL
+            )
             for v in assignees
         )
 
-    need_rep: list[tuple[int, set[int]]] = []
+    need_rep: list[tuple[int, set[int], bool]] = []
     if can_replicate and wg_size:
         for idx_i, insn in enumerate(entry.instructions):
             used = {
@@ -18170,39 +18604,58 @@ def _prepare_opencl_local(kernel: Any) -> Any:
             missing_ax = set(wg_size) - used
             if not missing_ax:
                 continue
-            if not _priv_only(insn):
+            if _priv_only(insn):
+                need_rep.append((idx_i, missing_ax, False))
+            elif _replicated_global_commit(insn):
+                need_rep.append((idx_i, missing_ax, True))
+            else:
                 need_rep = []
                 break
-            need_rep.append((idx_i, missing_ax))
     if need_rep:
         vng = entry.get_var_name_generator()
         rep_inames: dict[int, str] = {}
         rep_domains: list[Any] = []
-        for ax in sorted({ax for _, axes in need_rep for ax in axes}):
+        for ax in sorted({ax for _, axes, _ in need_rep for ax in axes}):
             rname = vng(f"_rep_l{ax}")
             rep_inames[ax] = rname
             rep_domains.append(
                 isl.BasicSet(f"{{ [{rname}] : 0 <= {rname} < {wg_size[ax]} }}")
             )
-        rep_map = dict(need_rep)
+        rep_map = {
+            idx_i: (axes, lane0_only) for idx_i, axes, lane0_only in need_rep
+        }
         new_insns = []
+        extra_silenced: set[str] = set()
         for idx_i, insn in enumerate(entry.instructions):
-            missing_ax = rep_map.get(idx_i)
-            if missing_ax:
+            entry_rep = rep_map.get(idx_i)
+            if entry_rep is not None:
+                missing_ax, lane0_only = entry_rep
                 extra_inames = frozenset(rep_inames[ax] for ax in missing_ax)
-                insn = insn.copy(within_inames=insn.within_inames | extra_inames)
+                if lane0_only:
+                    lane0_preds = frozenset(
+                        prim.Comparison(prim.Variable(rep_inames[ax]), "==", 0)
+                        for ax in sorted(missing_ax)
+                    )
+                    insn = insn.copy(
+                        within_inames=insn.within_inames | extra_inames,
+                        predicates=insn.predicates | lane0_preds,
+                    )
+                    extra_silenced.add(f"write_race({insn.id})")
+                else:
+                    insn = insn.copy(within_inames=insn.within_inames | extra_inames)
             new_insns.append(insn)
         entry = with_domains(
             entry,
             [*domains_of(entry), *rep_domains],
             instructions=new_insns,
+            silenced_warnings=entry.silenced_warnings | frozenset(extra_silenced),
         )
         kernel = kernel.with_kernel(entry)
         kernel = lp.tag_inames(
             kernel, {rname: f"l.{ax}" for ax, rname in rep_inames.items()}
         )
 
-    return _collapse_private_hw_axes(kernel)
+    return _collapse_private_hw_axes(_shrink_private_local_axes(kernel))
 
 
 def _collapse_private_hw_axes(kernel: Any) -> Any:
@@ -18341,6 +18794,288 @@ def _collapse_private_hw_axes(kernel: Any) -> Any:
         temporary_variables=new_temps,
         instructions=new_insns,
     )
+    return kernel.with_kernel(new_entry)
+
+
+def _linear_terms(expr: Any) -> tuple[dict[str, int], int] | None:
+    """Decompose an integer linear expression into ``({var: coeff}, const)``."""
+    if isinstance(expr, int | np.integer) and not isinstance(expr, bool):
+        return {}, int(expr)
+    if isinstance(expr, prim.Variable):
+        return {expr.name: 1}, 0
+    if isinstance(expr, prim.Sum):
+        terms: dict[str, int] = {}
+        const = 0
+        for child in expr.children:
+            sub = _linear_terms(child)
+            if sub is None:
+                return None
+            c_terms, c_const = sub
+            const += c_const
+            for k, v in c_terms.items():
+                nv = terms.get(k, 0) + v
+                if nv:
+                    terms[k] = nv
+                else:
+                    terms.pop(k, None)
+        return terms, const
+    if isinstance(expr, prim.Product):
+        scale = 1
+        lin_child = None
+        for child in expr.children:
+            if isinstance(child, int | np.integer) and not isinstance(child, bool):
+                scale *= int(child)
+            elif lin_child is None:
+                lin_child = child
+            else:
+                return None
+        if lin_child is None:
+            return {}, scale
+        sub = _linear_terms(lin_child)
+        if sub is None:
+            return None
+        c_terms, c_const = sub
+        return (
+            {k: v * scale for k, v in c_terms.items() if v * scale},
+            c_const * scale,
+        )
+    return None
+
+
+def _shrink_private_local_axes(kernel: Any) -> Any:
+    """Project local work-item axes out of per-thread ``PRIVATE`` temporary arrays.
+
+    Because each work item owns an independent private copy of any
+    ``AddressSpace.PRIVATE`` temporary, indexing an axis by a local axis
+    ``loc`` (e.g. ``O_window[R_r * lid(1) + r, wg_x * c + lid(0)]``) wastes
+    ``wg_size`` times more registers than the ``(R_r, R_d)`` slice that each
+    work item actually touches. When every access to a private temporary agrees
+    on a bijective per-thread projection along an axis, shrink that axis and
+    eliminate the dead register footprint.
+    """
+    if kernel is None:
+        return None
+    from loopy.diagnostic import StaticValueFindingError
+    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
+    from loopy.kernel.data import LocalInameTag
+    from loopy.symbolic import IdentityMapper, WalkMapper
+
+    from loopty.named import as_isl
+
+    entry = kernel.default_entrypoint
+    local_axes: dict[str, int] = {}
+    for iname in entry.all_inames():
+        ltags = entry.iname_tags_of_type(iname, LocalInameTag)
+        if ltags:
+            local_axes[iname] = next(iter(ltags)).axis
+    if not local_axes:
+        return kernel
+
+    bounds_cache: dict[str, tuple[int, int] | None] = {}
+
+    def _const_bounds(iname: str) -> tuple[int, int] | None:
+        if iname in bounds_cache:
+            return bounds_cache[iname]
+        try:
+            bnds = entry.get_iname_bounds(iname)
+            lo_aff = as_isl(
+                static_min_of_pw_aff(bnds.lower_bound_pw_aff, constants_only=True)
+            )
+            lo_val = lo_aff.get_constant_val()
+            if not lo_val.is_int():
+                bounds_cache[iname] = None
+                return None
+            lo = int(lo_val.to_python())
+            try:
+                width = entry.get_constant_iname_length(iname)
+            except StaticValueFindingError:
+                hi_aff = as_isl(
+                    static_max_of_pw_aff(bnds.size, constants_only=True)
+                )
+                hi_val = hi_aff.get_constant_val()
+                if not hi_val.is_int():
+                    bounds_cache[iname] = None
+                    return None
+                width = int(hi_val.to_python())
+            res = (lo, width) if (isinstance(width, int) and width >= 1) else None
+        except Exception:
+            res = None
+        bounds_cache[iname] = res
+        return res
+
+    wg_size: dict[int, int] = {}
+    for iname, ax in local_axes.items():
+        bnds = _const_bounds(iname)
+        if bnds is None or bnds[0] != 0:
+            return kernel
+        wg_size[ax] = max(wg_size.get(ax, 0), bnds[1])
+
+    def _project_index(expr: Any) -> tuple[tuple[Any, ...], Any, int] | None:
+        """Return ``(signature, projected_index, new_extent)`` if local-sliced."""
+        if (
+            isinstance(expr, prim.Remainder)
+            and isinstance(expr.denominator, int | np.integer)
+            and not isinstance(expr.denominator, bool)
+            and int(expr.denominator) > 0
+        ):
+            mod = int(expr.denominator)
+            lin = _linear_terms(expr.numerator)
+            if lin is None:
+                return None
+            raw_terms, const = lin
+            if const % mod != 0:
+                return None
+            terms = {k: v % mod for k, v in raw_terms.items() if v % mod != 0}
+            # Verify 0 <= sum(coeff * var) < mod so the modulo is exact.
+            max_sum = 0
+            for var_name, coeff in terms.items():
+                vb = _const_bounds(var_name)
+                if vb is None or vb[0] < 0 or coeff < 0:
+                    return None
+                max_sum += coeff * (vb[0] + vb[1] - 1)
+            if max_sum >= mod:
+                return None
+        else:
+            lin = _linear_terms(expr)
+            if lin is None:
+                return None
+            terms, const = lin
+            if const != 0:
+                return None
+
+        loc_vars = [v for v in terms if v in local_axes]
+        if len(loc_vars) != 1:
+            return None
+        loc = loc_vars[0]
+        loc_ax = local_axes[loc]
+        c_loc = terms[loc]
+        loc_len = wg_size[loc_ax]
+        others = {v: k for v, k in terms.items() if v != loc}
+        if not others:
+            if c_loc == 1:
+                return ("single", loc_ax, 1), 0, 1
+            return None
+        if len(others) != 1:
+            return None
+        ((other_v, c_other),) = others.items()
+        ob = _const_bounds(other_v)
+        if ob is None or ob[0] != 0:
+            return None
+        r_ext = ob[1]
+        if c_other == 1 and c_loc == r_ext:
+            return ("block", loc_ax, r_ext), prim.Variable(other_v), r_ext
+        if c_loc == 1 and c_other >= loc_len:
+            return ("cyclic", loc_ax, r_ext, c_other), prim.Variable(other_v), r_ext
+        return None
+
+    priv_candidates = {
+        name: tv
+        for name, tv in entry.temporary_variables.items()
+        if tv.address_space == lp.AddressSpace.PRIVATE
+        and not tv.base_storage
+        and isinstance(tv.shape, tuple)
+        and len(tv.shape) >= 1
+        and all(isinstance(s, int) and s > 1 for s in tv.shape)
+        or (
+            tv.address_space == lp.AddressSpace.PRIVATE
+            and not tv.base_storage
+            and isinstance(tv.shape, tuple)
+            and len(tv.shape) >= 1
+            and all(isinstance(s, int) for s in tv.shape)
+            and any(s > 1 for s in tv.shape)
+        )
+    }
+    if not priv_candidates:
+        return kernel
+
+    accesses: dict[str, list[tuple[Any, ...]]] = {n: [] for n in priv_candidates}
+
+    class _CollectSubs(WalkMapper):
+        def map_subscript(self, expr: Any) -> None:
+            if isinstance(expr.aggregate, prim.Variable):
+                name = expr.aggregate.name
+                if name in accesses:
+                    idx_t = (
+                        expr.index
+                        if isinstance(expr.index, tuple)
+                        else (expr.index,)
+                    )
+                    accesses[name].append(idx_t)
+            super().map_subscript(expr)
+
+    collector = _CollectSubs()
+    for insn in entry.instructions:
+        if isinstance(insn, lp.Assignment):
+            collector(insn.assignee)
+            collector(insn.expression)
+        for pred in insn.predicates:
+            collector(pred)
+
+    shrink_plan: dict[str, dict[int, int]] = {}
+    for name, tv in priv_candidates.items():
+        acc_list = accesses[name]
+        if not acc_list:
+            continue
+        ndim = len(tv.shape)
+        if any(len(idx_t) != ndim for idx_t in acc_list):
+            continue
+        axis_new_ext: dict[int, int] = {}
+        for ax_i in range(ndim):
+            if tv.shape[ax_i] <= 1:
+                continue
+            sigs: set[tuple[Any, ...]] = set()
+            new_ext: int | None = None
+            ok_ax = True
+            for idx_t in acc_list:
+                proj = _project_index(idx_t[ax_i])
+                if proj is None:
+                    ok_ax = False
+                    break
+                sig, _new_idx, ext = proj
+                sigs.add(sig)
+                new_ext = ext
+            if (
+                ok_ax
+                and len(sigs) == 1
+                and new_ext is not None
+                and new_ext < tv.shape[ax_i]
+            ):
+                axis_new_ext[ax_i] = new_ext
+        if axis_new_ext:
+            shrink_plan[name] = axis_new_ext
+
+    if not shrink_plan:
+        return kernel
+
+    class _RewriteSubs(IdentityMapper):
+        def map_subscript(self, expr: Any) -> Any:
+            agg = self.rec(expr.aggregate)
+            if isinstance(expr.aggregate, prim.Variable):
+                name = expr.aggregate.name
+                ax_map = shrink_plan.get(name)
+                if ax_map is not None:
+                    is_tup = isinstance(expr.index, tuple)
+                    idx_list = list(expr.index if is_tup else (expr.index,))
+                    for ax_i in ax_map:
+                        proj = _project_index(idx_list[ax_i])
+                        assert proj is not None
+                        idx_list[ax_i] = proj[1]
+                    new_idx = tuple(self.rec(x) for x in idx_list)
+                    return prim.Subscript(agg, new_idx if is_tup else new_idx[0])
+            return prim.Subscript(agg, self.rec(expr.index))
+
+    rewriter = _RewriteSubs()
+    new_insns = [
+        insn.with_transformed_expressions(rewriter) for insn in entry.instructions
+    ]
+    new_tvs = dict(entry.temporary_variables)
+    for name, ax_map in shrink_plan.items():
+        tv = new_tvs[name]
+        new_shape = tuple(
+            ax_map.get(ax_i, ext) for ax_i, ext in enumerate(tv.shape)
+        )
+        new_tvs[name] = tv.copy(shape=new_shape, dim_tags=None)
+    new_entry = entry.copy(instructions=new_insns, temporary_variables=new_tvs)
     return kernel.with_kernel(new_entry)
 
 

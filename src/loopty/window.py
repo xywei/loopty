@@ -572,7 +572,17 @@ def preconditions(
     if updating is not None and zeros not in gone:
         producers = writers  # The dense source initialization is a live value version.
     for producer in producers:
-        if producer.kind != "assign" and producer is not updating:
+        has_expanded_init = producer.kind == "accumulate" and any(
+            p.kind == "assign"
+            and p.role == "expanded reduction zero"
+            and p.id.startswith(f"{producer.id}_zero")
+            for p in producers
+        )
+        if (
+            producer.kind != "assign"
+            and producer is not updating
+            and not has_expanded_init
+        ):
             # A scatter or unsupported update has no checked per-cell
             # initialization and value lifetime in this fragment.
             shown = ", ".join(str(index) for index in producer.assignee.indices)

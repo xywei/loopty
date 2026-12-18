@@ -517,6 +517,73 @@ OPENMP_FLAG = "-fopenmp"
 OPENMP_SIMD_FLAG = "-fopenmp-simd"
 
 
+def _simd_reduction_op(kernel: Any, iname: str, var_name: str) -> str | None:
+    """Return the OpenMP SIMD reduction operator for scalar ``var_name``, or None."""
+    from loopy.symbolic import ResolvedFunction, get_dependencies
+
+    op_found: str | None = None
+    saw_write = False
+    for insn in kernel.instructions:
+        if iname not in insn.within_inames:
+            continue
+        writes = set(insn.assignee_var_names())
+        reads = set(insn.read_dependency_names())
+        if var_name not in writes:
+            if var_name in reads:
+                return None
+            continue
+        if not isinstance(insn, lp.Assignment) or insn.assignee != prim.Variable(
+            var_name
+        ):
+            return None
+        saw_write = True
+        expr = insn.expression
+        op: str | None = None
+        rest: tuple[Any, ...] = ()
+        if isinstance(expr, prim.Sum):
+            children = expr.children
+            matches = [c for c in children if c == prim.Variable(var_name)]
+            if len(matches) == 1:
+                op = "+"
+                rest = tuple(c for c in children if c != prim.Variable(var_name))
+        elif isinstance(expr, prim.Product):
+            children = expr.children
+            matches = [c for c in children if c == prim.Variable(var_name)]
+            if len(matches) == 1:
+                op = "*"
+                rest = tuple(c for c in children if c != prim.Variable(var_name))
+        elif isinstance(expr, prim.Call):
+            fn = expr.function
+            fn_name = (
+                fn.name
+                if isinstance(fn, prim.Variable | ResolvedFunction)
+                else None
+            )
+            if fn_name in ("fmax", "max", "fmin", "min") and len(expr.parameters) == 2:
+                params = expr.parameters
+                matches = [p_i for p_i in params if p_i == prim.Variable(var_name)]
+                if len(matches) == 1:
+                    op = "max" if fn_name in ("fmax", "max") else "min"
+                    rest = tuple(
+                        p_i for p_i in params if p_i != prim.Variable(var_name)
+                    )
+        if op is None:
+            return None
+        if any(
+            var_name
+            in {
+                v.name if isinstance(v, prim.Variable) else str(v)
+                for v in get_dependencies(r)
+            }
+            for r in rest
+        ):
+            return None
+        if op_found is not None and op_found != op:
+            return None
+        op_found = op
+    return op_found if saw_write else None
+
+
 def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     """The OpenMP pragma before the loop over ``iname``, or ``None``.
 
@@ -565,13 +632,21 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
             reads_outside.update(insn.read_dependency_names())
     inside -= atomic_temps
     shared = inside & (outside | reads_outside)
+    simd_reductions: dict[str, list[str]] = {}
     if head == "omp simd" and shared:
         scalar_shared = {
             name for name in shared if not kernel.temporary_variables[name].shape
         }
-        if scalar_shared:
+        unhandled_scalars: set[str] = set()
+        for name in sorted(scalar_shared):
+            red_op = _simd_reduction_op(kernel, iname, name)
+            if red_op is not None:
+                simd_reductions.setdefault(red_op, []).append(name)
+            else:
+                unhandled_scalars.add(name)
+        if unhandled_scalars:
             raise ValueError(
-                f"cannot privatize {', '.join(sorted(scalar_shared))} for SIMD on "
+                f"cannot privatize {', '.join(sorted(unhandled_scalars))} for SIMD on "
                 f"{iname}: the temporary is also used outside the loop"
             )
         inside -= shared
@@ -586,6 +661,8 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
         clauses.append(f"private({', '.join(sorted(inside - outside))})")
     if inside & outside:
         clauses.append(f"firstprivate({', '.join(sorted(inside & outside))})")
+    for op in sorted(simd_reductions):
+        clauses.append(f"reduction({op}:{', '.join(sorted(simd_reductions[op]))})")
     return " ".join([head, *clauses])
 
 
@@ -1108,6 +1185,29 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
     # OpenCL's signed operations can be represented with unsigned arithmetic
     # followed by a bit-preserving conversion. Signed literals stay signed.
     wraps = True
+    _in_half_lhs = False
+
+    def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
+        if (
+            not self._in_half_lhs
+            and isinstance(array.dtype, NumpyType)
+            and array.dtype.numpy_dtype == np.float16
+        ):
+            offset = subscript[0] if isinstance(subscript, tuple) else subscript
+            return prim.Variable("vload_half")(offset, base_expr)
+        return super().make_subscript(array, base_expr, subscript)
+
+    def wrap_in_typecast(
+        self, actual_type: Any, needed_type: Any, s: Any
+    ) -> Any:
+        if isinstance(needed_type, NumpyType) and needed_type.numpy_dtype == np.float16:
+            return super().wrap_in_typecast(actual_type, NumpyType(np.float32), s)
+        return super().wrap_in_typecast(actual_type, needed_type, s)
+
+    def map_constant(self, expr: Any, type_context: Any) -> Any:
+        if isinstance(expr, np.float16):
+            return super().map_constant(np.float32(expr), type_context)
+        return super().map_constant(expr, type_context)
 
     def _signed_operation(self, expr: Any, type_context: Any) -> Any:
         """Compute a signed sum or product modulo its inferred integer width."""
@@ -1260,13 +1360,22 @@ class _DTypeRegistryWithFP16:
 
 
 def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
-    """Emit ``#pragma OPENCL EXTENSION cl_khr_fp16 : enable`` when half is used."""
+    """Guard ``#pragma OPENCL EXTENSION cl_khr_fp16 : enable`` when half is used.
+
+    Core OpenCL 1.2+ provides ``half *`` storage with ``vload_half`` and
+    ``vstore_half_rte`` without requiring ``cl_khr_fp16`` (which NVIDIA OpenCL
+    3.0 does not expose), while guarding the pragma enables ``cl_khr_fp16`` on
+    platforms that advertise it.
+    """
     has_half = any(
         isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16
         for dtype in preamble_info.seen_dtypes
     )
     if has_half:
-        yield ("00_enable_half", "#pragma OPENCL EXTENSION cl_khr_fp16 : enable")
+        yield (
+            "00_enable_half",
+            "#ifdef cl_khr_fp16\n#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n#endif",
+        )
 
 
 class _OpenCLCode(PyOpenCLCASTBuilder):
@@ -1290,6 +1399,67 @@ class _OpenCLCode(PyOpenCLCASTBuilder):
 
     def get_c_expression_to_code_mapper(self) -> Any:
         return _CText()
+
+    def get_temporary_var_declarator(self, codegen_state: Any, tv: Any) -> Any:
+        if (
+            tv.address_space == lp.AddressSpace.PRIVATE
+            and isinstance(tv.dtype, NumpyType)
+            and tv.dtype.numpy_dtype == np.float16
+            and not tv.shape
+        ):
+            tv = tv.copy(dtype=NumpyType(np.float32))
+        return super().get_temporary_var_declarator(codegen_state, tv)
+
+    def emit_assignment(self, codegen_state: Any, insn: Any) -> Any:
+        from cgen import Assign, Statement
+        from pymbolic.mapper.stringifier import PREC_NONE
+
+        (assignee_var_name,) = insn.assignee_var_names()
+        lhs_var = codegen_state.kernel.get_var_descriptor(assignee_var_name)
+        lhs_dtype = lhs_var.dtype
+        is_half = (
+            isinstance(lhs_dtype, NumpyType)
+            and lhs_dtype.numpy_dtype == np.float16
+            and not insn.atomicity
+        )
+        if not is_half:
+            return super().emit_assignment(codegen_state, insn)
+
+        ecm = codegen_state.expression_to_code_mapper
+        f32 = NumpyType(np.float32)
+        if (
+            isinstance(lhs_var, lp.TemporaryVariable)
+            and lhs_var.address_space == lp.AddressSpace.PRIVATE
+            and not lhs_var.shape
+        ):
+            lhs_code = ecm(insn.assignee, prec=PREC_NONE, type_context=None)
+            rhs_code = ecm(
+                insn.expression, prec=PREC_NONE, type_context="f", needed_dtype=f32
+            )
+            return Assign(lhs_code, rhs_code)
+
+        prev_flag = ecm._in_half_lhs
+        ecm._in_half_lhs = True
+        try:
+            lhs_c_expr = ecm.rec(insn.assignee, None)
+        finally:
+            ecm._in_half_lhs = prev_flag
+        if isinstance(lhs_c_expr, prim.Subscript):
+            code_mapper = self.get_c_expression_to_code_mapper()
+            base_code = code_mapper(lhs_c_expr.aggregate, PREC_NONE)
+            idx = (
+                lhs_c_expr.index[0]
+                if isinstance(lhs_c_expr.index, tuple)
+                else lhs_c_expr.index
+            )
+            offset_code = code_mapper(idx, PREC_NONE)
+            rhs_code = ecm(
+                insn.expression, prec=PREC_NONE, type_context="f", needed_dtype=f32
+            )
+            return Statement(
+                f"vstore_half_rte({rhs_code}, {offset_code}, {base_code})"
+            )
+        return super().emit_assignment(codegen_state, insn)
 
 
 class InKernelOpenCLTarget(_ReadDeclining, lp.PyOpenCLTarget):

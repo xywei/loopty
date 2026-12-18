@@ -247,12 +247,67 @@ def tiles_of(rows: int):
     return recipe
 
 
+def cpu_fast_schedule(
+    attention=dense,
+    *,
+    B_c: int = 32,
+    exactness: str = "reassoc",
+) -> Schedule:
+    """Derive a fused L1-contracted, OpenMP + SIMD CPU attention schedule.
+
+    Works uniformly for both ``dense`` and ``sliding_window`` (``gpt-oss``):
+    expands the ``P * v`` reduction over ``e`` so ``j`` is outer and ``e`` is
+    unit-stride SIMD, fuses ``s.j.outer`` with ``o.j.outer`` so ``s`` and ``P``
+    stay inside L1 cache, parallelizes heads across OpenMP threads, and emits
+    ``#pragma omp simd`` (plus ``reduction(+:...)``) on all four inner ``e``
+    loops with native host ISA flags.
+    """
+    st = (
+        Schedule(attention, target="c")
+        .split(attention.o.j, B_c)
+        .running(attention.o.j.outer, keep=("O", "l"))
+        .offset(
+            attention.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+    )
+    st = st.expand_reduction(st.O, over=attention.o.e)
+    st = (
+        st.fuse(attention.s.i, attention.o.i)
+        .split(attention.s.j, B_c)
+        .fuse(attention.s.j.outer, attention.o.j.outer)
+        .split(st.P.j, B_c)
+        .contract(attention.s, lambda b, h, i, j: (h, j % B_c))
+        .contract(st.P, lambda b, h, i, j: (h, j % B_c))
+        .contract(st.alpha, lambda b, h, i, t: h)
+        .contract(st.m, lambda b, h, i, t: (h, t % 2))
+        .contract(st.l, lambda b, h, i, t: (h, t % 2))
+        .contract(st.O, lambda b, h, i, t, e: (h, t % 2, e))
+        .parallel(attention.o.h)
+        .simd(attention.s.e)
+        .simd(st.loops.e_acc)
+        .simd(st.loops.e_zero)
+        .simd(attention.o.e)
+        .with_host_isa()
+    )
+    if exactness == "approx":
+        st = st.realize(attention.o, exactness="approx")
+    return st
+
+
 def flash_attention_2_gpu(
     attention=dense,
     *,
     B_r: int = 6,
     B_c: int = 6,
     d: int = 6,
+    R_r: int = 1,
+    R_d: int = 1,
+    unroll: bool = False,
     cache_k: bool = True,
     cache_v: bool = False,
     alias_sp: bool = False,
@@ -263,13 +318,21 @@ def flash_attention_2_gpu(
 
     Maps the unit-stride inner dimension (``e``, ``j.inner``, ``k_loc.e``) onto
     ``l.0`` for 100% coalesced global memory transactions and query rows
-    (``i.inner``, ``k_loc.j``) onto ``l.1``. Stages ``k`` (and optionally ``v``)
-    into bank-conflict-padded ``__local`` SRAM, keeps ``s`` and ``P`` in padded
-    ``__local`` tiles, rewrites ``exp`` to ``exp2`` -> ``native_exp2``, and
-    produces zero high-severity ``PerformanceWarning``s with default tiles
-    ``(6, 6, 6)`` (work-group 36 >= 32, 0 strided accesses, <= 240 B private).
+    (``i.inner``, ``k_loc.j``) onto ``l.1``. Supports 2D per-thread register
+    tiling via ``(R_r, R_d)`` (keeping ``e.inner`` on ``l.0`` and ``e.outer``
+    unrolled for 100% warp coalescing and automatic private-memory shrinking),
+    optional inner-loop unrolling (``unroll=True``), bank-conflict-padded
+    ``__local`` SRAM for ``k``/``v``/``s``/``P``, and ``exp_as_exp2`` ->
+    ``native_exp2``.
     """
     from loopty.stdlib.identities import exp_as_exp2
+
+    if R_r < 1 or B_r % R_r != 0:
+        raise ValueError(f"B_r={B_r} must be divisible by R_r={R_r}")
+    if R_d < 1 or d % R_d != 0:
+        raise ValueError(f"d={d} must be divisible by R_d={R_d}")
+    wg_x = d // R_d
+    wg_y = B_r // R_r
 
     base = (
         Schedule(attention, target="opencl")
@@ -297,27 +360,70 @@ def flash_attention_2_gpu(
         .interchange(attention.o.j.outer, attention.o.i.inner)
         .split(base.P.j, B_c)
     )
-    tag_map: dict[Any, str] = {
-        attention.o.b: "g.2",
-        attention.o.h: "g.1",
-        attention.o.i.outer: "g.0",
-        attention.o.i.inner: "l.1",
-        attention.s.j.inner: "l.0",
-        base.P.j.inner: "l.0",
-        attention.o.e: "l.0",
-    }
     if cache_k:
         s1 = s1.cache_local(
             attention.k, at=attention.o.j.outer, name="k_loc", pad=pad
         )
-        tag_map[s1.k_loc.j] = "l.1"
-        tag_map[s1.k_loc.e] = "l.0"
     if cache_v:
         s1 = s1.cache_local(
             attention.v, at=attention.o.j.outer, name="v_loc", pad=pad
         )
-        tag_map[s1.v_loc.j] = "l.1"
-        tag_map[s1.v_loc.e] = "l.0"
+
+    tag_map: dict[Any, str] = {
+        attention.o.b: "g.2",
+        attention.o.h: "g.1",
+        attention.o.i.outer: "g.0",
+    }
+    if R_r > 1:
+        s1 = s1.split(attention.o.i.inner, R_r).interchange(
+            attention.o.j.outer, attention.o.i.inner.inner
+        )
+        tag_map[attention.o.i.inner.outer] = "l.1"
+    else:
+        tag_map[attention.o.i.inner] = "l.1"
+
+    if R_d > 1:
+        s1 = s1.split(attention.o.e, wg_x)
+        tag_map[attention.o.e.inner] = "l.0"
+        tag_map[attention.o.e.outer] = "unr"
+    else:
+        tag_map[attention.o.e] = "l.0"
+
+    if B_c > wg_x and B_c % wg_x == 0:
+        s1 = s1.split(attention.s.j.inner, wg_x).split(base.P.j.inner, wg_x)
+        tag_map[attention.s.j.inner.inner] = "l.0"
+        tag_map[attention.s.j.inner.outer] = "unr"
+        tag_map[base.P.j.inner.inner] = "l.0"
+        tag_map[base.P.j.inner.outer] = "unr"
+    else:
+        tag_map[attention.s.j.inner] = "l.0"
+        tag_map[base.P.j.inner] = "l.0"
+
+    if cache_k:
+        if B_c > wg_y and B_c % wg_y == 0:
+            s1 = s1.split(s1.k_loc.j, wg_y)
+            tag_map[s1.k_loc.j.inner] = "l.1"
+        else:
+            tag_map[s1.k_loc.j] = "l.1"
+        if R_d > 1:
+            s1 = s1.split(s1.k_loc.e, wg_x)
+            tag_map[s1.k_loc.e.inner] = "l.0"
+        else:
+            tag_map[s1.k_loc.e] = "l.0"
+    if cache_v:
+        if B_c > wg_y and B_c % wg_y == 0:
+            s1 = s1.split(s1.v_loc.j, wg_y)
+            tag_map[s1.v_loc.j.inner] = "l.1"
+        else:
+            tag_map[s1.v_loc.j] = "l.1"
+        if R_d > 1:
+            s1 = s1.split(s1.v_loc.e, wg_x)
+            tag_map[s1.v_loc.e.inner] = "l.0"
+        else:
+            tag_map[s1.v_loc.e] = "l.0"
+
+    if unroll:
+        tag_map[attention.o.j.inner] = "unr"
 
     s2 = s1.contract(
         attention.s,
@@ -350,16 +456,23 @@ def flash_decoding_splitk(
     B_c: int = 4,
     parts: int = 4,
     d: int = 4,
+    warp_coalesced: bool = True,
     exactness: str = "approx",
 ):
     """Derive a verified 2-kernel Split-K FlashDecoding ``LaunchPlan``.
 
     Stage 1 partitions the KV cache into ``parts`` disjoint slices executed in
     parallel across work-groups (zero global ``s`` or ``P``), writing partial
-    ``(O_part, l_part, m_part)``. Stage 2 merges all slices together with
+    ``(O_part, l_part, m_part)``. When ``warp_coalesced=True`` and ``d`` is a
+    power of two, Stage 1 maps ``e`` onto ``l.0`` with cooperative
+    ``parallel_reduce(s.e, axis=0, width=d)`` (stride-1 coalesced ``K``/``V``
+    reads and per-lane register ``O`` accumulators) and Stage 2 maps ``o.e``
+    onto ``l.0`` with private ``m_merge``/``l_merge`` (100% coalesced
+    ``O_part`` reads and ``o`` writes). Stage 2 merges all slices together with
     ``sink[h]`` via the associative merge operator proved by
     ``AttentionLemmaLibrary`` (``merged_parts`` and ``sink_merge``).
     """
+    use_warp = warp_coalesced and d >= 2 and (d & (d - 1)) == 0
     sr = (
         Schedule(attention, target="opencl")
         .split(attention.o.j, B_c)
@@ -387,19 +500,40 @@ def flash_decoding_splitk(
             .fuse(attention.s.j.outer.inner, ps.m_part.p)
             .fuse(attention.s.j.outer.outer, ps.m_part.q)
             .contract(
-                attention.s, lambda b, h, i, j: j % B_c, memory="private"
+                attention.s,
+                lambda b, h, i, j: j % B_c,
+                memory="local" if use_warp else "private",
             )
             .contract(ps.P, lambda b, h, i, j: j % B_c, memory="private")
             .contract(ps.alpha, memory="private")
             .contract(ps.m, memory="private")
             .contract(ps.l, memory="private")
             .contract(ps.O, memory="private")
-            .tag({ps.m_part.p: "g.0", ps.m_part.h: "g.1", ps.m_part.b: "g.2"})
         )
+        if use_warp:
+            s1 = s1.parallel_reduce(attention.s.e, axis=0, width=d).tag(
+                {
+                    ps.m_part.p: "g.0",
+                    ps.m_part.h: "g.1",
+                    ps.m_part.b: "g.2",
+                    ps.O_part.e: "l.0",
+                }
+            )
+        else:
+            s1 = s1.tag(
+                {ps.m_part.p: "g.0", ps.m_part.h: "g.1", ps.m_part.b: "g.2"}
+            )
         return s1
 
     def sched_stage2(ps: Schedule) -> Schedule:
-        s2 = ps.tag({ps.o.h: "g.0", ps.o.b: "g.1"})
+        if use_warp:
+            s2 = (
+                ps.assume(attention.d == d)
+                .contract(ps.m_merge, memory="private")
+                .tag({ps.o.h: "g.0", ps.o.b: "g.1", ps.o.e: "l.0"})
+            )
+        else:
+            s2 = ps.tag({ps.o.h: "g.0", ps.o.b: "g.1"})
         if exactness == "approx":
             s2 = s2.realize(ps.o, exactness="approx")
         return s2
