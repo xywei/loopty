@@ -617,7 +617,8 @@ def test_the_wave_demo_prints_the_rejections_then_every_agreement() -> None:
     # Three schedules, the wavefront block, the diamond and the diamond
     # tiling, and two fields each.
     result, _ = _invoke("wavefront_acoustic", "python")
-    assert result.stdout.count("IllegalCast") == 3
+    assert result.stdout.count("  IllegalCast: ") == 3
+    assert result.stdout.count("Error: IllegalCast") == 3
     # the witness as the refusal names it, and not by the statements' ids
     pressure = said(
         _module("wavefront_acoustic").acoustic,

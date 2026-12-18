@@ -457,10 +457,12 @@ def _extract_iname_extents(
     """Extract constant or hinted upper-bound integer extents for each iname."""
     import islpy as isl
 
+    from loopty.named import as_isl_set
+
     extents: dict[str, int] = {}
     for dom in getattr(sub, "domains", ()):
         try:
-            s = dom.to_set() if hasattr(dom, "to_set") else dom
+            s = as_isl_set(dom)
             ctx = s.get_ctx()
             pnames = list(s.get_var_names(isl.dim_type.param))
             for idx, pname in enumerate(pnames):
@@ -468,7 +470,7 @@ def _extract_iname_extents(
                     s = s.fix_val(
                         isl.dim_type.param,
                         idx,
-                        isl.Val.int_from_si(ctx, int(hints[pname])),
+                        isl.Val.read_from_str(ctx, str(int(hints[pname]))),
                     )
             snames = list(s.get_var_names(isl.dim_type.set))
             for d, name in enumerate(snames):
