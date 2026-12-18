@@ -473,22 +473,23 @@ def test_decode_with_every_score_negative_and_no_sink_matches_the_dense_referenc
 
 
 def test_the_merge_of_two_partial_states_is_a_library_fact():
-    """The merge of two partial states, with its laws, as lanky states it: usable
+    """The merge of two partial states, with its laws, as loopty states it: usable
     on its own, with no search provider. No step of loopty cites it yet; the
     decode tests above walk one running state in order."""
-    import lanky.known
-
-    if not hasattr(lanky.known, "merged_state"):
-        pytest.skip("this lanky has no merged_state; a newer lanky does")
+    try:
+        import loopty.stdlib.attention as attention_stdlib
+    except ImportError:
+        pytest.skip("this lanky lacks one_more_block needed by loopty.stdlib.attention")
     for name in (
         "merged_state",
         "merge_is_associative",
         "merge_is_commutative",
         "merge_with_nothing",
         "merged_parts",
+        "sink_merge",
     ):
-        fact = getattr(lanky.known, name)
-        assert fact.fact_id.startswith(f"claim:lanky.known.{name}@")
+        fact = getattr(attention_stdlib, name)
+        assert fact.fact_id.startswith(f"claim:loopty.stdlib.attention.{name}@")
         assert fact.report(n=40, seed=2).ok, name
 
 

@@ -113,6 +113,9 @@ loopty = "loopty.plugin:LoopyExecutor"
 [project.entry-points."lanky.verbs"]
 run = "loopty.plugin:RunVerb"
 
+[project.entry-points."lanky.lemma_libraries"]
+attention = "loopty.plugin:AttentionLemmaLibrary"
+
 # The sdist is the source a downstream packager builds and tests from: the
 # package, its tests, the examples, the documentation whose transcripts the
 # tests and the refresh script compare with a real run, that script, and the
