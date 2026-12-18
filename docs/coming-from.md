@@ -2,6 +2,10 @@
 
 [Loopty ❤️ Loopy](loopy.md) follows one example through both Python interfaces and explains how they fit together.
 
+Coming from CUDA or OpenCL? See [Coming from CUDA, OpenCL, or Loopy](for-gpu-experts.md)
+for the side-by-side cheat sheet, bank-conflict-padded `__local` tiling, register
+blocking, Split-K, async H2D streaming, and static occupancy/coalescing checks.
+
 Already mapping tiles to hardware? [GPU schedules and generated code](gpu.md)
 compares the OpenCL and CUDA paths and shows how to inspect barrier placement
 and rejected mappings.
