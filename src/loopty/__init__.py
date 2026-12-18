@@ -72,6 +72,7 @@ _EXPORTS = {
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
     "LaunchPlan": "loopty.launches",
+    "MathPolicy": "loopty.fast_math",
     "MigrationCertificate": "loopty.migrate",
     "MigrationDraft": "loopty.migrate",
     "Nat": "lanky.prelude",
@@ -105,6 +106,7 @@ _EXPORTS = {
     "domain_product": "loopty.domain",
     "emit_wasm_c": "loopty.wasm",
     "facts_for": "loopty.typing",
+    "freestanding_math_preamble": "loopty.fast_math",
     "from_cuda": "loopty.migrate",
     "from_cython": "loopty.migrate",
     "from_jax": "loopty.migrate",
@@ -120,6 +122,7 @@ _EXPORTS = {
     "layout": "loopty.layout",
     "let": "loopty.math",
     "library": "loopty.library",
+    "math_policy_for": "loopty.fast_math",
     "program": "loopty.kernel",
     "reduce_max": "loopty.reduction",
     "reduce_min": "loopty.reduction",
@@ -164,6 +167,7 @@ __all__ = [
     "IslOracle",
     "Kernel",
     "LaunchPlan",
+    "MathPolicy",
     "MigrationCertificate",
     "MigrationDraft",
     "Nat",
@@ -198,6 +202,7 @@ __all__ = [
     "domain_product",
     "emit_wasm_c",
     "facts_for",
+    "freestanding_math_preamble",
     "from_cuda",
     "from_cython",
     "from_jax",
@@ -213,6 +218,7 @@ __all__ = [
     "layout",
     "let",
     "library",
+    "math_policy_for",
     "program",
     "reduce_max",
     "reduce_min",
@@ -292,6 +298,11 @@ if TYPE_CHECKING:
     from loopty.cost_model import PerformanceWarning
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain, domain_product
+    from loopty.fast_math import (
+        MathPolicy,
+        freestanding_math_preamble,
+        math_policy_for,
+    )
     from loopty.handles import scope
     from loopty.kernel import Kernel, Program, kernel, program
     from loopty.launches import (
