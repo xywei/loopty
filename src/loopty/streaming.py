@@ -496,10 +496,18 @@ class Walk:
     made: tuple[tuple[str, str], ...] = ()
     empty: tuple[str, ...] = ()
     read_as: str = "ratio"
+    weights: str | None = None
+    weights_stmt: str | None = None
+    rescale: str | None = None
+    rescale_stmt: str | None = None
 
     @property
     def loops(self) -> tuple[str, ...]:
         return (*self.rows, self.t, *self.rest)
+
+    @property
+    def loops_without_rest(self) -> tuple[str, ...]:
+        return (*self.rows, self.t)
 
 
 @dataclass(frozen=True)
@@ -701,6 +709,52 @@ def _pinned(domain: isl.Set, pins: Sequence[str]) -> isl.Set | None:
     return pinned
 
 
+def _resolve_dtype(dtype: Any, text: str) -> Any:
+    """Validate an explicit accumulator/state dtype."""
+    from loopty.contract import compiled_storage
+
+    if compiled_storage(dtype) is None:
+        raise IllegalStreaming(
+            f"{text}: dtype= must be a scalar numeric type (such as np.float32 "
+            f"or Real), not {dtype!r}"
+        )
+    return dtype
+
+
+def _block_axis_extent(
+    term: Term, array: str, exponent: Any, binder: str, domain: isl.Set
+) -> Any:
+    """The array extent along a block-reduction binder ``binder``."""
+    arrtype = term.array_types.get(array)
+    if arrtype is not None:
+        for node in _walked(exponent):
+            if (
+                isinstance(node, prim.Subscript)
+                and isinstance(node.aggregate, prim.Variable)
+                and node.aggregate.name == array
+            ):
+                indices = (
+                    node.index if isinstance(node.index, tuple) else (node.index,)
+                )
+                for axis, idx in enumerate(indices):
+                    if isinstance(idx, prim.Variable) and idx.name == binder:
+                        if arrtype.domain is None and axis < len(arrtype.axes):
+                            return arrtype.axes[axis]
+                        if arrtype.domain is not None and axis < arrtype.domain.ndim:
+                            return arrtype.domain.box()[axis]
+    from loopy.symbolic import pw_aff_to_expr
+
+    from loopty.named import to_named
+
+    position = domain.find_dim_by_name(isl.dim_type.set, binder)
+    if position >= 0:
+        largest = domain.dim_max(position)
+        pieces = largest.get_pieces()
+        if len(pieces) == 1:
+            return prim.Sum((pw_aff_to_expr(to_named(largest)), 1))
+    return None
+
+
 def running_term(
     term: Term,
     array: str,
@@ -709,6 +763,8 @@ def running_term(
     text: str,
     where: str,
     made_by: str,
+    *,
+    dtype: Any | None = None,
 ) -> tuple[Term, Walk, tuple[Kept, ...]]:
     """``term`` with the sums ``targets_of`` picks in ``array``'s statement running.
 
@@ -804,7 +860,11 @@ def running_term(
     # where a row has no block the sums are over nothing, 0, and the statement
     # stores what is added beside them, in a statement of its own
     missing = domain.subtract(_meet(covered, domain)).coalesce()
-    element = term.array_types[stmt.assignee.array].dtype
+    element = (
+        term.array_types[stmt.assignee.array].dtype
+        if dtype is None
+        else _resolve_dtype(dtype, text)
+    )
     extent = _block_extent(blocks, t)
     if extent is None:
         raise IllegalStreaming(
@@ -1198,7 +1258,17 @@ def _logged(expr: Any, states: set[str], offset: Any) -> tuple[Any, bool] | None
 
 
 def offset_term(
-    term: Term, walk: Walk, array: str, keep: str, text: str, where: str, made_by: str
+    term: Term,
+    walk: Walk,
+    array: str,
+    keep: str,
+    text: str,
+    where: str,
+    made_by: str,
+    *,
+    weights: str | None = None,
+    rescale: str | None = None,
+    dtype: Any | None = None,
 ) -> tuple[Term, Walk, tuple[Kept, ...]]:
     """``term`` with the running maximum of ``exp``'s argument taken out of the states.
 
@@ -1234,6 +1304,33 @@ def offset_term(
         raise IllegalStreaming(
             f"{text}: keep= names a new array, and {term.name} has a {keep} already"
         )
+    taken.add(keep)
+    if weights is not None:
+        if not isinstance(weights, str) or not weights.isidentifier():
+            raise IllegalStreaming(
+                f"{text}: weights= names the array the weights are kept in, and "
+                f"{weights!r} is no name"
+            )
+        if weights in taken:
+            raise IllegalStreaming(
+                f"{text}: weights= names a new array, and {term.name} has a "
+                f"{weights} already"
+            )
+        taken.add(weights)
+    if rescale is not None:
+        if not isinstance(rescale, str) or not rescale.isidentifier():
+            raise IllegalStreaming(
+                f"{text}: rescale= names the array the rescale factor is kept in, "
+                f"and {rescale!r} is no name"
+            )
+        if rescale in taken:
+            raise IllegalStreaming(
+                f"{text}: rescale= names a new array, and {term.name} has a "
+                f"{rescale} already"
+            )
+        taken.add(rescale)
+    state_dtype = term.array_types[walk.states[0].name].dtype
+    element = state_dtype if dtype is None else _resolve_dtype(dtype, text)
     stmts = {stmt.id: stmt for stmt in term.stmts}
     t = walk.t
     exponent = None
@@ -1322,16 +1419,27 @@ def offset_term(
     for x0 in exponents:
         if not any(_same(x0, other) for other in distinct):
             distinct.append(x0)
+    unpin_rest = weights is not None and block_domain is not None and bool(pins)
+    row_loops = walk.loops_without_rest if unpin_rest else walk.loops
+    row_spelled = (
+        tuple(spelled.get(loop, loop) for loop in walk.loops_without_rest)
+        if unpin_rest
+        else first_any.spelled
+    )
+    row_pins: tuple[str, ...] = () if unpin_rest else pins
+    at_blocks_row = _over(at_blocks, row_loops) if unpin_rest else at_blocks
+    at_first_row = _over(at_first, row_loops) if unpin_rest else at_first
+
     if own_start:
         start_exponent: Any = distinct[0]
         for other in distinct[1:]:
             start_exponent = prim.Call(Var("fmax"), (start_exponent, other))
     elif block_domain is not None:
         inames, domain = block_domain
-        names_m = (*walk.loops, *inames)
-        domain = _meet(_over(domain, names_m), _over(at_first, names_m))
+        names_m = (*row_loops, *inames)
+        domain = _meet(_over(domain, names_m), _over(at_first_row, names_m))
         start_exponent = Reduction(
-            "max", tuple(inames), domain, exponent, "exact", outer=at_first
+            "max", tuple(inames), domain, exponent, "exact", outer=at_first_row
         )
     else:
         start_exponent = exponent
@@ -1348,13 +1456,13 @@ def offset_term(
     new_starts: list[Stmt] = []
     made: list[tuple[str, str]] = list(walk.made)
     m_start_ids: list[str] = []
-    for piece in _pieces(at_first):
+    for piece in _pieces(at_first_row):
         identifier = _fresh(f"{keep}_start", taken)
         m_start_ids.append(identifier)
         new_starts.append(
             Stmt(
                 id=identifier,
-                inames=walk.loops,
+                inames=row_loops,
                 domain=piece,
                 assignee=Access(keep, tuple(cell)),
                 expr=start_exponent,
@@ -1366,33 +1474,33 @@ def offset_term(
                     if own_start
                     else f"{keep}[{shown_index}] = reduce_max(...)"
                 ),
-                spelled=first_any.spelled,
+                spelled=row_spelled,
                 role=BEFORE_FIRST,
             )
         )
         made.append((identifier, made_by))
     if block_domain is not None:
         inames, domain = block_domain
-        names_m = (*walk.loops, *inames)
-        domain = _meet(_over(domain, names_m), _over(at_blocks, names_m))
+        names_m = (*row_loops, *inames)
+        domain = _meet(_over(domain, names_m), _over(at_blocks_row, names_m))
         largest: Any = Reduction(
-            "max", tuple(inames), domain, exponent, "exact", outer=at_blocks
+            "max", tuple(inames), domain, exponent, "exact", outer=at_blocks_row
         )
     else:
         largest = exponent
     step_id = _fresh(f"{keep}_step", taken)
     copies: list[Stmt] = []
-    step_domain = at_blocks
+    step_domain = at_blocks_row
     if not own_start and block_domain is not None:
         # m starts at the largest exponent of the row's first block, so that
         # block's step only copies it: the maximum is not computed twice. Over
         # the reals any offset is exact, so the row's reason is unchanged.
-        for piece in _pieces(_meet(at_first, at_blocks)):
+        for piece in _pieces(_meet(at_first_row, at_blocks_row)):
             identifier = _fresh(f"{keep}_first", taken)
             copies.append(
                 Stmt(
                     id=identifier,
-                    inames=walk.loops,
+                    inames=row_loops,
                     domain=piece,
                     assignee=Access(keep, tuple(after_cell)),
                     expr=m_old,
@@ -1400,12 +1508,12 @@ def offset_term(
                     guard=None,
                     where=where,
                     text=f"{keep}[{shown_after}] = {keep}[{shown_index}]",
-                    spelled=first_any.spelled,
+                    spelled=row_spelled,
                     role=FIRST_BLOCK.format(keep=keep),
                 )
             )
             made.append((identifier, made_by))
-        step_domain = _meet(at_blocks, _shifted(at_blocks, t, 1))
+        step_domain = _meet(at_blocks_row, _shifted(at_blocks_row, t, 1))
         largest = dataclasses.replace(
             largest,
             domain=_meet(
@@ -1416,7 +1524,7 @@ def offset_term(
         )
     m_step = Stmt(
         id=step_id,
-        inames=walk.loops,
+        inames=row_loops,
         domain=step_domain,
         assignee=Access(keep, tuple(after_cell)),
         expr=prim.Call(Var("fmax"), (m_old, largest)),
@@ -1424,33 +1532,222 @@ def offset_term(
         guard=None,
         where=where,
         text=f"{keep}[{shown_after}] = fmax({keep}[{shown_index}], reduce_max(...))",
-        spelled=first_any.spelled,
+        spelled=row_spelled,
         role=EACH_BLOCK,
     )
     made.append((step_id, made_by))
+    state_type = term.array_types[walk.states[0].name]
+    shape = tuple(
+        axis
+        for loop, axis in zip(walk.states[0].indices, state_type.axes, strict=True)
+        if loop in index
+    )
+    extra_temps: list[tuple[str, ArrType]] = []
+    extra_kept: list[Kept] = []
+    extra_binders: list[Any] = []
+    middle_stmts: list[Stmt] = []
+    weights_stmt_id: str | None = None
+    rescale_stmt_id: str | None = None
+    if weights is not None:
+        from loopty.hypotheses import substitute
+        from loopty.term import Binder
+
+        weights_stmt_id = _fresh(f"{weights}_step", taken)
+        if block_domain is not None:
+            orig_inames, orig_dom = block_domain
+            sum_names = _sum_spelled(term)
+            p_inames = tuple(_fresh(orig, taken) for orig in orig_inames)
+            p_block_spelled = tuple(sum_names.get(orig, orig) for orig in orig_inames)
+            p_loop_inames = (*walk.loops_without_rest, *p_inames)
+            p_loop_spelled = (
+                *(spelled.get(loop, loop) for loop in walk.loops_without_rest),
+                *p_block_spelled,
+            )
+            p_raw_dom = _meet(
+                _over(orig_dom, (*walk.loops_without_rest, *orig_inames)),
+                _over(at_blocks, (*walk.loops_without_rest, *orig_inames)),
+            )
+            p_dom = p_raw_dom
+            for orig, new_name in zip(orig_inames, p_inames, strict=True):
+                pos = p_dom.find_dim_by_name(isl.dim_type.set, orig)
+                if pos >= 0:
+                    p_dom = p_dom.set_dim_name(isl.dim_type.set, pos, new_name)
+            p_rename = {
+                orig: Var(new_name)
+                for orig, new_name in zip(orig_inames, p_inames, strict=True)
+            }
+            p_exponent = substitute(exponent, p_rename)
+            p_index = (*rows, *p_inames)
+            p_index_spelled = (
+                *(spelled.get(loop, loop) for loop in rows),
+                *p_block_spelled,
+            )
+            p_cell = tuple(Var(loop) for loop in p_index)
+            p_shape_list: list[Any] = [
+                axis
+                for loop, axis in zip(
+                    walk.states[0].indices, state_type.axes, strict=True
+                )
+                if loop in rows
+            ]
+            for orig in orig_inames:
+                ext = _block_axis_extent(term, array, exponent, orig, p_raw_dom)
+                if ext is None:
+                    raise IllegalStreaming(
+                        f"{text}: the block axis {sum_names.get(orig, orig)} of "
+                        f"{weights} has no single extent loopty can read off the domain"
+                    )
+                p_shape_list.append(ext)
+            p_shape = tuple(p_shape_list)
+        else:
+            p_loop_inames = walk.loops
+            p_loop_spelled = first_any.spelled
+            p_dom = at_blocks
+            p_exponent = exponent
+            p_index = index
+            p_index_spelled = tuple(spelled.get(loop, loop) for loop in index)
+            p_cell = tuple(cell)
+            p_shape = shape
+        p_spelled_map = dict(zip(p_loop_inames, p_loop_spelled, strict=False))
+        p_expr = _exp(_minus(p_exponent, m_new))
+        p_stmt = Stmt(
+            id=weights_stmt_id,
+            inames=p_loop_inames,
+            domain=p_dom,
+            assignee=Access(weights, p_cell),
+            expr=p_expr,
+            kind="assign",
+            guard=None,
+            where=where,
+            text=(
+                f"{weights}[{', '.join(p_index_spelled)}] = "
+                f"{_shown(p_expr, p_spelled_map)}"
+            ),
+            spelled=p_loop_spelled,
+            role=EACH_BLOCK,
+        )
+        middle_stmts.append(p_stmt)
+        made.append((weights_stmt_id, made_by))
+        extra_temps.append(
+            (
+                weights,
+                ArrType(axes=p_shape, dtype=element, ragged=(False,) * len(p_shape)),
+            )
+        )
+        extra_kept.append(
+            Kept(weights, weights_stmt_id, p_index, p_index_spelled, p_shape)
+        )
+        for loop, sp in zip(p_loop_inames, p_loop_spelled, strict=True):
+            extra_binders.append(Binder(loop, sp, where, scope=(weights,)))
+
+    if rescale is not None:
+        from loopty.term import Binder
+
+        rescale_stmt_id = _fresh(f"{rescale}_step", taken)
+        a_expr = _exp(_minus(m_old, m_new))
+        a_stmt = Stmt(
+            id=rescale_stmt_id,
+            inames=row_loops,
+            domain=at_blocks_row,
+            assignee=Access(rescale, tuple(cell)),
+            expr=a_expr,
+            kind="assign",
+            guard=None,
+            where=where,
+            text=f"{rescale}[{shown_index}] = {_shown(a_expr, spelled)}",
+            spelled=row_spelled,
+            role=EACH_BLOCK,
+        )
+        middle_stmts.append(a_stmt)
+        made.append((rescale_stmt_id, made_by))
+        extra_temps.append(
+            (
+                rescale,
+                ArrType(axes=shape, dtype=element, ragged=(False,) * len(shape)),
+            )
+        )
+        extra_kept.append(
+            Kept(
+                rescale,
+                rescale_stmt_id,
+                index,
+                tuple(spelled.get(n, n) for n in index),
+                shape,
+            )
+        )
+        for loop, sp in zip(row_loops, row_spelled, strict=True):
+            extra_binders.append(Binder(loop, sp, where, scope=(rescale,)))
+
     replaced: dict[str, Stmt] = {}
+    updated_states: list[State] = []
     for (state, value), (_state, increment, x, f) in zip(starts, reduced, strict=True):
+        drop_rest = unpin_rest and state.pinned == pins
         for identifier in state.start:
             stmt = stmts[identifier]
-            replaced[identifier] = dataclasses.replace(
-                stmt,
-                expr=value,
-                text=f"{state.name}[{_joined_spelled(state.indices, spelled)}]"
-                f" = {_shown(value, spelled)}",
-            )
+            if drop_rest:
+                replaced[identifier] = dataclasses.replace(
+                    stmt,
+                    inames=row_loops,
+                    domain=_over(stmt.domain, row_loops),
+                    spelled=row_spelled,
+                    expr=value,
+                    text=f"{state.name}[{_joined_spelled(state.indices, spelled)}]"
+                    f" = {_shown(value, spelled)}",
+                )
+            else:
+                replaced[identifier] = dataclasses.replace(
+                    stmt,
+                    expr=value,
+                    text=f"{state.name}[{_joined_spelled(state.indices, spelled)}]"
+                    f" = {_shown(value, spelled)}",
+                )
         step = stmts[state.step]
-        weight = _exp(_minus(x, m_new))
+        if weights is not None:
+            if isinstance(increment, Reduction):
+                weight = _sub(
+                    weights,
+                    (
+                        *(Var(loop) for loop in rows),
+                        *(Var(b) for b in increment.inames),
+                    ),
+                )
+            else:
+                weight = _sub(weights, cell)
+        else:
+            weight = _exp(_minus(x, m_new))
         if isinstance(increment, Reduction):
-            added = dataclasses.replace(increment, body=_product([weight, f]))
+            inc_dom = (
+                _over(increment.domain, (*row_loops, *increment.inames))
+                if drop_rest
+                else increment.domain
+            )
+            added = dataclasses.replace(
+                increment, domain=inc_dom, body=_product([weight, f])
+            )
         else:
             added = _product([weight, f])
-        rescale = _exp(_minus(m_old, m_new))
-        expr = prim.Sum((prim.Product((rescale, step.expr.children[0])), added))
-        replaced[state.step] = dataclasses.replace(
-            step,
-            expr=expr,
-            text=step.text.replace(" = ", " = exp(...) * ", 1),
+        rescale_factor = (
+            _sub(rescale, cell) if rescale is not None else _exp(_minus(m_old, m_new))
         )
+        expr = prim.Sum((prim.Product((rescale_factor, step.expr.children[0])), added))
+        scale_text = f"{rescale}[{shown_index}]" if rescale is not None else "exp(...)"
+        if drop_rest:
+            replaced[state.step] = dataclasses.replace(
+                step,
+                inames=row_loops,
+                domain=_over(step.domain, row_loops),
+                spelled=row_spelled,
+                expr=expr,
+                text=step.text.replace(" = ", f" = {scale_text} * ", 1),
+            )
+            updated_states.append(dataclasses.replace(state, pinned=()))
+        else:
+            replaced[state.step] = dataclasses.replace(
+                step,
+                expr=expr,
+                text=step.text.replace(" = ", f" = {scale_text} * ", 1),
+            )
+            updated_states.append(state)
     walk_ids = set(walk.stmts) | {
         identifier for state in walk.states for identifier in (*state.start, state.step)
     }
@@ -1465,12 +1762,52 @@ def offset_term(
         else stmts[identifier]
         for identifier in walk.stmts
     ]
-    new = [*new_starts, *starts_now, *copies, m_step, *steps_now, *outputs]
+    if unpin_rest:
+        row_starts = [s for s in starts_now if s.inames == row_loops]
+        rest_starts = [s for s in starts_now if s.inames != row_loops]
+        row_steps = [s for s in steps_now if s.inames == row_loops]
+        rest_steps = [s for s in steps_now if s.inames != row_loops]
+        new = [
+            *new_starts,
+            *row_starts,
+            *copies,
+            m_step,
+            *middle_stmts,
+            *row_steps,
+            *rest_starts,
+            *rest_steps,
+            *outputs,
+        ]
+    else:
+        new = [
+            *new_starts,
+            *starts_now,
+            *copies,
+            m_step,
+            *middle_stmts,
+            *steps_now,
+            *outputs,
+        ]
     block = old[0].order[0] if old and old[0].order else 0
-    placed = [
-        dataclasses.replace(stmt, order=(block, *([0] * len(walk.loops)), position))
-        for position, stmt in enumerate(new)
-    ]
+    if weights is not None and block_domain is not None:
+        d_t = len(walk.rows) + 1
+        placed = [
+            dataclasses.replace(
+                stmt,
+                order=(
+                    block,
+                    *([0] * len(walk.rows)),
+                    position,
+                    *([0] * max(0, len(stmt.inames) - d_t)),
+                ),
+            )
+            for position, stmt in enumerate(new)
+        ]
+    else:
+        placed = [
+            dataclasses.replace(stmt, order=(block, *([0] * len(walk.loops)), position))
+            for position, stmt in enumerate(new)
+        ]
     ordered: list[Stmt] = []
     done = False
     for stmt in term.stmts:
@@ -1481,12 +1818,10 @@ def offset_term(
             continue
         ordered.append(stmt)
     ordered = list(_renumber(ordered))
-    element = term.array_types[walk.array].dtype
-    state_type = term.array_types[walk.states[0].name]
-    shape = tuple(
-        axis
-        for loop, axis in zip(walk.states[0].indices, state_type.axes, strict=True)
-        if loop in index
+    binders = (
+        (*term.binders, *extra_binders)
+        if (term.binders and extra_binders)
+        else term.binders
     )
     after = dataclasses.replace(
         term,
@@ -1494,12 +1829,19 @@ def offset_term(
         temporaries=(
             *term.temporaries,
             (keep, ArrType(axes=shape, dtype=element, ragged=(False,) * len(shape))),
+            *extra_temps,
         ),
+        binders=binders,
     )
     copy_ids = tuple(copy.id for copy in copies)
-    kept = tuple(
-        Kept(keep, identifier, index, tuple(spelled.get(n, n) for n in index), shape)
-        for identifier in (*m_start_ids, *copy_ids, step_id)
+    kept = (
+        *(
+            Kept(
+                keep, identifier, index, tuple(spelled.get(n, n) for n in index), shape
+            )
+            for identifier in (*m_start_ids, *copy_ids, step_id)
+        ),
+        *extra_kept,
     )
     state = State(
         keep,
@@ -1508,10 +1850,20 @@ def offset_term(
         step_id,
         start_exponent,
         exponent,
-        pins,
+        row_pins,
         copies=copy_ids,
     )
-    info = dataclasses.replace(walk, offset=state, made=tuple(made), read_as=read_as)
+    info = dataclasses.replace(
+        walk,
+        states=tuple(updated_states),
+        offset=state,
+        made=tuple(made),
+        read_as=read_as,
+        weights=weights,
+        weights_stmt=weights_stmt_id,
+        rescale=rescale,
+        rescale_stmt=rescale_stmt_id,
+    )
     return after, info, kept
 
 
@@ -2264,6 +2616,18 @@ def _offset_parts(
         if not any(isinstance(node, Reduction) for node in _walked(offset.start_value)):
             m_start = _merged_starts(claim, after, offset.start, {})
             claim.hypotheses.append(m_start)
+        weights_eq = None
+        weights_stmt = None
+        if walk.weights_stmt is not None:
+            weights_stmt = after.stmt(walk.weights_stmt)
+            weights_eq = _store_equation(claim, weights_stmt, after, {})
+            claim.hypotheses.append(weights_eq)
+        rescale_eq = None
+        if walk.rescale_stmt is not None:
+            rescale_eq = _store_equation(
+                claim, after.stmt(walk.rescale_stmt), after, {}
+            )
+            claim.hypotheses.append(rescale_eq)
         news = []
         for state in walk.states:
             start = _merged_starts(claim, after, state.start, {})
@@ -2292,18 +2656,22 @@ def _offset_parts(
             zip(walk.states, old_walk.states, news, olds, strict=True)
         ):
             pins = state.pinned
+            old_pins = old_state.pinned
+            a_loops = after.stmt(state.step).inames
+            b_loops = before.stmt(old_state.step).inames
+            m_loops = after.stmt(offset.step).inames
             kept = _cell_text(state.name, state.indices, t, "u'")
             acc = _cell_text(renames[old_state.name], old_state.indices, t, "u'")
             starts = [
                 f"{{h{_guard_position(closed, a_start)}}} "
-                f"{_args(walk.loops, t, f, pins)} {_premises(a_start)}",
+                f"{_args(a_loops, t, f, pins)} {_premises(a_start)}",
                 f"{{h{_guard_position(closed, b_start)}}} "
-                f"{_args(walk.loops, t, f, pins)} {_premises(b_start)}",
+                f"{_args(b_loops, t, f, old_pins)} {_premises(b_start)}",
             ]
             if m_start is not None:
                 starts.append(
                     f"{{h{_guard_position(closed, m_start)}}} "
-                    f"{_args(walk.loops, t, f, offset.pinned)} {_premises(m_start)}"
+                    f"{_args(m_loops, t, f, offset.pinned)} {_premises(m_start)}"
                 )
             start_proof = (
                 f"(by beta_reduce; rw [{', '.join(starts)}]; "
@@ -2312,20 +2680,52 @@ def _offset_parts(
                 "Real.exp_neg]; ring) | (simp only [sub_eq_add_neg, neg_mul, one_mul, "
                 "Real.exp_add, Real.exp_neg]; field_simp))"
             )
+            step_rws = [
+                f"{{h{_guard_position(closed, a_step)}}} "
+                f"{_args(a_loops, t, U, pins)} {_premises(a_step)}",
+            ]
+            if rescale_eq is not None:
+                a_res_loops = after.stmt(walk.rescale_stmt).inames
+                step_rws.append(
+                    f"{{h{_guard_position(closed, rescale_eq)}}} "
+                    f"{_args(a_res_loops, t, U, offset.pinned)} "
+                    f"{_premises(rescale_eq)}"
+                )
+            step_rws.append("Finset.mul_sum")
+            if weights_eq is not None and weights_stmt is not None:
+                if len(weights_stmt.inames) > len(walk.loops_without_rest):
+                    p_args = _args(walk.loops_without_rest, t, U, ())
+                    inner_rw = (
+                        "simp only [Finset.mem_filter, Finset.mem_Ico] at hj'; "
+                        f"rw [{{h{_guard_position(closed, weights_eq)}}} "
+                        f"{p_args} j' {_premises(weights_eq)}]; "
+                    )
+                    binder_arg = "j' hj'"
+                else:
+                    step_rws.insert(
+                        -1,
+                        f"{{h{_guard_position(closed, weights_eq)}}} "
+                        f"{_args(weights_stmt.inames, t, U, offset.pinned)} "
+                        f"{_premises(weights_eq)}",
+                    )
+                    inner_rw = ""
+                    binder_arg = "j' _"
+            else:
+                inner_rw = ""
+                binder_arg = "j' _"
             lines.append(
                 f"have k{k} := {fact} {f} {{x:{t}}} (fun u' => {acc}) "
                 f"(fun u' => {kept}) (fun u' => Real.exp (-({m_at(U)}))) "
                 f"(fun u' => Real.exp ({m_at(U)} - {m_at(f'({U} + 1)')})) _ "
                 f"(by omega) (by omega) {start_proof} "
                 f"(fun u' a' b' c' => {{h{_guard_position(closed, b_step)}}} "
-                f"{_args(walk.loops, t, U, pins)} {_premises(b_step)}) "
+                f"{_args(b_loops, t, U, old_pins)} {_premises(b_step)}) "
                 "(fun u' a' b' c' => by beta_reduce; rw [← Real.exp_add]; "
                 "congr 1; ring) "
                 "(fun u' a' b' c' => by beta_reduce; "
-                f"rw [{{h{_guard_position(closed, a_step)}}} "
-                f"{_args(walk.loops, t, U, pins)} {_premises(a_step)}, "
-                "Finset.mul_sum]; "
-                "congr 1; refine Finset.sum_congr rfl (fun j' _ => ?_); "
+                f"rw [{', '.join(step_rws)}]; "
+                f"congr 1; refine Finset.sum_congr rfl (fun {binder_arg} => ?_); "
+                f"{inner_rw}"
                 "simp only [sub_eq_add_neg, neg_mul, one_mul, Real.exp_add, "
                 "Real.exp_neg]; "
                 "ring)"

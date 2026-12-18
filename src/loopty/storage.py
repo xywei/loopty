@@ -40,6 +40,7 @@ class Stage:
     placement: Placement | None
     registers: bool | None
     _owner: object = field(repr=False)
+    pad: int | tuple[int, ...] = 0
 
     def __repr__(self) -> str:
         return f"{self.value!r}.storage.{self.name}"
@@ -125,6 +126,7 @@ class StoragePlan:
         source: Stage | None = None,
         placement: Any = None,
         registers: bool | None = None,
+        pad: int | tuple[int, ...] = 0,
     ) -> Stage:
         """Declare a stage; memory and sharing do not imply backend support.
 
@@ -188,6 +190,7 @@ class StoragePlan:
             placed,
             registers,
             self._owner,
+            pad=pad,
         )
         self._stages.append(stage)
         return stage
@@ -406,5 +409,9 @@ class StoragePlan:
             fill = getattr(value.loops, inner.binder.binder)
             schedule = schedule.fuse(fill, inner)
         return schedule.contract(
-            value, stage.placement, registers=stage.registers, memory=stage.memory
+            value,
+            stage.placement,
+            registers=stage.registers,
+            memory=stage.memory,
+            pad=stage.pad,
         )

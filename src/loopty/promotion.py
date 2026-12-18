@@ -421,6 +421,8 @@ def _c_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
     if "c" in kinds:
         return np.dtype(np.complex64 if width <= 4 else np.complex128)
     if "f" in kinds:
+        if width <= 2:
+            return np.dtype(np.float16)
         return np.dtype(np.float32 if width <= 4 else np.float64)
     left, right = _c_integer(left), _c_integer(right)
     if left == right:

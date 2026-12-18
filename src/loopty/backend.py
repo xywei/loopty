@@ -38,6 +38,7 @@ class WindowRequest:
     nest: tuple[str, ...]
     description: str
     scratchpad: bool = False
+    pad: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,11 +129,17 @@ def lower_window(request: WindowRequest) -> StorageResult:
                 "finite constant bound per symbolic extent; "
                 "use a checked size assumption",
             )
+    if request.pad and any(request.pad):
+        shape = tuple(
+            ext + p_val if p_val else ext
+            for ext, p_val in zip(shape, request.pad, strict=True)
+        )
     register = None
     if request.registers or (
         request.registers is None
         and request.target == "opencl"
         and not request.scratchpad
+        and not any(request.pad)
     ):
         plan = win.register_plan(
             request.kernel,
@@ -602,3 +609,73 @@ def privatize_parallel_reduce_temps(
     return lp.privatize_temporaries_with_inames(
         kernel, iname, only_var_names=to_privatize
     )
+
+
+def lower_native_exp2(
+    kernel: Any, insn_ids: Collection[str] | None = None
+) -> Any:
+    """Rewrite single-precision ``exp2(...)`` calls to OpenCL ``native_exp2(...)``.
+
+    Only single-precision (``float32``) calls in the selected instructions are
+    rewritten; ``float64`` calls remain ``exp2`` because OpenCL ``native_exp2``
+    is defined for ``float`` only.
+    """
+    import numpy as np
+    from loopy.symbolic import IdentityMapper, ResolvedFunction
+    from loopy.type_inference import CallablesInferenceContext, TypeInferenceMapper
+    from pytools import UniqueNameGenerator
+
+    from loopty.isl_reading import declining
+    from loopty.lower import _NativeExp2
+
+    if kernel is None:
+        return kernel
+    entry = kernel.default_entrypoint
+    selected = None if insn_ids is None else set(insn_ids)
+    with declining():
+        typed = lp.infer_unknown_types(kernel, expect_completion=False)
+    typed_entry = typed.default_entrypoint
+    clbl_ctx = CallablesInferenceContext(
+        typed.callables_table, UniqueNameGenerator(set(typed.callables_table))
+    )
+    type_infer = TypeInferenceMapper(typed_entry, clbl_ctx)
+    changed = False
+
+    class _Exp2ToNative(IdentityMapper):
+        def map_call(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal changed
+            params = tuple(self.rec(par, *args, **kwargs) for par in expr.parameters)
+            fn = expr.function
+            fn_name = (
+                fn.name
+                if isinstance(fn, p.Variable | ResolvedFunction)
+                else None
+            )
+            if fn_name == "exp2" and len(params) == 1:
+                try:
+                    arg_dtype = type_infer(expr.parameters[0]).numpy_dtype
+                except Exception:  # noqa: BLE001 - fall back conservatively
+                    arg_dtype = None
+                if arg_dtype == np.float32:
+                    changed = True
+                    new_fn: Any = (
+                        ResolvedFunction(p.Variable("native_exp2"))
+                        if isinstance(fn, ResolvedFunction)
+                        else p.Variable("native_exp2")
+                    )
+                    return p.Call(new_fn, params)
+            return type(expr)(self.rec(expr.function, *args, **kwargs), params)
+
+    mapper = _Exp2ToNative()
+    new_insns = []
+    for insn in entry.instructions:
+        if selected is None or insn.id in selected:
+            new_insns.append(insn.with_transformed_expressions(mapper))
+        else:
+            new_insns.append(insn)
+    if not changed:
+        return kernel
+    out = kernel.with_kernel(entry.copy(instructions=new_insns))
+    if "native_exp2" not in out.callables_table:
+        out = lp.register_callable(out, "native_exp2", _NativeExp2("native_exp2"))
+    return out
