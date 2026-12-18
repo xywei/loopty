@@ -1,6 +1,8 @@
 # Quickstart
 
 New to numerical kernels? Start with [your first computation](first.md).
+Coming from CUDA, OpenCL, or Loopy? Start with the [GPU experts guide](for-gpu-experts.md)
+for generated OpenCL C, `__local` tiling, coalescing/occupancy checks, and a side-by-side cheat sheet.
 Looking for a one-page cheat sheet of modern v0.10+ patterns (`dims`,
 `Arr[n, m, T]`, `DType`/`Const`, count-free `Ragged("fam")`, `scratch()`,
 `parallel_for(..., device="auto")`, `Schedule.launch`, and `loopty.tools`)?

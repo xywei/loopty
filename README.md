@@ -1,6 +1,6 @@
 # Loopty
 
-[Documentation](https://xywei.github.io/loopty/) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
+[Documentation](https://xywei.github.io/loopty/) · [For GPU experts](docs/for-gpu-experts.md) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
 
 **Pythonic HPC**
 
@@ -15,6 +15,122 @@ Run a kernel on NumPy or compile it with Loopy for C or OpenCL. If a transformat
 New to parallel computing? [Move six numbers](https://xywei.github.io/loopty/first.html) and [coordinate two workers](https://xywei.github.io/loopty/causality.html) directly in the browser.
 
 [CUDA and OpenCL reference](https://xywei.github.io/loopty/gpu.html) · [Three graph views](https://xywei.github.io/loopty/graphs.html) · [Transformation contracts](https://xywei.github.io/loopty/contracts.html)
+
+## Coming from CUDA / OpenCL / Loopy?
+
+`@kernel` is the **math spec** (an index-space comprehension, not sequential execution order); `Schedule` is your **CUDA / OpenCL control panel**. Every schedule transformation is checked by `isl` before codegen, and you can inspect the exact generated OpenCL C, `__local` memory, barrier placement, coalescing, and occupancy offline — no GPU required.
+
+**1. Write the math once (also runs natively on NumPy as your reference oracle):**
+
+```python
+import numpy as np
+from loopty import Arr, Schedule, dims, kernel, reduce_sum
+from loopty.executor import emit_code
+from loopty.stdlib.transforms import tile_2d_local
+from loopty.tools import analyze_schedule
+
+M, K, N = dims("M K N")
+
+@kernel
+def gemm(A: Arr[M, K, np.float32], B: Arr[K, N, np.float32], C: Arr[M, N, np.float32]):
+    for m, n in C.dom:
+        C[m, n] = reduce_sum(A[m, k] * B[k, n] for k in A.dom[m])
+```
+
+**2. Schedule it for a GPU — one recipe call or explicit low-level steps:**
+
+```python
+sched = tile_2d_local(
+    Schedule(gemm, target="opencl"),
+    row=gemm.m, col=gemm.n, reduce=gemm.C.k,
+    a=gemm.A, b=gemm.B,
+    tile_m=16, tile_n=16, tile_k=16, pad=1,
+)
+```
+
+<details>
+<summary>Zero black-box magic: the explicit Schedule steps tile_2d_local expands to (emits identical C)</summary>
+
+```python
+explicit = (
+    Schedule(gemm, target="opencl")
+    .split(gemm.C.k, 16)
+    .running(gemm.C.k.outer, keep="acc")
+    .tile(gemm.m, gemm.n, 16, 16)
+    .interchange(gemm.C.k.outer, gemm.m.inner)
+    .cache_local(gemm.A, at=gemm.C.k.outer, name="A_loc", pad=(0, 1))
+    .cache_local(gemm.B, at=gemm.C.k.outer, name="B_loc", pad=(0, 1))
+)
+explicit = (
+    explicit.contract(explicit.acc, memory="private")
+    .tag({
+        gemm.n.outer: "g.0", gemm.m.outer: "g.1",
+        gemm.n.inner: "l.0", gemm.m.inner: "l.1",
+        explicit.A_loc.m: "l.1", explicit.A_loc.k: "l.0",
+        explicit.B_loc.k: "l.1", explicit.B_loc.n: "l.0",
+    })
+)
+assert emit_code(sched) == emit_code(explicit)
+```
+
+For an explicit accumulation loop (`for k in A.dom[m]: C[m, n] += ...`), you can also chain `.unroll(k.inner)` to fully unroll the inner tile loop.
+
+</details>
+
+**3. Inspect the generated OpenCL C and static GPU cost model directly:**
+
+Verbatim excerpt from `emit_code(sched)` (identical to `loopy.generate_code_v2(sched.kernel).device_code()`; signed index math is wrapped in `as_int(convert_uint(...))` to prevent overflow UB):
+
+```c
+#define lid(N) ((int) get_local_id(N))
+#define gid(N) ((int) get_group_id(N))
+
+__kernel void __attribute__ ((reqd_work_group_size(16, 16, 1))) gemm(int const K, int const M, int const N, __global float const *__restrict__ A, __global float const *__restrict__ B, __global float *__restrict__ C)
+{
+  __local float A_loc_window[272];
+  __local float B_loc_window[272];
+  float acc_k;
+  float acc_window[1];
+  ...
+  for (int t = 0; t <= ...; ++t)
+  {
+    barrier(CLK_LOCAL_MEM_FENCE) /* for A_loc_window (A_loc_fill rev-depends on acc_step_k_update) */;
+    /* coalesced cooperative loads into 16x17 bank-conflict-padded __local tiles (272 floats each) */
+    ...
+    acc_k = 0.0f;
+    barrier(CLK_LOCAL_MEM_FENCE) /* for A_loc_window (acc_step_k_update depends on A_loc_fill) */;
+    ...
+      acc_window[0] = acc_window[0] + acc_k;
+    ...
+  }
+}
+```
+
+Verbatim `print(analyze_schedule(sched, device="generic_gpu"))` output:
+
+```text
+CostModelReport(gemm, target=opencl, device=generic_gpu)
+  Work-group size: 256 | Occupancy: 100.0% (8 WGs/SM) | Score: 78.1
+  Memory: __local=2176 B, __private=8 B, est_regs=25/item, barriers=2
+  Global coalescing: reads=2 coalesced / 0 strided, writes=2 coalesced / 0 strided
+  Diagnostics (1):
+    - [MEDIUM] EXCESSIVE_BARRIERS: High barrier overhead (2 total, 2 inside sequential loops) — Found 2 work-group barrier(s) with 2 inside sequential loop nest(s). Suggestion: Fuse consecutive local-memory stages, increase work per barrier via tiling/coarsening, or avoid unnecessary loop-carried __local synchronization.
+```
+
+| CUDA / OpenCL | Loopty `Schedule` / `loopty.tools` |
+| --- | --- |
+| `blockIdx` / `threadIdx` (`get_group_id` / `get_local_id`) | `.on_groups(loop, axis=...)` / `.on_items(loop, axis=...)` (or `.parallel_for(..., device="auto")`) |
+| `__shared__` + `__syncthreads()` (`__local` + `barrier`) | `.cache_local(k.A, at=..., pad=(0, 1))` or `tile_2d_local(...)` (barriers verified statically) |
+| Bank-conflict padding (`[16][17]`) | `pad=1` or `pad=(0, 1)` on `.cache_local` / `tile_2d_local` |
+| `#pragma unroll` | `.unroll(loop)` or `.unroll(loop, factor=4)` |
+| Vectorization (`vec` / SIMD) | `.vectorize(loop, width=4)` (`"vec"` on OpenCL, `#pragma omp simd` on C) |
+| Per-thread registers & register blocking | `.contract(acc, memory="private")` + strided `.split` + `.unroll` |
+| Split-K & async H2D double buffering | `.split_reduce(..., parts=4)` + `stream_batches(..., slots=2, pinned=True)` |
+| Static occupancy & coalescing gates | `analyze_schedule(sched, device="generic_gpu")` / `assert_perf_budget(...)` |
+| Inspect device code & barriers | `loopty.tools.inspect(sched)` / `loopty.executor.emit_code(sched)` |
+| Drop-in Loopy / PyOpenCL interop | `sched.kernel` (`loopy.TranslationUnit`) / `sched.launch(queue, ...)` |
+
+Adopt one kernel at a time in an existing PyOpenCL or Loopy codebase (zero framework rewrite), or trace NumPy-style expressions into a verified Loopty program with [`loopty.xp`](docs/array-expressions.md) when you prefer array syntax over explicit loops. Read the full hardware-control cookbook in [Coming from CUDA, OpenCL, or Loopy](docs/for-gpu-experts.md).
 
 ## Computations and schedules
 
