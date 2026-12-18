@@ -632,8 +632,25 @@ class WasmModule:
         return _generate_mjs(self, wasm_filename=wasm_filename)
 
     def emit_worker_js(self, wasm_filename: str = "kernel.wasm") -> str:
-        """Emit a ready-to-deploy Cloudflare Worker script."""
+        """Emit a Cloudflare ``workerd`` CompiledWasm Worker script."""
         return _generate_worker_js(self, wasm_filename=wasm_filename)
+
+    def emit_wrangler_toml(
+        self,
+        *,
+        name: str = "loopty-wasm-worker",
+        main: str = "kernel.worker.js",
+    ) -> str:
+        """Emit a ``wrangler.toml`` with ``CompiledWasm`` for Cloudflare Workers."""
+        return (
+            f'name = "{name}"\n'
+            f'main = "{main}"\n'
+            'compatibility_date = "2025-01-01"\n\n'
+            "[[rules]]\n"
+            'type = "CompiledWasm"\n'
+            'globs = ["**/*.wasm"]\n'
+            "fallthrough = true\n"
+        )
 
     def save(
         self,
@@ -641,7 +658,7 @@ class WasmModule:
         *,
         name: str | None = None,
     ) -> dict[str, Path]:
-        """Write ``<name>.wasm``, ``<name>.mjs``, and ``<name>.worker.js``."""
+        """Write ``<name>.wasm``, ``.mjs``, ``.worker.js``, and ``wrangler.toml``."""
         out_dir = Path(dir_path)
         out_dir.mkdir(parents=True, exist_ok=True)
         if name is None:
@@ -653,10 +670,21 @@ class WasmModule:
         wasm_path = out_dir / f"{name}.wasm"
         mjs_path = out_dir / f"{name}.mjs"
         worker_path = out_dir / f"{name}.worker.js"
+        wrangler_path = out_dir / "wrangler.toml"
         wasm_path.write_bytes(self.wasm_bytes)
         mjs_path.write_text(self.emit_mjs(wasm_filename=wasm_path.name))
         worker_path.write_text(self.emit_worker_js(wasm_filename=wasm_path.name))
-        return {"wasm": wasm_path, "mjs": mjs_path, "worker": worker_path}
+        wrangler_path.write_text(
+            self.emit_wrangler_toml(
+                name=name.replace("_", "-"), main=worker_path.name
+            )
+        )
+        return {
+            "wasm": wasm_path,
+            "mjs": mjs_path,
+            "worker": worker_path,
+            "wrangler": wrangler_path,
+        }
 
 
 class WasmCompiled:
@@ -668,7 +696,7 @@ class WasmCompiled:
         *,
         simd128: bool = True,
         opt_level: int = 3,
-        fast_math: bool = False,
+        fast_math: bool | None = None,
         name: str | None = None,
         runtime: str | None = None,
     ) -> None:
@@ -808,14 +836,122 @@ def _needed_math_symbols(c_source: str) -> list[str]:
     return ordered
 
 
+_WASM_SIMD_DOT_I8_32 = """\
+static inline int32_t loopty_wasm_dot_i8_32(
+    int8_t const *__restrict__ a, int8_t const *__restrict__ b) {
+  v128_t a0 = wasm_v128_load(a);
+  v128_t a1 = wasm_v128_load(a + 16);
+  v128_t b0 = wasm_v128_load(b);
+  v128_t b1 = wasm_v128_load(b + 16);
+  v128_t d0 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_low_i8x16(a0), wasm_i16x8_extend_low_i8x16(b0));
+  v128_t d1 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_high_i8x16(a0), wasm_i16x8_extend_high_i8x16(b0));
+  v128_t d2 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_low_i8x16(a1), wasm_i16x8_extend_low_i8x16(b1));
+  v128_t d3 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_high_i8x16(a1), wasm_i16x8_extend_high_i8x16(b1));
+  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
+  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
+  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
+}"""
+
+_WASM_SIMD_DOT_Q4_I8_32 = """\
+static inline int32_t loopty_wasm_dot_q4_i8_32(
+    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
+  v128_t mask = wasm_i8x16_splat(0x0f);
+  v128_t eight = wasm_i8x16_splat(8);
+  v128_t wb = wasm_v128_load(wq);
+  v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
+  v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
+  v128_t xl = wasm_v128_load(xq);
+  v128_t xh = wasm_v128_load(xq + 16);
+  v128_t d0 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_low_i8x16(wl), wasm_i16x8_extend_low_i8x16(xl));
+  v128_t d1 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_high_i8x16(wl), wasm_i16x8_extend_high_i8x16(xl));
+  v128_t d2 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_low_i8x16(wh), wasm_i16x8_extend_low_i8x16(xh));
+  v128_t d3 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_high_i8x16(wh), wasm_i16x8_extend_high_i8x16(xh));
+  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
+  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
+  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
+}"""
+
+_DOT_I8_32_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*(?:\(int(?:16|32)_t\)\s*)?0;\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=j)\s*<=\s*31;\s*\+\+(?P=j)\s*\)\n"
+    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
+    r"\(\s*0\s*\+\s*(?P<a>[A-Za-z_]\w*)\[(?P<abase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)"
+    r"\s*\*\s*"
+    r"\(\s*0\s*\+\s*(?P<b>[A-Za-z_]\w*)\[(?P<bbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\);"
+)
+
+_DOT_Q4_I8_32_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
+    r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=j)\s*<=\s*15;\s*\+\+(?P=j)\s*\)\n"
+    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int16_t\)\s*)?\(\s*"
+    r"(?:\(int16_t\)\s*\(\s*)?"
+    r"(?:\(int16_t\)\s*)?\(\s*-8\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
+    r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
+    r"\s*\*\s*(?:\(int16_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
+    r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
+    r"\s*\+\s*"
+    r"(?:\(int16_t\)\s*\(\s*)?"
+    r"(?:\(int16_t\)\s*)?\(\s*-8\s*\+\s*loopty_rshift_uint8\("
+    r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
+    r"\s*\*\s*(?:\(int16_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
+    r"\[16\s*\+\s*(?P=xbase)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
+)
+
+
+def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
+    """Lower exact 32-element int8 / packed-4-bit dot loops to ``i32x4.dot_i16x8_s``.
+
+    LLVM's wasm32 backend does not consistently auto-match ``i32x4.dot_i16x8_s``
+    from scalar C99 int32-widened loops. This pass rewrites those exact 32-element
+    block dot-product idioms to bit-exact ``<wasm_simd128.h>`` intrinsics when
+    ``simd128=True`` (leaving scalar builds completely untouched).
+    """
+    if not simd128:
+        return c_body
+    c_body = _DOT_I8_32_RE.sub(
+        lambda m: (
+            f"{m.group('indent')}{m.group('acc')} = loopty_wasm_dot_i8_32("
+            f"&({m.group('a')}[{m.group('abase')}]), "
+            f"&({m.group('b')}[{m.group('bbase')}]));"
+        ),
+        c_body,
+    )
+    c_body = _DOT_Q4_I8_32_RE.sub(
+        lambda m: (
+            f"{m.group('indent')}{m.group('acc')} = loopty_wasm_dot_q4_i8_32("
+            f"&({m.group('w')}[{m.group('wbase')}]), "
+            f"&({m.group('x')}[{m.group('xbase')}]));"
+        ),
+        c_body,
+    )
+    return c_body
+
+
 def _build_math_preamble(c_source: str) -> str:
     symbols = _needed_math_symbols(c_source)
+    uses_dot_i8 = "loopty_wasm_dot_i8_32(" in c_source
+    uses_dot_q4 = "loopty_wasm_dot_q4_i8_32(" in c_source
     parts: list[str] = [
         "#include <stdint.h>",
         "#include <stdbool.h>",
         "#include <stddef.h>",
         "#include <float.h>",
         "#include <limits.h>",
+    ]
+    if uses_dot_i8 or uses_dot_q4:
+        parts.append("#include <wasm_simd128.h>")
+    parts.extend([
         "",
         "#ifndef INFINITY",
         "#define INFINITY (__builtin_inff())",
@@ -835,12 +971,19 @@ def _build_math_preamble(c_source: str) -> str:
         "#ifndef isinf",
         "#define isinf(x) __builtin_isinf(x)",
         "#endif",
-    ]
+    ])
     if symbols:
         parts.append("")
         parts.append("/* Freestanding Wasm32 math helpers (no libm required) */")
         for sym in symbols:
             parts.append(_MATH_IMPLS[sym])
+    if uses_dot_i8 or uses_dot_q4:
+        parts.append("")
+        parts.append("/* Freestanding Wasm SIMD128 i32x4.dot_i16x8_s helpers */")
+        if uses_dot_i8:
+            parts.append(_WASM_SIMD_DOT_I8_32)
+        if uses_dot_q4:
+            parts.append(_WASM_SIMD_DOT_Q4_I8_32)
     return "\n".join(parts)
 
 
@@ -928,9 +1071,17 @@ def _split_helpers_and_body(
     for line in prefix.splitlines():
         buf.append(line)
         depth += line.count("{") - line.count("}")
-        if depth <= 0 and line.strip() and (
-            line.strip().endswith("}") or line.strip().endswith(";")
-            or line.strip().startswith("#")
+        stripped = line.strip()
+        if (
+            depth <= 0
+            and stripped
+            and not stripped.endswith("\\")
+            and (
+                stripped.endswith("}")
+                or stripped.endswith(";")
+                or stripped.startswith("#")
+                or stripped.endswith(")")
+            )
         ):
             text = "\n".join(buf).strip()
             if text:
@@ -966,6 +1117,7 @@ def postprocess_wasm_c(
 
     body = _strip_headers_and_pragmas(c_source, simd128=simd128)
     body = _annotate_entrypoint(body, fn_name, exp_name)
+    body = _lower_simd128_dot_idioms(body, simd128=simd128)
     preamble = _build_math_preamble(body)
     return f"{preamble}\n\n{body}\n"
 
@@ -1091,6 +1243,7 @@ def _generate_bundle_c(
             kernels[export_name] = lp_kernel
 
     combined_body = "\n\n".join([*seen_helpers.values(), *kernel_bodies])
+    combined_body = _lower_simd128_dot_idioms(combined_body, simd128=simd128)
     preamble = _build_math_preamble(combined_body)
     full_c = f"{preamble}\n\n{combined_body}\n"
     return full_c, exports, terms, lowerings, kernels
@@ -1194,12 +1347,15 @@ _SIMD_MNEMONICS: dict[int, str] = {
     0x6C: "i8x16.shr_s",
     0x6D: "i8x16.shr_u",
     0x6E: "i8x16.add",
+    0x7E: "i8x16.sub",
     0x87: "i16x8.extend_low_i8x16_s",
     0x88: "i16x8.extend_high_i8x16_s",
     0x89: "i16x8.extend_low_i8x16_u",
     0x8A: "i16x8.extend_high_i8x16_u",
     0x8E: "i16x8.add",
     0x95: "i16x8.mul",
+    0x9C: "i16x8.extmul_low_i8x16_s",
+    0x9D: "i16x8.extmul_high_i8x16_s",
     0xA7: "i32x4.extend_low_i16x8_s",
     0xA8: "i32x4.extend_high_i16x8_s",
     0xA9: "i32x4.extend_low_i16x8_u",
@@ -1211,6 +1367,8 @@ _SIMD_MNEMONICS: dict[int, str] = {
     0xB1: "i32x4.sub",
     0xB5: "i32x4.mul",
     0xBA: "i32x4.dot_i16x8_s",
+    0xBC: "i32x4.extmul_low_i16x8_s",
+    0xBD: "i32x4.extmul_high_i16x8_s",
     0xE0: "f32x4.abs",
     0xE1: "f32x4.neg",
     0xE3: "f32x4.sqrt",
@@ -1401,16 +1559,18 @@ def _compile_c_to_wasm(
     if opt_level not in (0, 1, 2, 3):
         raise ValueError(f"opt_level must be 0, 1, 2, or 3, got {opt_level!r}")
 
+    # Note: omit -ffinite-math-only (part of -ffast-math) so reduce_max /
+    # running_max's -INFINITY initializers remain well-defined!
     math_flags = (
         [
             "-fno-math-errno",
             "-fno-trapping-math",
             "-fassociative-math",
             "-fno-signed-zeros",
-            "-fno-honor-nans",
+            "-freciprocal-math",
         ]
         if fast_math
-        else ["-fno-math-errno", "-fno-trapping-math"]
+        else ["-fno-fast-math", "-fno-math-errno", "-fno-trapping-math"]
     )
 
     with tempfile.TemporaryDirectory(prefix="loopty_wasm_") as tmpdir:
@@ -1422,12 +1582,26 @@ def _compile_c_to_wasm(
         if tc.kind == "clang+wasm-ld":
             assert tc.linker is not None
             obj_path = tmp / "kernels.o"
-            simd_flag = "-msimd128" if simd128 else "-mno-simd128"
+            feat_flags = (
+                [
+                    "-msimd128",
+                    "-mnontrapping-fptoint",
+                    "-mbulk-memory",
+                    "-msign-ext",
+                ]
+                if simd128
+                else [
+                    "-mno-simd128",
+                    "-mnontrapping-fptoint",
+                    "-mbulk-memory",
+                    "-msign-ext",
+                ]
+            )
             c_cmd = [
                 tc.compiler,
                 "--target=wasm32",
                 f"-O{opt_level}",
-                simd_flag,
+                *feat_flags,
                 "-ffreestanding",
                 *math_flags,
                 "-c",
@@ -1457,7 +1631,11 @@ def _compile_c_to_wasm(
             if r2.returncode != 0:
                 raise RuntimeError(f"wasm-ld linking failed:\n{r2.stderr}")
         elif tc.kind == "zig":
-            mcpu = "generic+simd128" if simd128 else "generic-simd128"
+            mcpu = (
+                "generic+simd128+nontrapping_fptoint+bulk_memory+sign_ext"
+                if simd128
+                else "generic-simd128+nontrapping_fptoint+bulk_memory+sign_ext"
+            )
             cmd = [
                 tc.compiler,
                 "cc",
@@ -1482,11 +1660,25 @@ def _compile_c_to_wasm(
                     f"--- C source ---\n{c_source}"
                 )
         elif tc.kind == "emcc":
-            simd_flag = "-msimd128" if simd128 else "-mno-simd128"
+            feat_flags = (
+                [
+                    "-msimd128",
+                    "-mnontrapping-fptoint",
+                    "-mbulk-memory",
+                    "-msign-ext",
+                ]
+                if simd128
+                else [
+                    "-mno-simd128",
+                    "-mnontrapping-fptoint",
+                    "-mbulk-memory",
+                    "-msign-ext",
+                ]
+            )
             cmd = [
                 tc.compiler,
                 f"-O{opt_level}",
-                simd_flag,
+                *feat_flags,
                 *math_flags,
                 "-sSTANDALONE_WASM=1",
                 "--no-entry",
@@ -1505,12 +1697,19 @@ def _compile_c_to_wasm(
         return wasm_path.read_bytes(), tc.kind
 
 
+def _infer_fast_math(terms: Mapping[str, Any]) -> bool:
+    """Allow ``-ffast-math`` when every output permits non-exact rounding."""
+    from loopty.lower import allows_contraction
+
+    return bool(terms) and all(allows_contraction(t) for t in terms.values())
+
+
 def compile_wasm(
     sched_or_list: Any,
     *,
     simd128: bool = True,
     opt_level: int = 3,
-    fast_math: bool = False,
+    fast_math: bool | None = None,
     name: str | None = None,
     stack_size: int = 65536,
 ) -> WasmModule:
@@ -1526,8 +1725,10 @@ def compile_wasm(
     opt_level:
         Optimization level ``0..3`` (default ``3``).
     fast_math:
-        Allow floating-point reassociation (enables SIMD128 vectorization of
-        floating-point reduction loops such as dot products and RMSNorm).
+        ``True`` enables ``-ffast-math`` (enables SIMD128 vectorization of
+        floating-point reductions); ``False`` enforces strict IEEE rounding;
+        ``None`` (default) enables ``-ffast-math`` iff every bundled kernel's
+        output types permit non-exact rounding (never for ``exact`` outputs).
     name:
         Optional export name when compiling a single kernel/schedule.
     stack_size:
@@ -1537,11 +1738,12 @@ def compile_wasm(
     c_source, exports, terms, lowerings, kernels = _generate_bundle_c(
         items, simd128=simd128
     )
+    use_fast_math = _infer_fast_math(terms) if fast_math is None else bool(fast_math)
     wasm_bytes, tc_kind = _compile_c_to_wasm(
         c_source,
         simd128=simd128,
         opt_level=opt_level,
-        fast_math=fast_math,
+        fast_math=use_fast_math,
         stack_size=stack_size,
     )
     info = inspect_wasm_binary(wasm_bytes)
@@ -1554,7 +1756,7 @@ def compile_wasm(
         simd_opcode_breakdown=info["simd_opcode_breakdown"],
         toolchain=tc_kind,
         opt_level=opt_level,
-        fast_math=fast_math,
+        fast_math=use_fast_math,
         _terms=terms,
         _lowerings=lowerings,
         _kernels=kernels,
@@ -1566,7 +1768,7 @@ def compile_wasm_module(
     *,
     simd128: bool = True,
     opt_level: int = 3,
-    fast_math: bool = False,
+    fast_math: bool | None = None,
     stack_size: int = 65536,
 ) -> WasmModule:
     """Bundle multiple checked Loopty kernels/schedules into ONE ``.wasm`` binary."""
@@ -2076,19 +2278,7 @@ const TYPED_ARRAY_CTORS = {{
   BigUint64Array,
 }};
 
-export async function instantiate(wasmSource, imports = {{}}) {{
-  let instance;
-  if (wasmSource instanceof WebAssembly.Module) {{
-    instance = await WebAssembly.instantiate(wasmSource, imports);
-  }} else if (wasmSource instanceof ArrayBuffer || ArrayBuffer.isView(wasmSource)) {{
-    const res = await WebAssembly.instantiate(wasmSource, imports);
-    instance = res.instance;
-  }} else if (typeof Response !== "undefined" && wasmSource instanceof Response) {{
-    const res = await WebAssembly.instantiateStreaming(wasmSource, imports);
-    instance = res.instance;
-  }} else {{
-    throw new TypeError("wasmSource must be WebAssembly.Module, bytes, or Response");
-  }}
+function _wrapInstance(instance) {{
   const exports = instance.exports;
   const heapBase = exports.__heap_base ? Number(exports.__heap_base.value) : 65536;
   const arena = new WasmArena(exports.memory, heapBase);
@@ -2142,6 +2332,30 @@ export async function instantiate(wasmSource, imports = {{}}) {{
   }};
 }}
 
+export function instantiateSync(wasmModule, imports = {{}}) {{
+  if (!(wasmModule instanceof WebAssembly.Module)) {{
+    throw new TypeError("instantiateSync requires a compiled WebAssembly.Module");
+  }}
+  return _wrapInstance(new WebAssembly.Instance(wasmModule, imports));
+}}
+
+export async function instantiate(wasmSource, imports = {{}}) {{
+  if (wasmSource instanceof WebAssembly.Module) {{
+    return instantiateSync(wasmSource, imports);
+  }}
+  let instance;
+  if (wasmSource instanceof ArrayBuffer || ArrayBuffer.isView(wasmSource)) {{
+    const res = await WebAssembly.instantiate(wasmSource, imports);
+    instance = res.instance;
+  }} else if (typeof Response !== "undefined" && wasmSource instanceof Response) {{
+    const res = await WebAssembly.instantiateStreaming(wasmSource, imports);
+    instance = res.instance;
+  }} else {{
+    throw new TypeError("wasmSource must be WebAssembly.Module, bytes, or Response");
+  }}
+  return _wrapInstance(instance);
+}}
+
 export async function loadFromUrl(
   url = new URL("./{wasm_filename}", import.meta.url)
 ) {{
@@ -2153,78 +2367,86 @@ export async function loadFromUrl(
   const resp = await fetch(url);
   return instantiate(resp);
 }}
+
+export function createWorkerHandler(wasmSource, info = {{}}) {{
+  let cachedEngine = null;
+  const kernels = Object.keys(KERNEL_METADATA).sort();
+  const simd128 = info.simd128 ?? {simd_flag};
+  const wasmBytes = info.wasmBytes ?? {mod.size_bytes};
+  const simdOpcodeCount = info.simdOpcodeCount ?? {mod.simd_opcode_count};
+
+  async function getEngine(env) {{
+    if (!cachedEngine) {{
+      const src = (env && env.WASM_MODULE) || wasmSource;
+      if (src instanceof WebAssembly.Module) {{
+        cachedEngine = instantiateSync(src);
+      }} else if (src) {{
+        cachedEngine = await instantiate(src);
+      }} else {{
+        cachedEngine = await loadFromUrl();
+      }}
+    }}
+    return cachedEngine;
+  }}
+
+  return {{
+    async fetch(request, env = {{}}, ctx = {{}}) {{
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname === "/health") {{
+        const engine = await getEngine(env);
+        return Response.json({{
+          status: "ok",
+          simd128,
+          wasmBytes,
+          simdOpcodeCount,
+          memoryBytes: engine.memory.buffer.byteLength,
+          kernels,
+        }});
+      }}
+      if (request.method === "POST" && url.pathname === "/run") {{
+        const payload = await request.json();
+        const kernelName = payload.kernel;
+        if (!KERNEL_METADATA[kernelName]) {{
+          return Response.json(
+            {{ error: `Unknown kernel '${{kernelName}}'`, kernels }},
+            {{ status: 400 }}
+          );
+        }}
+        const engine = await getEngine(env);
+        const t0 = performance.now();
+        const outputs = engine.run(kernelName, payload.args || {{}});
+        const elapsedMs = performance.now() - t0;
+        const serialized = {{}};
+        for (const [k, arr] of Object.entries(outputs)) {{
+          serialized[k] = Array.from(arr, (v) =>
+            typeof v === "bigint" ? Number(v) : v
+          );
+        }}
+        return Response.json({{ kernel: kernelName, elapsedMs, outputs: serialized }});
+      }}
+      return Response.json({{
+        service: "loopty-wasm-worker",
+        endpoints: ["GET /health", "POST /run"],
+        kernels,
+      }});
+    }},
+  }};
+}}
 """
 
 
 def _generate_worker_js(mod: WasmModule, *, wasm_filename: str = "kernel.wasm") -> str:
-    """Emit a ready-to-deploy Cloudflare Worker script (also testable in Node/Bun)."""
+    """Emit a Cloudflare ``workerd`` CompiledWasm Worker script."""
     mjs_filename = Path(wasm_filename).with_suffix(".mjs").name
-    kernel_list = json.dumps(sorted(mod.exports))
     simd_flag = str(mod.simd128).lower()
     return f"""\
-// Auto-generated Cloudflare Worker by loopty.wasm
+// Auto-generated Cloudflare Worker (workerd CompiledWasm) by loopty.wasm
 // Module: {wasm_filename} ({mod.size_bytes} B, SIMD128={simd_flag},
 //   {mod.simd_opcode_count} v128 ops)
+// Uses static CompiledWasm import + synchronous WebAssembly.Instance (zero eval).
 
-import {{ instantiate, KERNEL_METADATA }} from "./{mjs_filename}";
+import wasmModule from "./{wasm_filename}";
+import {{ createWorkerHandler }} from "./{mjs_filename}";
 
-let cachedEngine = null;
-
-async function resolveWasm(env) {{
-  if (env && env.WASM_MODULE) return env.WASM_MODULE;
-  if (typeof process !== "undefined" && process.versions && process.versions.node) {{
-    const {{ readFile }} = await import("node:fs/promises");
-    return readFile(new URL("./{wasm_filename}", import.meta.url));
-  }}
-  const mod = await import("./{wasm_filename}");
-  return mod.default ?? mod;
-}}
-
-async function getEngine(env) {{
-  if (!cachedEngine) {{
-    cachedEngine = await instantiate(await resolveWasm(env));
-  }}
-  return cachedEngine;
-}}
-
-export default {{
-  async fetch(request, env = {{}}, ctx = {{}}) {{
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") {{
-      const engine = await getEngine(env);
-      return Response.json({{
-        status: "ok",
-        simd128: {str(mod.simd128).lower()},
-        wasmBytes: {mod.size_bytes},
-        simdOpcodeCount: {mod.simd_opcode_count},
-        memoryBytes: engine.memory.buffer.byteLength,
-        kernels: {kernel_list},
-      }});
-    }}
-    if (request.method === "POST" && url.pathname === "/run") {{
-      const payload = await request.json();
-      const kernelName = payload.kernel;
-      if (!KERNEL_METADATA[kernelName]) {{
-        return Response.json(
-          {{ error: `Unknown kernel '${{kernelName}}'`, kernels: {kernel_list} }},
-          {{ status: 400 }}
-        );
-      }}
-      const engine = await getEngine(env);
-      const t0 = performance.now();
-      const outputs = engine.run(kernelName, payload.args || {{}});
-      const elapsedMs = performance.now() - t0;
-      const serialized = {{}};
-      for (const [k, arr] of Object.entries(outputs)) {{
-        serialized[k] = Array.from(arr, (v) => (typeof v === "bigint" ? Number(v) : v));
-      }}
-      return Response.json({{ kernel: kernelName, elapsedMs, outputs: serialized }});
-    }}
-    return Response.json({{
-      service: "loopty-wasm-worker",
-      endpoints: ["GET /health", "POST /run"],
-      kernels: {kernel_list},
-    }});
-  }},
-}};
+export default createWorkerHandler(wasmModule);
 """

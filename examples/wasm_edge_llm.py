@@ -1,15 +1,17 @@
-"""Verified 7 KB WebAssembly SIMD128 Edge-LLM engine for Browsers & Cloudflare Workers.
+"""Verified ~9 KB WebAssembly SIMD128 Edge-LLM engine for Browsers & Cloudflare Workers.
 
 Compiles a complete Llama / SmolLM2-135M / Qwen2.5-compatible Transformer
-decoder — RMSNorm, NeoX RoPE, Q8_0 and Q4_0 group-quantized GEMV, SwiGLU MLP,
-residual add, and Loopty-derived online-softmax GQA FlashAttention decode — from
-~90 lines of formally verified Loopty ``@kernel``s into a single ~7 KB
-freestanding ``.wasm`` binary with real ``v128`` SIMD128 instructions.
+decoder — RMSNorm, NeoX RoPE, Q8_0/Q4_0 GEMV (both Gen-1 FP32 dequant and
+Gen-2 ``Q4_0 × Q8_0`` / ``Q8_0 × Q8_0`` integer ``i32x4.dot_i16x8_s`` with
+multi-row ``x``-reuse blocking), SwiGLU MLP, residual add, and fused
+unit-stride GQA decode attention — from formally verified Loopty ``@kernel``s
+into a single ~9 KB freestanding ``.wasm`` binary.
 
 With 4-bit block quantization (``Q4_0``, 32-element blocks, ~0.56 B/param), a
-135M-parameter model such as SmolLM2-135M occupies ~76 MB — fitting comfortably
-inside a single 128 MB Cloudflare Worker with zero C++ runtime, zero Emscripten,
-and zero PyTorch.
+135M-parameter model such as SmolLM2-135M occupies ~72 MB (~96 MB including KV
+cache) — fitting comfortably inside a single 128 MB Cloudflare Worker with
+static ``CompiledWasm`` instantiation, zero C++ runtime, zero Emscripten, and
+zero PyTorch.
 
 Run this showcase::
 
@@ -42,10 +44,11 @@ from loopty import (
     compile_wasm_module,
     facts_for,
     kernel,
+    reduce_max,
     reduce_sum,
-    running_max,
 )
-from loopty.math import bit_and, exp, rshift, sqrt, where
+from loopty.math import abs as l_abs
+from loopty.math import bit_and, exp, fmax, rint, rshift, sqrt, where
 
 #: Elements per quantization group (GGML Q4_0 / Q8_0 block size).
 QBLOCK = 32
@@ -53,11 +56,9 @@ QBLOCK = 32
 Q4_BYTES = 16
 #: Query heads per KV head (SmolLM2-135M: 9 query heads / 3 KV heads = 3).
 GQA_GROUP = 3
-#: KV cache block width for Loopty-derived online-softmax FlashAttention.
-ATTN_BLOCK = 16
 
 
-# {{{ 1. Seven formally verified Transformer kernels (~90 lines of math)
+# {{{ 1. Formally verified Transformer kernels (Gen-1 FP32 + Gen-2 i32x4.dot_i16x8_s)
 
 
 @kernel
@@ -95,13 +96,29 @@ def apply_rope(
 
 
 @kernel
+def quantize_q8_vec(
+    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+):
+    """Dynamic symmetric Q8_0 activation quantization (32-element blocks)."""
+    for b in x_scale.dom:
+        x_scale[b] = fmax(
+            reduce_max(l_abs(x[b, j]) for j in x.dom[b]) / np.float32(127.0),
+            np.float32(1e-30),
+        )
+    for b, j in x_q.dom:
+        x_q[b, j] = np.int8(0) + rint(x[b, j] / x_scale[b])
+
+
+@kernel
 def q8_gemv(
     w_q: Arr[Fin[m], Fin[nb], Fin[QBLOCK], np.int8],
     w_scale: Arr[Fin[m], Fin[nb], np.float32],
     x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     out: Arr[Fin[m], np.float32],
 ):
-    """Q8_0 group-quantized (32-element block) matrix-vector product."""
+    """Gen-1 Q8_0 × FP32 matrix-vector product (32-element blocks)."""
     for r in out.dom:
         out[r] = reduce_sum(
             w_scale[r, b]
@@ -117,7 +134,7 @@ def q4_gemv(
     x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     out: Arr[Fin[m], np.float32],
 ):
-    """Q4_0 packed 4-bit (32-element block, offset +8) matrix-vector product."""
+    """Gen-1 Q4_0 × FP32 matrix-vector product (32-element blocks, offset +8)."""
     for r in out.dom:
         out[r] = reduce_sum(
             w_scale[r, b]
@@ -132,12 +149,59 @@ def q4_gemv(
 
 
 @kernel
+def q8_q8_gemv(
+    w_q: Arr[Fin[m], Fin[nb], Fin[QBLOCK], np.int8],
+    w_scale: Arr[Fin[m], Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    out: Arr[Fin[m], np.float32],
+):
+    """Gen-2 Q8_0 × Q8_0 integer dot-product GEMV (lowers to ``i32x4.dot_i16x8_s``)."""
+    for r in out.dom:
+        out[r] = np.float32(0.0)
+    for r, b in w_scale.dom:
+        out[r] += (
+            w_scale[r, b]
+            * x_scale[b]
+            * reduce_sum(
+                (np.int32(0) + w_q[r, b, j]) * (np.int32(0) + x_q[b, j])
+                for j in w_q.dom[r, b]
+            )
+        )
+
+
+@kernel
+def q4_q8_gemv(
+    w_q4: Arr[Fin[m], Fin[nb], Fin[Q4_BYTES], np.uint8],
+    w_scale: Arr[Fin[m], Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    out: Arr[Fin[m], np.float32],
+):
+    """Gen-2 Q4_0 × Q8_0 integer dot-product GEMV (``int16`` exact, ``f32`` acc)."""
+    for r in out.dom:
+        out[r] = np.float32(0.0)
+    for r, b in w_scale.dom:
+        out[r] += (
+            w_scale[r, b]
+            * x_scale[b]
+            * reduce_sum(
+                (np.int16(-8) + bit_and(w_q4[r, b, j], np.uint8(15)))
+                * (np.int16(0) + x_q[b, j])
+                + (np.int16(-8) + rshift(w_q4[r, b, j], np.uint8(4)))
+                * (np.int16(0) + x_q[b, j + Q4_BYTES])
+                for j in w_q4.dom[r, b]
+            )
+        )
+
+
+@kernel
 def swiglu_mul(
     gate: Arr[Fin[n], np.float32],
     up: Arr[Fin[n], np.float32],
     out: Arr[Fin[n], np.float32],
 ):
-    """SwiGLU activation: ``SiLU(gate) * up`` with freestanding inline ``expf``."""
+    """SwiGLU activation: ``SiLU(gate) * up`` with freestanding branchless ``expf``."""
     for i in out.dom:
         out[i] = (gate[i] / (np.float32(1.0) + exp(-gate[i]))) * up[i]
 
@@ -149,17 +213,30 @@ def gqa_decode_attention(
     v_cache: Arr[Fin[nkv], Fin[seq], Fin[d], np.float32],
     inv_sqrt_d: np.float32,
     s: Scratch[Fin[GQA_GROUP * nkv], Fin[seq], np.float32],
+    m_buf: Scratch[Fin[GQA_GROUP * nkv], np.float32],
+    p: Scratch[Fin[GQA_GROUP * nkv], Fin[seq], np.float32],
+    l_buf: Scratch[Fin[GQA_GROUP * nkv], np.float32],
     out: Arr[Fin[GQA_GROUP * nkv], Fin[d], np.float32],
 ):
-    """Grouped-Query Attention decode specification (derived to online softmax)."""
+    """Grouped-Query Attention decode with unit-stride vectorized V accumulation."""
     for h, j in s.dom:
         s[h, j] = inv_sqrt_d * reduce_sum(
             q[h, e] * k_cache[h // GQA_GROUP, j, e] for e in q.dom[h]
         )
+    for h in m_buf.dom:
+        if s.dom[h].size > 0:
+            m_buf[h] = reduce_max(s[h, j] for j in s.dom[h])
+    for h, j in p.dom:
+        p[h, j] = exp(s[h, j] - m_buf[h])
+    for h in l_buf.dom:
+        if p.dom[h].size > 0:
+            l_buf[h] = np.float32(1.0) / reduce_sum(p[h, j] for j in p.dom[h])
     for h, e in out.dom:
-        out[h, e] = reduce_sum(
-            exp(s[h, j]) * v_cache[h // GQA_GROUP, j, e] for j in s.dom[h]
-        ) / reduce_sum(exp(s[h, j]) for j in s.dom[h])
+        out[h, e] = np.float32(0.0)
+    for h, j in p.dom:
+        for e in q.dom[h]:
+            if p.dom[h].size > 0:
+                out[h, e] += (p[h, j] * l_buf[h]) * v_cache[h // GQA_GROUP, j, e]
 
 
 @kernel
@@ -180,43 +257,70 @@ def residual_add(
 
 
 def build_schedules() -> list[Schedule]:
-    """Build checked ``target='wasm'`` schedules for all 7 Transformer kernels."""
+    """Build checked ``target='wasm'`` schedules for all 10 Transformer kernels."""
     s_rms = Schedule(rmsnorm, target="wasm").vectorize(rmsnorm.out.i)
     s_rope = (
         Schedule(apply_rope, target="wasm")
         .unroll(apply_rope.out.p)
         .vectorize(apply_rope.out.d)
     )
+    s_quant = Schedule(quantize_q8_vec, target="wasm").vectorize(quantize_q8_vec.x_q.j)
     s_q8 = Schedule(q8_gemv, target="wasm")
     s_q4 = Schedule(q4_gemv, target="wasm")
-    s_swiglu = Schedule(swiglu_mul, target="wasm").vectorize(swiglu_mul.out.i)
-
-    # Derive online-softmax FlashAttention decode directly from the 6-line math spec:
-    # split KV loop into blocks -> running (O, l) -> shift by running_max -> contract
-    # score and running-state buffers so zero [n_heads, seq] matrix is materialized.
-    attn_base = (
-        Schedule(gqa_decode_attention, target="wasm")
-        .split(gqa_decode_attention.out.j, ATTN_BLOCK)
-        .running(gqa_decode_attention.out.j.outer, keep=("O", "l"))
-        .offset(gqa_decode_attention.s, by=running_max, keep="m")
+    # Gen-2 schedules: multi-row x-reuse blocking (interchange b outside r_inner,
+    # unroll r_inner) so x_q[b] is loaded & sign-extended ONCE across 4/8 rows!
+    s_q8_q8 = (
+        Schedule(q8_q8_gemv, target="wasm")
+        .assume(q8_q8_gemv.m % 4 == 0)
+        .split(q8_q8_gemv.r[1], 4)
+        .interchange(q8_q8_gemv.b, q8_q8_gemv.r[1].inner)
+        .unroll(q8_q8_gemv.r[1].inner)
     )
+    s_q4_q8 = (
+        Schedule(q4_q8_gemv, target="wasm")
+        .assume(q4_q8_gemv.m % 8 == 0)
+        .split(q4_q8_gemv.r[1], 8)
+        .interchange(q4_q8_gemv.b, q4_q8_gemv.r[1].inner)
+        .unroll(q4_q8_gemv.r[1].inner)
+    )
+    s_swiglu = Schedule(swiglu_mul, target="wasm").vectorize(swiglu_mul.out.i)
+    # Fuse all 6 per-head stages and contract every scratch buffer per head:
+    # exp(s - m) runs ONCE per key (vectorized) and V accumulation is unit-stride!
+    k = gqa_decode_attention
     s_attn = (
-        attn_base.fuse(gqa_decode_attention.s.h, gqa_decode_attention.out.h)
-        .contract(gqa_decode_attention.s, lambda h, j: j)
-        .contract(attn_base.m, lambda h, t: t % 2)
-        .contract(attn_base.l, lambda h, t: t % 2)
-        .contract(attn_base.O, lambda h, t, e: (t % 2, e))
+        Schedule(k, target="wasm")
+        .fuse(k.h[0], k.h[1], k.h[2], k.h[3], k.h[4], k.h[5])
+        .contract(k.s, lambda h, j: j)
+        .contract(k.m_buf, lambda h: 0)
+        .contract(k.p, lambda h, j: j)
+        .contract(k.l_buf, lambda h: 0)
+        .vectorize(k.p.j)
+        .vectorize(k.e[2])
     )
     s_res = Schedule(residual_add, target="wasm").vectorize(residual_add.out.i)
-    return [s_rms, s_rope, s_q8, s_q4, s_swiglu, s_attn, s_res]
+    return [
+        s_rms,
+        s_rope,
+        s_quant,
+        s_q8,
+        s_q4,
+        s_q8_q8,
+        s_q4_q8,
+        s_swiglu,
+        s_attn,
+        s_res,
+    ]
 
 
 #: Module-level schedules checked by ``lanky check`` and ``test_lean_checks.py``.
 (
     rmsnorm_schedule,
     rope_schedule,
+    quantize_q8_vec_schedule,
     q8_gemv_schedule,
     q4_gemv_schedule,
+    q8_q8_gemv_schedule,
+    q4_q8_gemv_schedule,
     swiglu_schedule,
     gqa_decode_attention_schedule,
     residual_add_schedule,
@@ -225,8 +329,11 @@ def build_schedules() -> list[Schedule]:
 ALL_KERNELS = (
     rmsnorm,
     apply_rope,
+    quantize_q8_vec,
     q8_gemv,
     q4_gemv,
+    q8_q8_gemv,
+    q4_q8_gemv,
     swiglu_mul,
     gqa_decode_attention,
     residual_add,
@@ -234,8 +341,22 @@ ALL_KERNELS = (
 ALL_SCHEDULES = (
     rmsnorm_schedule,
     rope_schedule,
+    quantize_q8_vec_schedule,
     q8_gemv_schedule,
     q4_gemv_schedule,
+    q8_q8_gemv_schedule,
+    q4_q8_gemv_schedule,
+    swiglu_schedule,
+    gqa_decode_attention_schedule,
+    residual_add_schedule,
+)
+
+GEN2_SCHEDULES = (
+    rmsnorm_schedule,
+    rope_schedule,
+    quantize_q8_vec_schedule,
+    q8_q8_gemv_schedule,
+    q4_q8_gemv_schedule,
     swiglu_schedule,
     gqa_decode_attention_schedule,
     residual_add_schedule,
@@ -243,10 +364,14 @@ ALL_SCHEDULES = (
 
 
 def compile_edge_llm_wasm(
-    *, simd128: bool = True, fast_math: bool = True
+    *,
+    simd128: bool = True,
+    fast_math: bool = True,
+    include_gen1: bool = True,
 ) -> WasmModule:
-    """Compile all 7 verified Transformer kernels into ONE standalone ``.wasm``."""
-    return compile_wasm_module(ALL_SCHEDULES, simd128=simd128, fast_math=fast_math)
+    """Compile verified Transformer kernels into ONE standalone ``.wasm`` binary."""
+    scheds = ALL_SCHEDULES if include_gen1 else GEN2_SCHEDULES
+    return compile_wasm_module(scheds, simd128=simd128, fast_math=fast_math)
 
 
 # }}}
@@ -281,30 +406,25 @@ class ModelConfig:
 
     @property
     def n_params(self) -> int:
-        # Tied token embeddings (SmolLM2-135M ties input & lm_head embeddings)
         embed = self.vocab_size * self.dim
         per_layer = (
-            self.dim * self.dim  # q
-            + self.kv_dim * self.dim  # k
-            + self.kv_dim * self.dim  # v
-            + self.dim * self.dim  # o
-            + 3 * self.hidden_dim * self.dim  # gate, up, down
-            + 2 * self.dim  # rmsnorm weights
+            self.dim * self.dim
+            + self.kv_dim * self.dim
+            + self.kv_dim * self.dim
+            + self.dim * self.dim
+            + 3 * self.hidden_dim * self.dim
+            + 2 * self.dim
         )
         return embed + self.n_layers * per_layer + self.dim
 
     def memory_budget_mb(self) -> dict[str, float]:
         """Exact Cloudflare Worker (128 MB) memory budget breakdown."""
-        # Q4_0 (f16 scale per 32 weights = 18 B / 32 = 0.5625 B/param)
-        # Q8_0 (f16 scale per 32 weights = 34 B / 32 = 1.0625 B/param)
         bytes_per_param = 18.0 / 32.0 if self.quant == "q4" else 34.0 / 32.0
         weights_mb = self.n_params * bytes_per_param / (1024 * 1024)
-        # FP32 KV cache: 2 (K,V) * n_layers * n_kv_heads * max_seq_len * head_dim * 4 B
         kv_bytes = (
             2 * self.n_layers * self.n_kv_heads * self.max_seq_len * self.head_dim * 4
         )
         kv_mb = kv_bytes / (1024 * 1024)
-        # Activations + RoPE tables + Wasm stack
         activations_mb = 1.5
         total_mb = weights_mb + kv_mb + activations_mb
         return {
@@ -399,6 +519,17 @@ def dequantize_q8_0(w_q: np.ndarray, w_scale: np.ndarray) -> np.ndarray:
     return blocks.reshape(w_q.shape[0], -1).astype(np.float32)
 
 
+def quantize_vec_q8_0(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize a 1D activation vector ``[k]`` to Q8_0 blocks ``([nb, 32], [nb])``."""
+    nb = x.shape[0] // QBLOCK
+    blocks = x.astype(np.float32).reshape(nb, QBLOCK)
+    scales = np.maximum(
+        np.max(np.abs(blocks), axis=-1) / np.float32(127.0), np.float32(1e-30)
+    ).astype(np.float32)
+    xq = np.rint(blocks / scales[:, None]).astype(np.int8)
+    return np.ascontiguousarray(xq), np.ascontiguousarray(scales)
+
+
 def make_rope_tables(
     max_seq_len: int, head_dim: int, theta: float = 10000.0
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -410,9 +541,7 @@ def make_rope_tables(
     return np.cos(angles).astype(np.float32), np.sin(angles).astype(np.float32)
 
 
-def init_random_model(
-    cfg: ModelConfig, seed: int = 7
-) -> dict[str, Any]:
+def init_random_model(cfg: ModelConfig, seed: int = 7) -> dict[str, Any]:
     """Create a deterministic quantized Transformer weight dictionary."""
     rng = np.random.default_rng(seed)
     qfn = quantize_q4_0 if cfg.quant == "q4" else quantize_q8_0
@@ -476,7 +605,23 @@ def _np_rope(
     return out.reshape(nh, 2 * hd2)
 
 
-def _np_qgemv(proj: dict[str, np.ndarray], x: np.ndarray, quant: str) -> np.ndarray:
+def _np_qgemv(
+    proj: dict[str, np.ndarray],
+    x: np.ndarray,
+    quant: str,
+    *,
+    quantize_act: bool = False,
+) -> np.ndarray:
+    if quantize_act:
+        xq, xs = quantize_vec_q8_0(x)
+        if quant == "q4":
+            lo = (proj["w_q"] & np.uint8(15)).astype(np.int32) - 8
+            hi = (proj["w_q"] >> np.uint8(4)).astype(np.int32) - 8
+            wi = np.concatenate([lo, hi], axis=2)
+        else:
+            wi = proj["w_q"].astype(np.int32)
+        dots = np.sum(wi * xq[None, :, :].astype(np.int32), axis=-1)
+        return np.sum(proj["w_scale"] * xs[None, :] * dots, axis=-1).astype(np.float32)
     w = (
         dequantize_q4_0(proj["w_q"], proj["w_scale"])
         if quant == "q4"
@@ -486,7 +631,10 @@ def _np_qgemv(proj: dict[str, np.ndarray], x: np.ndarray, quant: str) -> np.ndar
 
 
 def forward_numpy(
-    model: dict[str, Any], token_ids: list[int]
+    model: dict[str, Any],
+    token_ids: list[int],
+    *,
+    quantize_act: bool = True,
 ) -> np.ndarray:
     """Run autoregressive Transformer decoding in NumPy and return final logits."""
     cfg: ModelConfig = model["config"]
@@ -510,13 +658,15 @@ def forward_numpy(
 
         for li, layer in enumerate(model["layers"]):
             xn = _np_rmsnorm(x, layer["attn_norm"], cfg.rms_eps)
-            q = _np_qgemv(layer["wq"], xn, cfg.quant).reshape(cfg.n_heads, cfg.head_dim)
-            k = _np_qgemv(layer["wk"], xn, cfg.quant).reshape(
-                cfg.n_kv_heads, cfg.head_dim
-            )
-            v = _np_qgemv(layer["wv"], xn, cfg.quant).reshape(
-                cfg.n_kv_heads, cfg.head_dim
-            )
+            q = _np_qgemv(
+                layer["wq"], xn, cfg.quant, quantize_act=quantize_act
+            ).reshape(cfg.n_heads, cfg.head_dim)
+            k = _np_qgemv(
+                layer["wk"], xn, cfg.quant, quantize_act=quantize_act
+            ).reshape(cfg.n_kv_heads, cfg.head_dim)
+            v = _np_qgemv(
+                layer["wv"], xn, cfg.quant, quantize_act=quantize_act
+            ).reshape(cfg.n_kv_heads, cfg.head_dim)
             q = _np_rope(q, cos_row, sin_row)
             k = _np_rope(k, cos_row, sin_row)
             k_caches[li][:, pos, :] = k
@@ -529,37 +679,55 @@ def forward_numpy(
             probs = np.exp(scores)
             probs = probs / np.sum(probs, axis=-1, keepdims=True)
             attn_out = np.einsum("hj,hje->he", probs, v_rep).reshape(cfg.dim)
-            x = x + _np_qgemv(layer["wo"], attn_out.astype(np.float32), cfg.quant)
+            x = x + _np_qgemv(
+                layer["wo"],
+                attn_out.astype(np.float32),
+                cfg.quant,
+                quantize_act=quantize_act,
+            )
 
             xn2 = _np_rmsnorm(x, layer["ffn_norm"], cfg.rms_eps)
-            gate = _np_qgemv(layer["w_gate"], xn2, cfg.quant)
-            up = _np_qgemv(layer["w_up"], xn2, cfg.quant)
+            gate = _np_qgemv(
+                layer["w_gate"], xn2, cfg.quant, quantize_act=quantize_act
+            )
+            up = _np_qgemv(layer["w_up"], xn2, cfg.quant, quantize_act=quantize_act)
             ffn = (gate / (np.float32(1.0) + np.exp(-gate))) * up
-            x = x + _np_qgemv(layer["w_down"], ffn.astype(np.float32), cfg.quant)
+            x = x + _np_qgemv(
+                layer["w_down"],
+                ffn.astype(np.float32),
+                cfg.quant,
+                quantize_act=quantize_act,
+            )
 
         x_final = _np_rmsnorm(x, model["final_norm"], cfg.rms_eps)
-        logits = _np_qgemv(model["lm_head"], x_final, cfg.quant)
+        logits = _np_qgemv(
+            model["lm_head"], x_final, cfg.quant, quantize_act=quantize_act
+        )
     return logits
 
 
 # }}}
 
 
-# {{{ 4. Live V8 WebAssembly multi-layer Transformer runner & Cloudflare Worker emitter
+# {{{ 4. Live V8 WebAssembly multi-layer Transformer runner & workerd CompiledWasm
 
 
 def _build_engine_js() -> str:
-    """Zero-dependency JS Transformer engine driving the compiled 7 KB .wasm binary."""
+    """Zero-dependency JS Transformer engine + Cloudflare workerd handler."""
     return r"""
-// Zero-dependency Transformer decoder engine over Loopty's ~7 KB Wasm SIMD128 binary.
-// Runs identically in Cloudflare Workers, Browsers, Node.js (V8), and Bun.
+// Zero-dependency Transformer decoder engine over Loopty's ~9 KB Wasm SIMD128 binary.
+// Runs identically in Cloudflare Workers (workerd CompiledWasm), Browsers, Node, Bun.
 
 export class EdgeLLMEngine {
-  constructor(instance, config) {
+  constructor(instance, config, { useGen2 = true } = {}) {
     this.instance = instance;
     this.exports = instance.exports;
     this.memory = this.exports.memory;
     this.config = config;
+    this.useGen2 =
+      useGen2 &&
+      typeof this.exports.quantize_q8_vec === "function" &&
+      typeof this.exports.q4_q8_gemv === "function";
     const heapBase = this.exports.__heap_base
       ? Number(this.exports.__heap_base.value)
       : 65536;
@@ -610,6 +778,7 @@ export class EdgeLLMEngine {
     }));
     const cfg = this.config;
     const kvBytes = cfg.n_kv_heads * cfg.max_seq_len * cfg.head_dim * 4;
+    const maxAct = Math.max(cfg.dim, cfg.hidden_dim);
     const kCaches = [];
     const vCaches = [];
     for (let i = 0; i < cfg.n_layers; i++) {
@@ -625,9 +794,10 @@ export class EdgeLLMEngine {
       layers,
       kCaches,
       vCaches,
-      // Reusable scratch activations (all 16-byte aligned in Wasm linear memory)
       x: this.alloc(cfg.dim * 4),
       xn: this.alloc(cfg.dim * 4),
+      xq: this.alloc(maxAct),
+      xs: this.alloc((maxAct >> 5) * 4),
       q: this.alloc(cfg.dim * 4),
       qRot: this.alloc(cfg.dim * 4),
       k: this.alloc(cfg.kv_dim * 4),
@@ -645,7 +815,36 @@ export class EdgeLLMEngine {
     };
   }
 
-  _gemv(proj, xPtr, outPtr) {
+  _quantAct(xPtr, nb) {
+    this.exports.quantize_q8_vec(nb, xPtr, this.weights.xs, this.weights.xq);
+  }
+
+  _gemvQuantized(proj, outPtr) {
+    const w = this.weights;
+    if (this.config.quant === "q4") {
+      this.exports.q4_q8_gemv(
+        proj.m,
+        proj.nb,
+        proj.w_q,
+        proj.w_scale,
+        w.xq,
+        w.xs,
+        outPtr
+      );
+    } else {
+      this.exports.q8_q8_gemv(
+        proj.m,
+        proj.nb,
+        proj.w_q,
+        proj.w_scale,
+        w.xq,
+        w.xs,
+        outPtr
+      );
+    }
+  }
+
+  _gemvGen1(proj, xPtr, outPtr) {
     if (this.config.quant === "q4") {
       this.exports.q4_gemv(proj.m, proj.nb, proj.w_q, proj.w_scale, xPtr, outPtr);
     } else {
@@ -664,8 +863,9 @@ export class EdgeLLMEngine {
     const seq = pos + 1;
     const invDim = 1.0 / dim;
     const invSqrtD = 1.0 / Math.sqrt(hd);
+    const nbDim = dim >> 5;
+    const nbHid = cfg.hidden_dim >> 5;
 
-    // Copy token embedding into x
     const embOff = (w.tok_emb >> 2) + tokenId * dim;
     f32.copyWithin(w.x >> 2, embOff, embOff + dim);
 
@@ -675,14 +875,21 @@ export class EdgeLLMEngine {
     for (let li = 0; li < cfg.n_layers; li++) {
       const ly = w.layers[li];
       ex.rmsnorm(dim, w.x, ly.attn_norm, invDim, cfg.rms_eps, w.xn, w.rmsScale);
-      this._gemv(ly.wq, w.xn, w.q);
-      this._gemv(ly.wk, w.xn, w.k);
-      this._gemv(ly.wv, w.xn, w.v);
+      if (this.useGen2) {
+        // Quantize xn ONCE, reuse across Q, K, V projections!
+        this._quantAct(w.xn, nbDim);
+        this._gemvQuantized(ly.wq, w.q);
+        this._gemvQuantized(ly.wk, w.k);
+        this._gemvQuantized(ly.wv, w.v);
+      } else {
+        this._gemvGen1(ly.wq, w.xn, w.q);
+        this._gemvGen1(ly.wk, w.xn, w.k);
+        this._gemvGen1(ly.wv, w.xn, w.v);
+      }
 
       ex.apply_rope(hd2, cfg.n_heads, w.q, cosPtr, sinPtr, w.qRot);
       ex.apply_rope(hd2, cfg.n_kv_heads, w.k, cosPtr, sinPtr, w.kRot);
 
-      // Append kRot and v to per-layer KV cache and pack contiguous [n_kv, seq, hd]
       const kCacheOff = w.kCaches[li] >> 2;
       const vCacheOff = w.vCaches[li] >> 2;
       const kRotOff = w.kRot >> 2;
@@ -709,21 +916,122 @@ export class EdgeLLMEngine {
         invSqrtD,
         w.attnOut
       );
-      this._gemv(ly.wo, w.attnOut, w.projOut);
+      if (this.useGen2) {
+        this._quantAct(w.attnOut, nbDim);
+        this._gemvQuantized(ly.wo, w.projOut);
+      } else {
+        this._gemvGen1(ly.wo, w.attnOut, w.projOut);
+      }
       ex.residual_add(dim, w.x, w.projOut, w.x);
 
       ex.rmsnorm(dim, w.x, ly.ffn_norm, invDim, cfg.rms_eps, w.xn, w.rmsScale);
-      this._gemv(ly.w_gate, w.xn, w.gate);
-      this._gemv(ly.w_up, w.xn, w.up);
+      if (this.useGen2) {
+        // Quantize xn ONCE, reuse across Gate and Up projections!
+        this._quantAct(w.xn, nbDim);
+        this._gemvQuantized(ly.w_gate, w.gate);
+        this._gemvQuantized(ly.w_up, w.up);
+      } else {
+        this._gemvGen1(ly.w_gate, w.xn, w.gate);
+        this._gemvGen1(ly.w_up, w.xn, w.up);
+      }
       ex.swiglu_mul(cfg.hidden_dim, w.gate, w.up, w.ffn);
-      this._gemv(ly.w_down, w.ffn, w.projOut);
+      if (this.useGen2) {
+        this._quantAct(w.ffn, nbHid);
+        this._gemvQuantized(ly.w_down, w.projOut);
+      } else {
+        this._gemvGen1(ly.w_down, w.ffn, w.projOut);
+      }
       ex.residual_add(dim, w.x, w.projOut, w.x);
     }
 
     ex.rmsnorm(dim, w.x, w.final_norm, invDim, cfg.rms_eps, w.xn, w.rmsScale);
-    this._gemv(w.lm_head, w.xn, w.logits);
+    if (this.useGen2) {
+      this._quantAct(w.xn, nbDim);
+      this._gemvQuantized(w.lm_head, w.logits);
+    } else {
+      this._gemvGen1(w.lm_head, w.xn, w.logits);
+    }
     return new Float32Array(this.memory.buffer, w.logits, cfg.vocab_size).slice();
   }
+}
+
+export function instantiateEngineSync(wasmModule, weightsBuffer, manifest) {
+  const instance = new WebAssembly.Instance(wasmModule, {});
+  const engine = new EdgeLLMEngine(instance, manifest.config);
+  engine.loadFromBinary(weightsBuffer, manifest);
+  return engine;
+}
+
+export async function createEngine(weightsBuffer, manifest, wasmSource) {
+  if (wasmSource instanceof WebAssembly.Module) {
+    return instantiateEngineSync(wasmSource, weightsBuffer, manifest);
+  }
+  const res = await WebAssembly.instantiate(wasmSource, {});
+  const engine = new EdgeLLMEngine(res.instance, manifest.config);
+  engine.loadFromBinary(weightsBuffer, manifest);
+  return engine;
+}
+
+export function createEdgeLLMWorker(wasmSource, meta = {}) {
+  let cachedEngine = null;
+  return {
+    async fetch(request, env = {}, ctx = {}) {
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname === "/health") {
+        return Response.json({
+          status: "ok",
+          engine: "loopty-wasm-edge-llm",
+          wasmBytes: meta.wasmBytes ?? 0,
+          simd128: meta.simd128 ?? true,
+          simdOpcodeCount: meta.simdOpcodeCount ?? 0,
+          dotI16x8Count: meta.dotI16x8Count ?? 0,
+          kernels: meta.kernels ?? [],
+          cfWorkerMemoryLimitMB: 128,
+        });
+      }
+      if (request.method === "POST" && url.pathname === "/forward") {
+        const body = await request.json();
+        const tokens = body.tokens || [1, 2, 3];
+        if (!cachedEngine && env && env.WEIGHTS_BIN && env.MANIFEST) {
+          const src = (env && env.WASM_MODULE) || wasmSource;
+          cachedEngine = await createEngine(env.WEIGHTS_BIN, env.MANIFEST, src);
+        }
+        if (!cachedEngine) {
+          return Response.json(
+            { error: "Model weights not bound in env (bind R2/KV)" },
+            { status: 503 }
+          );
+        }
+        const t0 = performance.now();
+        let logits = null;
+        for (let i = 0; i < tokens.length; i++) {
+          logits = cachedEngine.forwardToken(tokens[i], i);
+        }
+        const elapsedMs = performance.now() - t0;
+        let topToken = 0;
+        let topVal = -Infinity;
+        for (let i = 0; i < logits.length; i++) {
+          if (logits[i] > topVal) {
+            topVal = logits[i];
+            topToken = i;
+          }
+        }
+        return Response.json({
+          tokensProcessed: tokens.length,
+          nextToken: topToken,
+          topLogit: topVal,
+          elapsedMs,
+          memoryBytes: cachedEngine.memory.buffer.byteLength,
+        });
+      }
+      return Response.json({
+        service: "loopty-wasm-edge-llm",
+        wasmBytes: meta.wasmBytes ?? 0,
+        simdOpcodeCount: meta.simdOpcodeCount ?? 0,
+        endpoints: ["GET /health", "POST /forward"],
+      });
+    },
+  };
 }
 """
 
@@ -789,7 +1097,11 @@ def serialize_model_weights(model: dict[str, Any]) -> tuple[bytes, dict[str, Any
 
 
 def forward_wasm_v8(
-    mod: WasmModule, model: dict[str, Any], token_ids: list[int]
+    mod: WasmModule,
+    model: dict[str, Any],
+    token_ids: list[int],
+    *,
+    use_gen2: bool = True,
 ) -> tuple[np.ndarray, float]:
     """Execute full multi-layer Transformer decoding LIVE inside V8 (Node.js)."""
     node_bin = shutil.which("node") or shutil.which("bun")
@@ -809,6 +1121,7 @@ def forward_wasm_v8(
         engine_path.write_text(_build_engine_js())
         weights_path.write_bytes(weights_bin)
         manifest_path.write_text(json.dumps(manifest))
+        use_gen2_js = "true" if use_gen2 else "false"
         driver_path.write_text(
             f"""\
 import {{ readFileSync, writeFileSync }} from "node:fs";
@@ -820,7 +1133,8 @@ const manifest = JSON.parse(readFileSync({str(manifest_path)!r}, "utf8"));
 const tokens = {json.dumps(token_ids)};
 
 const {{ instance }} = await WebAssembly.instantiate(wasmBytes, {{}});
-const engine = new EdgeLLMEngine(instance, manifest.config);
+const opts = {{ useGen2: {use_gen2_js} }};
+const engine = new EdgeLLMEngine(instance, manifest.config, opts);
 engine.loadFromBinary(weightsBin, manifest);
 
 const t0 = performance.now();
@@ -848,109 +1162,30 @@ def export_cloudflare_worker(
     mod: WasmModule,
     model: dict[str, Any] | None = None,
 ) -> dict[str, Path]:
-    """Export a ready-to-deploy Cloudflare Worker bundle (``wrangler.toml``,
-    ``worker.js``, ``engine.mjs``, ``edge_llm.wasm``, and optional tiny demo weights).
-    """
+    """Export a Cloudflare ``workerd`` ``CompiledWasm`` Worker bundle."""
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
     saved = mod.save(target, name="edge_llm")
     engine_path = target / "engine.mjs"
     engine_path.write_text(_build_engine_js())
 
+    meta = {
+        "wasmBytes": mod.size_bytes,
+        "simd128": mod.simd128,
+        "simdOpcodeCount": mod.simd_opcode_count,
+        "dotI16x8Count": mod.simd_opcode_breakdown.get("i32x4.dot_i16x8_s", 0),
+        "kernels": sorted(mod.exports),
+    }
     worker_path = target / "worker.js"
     worker_path.write_text(
         f"""\
-// Ready-to-deploy Cloudflare Worker running Loopty's {mod.size_bytes}-byte
-// verified WebAssembly SIMD128 Edge-LLM ({mod.simd_opcode_count} v128 ops).
+// Ready-to-deploy Cloudflare Worker (workerd CompiledWasm)
+// Loopty Wasm SIMD128 Edge-LLM ({mod.size_bytes} B, {mod.simd_opcode_count} v128 ops)
 
-import {{ EdgeLLMEngine }} from "./engine.mjs";
+import wasmModule from "./edge_llm.wasm";
+import {{ createEdgeLLMWorker }} from "./engine.mjs";
 
-async function resolveWasm(env) {{
-  if (env && env.WASM_MODULE) return env.WASM_MODULE;
-  if (typeof process !== "undefined" && process.versions && process.versions.node) {{
-    const {{ readFile }} = await import("node:fs/promises");
-    return readFile(new URL("./edge_llm.wasm", import.meta.url));
-  }}
-  const mod = await import("./edge_llm.wasm");
-  return mod.default ?? mod;
-}}
-
-export async function createEngine(weightsBuffer, manifest, wasmSource) {{
-  const src = wasmSource || (await resolveWasm({{}}));
-  let instance;
-  if (src instanceof WebAssembly.Module) {{
-    instance = await WebAssembly.instantiate(src, {{}});
-  }} else {{
-    const res = await WebAssembly.instantiate(src, {{}});
-    instance = res.instance;
-  }}
-  const engine = new EdgeLLMEngine(instance, manifest.config);
-  engine.loadFromBinary(weightsBuffer, manifest);
-  return engine;
-}}
-
-let cachedEngine = null;
-
-export default {{
-  async fetch(request, env = {{}}, ctx = {{}}) {{
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") {{
-      return Response.json({{
-        status: "ok",
-        engine: "loopty-wasm-edge-llm",
-        wasmBytes: {mod.size_bytes},
-        simd128: {str(mod.simd128).lower()},
-        simdOpcodeCount: {mod.simd_opcode_count},
-        kernels: {json.dumps(sorted(mod.exports))},
-        cfWorkerMemoryLimitMB: 128,
-      }});
-    }}
-    if (request.method === "POST" && url.pathname === "/forward") {{
-      const body = await request.json();
-      const tokens = body.tokens || [1, 2, 3];
-      if (!cachedEngine && env && env.WEIGHTS_BIN && env.MANIFEST) {{
-        cachedEngine = await createEngine(
-          env.WEIGHTS_BIN,
-          env.MANIFEST,
-          await resolveWasm(env)
-        );
-      }}
-      if (!cachedEngine) {{
-        return Response.json(
-          {{ error: "Model weights not bound in env (bind R2/KV)" }},
-          {{ status: 503 }}
-        );
-      }}
-      const t0 = performance.now();
-      let logits = null;
-      for (let i = 0; i < tokens.length; i++) {{
-        logits = cachedEngine.forwardToken(tokens[i], i);
-      }}
-      const elapsedMs = performance.now() - t0;
-      let topToken = 0;
-      let topVal = -Infinity;
-      for (let i = 0; i < logits.length; i++) {{
-        if (logits[i] > topVal) {{
-          topVal = logits[i];
-          topToken = i;
-        }}
-      }}
-      return Response.json({{
-        tokensProcessed: tokens.length,
-        nextToken: topToken,
-        topLogit: topVal,
-        elapsedMs,
-        memoryBytes: cachedEngine.memory.buffer.byteLength,
-      }});
-    }}
-    return Response.json({{
-      service: "loopty-wasm-edge-llm",
-      wasmBytes: {mod.size_bytes},
-      simdOpcodeCount: {mod.simd_opcode_count},
-      endpoints: ["GET /health", "POST /forward"],
-    }});
-  }},
-}};
+export default createEdgeLLMWorker(wasmModule, {json.dumps(meta)});
 """
     )
 
@@ -994,7 +1229,7 @@ enabled = true
 
 
 def verification_summary() -> dict[str, int]:
-    """Count lanky/Loopty obligation statuses across all 7 kernels & schedules."""
+    """Count lanky/Loopty obligation statuses across all 10 kernels & schedules."""
     counts: Counter[str] = Counter()
     for fn in ALL_KERNELS:
         for fact in facts_for(fn.term):
@@ -1011,8 +1246,9 @@ def benchmark_model_layer(
     cfg: ModelConfig,
     *,
     seq_len: int = 64,
-    warmup: int = 5,
-    iters: int = 30,
+    warmup: int = 10,
+    iters: int = 100,
+    use_gen2: bool = True,
 ) -> dict[str, Any]:
     """Measure live V8 SIMD128 vs scalar latency for one full Transformer layer."""
     rng = np.random.default_rng(123)
@@ -1028,56 +1264,79 @@ def benchmark_model_layer(
     w_norm = np.ones(dim, dtype=np.float32)
     x_blk = x.reshape(nb_dim, QBLOCK)
     h_blk = rng.standard_normal((nb_hid, QBLOCK)).astype(np.float32)
+    xq_d, xs_d = quantize_vec_q8_0(x)
+    xq_h, xs_h = quantize_vec_q8_0(h_blk.reshape(-1))
 
-    def bench_proj(m: int, nb: int, x_in: np.ndarray) -> tuple[float, float]:
+    def bench_proj(
+        m: int, nb: int, x_in: np.ndarray, xq: np.ndarray, xs: np.ndarray
+    ) -> tuple[float, float]:
         w_sc = (rng.standard_normal((m, nb)) * 0.02).astype(np.float32)
         if cfg.quant == "q4":
             wq = rng.integers(0, 256, size=(m, nb, Q4_BYTES), dtype=np.uint8)
-            _, ms_s = mod_simd.benchmark(
-                "q4_gemv",
-                warmup=warmup,
-                iters=iters,
-                w_q4=wq,
-                w_scale=w_sc,
-                x=x_in,
-                out=np.zeros(m, dtype=np.float32),
-            )
-            _, ms_0 = mod_scalar.benchmark(
-                "q4_gemv",
-                warmup=warmup,
-                iters=iters,
-                w_q4=wq,
-                w_scale=w_sc,
-                x=x_in,
-                out=np.zeros(m, dtype=np.float32),
+            kname = "q4_q8_gemv" if use_gen2 else "q4_gemv"
+            kw = (
+                {"w_q4": wq, "w_scale": w_sc, "x_q": xq, "x_scale": xs}
+                if use_gen2
+                else {"w_q4": wq, "w_scale": w_sc, "x": x_in}
             )
         else:
             wq = rng.integers(-127, 128, size=(m, nb, QBLOCK), dtype=np.int8)
-            _, ms_s = mod_simd.benchmark(
-                "q8_gemv",
-                warmup=warmup,
-                iters=iters,
-                w_q=wq,
-                w_scale=w_sc,
-                x=x_in,
-                out=np.zeros(m, dtype=np.float32),
+            kname = "q8_q8_gemv" if use_gen2 else "q8_gemv"
+            kw = (
+                {"w_q": wq, "w_scale": w_sc, "x_q": xq, "x_scale": xs}
+                if use_gen2
+                else {"w_q": wq, "w_scale": w_sc, "x": x_in}
             )
-            _, ms_0 = mod_scalar.benchmark(
-                "q8_gemv",
-                warmup=warmup,
-                iters=iters,
-                w_q=wq,
-                w_scale=w_sc,
-                x=x_in,
-                out=np.zeros(m, dtype=np.float32),
-            )
+        _, ms_s = mod_simd.benchmark(
+            kname, warmup=warmup, iters=iters, out=np.zeros(m, dtype=np.float32), **kw
+        )
+        _, ms_0 = mod_scalar.benchmark(
+            kname, warmup=warmup, iters=iters, out=np.zeros(m, dtype=np.float32), **kw
+        )
         return ms_s, ms_0
 
-    # Measure each distinct op shape once and weight by exact per-layer count
-    q_s, q_0 = bench_proj(dim, nb_dim, x_blk)  # q_proj & o_proj (x2)
-    kv_s, kv_0 = bench_proj(cfg.kv_dim, nb_dim, x_blk)  # k_proj & v_proj (x2)
-    gu_s, gu_0 = bench_proj(hidden, nb_dim, x_blk)  # gate_proj & up_proj (x2)
-    dn_s, dn_0 = bench_proj(dim, nb_hid, h_blk)  # down_proj (x1)
+    q_s, q_0 = bench_proj(dim, nb_dim, x_blk, xq_d, xs_d)
+    kv_s, kv_0 = bench_proj(cfg.kv_dim, nb_dim, x_blk, xq_d, xs_d)
+    gu_s, gu_0 = bench_proj(hidden, nb_dim, x_blk, xq_d, xs_d)
+    dn_s, dn_0 = bench_proj(dim, nb_hid, h_blk, xq_h, xs_h)
+
+    quant_s = quant_0 = 0.0
+    if use_gen2:
+        _, qd_s = mod_simd.benchmark(
+            "quantize_q8_vec",
+            warmup=warmup,
+            iters=iters,
+            x=x_blk,
+            x_scale=np.zeros(nb_dim, dtype=np.float32),
+            x_q=np.zeros((nb_dim, QBLOCK), dtype=np.int8),
+        )
+        _, qd_0 = mod_scalar.benchmark(
+            "quantize_q8_vec",
+            warmup=warmup,
+            iters=iters,
+            x=x_blk,
+            x_scale=np.zeros(nb_dim, dtype=np.float32),
+            x_q=np.zeros((nb_dim, QBLOCK), dtype=np.int8),
+        )
+        _, qh_s = mod_simd.benchmark(
+            "quantize_q8_vec",
+            warmup=warmup,
+            iters=iters,
+            x=h_blk,
+            x_scale=np.zeros(nb_hid, dtype=np.float32),
+            x_q=np.zeros((nb_hid, QBLOCK), dtype=np.int8),
+        )
+        _, qh_0 = mod_scalar.benchmark(
+            "quantize_q8_vec",
+            warmup=warmup,
+            iters=iters,
+            x=h_blk,
+            x_scale=np.zeros(nb_hid, dtype=np.float32),
+            x_q=np.zeros((nb_hid, QBLOCK), dtype=np.int8),
+        )
+        # 3 dim-quantizations (attn_in, attn_out, ffn_in) + 1 hidden-quantization
+        quant_s = 3 * qd_s + qh_s
+        quant_0 = 3 * qd_0 + qh_0
 
     _, rms_s = mod_simd.benchmark(
         "rmsnorm",
@@ -1143,14 +1402,19 @@ def benchmark_model_layer(
         out=np.zeros((n_heads, hd), dtype=np.float32),
     )
 
-    layer_simd_ms = 2 * q_s + 2 * kv_s + 2 * gu_s + dn_s + 2 * rms_s + swi_s + att_s
-    layer_scal_ms = 2 * q_0 + 2 * kv_0 + 2 * gu_0 + dn_0 + 2 * rms_0 + swi_0 + att_0
+    layer_simd_ms = (
+        2 * q_s + 2 * kv_s + 2 * gu_s + dn_s + 2 * rms_s + swi_s + att_s + quant_s
+    )
+    layer_scal_ms = (
+        2 * q_0 + 2 * kv_0 + 2 * gu_0 + dn_0 + 2 * rms_0 + swi_0 + att_0 + quant_0
+    )
     tok_simd_ms = layer_simd_ms * cfg.n_layers
     tok_scal_ms = layer_scal_ms * cfg.n_layers
 
     return {
         "model": cfg.name,
         "quant": cfg.quant.upper(),
+        "mode": "gen2_i32x4_dot" if use_gen2 else "gen1_fp32_deq",
         "n_layers": cfg.n_layers,
         "seq_len": seq_len,
         "layer_simd_ms": layer_simd_ms,
@@ -1176,47 +1440,49 @@ def main() -> None:
         "--export-worker",
         type=Path,
         default=None,
-        help="Export a ready-to-deploy Cloudflare Worker bundle to this directory.",
+        help="Export a Cloudflare workerd CompiledWasm Worker bundle to this dir.",
     )
     args = parser.parse_args()
 
     print("=" * 74)
-    print("Loopty -> Standalone WebAssembly SIMD128 Edge-LLM Showcase")
+    print("Loopty -> Standalone WebAssembly SIMD128 Gen-2 Edge-LLM Showcase")
     print("=" * 74)
 
-    # 1. Formal verification ledger
     v_counts = verification_summary()
     refuted = v_counts.get("REFUTED", 0)
-    print(f"\n[1] Lanky / Loopty formal verification across 7 kernels: {v_counts}")
+    print(f"\n[1] Lanky / Loopty formal verification across 10 kernels: {v_counts}")
     assert refuted == 0, f"Unexpected REFUTED obligations: {v_counts}"
 
-    # 2. Compile all 7 kernels into ONE standalone .wasm binary (SIMD128 vs Scalar)
-    mod_simd = compile_edge_llm_wasm(simd128=True, fast_math=True)
-    mod_scalar = compile_edge_llm_wasm(simd128=False, fast_math=True)
-    top_ops = dict(list(mod_simd.simd_opcode_breakdown.items())[:8])
-    print("\n[2] Standalone .wasm binary (all 7 Transformer kernels bundled):")
-    kb = mod_simd.size_bytes / 1024
+    mod_simd = compile_edge_llm_wasm(simd128=True, fast_math=True, include_gen1=True)
+    mod_gen2_only = compile_edge_llm_wasm(
+        simd128=True, fast_math=True, include_gen1=False
+    )
+    mod_scalar = compile_edge_llm_wasm(simd128=False, fast_math=True, include_gen1=True)
+    dot_ops = mod_gen2_only.simd_opcode_breakdown.get("i32x4.dot_i16x8_s", 0)
+    top_ops = dict(list(mod_gen2_only.simd_opcode_breakdown.items())[:8])
+    print("\n[2] Standalone .wasm binary (Gen-2 Transformer engine):")
+    kb2 = mod_gen2_only.size_bytes / 1024
     print(
-        f"    SIMD128: {mod_simd.size_bytes:,} B ({kb:.2f} KB) | "
-        f"{mod_simd.simd_opcode_count} v128 ops | toolchain={mod_simd.toolchain}"
+        f"    Gen-2 SIMD128: {mod_gen2_only.size_bytes:,} B ({kb2:.2f} KB) | "
+        f"{mod_gen2_only.simd_opcode_count} v128 ops "
+        f"(i32x4.dot_i16x8_s: {dot_ops}) | toolchain={mod_gen2_only.toolchain}"
     )
     print(
-        f"    Scalar:  {mod_scalar.size_bytes:,} B "
+        f"    Scalar:        {mod_scalar.size_bytes:,} B "
         f"({mod_scalar.size_bytes / 1024:.2f} KB) | "
-        f"{mod_scalar.simd_opcode_count} v128 instructions"
+        f"{mod_scalar.simd_opcode_count} v128 ops"
     )
     print(f"    Top v128 opcodes: {top_ops}")
 
-    # 3. End-to-end multi-layer Transformer live V8 parity vs NumPy
     model = init_random_model(LIVE_TEST_MODEL, seed=7)
     prompt_tokens = [3, 17, 42, 7]
-    ref_logits = forward_numpy(model, prompt_tokens)
-    wasm_logits, v8_ms = forward_wasm_v8(mod_simd, model, prompt_tokens)
+    ref_logits = forward_numpy(model, prompt_tokens, quantize_act=True)
+    wasm_logits, v8_ms = forward_wasm_v8(mod_simd, model, prompt_tokens, use_gen2=True)
     max_err = float(np.max(np.abs(wasm_logits - ref_logits)))
     top_ref = int(np.argmax(ref_logits))
     top_wasm = int(np.argmax(wasm_logits))
     print(
-        f"\n[3] Live V8 WebAssembly end-to-end 2-layer Q4_0 Transformer decode "
+        f"\n[3] Live V8 WebAssembly Gen-2 2-layer Q4_0xQ8_0 decode "
         f"({len(prompt_tokens)} tokens):"
     )
     print(
@@ -1226,13 +1492,18 @@ def main() -> None:
     assert max_err < 1e-4, f"Parity error too high: {max_err}"
     assert top_wasm == top_ref
 
-    # 4. Live V8 SIMD128 vs Scalar benchmark on SmolLM2-135M (Q4_0) & Stories-15M (Q8_0)
-    warmup = 3 if args.quick else 10
-    iters = 10 if args.quick else 50
-    print("\n[4] Live V8 WebAssembly SIMD128 vs Scalar decode benchmarks:")
+    warmup = 5 if args.quick else 15
+    iters = 20 if args.quick else 120
+    print("\n[4] Live V8 WebAssembly Gen-2 SIMD128 vs Scalar decode benchmarks:")
     for cfg in (SMOLLM2_135M, STORIES_15M):
         res = benchmark_model_layer(
-            mod_simd, mod_scalar, cfg, seq_len=64, warmup=warmup, iters=iters
+            mod_simd,
+            mod_scalar,
+            cfg,
+            seq_len=64,
+            warmup=warmup,
+            iters=iters,
+            use_gen2=True,
         )
         mem = res["memory_mb"]
         print(
@@ -1254,9 +1525,10 @@ def main() -> None:
             f"{mem['total_mb']:.1f} MB ({mem['cf_worker_headroom_mb']:.1f} MB free)"
         )
 
-    # 5. Optional Cloudflare Worker export
     if args.export_worker is not None:
-        paths = export_cloudflare_worker(args.export_worker, mod_simd, model=model)
+        paths = export_cloudflare_worker(
+            args.export_worker, mod_gen2_only, model=model
+        )
         print(f"\n[5] Exported Cloudflare Worker bundle to {args.export_worker}:")
         for label, p in paths.items():
             print(f"    {label:10s}: {p} ({p.stat().st_size:,} B)")
