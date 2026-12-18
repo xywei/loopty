@@ -257,3 +257,159 @@ def fuse_producer(
     survive both steps. Multiple uses can duplicate computation.
     """
     return schedule.fuse(producer, consumer, shift=shift).substitute(inline)
+
+
+def _fresh_name(stem: str, taken: set[str]) -> str:
+    candidate = stem
+    suffix = 0
+    while (
+        not candidate.isidentifier()
+        or candidate.startswith("_")
+        or candidate in taken
+    ):
+        candidate = f"{stem}_{suffix}"
+        suffix += 1
+    taken.add(candidate)
+    return candidate
+
+
+def tile_2d_local(
+    schedule: Schedule,
+    *,
+    row: Any,
+    col: Any,
+    reduce: Any,
+    batch: Any = None,
+    a: Any = None,
+    b: Any = None,
+    tile_m: int = 16,
+    tile_n: int = 16,
+    tile_k: int = 16,
+    pad: int | tuple[int, int] = 1,
+    local_a: bool = True,
+    local_b: bool = True,
+) -> Schedule:
+    """Apply verified 2D ``__local`` K-tiled GEMM / reduction scheduling on OpenCL.
+
+    Composes pure public :class:`~loopty.Schedule` steps for standard 2D tiled
+    reductions ``C[m, n] = sum_k A[m, k] * B[k, n]`` (and batched
+    ``C[b, m, n]`` or in-place ``C[m, n] += ...`` loops):
+
+    1. Splits the reduction axis ``reduce`` by ``tile_k`` (and derives a
+       private running accumulator when ``reduce`` is a ``reduce_sum`` handle).
+    2. Tiles ``(row, col)`` by ``(tile_m, tile_n)`` and interchanges the outer
+       reduction block loop above the inner tile loops.
+    3. Stages ``a`` and/or ``b`` into bank-conflict-padded ``__local`` SRAM
+       tiles via :meth:`~loopty.Schedule.cache_local` (with ``pad=(0, pad)``
+       by default).
+    4. Maps work-groups ``(g.0, g.1[, g.2])`` onto ``(col.outer, row.outer[,
+       batch])`` and work-items ``(l.0, l.1)`` onto ``(col.inner, row.inner)``
+       plus coalesced cooperative fills for each staged ``__local`` tile.
+    """
+    if schedule.target != "opencl":
+        raise ValueError(
+            "tile_2d_local requires an OpenCL schedule (target='opencl')"
+        )
+    if any(type(n) is not int or n < 1 for n in (tile_m, tile_n, tile_k)):
+        raise ValueError(
+            "tile_2d_local expects positive integer tile_m, tile_n, and tile_k"
+        )
+    if type(pad) is int:
+        if pad < 0:
+            raise ValueError("tile_2d_local expects non-negative pad")
+        pad_tuple = (0, pad)
+    elif (
+        isinstance(pad, tuple | list)
+        and len(pad) == 2
+        and all(type(p) is int and p >= 0 for p in pad)
+    ):
+        pad_tuple = (pad[0], pad[1])
+    else:
+        raise ValueError(
+            "tile_2d_local expects pad to be a non-negative int or 2-tuple of ints"
+        )
+    for label, handle in (("row", row), ("col", col), ("reduce", reduce)):
+        if not isinstance(handle, Handle):
+            raise TypeError(
+                f"tile_2d_local expects a loop handle for {label}, "
+                f"got {type(handle).__name__}"
+            )
+    if batch is not None and not isinstance(batch, Handle):
+        raise TypeError(
+            f"tile_2d_local expects a loop handle for batch, "
+            f"got {type(batch).__name__}"
+        )
+
+    cache_a = bool(local_a and a is not None)
+    cache_b = bool(local_b and b is not None)
+    if cache_a and tile_k > tile_n:
+        raise ValueError(
+            f"tile_2d_local requires tile_k ({tile_k}) <= tile_n ({tile_n}) "
+            "when staging 'a' into __local memory"
+        )
+    if cache_b and tile_k > tile_m:
+        raise ValueError(
+            f"tile_2d_local requires tile_k ({tile_k}) <= tile_m ({tile_m}) "
+            "when staging 'b' into __local memory"
+        )
+
+    taken = (
+        {n for n, _ in schedule.term.params}
+        | {n for n, _ in schedule.term.temporaries}
+        | set(schedule.term.sizes)
+    )
+
+    is_sum = bool(getattr(reduce, "sums", False))
+    acc_handle: Any = None
+    if is_sum:
+        acc_name = _fresh_name("acc", taken)
+        s = schedule.split(reduce, tile_k).running(reduce.outer, keep=acc_name)
+        acc_handle = getattr(s, acc_name)
+        s = s.tile(row, col, tile_m, tile_n).interchange(reduce.outer, row.inner)
+    else:
+        s = (
+            schedule.tile(row, col, tile_m, tile_n)
+            .split(reduce, tile_k)
+            .interchange(reduce.outer, row.inner)
+        )
+
+    cached_names: list[str] = []
+    if cache_a:
+        a_stem = getattr(a, "name", "a")
+        a_loc_name = _fresh_name(f"{a_stem}_loc", taken)
+        s = s.cache_local(a, at=reduce.outer, name=a_loc_name, pad=pad_tuple)
+        cached_names.append(a_loc_name)
+    if cache_b:
+        b_stem = getattr(b, "name", "b")
+        b_loc_name = _fresh_name(f"{b_stem}_loc", taken)
+        s = s.cache_local(b, at=reduce.outer, name=b_loc_name, pad=pad_tuple)
+        cached_names.append(b_loc_name)
+
+    if acc_handle is not None:
+        s = s.contract(acc_handle, memory="private")
+
+    tag_map: dict[Any, str] = {
+        col.outer: "g.0",
+        row.outer: "g.1",
+        col.inner: "l.0",
+        row.inner: "l.1",
+    }
+    if batch is not None:
+        tag_map[batch] = "g.2"
+
+    for loc_name in cached_names:
+        loc_handle = getattr(s, loc_name)
+        axes = s.windows[loc_name].placement.names
+        if len(axes) == 2:
+            # Map the innermost (unit-stride) tile axis onto l.0 for coalescing.
+            tag_map[getattr(loc_handle, axes[0])] = "l.1"
+            tag_map[getattr(loc_handle, axes[1])] = "l.0"
+        elif len(axes) == 1:
+            tag_map[getattr(loc_handle, axes[0])] = "l.0"
+        else:
+            raise ValueError(
+                f"tile_2d_local expected a 1D or 2D local tile for {loc_name}, "
+                f"got axes {axes}"
+            )
+
+    return s.tag(tag_map)

@@ -12928,8 +12928,9 @@ class Schedule:
                     from loopty.named import aff_from_expr
 
                     sp = fill_check_dom.get_space()
+                    local_sp = isl.LocalSpace.from_space(sp)
                     idx_aff = aff_from_expr(sp, f_idx_expr)
-                    lo_set = idx_aff.ge_set(isl.Aff.zero_on_domain(sp.domain()))
+                    lo_set = idx_aff.ge_set(isl.Aff.zero_on_domain(local_sp))
                     hi_aff = aff_from_expr(sp, dim_len)
                     hi_set = idx_aff.lt_set(hi_aff)
                     inb = lo_set.intersect(hi_set)
@@ -13359,6 +13360,13 @@ class Schedule:
         other._order = new_order
         other._deps = tuple(widened_deps)
         other._deps_total = new_total
+        if extra_orig > 0 and self._updates:
+            other._updates = tuple(
+                dataclasses.replace(
+                    d, relation=_widen_map(d.relation, extra_orig, extra_orig)
+                )
+                for d in self._updates
+            )
         other._windows = {**self._windows, cache_name: win}
         other._lowering = dataclasses.replace(
             self._lowering,
@@ -17800,7 +17808,13 @@ def _prepare_opencl_local(kernel: Any) -> Any:
         return None
 
     # Pass 1: detach local-tagged inames nested under sequential loops when
-    # multiple inames share that local axis.
+    # multiple inames share that local axis, or partial-tile local inames above
+    # a sequential loop in a kernel with __local memory so every work-item
+    # reaches barriers uniformly.
+    has_local_temps = any(
+        tv.address_space == lp.AddressSpace.LOCAL
+        for tv in entry.temporary_variables.values()
+    )
     axis_members: dict[int, list[str]] = {}
     for iname, ax in local_axes.items():
         axis_members.setdefault(ax, []).append(iname)
@@ -17810,7 +17824,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
         if len(members) > 1
         for iname in members
     }
-    if multi_local:
+    if multi_local or (has_local_temps and local_axes):
         parents = entry.parents_per_domain()
         assumptions = as_isl_set(entry.assumptions)
         domains = [as_isl(d) for d in entry.domains]
@@ -17828,12 +17842,34 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                 cur = parents[cur]
             return False
 
+        def _has_seq_descendant(dom_idx: int) -> bool:
+            if any(
+                n not in hw_inames
+                for n in domains[dom_idx].get_var_names(isl.dim_type.set)
+            ):
+                return True
+            for d_j in range(len(domains)):
+                cur = parents[d_j]
+                while cur is not None:
+                    if cur == dom_idx:
+                        d_inames = set(domains[d_j].get_var_names(isl.dim_type.set))
+                        if any(n not in hw_inames for n in d_inames):
+                            return True
+                        break
+                    cur = parents[cur]
+            return False
+
         updated_domains: list[Any] = []
         for dom_i, dom in enumerate(domains):
             set_names = list(dom.get_var_names(isl.dim_type.set))
-            candidates = [n for n in set_names if n in multi_local]
+            candidates = [n for n in set_names if n in local_axes]
             seq_anc = _has_seq_ancestor(dom_i)
-            detach = [n for n in candidates if seq_anc]
+            seq_desc = has_local_temps and _has_seq_descendant(dom_i)
+            detach = [
+                n
+                for n in candidates
+                if (n in multi_local and seq_anc) or seq_desc
+            ]
             if not detach:
                 updated_domains.append(dom)
                 continue
@@ -17867,6 +17903,11 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                         .upper_bound_val(isl.dim_type.set, loc_pos, hi)
                     )
                     extra = full_ctx.gist(box_full).coalesce()
+                    if (
+                        not (loc in multi_local and seq_anc)
+                        and extra.plain_is_universe()
+                    ):
+                        continue
                     conds: list[Any] = []
                     if not extra.plain_is_universe():
                         bsets = extra.get_basic_sets()
@@ -18100,13 +18141,13 @@ def _prepare_opencl_local(kernel: Any) -> Any:
 
     # Pass 2: replicate private-only instructions onto missing local axes.
     wg_size: dict[int, int] = {}
+    can_replicate = True
     for iname, ax in local_axes.items():
         bnds = _const_local_bounds(iname)
         if bnds is None or bnds[0] != 0:
-            return kernel
+            can_replicate = False
+            break
         wg_size[ax] = max(wg_size.get(ax, 0), bnds[1])
-    if not wg_size:
-        return kernel
 
     def _priv_only(insn: Any) -> bool:
         assignees = insn.assignee_var_names()
@@ -18119,48 +18160,188 @@ def _prepare_opencl_local(kernel: Any) -> Any:
         )
 
     need_rep: list[tuple[int, set[int]]] = []
-    for idx_i, insn in enumerate(entry.instructions):
-        used = {
-            local_axes[n]
-            for n in (set(insn.within_inames) | set(insn.reduction_inames()))
-            if n in local_axes
-        }
-        missing_ax = set(wg_size) - used
-        if not missing_ax:
-            continue
-        if not _priv_only(insn):
-            return kernel
-        need_rep.append((idx_i, missing_ax))
-    if not need_rep:
+    if can_replicate and wg_size:
+        for idx_i, insn in enumerate(entry.instructions):
+            used = {
+                local_axes[n]
+                for n in (set(insn.within_inames) | set(insn.reduction_inames()))
+                if n in local_axes
+            }
+            missing_ax = set(wg_size) - used
+            if not missing_ax:
+                continue
+            if not _priv_only(insn):
+                need_rep = []
+                break
+            need_rep.append((idx_i, missing_ax))
+    if need_rep:
+        vng = entry.get_var_name_generator()
+        rep_inames: dict[int, str] = {}
+        rep_domains: list[Any] = []
+        for ax in sorted({ax for _, axes in need_rep for ax in axes}):
+            rname = vng(f"_rep_l{ax}")
+            rep_inames[ax] = rname
+            rep_domains.append(
+                isl.BasicSet(f"{{ [{rname}] : 0 <= {rname} < {wg_size[ax]} }}")
+            )
+        rep_map = dict(need_rep)
+        new_insns = []
+        for idx_i, insn in enumerate(entry.instructions):
+            missing_ax = rep_map.get(idx_i)
+            if missing_ax:
+                extra_inames = frozenset(rep_inames[ax] for ax in missing_ax)
+                insn = insn.copy(within_inames=insn.within_inames | extra_inames)
+            new_insns.append(insn)
+        entry = with_domains(
+            entry,
+            [*domains_of(entry), *rep_domains],
+            instructions=new_insns,
+        )
+        kernel = kernel.with_kernel(entry)
+        kernel = lp.tag_inames(
+            kernel, {rname: f"l.{ax}" for ax, rname in rep_inames.items()}
+        )
+
+    return _collapse_private_hw_axes(kernel)
+
+
+def _collapse_private_hw_axes(kernel: Any) -> Any:
+    """Collapse OpenCL ``__private`` temporary axes indexed solely by hw axes.
+
+    Each OpenCL work-item has its own private address space, and every iname
+    tagged with ``LocalInameTag`` or ``GroupInameTag`` is constant within one
+    work-item. If every access to a ``PRIVATE`` temporary uses the same
+    work-item-constant expression along an axis (no sequential/reduction loop
+    variables), that axis only ever touches one cell per work-item and can be
+    collapsed to extent ``1`` (index ``0``) to keep accumulators in registers.
+    """
+    from loopy.kernel.data import GroupInameTag, LocalInameTag, ValueArg
+    from loopy.symbolic import SubstitutionMapper, get_dependencies
+    from pymbolic.mapper.substitutor import make_subst_func
+
+    entry = kernel.default_entrypoint
+    hw_inames: set[str] = set()
+    for iname in entry.all_inames():
+        if entry.iname_tags_of_type(
+            iname, (LocalInameTag, GroupInameTag)
+        ):
+            hw_inames.add(iname)
+    if not hw_inames:
         return kernel
 
-    vng = entry.get_var_name_generator()
-    rep_inames: dict[int, str] = {}
-    rep_domains: list[Any] = []
-    for ax in sorted({ax for _, axes in need_rep for ax in axes}):
-        rname = vng(f"_rep_l{ax}")
-        rep_inames[ax] = rname
-        rep_domains.append(
-            isl.BasicSet(f"{{ [{rname}] : 0 <= {rname} < {wg_size[ax]} }}")
+    param_names = {
+        arg.name for arg in entry.args if isinstance(arg, ValueArg)
+    }
+    allowed_vars = hw_inames | param_names
+
+    candidates = {
+        tname: tv
+        for tname, tv in entry.temporary_variables.items()
+        if tv.address_space == lp.AddressSpace.PRIVATE
+        and tv.initializer is None
+        and tv.base_storage is None
+        and isinstance(tv.shape, tuple)
+        and len(tv.shape) >= 1
+        and any(ext != 1 for ext in tv.shape)
+    }
+    if not candidates:
+        return kernel
+
+    accesses: dict[str, list[tuple[Any, ...]]] = {name: [] for name in candidates}
+
+    def _collect(node: Any) -> None:
+        if isinstance(node, prim.Subscript):
+            if (
+                isinstance(node.aggregate, prim.Variable)
+                and node.aggregate.name in accesses
+            ):
+                accesses[node.aggregate.name].append(node.index_tuple)
+            for ix in node.index_tuple:
+                _collect(ix)
+            return
+        if isinstance(node, lp.Reduction):
+            _collect(node.expr)
+            return
+        if isinstance(node, prim.ExpressionNode):
+            for f in dataclasses.fields(node):
+                _collect(getattr(node, f.name))
+        elif isinstance(node, tuple | list):
+            for item in node:
+                _collect(item)
+
+    for insn in entry.instructions:
+        if isinstance(insn, lp.Assignment):
+            _collect(insn.assignee)
+            _collect(insn.expression)
+        for pred in insn.predicates:
+            _collect(pred)
+
+    collapse_map: dict[str, set[int]] = {}
+    for tname, tv in candidates.items():
+        subs = accesses[tname]
+        ndim = len(tv.shape)
+        if not subs or any(len(ix_t) != ndim for ix_t in subs):
+            continue
+        collapsible: set[int] = set()
+        for ax_i in range(ndim):
+            if tv.shape[ax_i] == 1:
+                continue
+            first_ix = subs[0][ax_i]
+            if not all(ix_t[ax_i] == first_ix for ix_t in subs[1:]):
+                continue
+            deps = get_dependencies(first_ix)
+            if deps and deps <= allowed_vars and (deps & hw_inames):
+                collapsible.add(ax_i)
+        if collapsible:
+            collapse_map[tname] = collapsible
+
+    if not collapse_map:
+        return kernel
+
+    class _RewritePrivateSub(SubstitutionMapper):
+        def map_subscript(self, expr: Any) -> Any:
+            if (
+                isinstance(expr.aggregate, prim.Variable)
+                and expr.aggregate.name in collapse_map
+            ):
+                axes_to_drop = collapse_map[expr.aggregate.name]
+                new_ix = tuple(
+                    0 if i in axes_to_drop else self.rec(ix)
+                    for i, ix in enumerate(expr.index_tuple)
+                )
+                return prim.Subscript(
+                    expr.aggregate,
+                    new_ix[0] if len(new_ix) == 1 else new_ix,
+                )
+            return super().map_subscript(expr)
+
+    rewriter = _RewritePrivateSub(make_subst_func({}))
+    new_temps = dict(entry.temporary_variables)
+    for tname, axes_to_drop in collapse_map.items():
+        tv = new_temps[tname]
+        new_shape = tuple(
+            1 if i in axes_to_drop else ext for i, ext in enumerate(tv.shape)
         )
-    rep_map = dict(need_rep)
+        new_temps[tname] = tv.copy(shape=new_shape, dim_tags=None)
+
     new_insns = []
-    for idx_i, insn in enumerate(entry.instructions):
-        missing_ax = rep_map.get(idx_i)
-        if missing_ax:
-            extra_inames = frozenset(rep_inames[ax] for ax in missing_ax)
-            insn = insn.copy(within_inames=insn.within_inames | extra_inames)
-        new_insns.append(insn)
-    entry = with_domains(
-        entry,
-        [*domains_of(entry), *rep_domains],
+    for insn in entry.instructions:
+        if isinstance(insn, lp.Assignment):
+            new_insns.append(
+                insn.copy(
+                    assignee=rewriter(insn.assignee),
+                    expression=rewriter(insn.expression),
+                    predicates=frozenset(rewriter(p) for p in insn.predicates),
+                )
+            )
+        else:
+            new_insns.append(insn)
+
+    new_entry = entry.copy(
+        temporary_variables=new_temps,
         instructions=new_insns,
     )
-    kernel = kernel.with_kernel(entry)
-    kernel = lp.tag_inames(
-        kernel, {rname: f"l.{ax}" for ax, rname in rep_inames.items()}
-    )
-    return kernel
+    return kernel.with_kernel(new_entry)
 
 
 def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:

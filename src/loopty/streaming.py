@@ -1059,29 +1059,56 @@ def running_term(
             nothing = _replaced(nothing, target, 0.0)
         from loopty.hypotheses import substitute
 
+        # When ``missing`` is a pure parameter-guarded slice of ``stmt.domain``
+        # (e.g., an empty reduction dimension ``K == 0``) AND ``walk`` appends
+        # ``t`` after all of ``loops`` (so every loop in ``loops`` keeps the
+        # exact same enclosing nest in both branches), reuse ``loops`` so
+        # tiling and OpenCL work-group/work-item tags cover both branches
+        # uniformly without orphan loops.
+        stmt_dom_aligned = stmt.domain.align_params(missing.get_space())
+        pure_param_missing = walk == (*loops, t) and missing.is_equal(
+            stmt_dom_aligned.intersect_params(missing.params())
+        )
         for piece in _pieces(missing):
             identifier = _fresh(f"{stmt.id}_no_block", taken)
-            # loops of their own: loopy defines each loop variable once
-            fresh = {loop: _fresh(loop, taken) for loop in loops}
-            for position, loop in enumerate(loops):
-                piece = piece.set_dim_name(isl.dim_type.set, position, fresh[loop])
-            renamed = {old: Var(new) for old, new in fresh.items()}
-            empty.append(
-                dataclasses.replace(
-                    stmt,
-                    id=identifier,
-                    inames=tuple(fresh[loop] for loop in loops),
-                    domain=piece,
-                    assignee=Access(
-                        stmt.assignee.array,
-                        tuple(substitute(i, renamed) for i in stmt.assignee.indices),
-                    ),
-                    expr=substitute(nothing, renamed),
-                    loop_domain=None,
-                    order=(stmt.order[0] if stmt.order else 0, *([0] * len(loops))),
-                    spelled=tuple(spelled.get(loop, loop) for loop in loops),
+            if pure_param_missing:
+                empty.append(
+                    dataclasses.replace(
+                        stmt,
+                        id=identifier,
+                        inames=loops,
+                        domain=piece,
+                        assignee=stmt.assignee,
+                        expr=nothing,
+                        loop_domain=None,
+                        order=(stmt.order[0] if stmt.order else 0, *([0] * len(loops))),
+                        spelled=tuple(spelled.get(loop, loop) for loop in loops),
+                    )
                 )
-            )
+            else:
+                # loops of their own: loopy defines each loop variable once
+                fresh = {loop: _fresh(loop, taken) for loop in loops}
+                for position, loop in enumerate(loops):
+                    piece = piece.set_dim_name(isl.dim_type.set, position, fresh[loop])
+                renamed = {old: Var(new) for old, new in fresh.items()}
+                empty.append(
+                    dataclasses.replace(
+                        stmt,
+                        id=identifier,
+                        inames=tuple(fresh[loop] for loop in loops),
+                        domain=piece,
+                        assignee=Access(
+                            stmt.assignee.array,
+                            tuple(
+                                substitute(i, renamed) for i in stmt.assignee.indices
+                            ),
+                        ),
+                        expr=substitute(nothing, renamed),
+                        loop_domain=None,
+                        order=(stmt.order[0] if stmt.order else 0, *([0] * len(loops))),
+                        spelled=tuple(spelled.get(loop, loop) for loop in loops),
+                    )
+                )
             made.append((identifier, made_by))
     block = stmt.order[0] if stmt.order else 0
     new = [*starts, *steps, *outputs]
