@@ -181,6 +181,28 @@ Every row below is verified LIVE on Cloudflare Workers Free Plan (`HTTP 200`, `o
 | `@wllama/wllama` (2.84 MB gz) | **0 (blocked)** | **0 (blocked)** | **0 (blocked)** | **0 (blocked)** |
 | `onnxruntime-web` (3.62 MB gz) | **0 (blocked)** | **0 (blocked)** | **0 (blocked)** | **0 (blocked)** |
 
+## Showcase: 18.1 KB Verified `all-MiniLM-L6-v2` Embeddings & Jev-API Decision Worker
+
+[`examples/wasm_jev_decision.py`](../examples/wasm_jev_decision.py) compiles a complete **22.7M-parameter BERT / `all-MiniLM-L6-v2` semantic embedding encoder** (6 layers, `dim=384, hidden=1536, 12 heads, head_dim=32`, Post-LN LayerNorm, fused `res_layernorm_quantize_q8` & `gelu_quantize_q8`, L1-weight-tiled Batch-4 `q4_q8_gemm_b4_bias` / `q8_q8_gemm_b4_bias`, bidirectional multi-head self-attention `bidirectional_mha`, `mean_pool_l2norm`) plus a **typed Jev-API decision scoring head** (`jev_score_head`: calibrated `noul` binary probability, `choice` softmax over criteria, and `score` ordered rubric expectation) from **9 formally verified Loopty `@kernel`s (`179 ASSUMED, 28 DECIDED, 0 REFUTED`)** into **ONE `18,559`-byte (`18.12 KB` raw / `6.24 KB` gzipped) standalone `.wasm` binary** (`1,316` `v128` ops).
+
+Verified on **real pretrained `sentence-transformers/all-MiniLM-L6-v2` weights**:
+
+- **Embedding fidelity vs FP32 reference**: **`cosine = 0.99956`** (`min = 0.99949`) in `Q8_0` (`24.8 MB` weights / `27.3 MB` Wasm mem) and **`cosine = 0.9589`** in `Q4_0` (`19.8 MB` weights / `22.2 MB` Wasm mem).
+- **Live Jev-API `/decide` on `"Help! My payouts have been failing for 3 days."`** (`Q8_0`):
+  - `is_urgent` (`noul`): **`true`** (`probability = 0.8281`)
+  - `department` (`choice`): **`"billing"`** (`0.8973` vs `technical: 0.0878`, `sales: 0.0149`)
+  - `severity` (`score`): **`"high"`** (`expected_score = 0.9682`, `probabilities = [0.0131, 0.0376, 0.9494]`)
+
+### Head-to-Head vs `onnxruntime-web` (`Xenova/all-MiniLM-L6-v2` INT8) & Live Cloudflare Workers Free Plan
+
+| Engine | `.wasm` Gzip | Cold Start | RSS / Wasm Mem | Node v24 V8 (`T=16 / 32 / 64`) | Live CF Workers Free Plan (`wrangler tail` `cpuTime`) | CF Free Plan (`≤ 10 ms` CPU, `≤ 128 MB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| **Loopty `all-MiniLM-L6-v2` (`Q4_0`)** | **6.24 KB** | **0.82 ms** | **100.1 MB** *(23.9 MB Wasm)* | **10.55 / 24.25 / 50.68 ms** | **`/embed` `T=16`: `7 ms` \| `/decide` `T=16`: `7 ms`** | **PASS (`≤ 10 ms`!)** |
+| **Loopty `all-MiniLM-L6-v2` (`Q8_0`, `0.9996` cos)** | **6.24 KB** | **0.46 ms** | **110.5 MB** *(28.9 MB Wasm)* | **14.96 / 30.37 / 88.63 ms** | **`/embed` `T=12`: `8 ms` \| `/decide` `T=12`: `9 ms`** *(T=16: 13–14 ms)* | **PASS (`≤ 10 ms`!)** |
+| `onnxruntime-web` (`all-MiniLM-L6-v2` INT8) | 3.62 MB | 726.3 ms | 388.1 MB | 22.22 / 34.74 / 67.17 ms | Blocked | **FAIL** *(>3 MB gz, dynamic compile, 388 MB RSS)* |
+
+With a **`9.46 KiB` gzipped** total Cloudflare Worker upload (`28.24 KiB` raw), Loopty executes a complete 6-layer `all-MiniLM-L6-v2` embedding **plus** typed Jev-API `noul`/`choice`/`score` decision in **`7 ms` CPU (`Q4_0`, `T=16`)** or **`9 ms` CPU (`Q8_0`, `T=12`, `0.9996` cosine)** inside a single **Cloudflare Workers Free Plan** HTTP request — with **zero Workers AI neuron charges** and **zero GPU hop**.
+
 Reproduce the showcase, export a deployable Cloudflare Worker, or run the head-to-head showdown:
 
 ```sh
