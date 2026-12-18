@@ -1,6 +1,6 @@
 # Loopty
 
-[Documentation](https://xywei.github.io/loopty/) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
+[Documentation](https://xywei.github.io/loopty/) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
 
 **Pythonic HPC**
 
@@ -28,8 +28,16 @@ You can [compose recipes](docs/composing.md), generate variants and
 The [interactive table](https://xywei.github.io/loopty/elements.html)
 groups operations by purpose and links each one to its implementation.
 
-Reusable recipes live in `loopty.stdlib`. Search and benchmarking run
-outside the [core package](docs/layers.md).
+Reusable recipes live in `loopty.stdlib`. Benchmarking, device-keyed
+autotuning, code/occupancy inspection, parity verification, and launch tracing
+live in `loopty.tools` (`inspect`, `check_against_native`, `bench`,
+`compare_schedules`, `tune`, `trace_launches`), strictly above the
+[core package](docs/layers.md).
+
+For a one-page cheat sheet of modern v0.10+ patterns (`dims`, `Arr[n, m, T]`,
+`DType`/`Const`, count-free `Ragged("fam")`, `scratch()`, `parallel_for(...,
+device="auto")`, and `Schedule.launch(..., checking_once=...)`), see
+[Canonical Loopty Recipes](docs/idioms.md).
 
 Use the [compilation guide](docs/compilation.md) to inspect how a kernel or
 program maps to device launches.

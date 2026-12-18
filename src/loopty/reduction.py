@@ -137,8 +137,12 @@ class ArgMax(Extreme):
     op: ClassVar[str] = "argmax"
 
 
-def argmin(dom: Any, body: Callable[[Any], Any]) -> Any:
-    """Index of the smallest value of ``body(j)`` over 1-D domain ``dom``.
+def argmin(dom_or_gen: Any, body: Callable[[Any], Any] | None = None) -> Any:
+    """Index of the smallest value over a 1-D domain.
+
+    Accepts either a generator expression ``argmin(expr for j in dom)`` (matching
+    :func:`reduce_sum`, :func:`reduce_min`, and :func:`reduce_max`) or the
+    two-argument form ``argmin(dom, lambda j: expr)``.
 
     Ties are broken deterministically in favour of the first (smallest) index
     using strict ``<``. Supports ``int32``, ``int64``, ``float32``, and
@@ -146,11 +150,17 @@ def argmin(dom: Any, body: Callable[[Any], Any]) -> Any:
     constant ``Fin[0]`` with :class:`ValueError` and complex or boolean bodies
     with :class:`~loopty.TraceError`.
     """
-    return _arg_extreme(dom, body, ArgMin)
+    if body is None:
+        return _arg_extreme_gen(dom_or_gen, ArgMin)
+    return _arg_extreme(dom_or_gen, body, ArgMin)
 
 
-def argmax(dom: Any, body: Callable[[Any], Any]) -> Any:
-    """Index of the largest value of ``body(j)`` over 1-D domain ``dom``.
+def argmax(dom_or_gen: Any, body: Callable[[Any], Any] | None = None) -> Any:
+    """Index of the largest value over a 1-D domain.
+
+    Accepts either a generator expression ``argmax(expr for j in dom)`` (matching
+    :func:`reduce_sum`, :func:`reduce_min`, and :func:`reduce_max`) or the
+    two-argument form ``argmax(dom, lambda j: expr)``.
 
     Ties are broken deterministically in favour of the first (smallest) index
     using strict ``>``. Supports ``int32``, ``int64``, ``float32``, and
@@ -158,7 +168,145 @@ def argmax(dom: Any, body: Callable[[Any], Any]) -> Any:
     constant ``Fin[0]`` with :class:`ValueError` and complex or boolean bodies
     with :class:`~loopty.TraceError`.
     """
-    return _arg_extreme(dom, body, ArgMax)
+    if body is None:
+        return _arg_extreme_gen(dom_or_gen, ArgMax)
+    return _arg_extreme(dom_or_gen, body, ArgMax)
+
+
+def _arg_extreme_gen(gen: Any, node: type[Extreme]) -> Any:
+    """Evaluate or trace generator ``argmin(expr for j in dom)`` / ``argmax(...)``."""
+    from lanky.prelude import FinType
+    from lanky.terms import _drive, _refuse_a_dropped_guard
+
+    name = node.op
+    if isinstance(gen, FinType) or (
+        type(gen).__name__ in ("Dom", "SymDom") and hasattr(gen, "array")
+    ):
+        raise TypeError(
+            f"{name}(dom, body) expects a body callable as its second argument, "
+            f"or pass a generator expression {name}(expr for j in dom)"
+        )
+    if not isinstance(gen, Iterable):
+        raise TypeError(
+            f"{name} expects a generator expression (expr for j in dom) or "
+            f"(dom, body), got {type(gen).__name__}"
+        )
+
+    where = _written(gen)
+    unrolled = _over_a_number(gen)
+    driven = _drive(gen)
+    if driven.binders:
+        from loopty.trace import SymDom, TraceError
+
+        if len(driven.binders) != 1:
+            raise TraceError(
+                f"{name}{where} expects a 1-D Fin[n] or array domain, "
+                f"got {len(driven.binders)} loop binders"
+            )
+        if driven.guard is not None:
+            raise TraceError(
+                f"{name}{where} does not support filtered generators (if ...); "
+                "use where(...) from loopty.math to mask excluded indices"
+            )
+        (_var, domain_obj) = driven.binders[0]
+        if isinstance(domain_obj, SymDom) and domain_obj.pieces is not None:
+            raise TraceError(
+                f"{name} expects a 1-D Fin[n] domain, not union domain "
+                f"{domain_obj.array.name}.dom"
+            )
+        val_expr = driven.body
+        if isinstance(val_expr, bool | np.bool_):
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given truth values"
+            )
+        if isinstance(val_expr, complex | np.complexfloating):
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given complex "
+                "numbers: complex numbers have no order"
+            )
+        return node(driven.binders, val_expr, None)
+
+    _refuse_a_dropped_guard(driven, name)
+    values = list(driven.values)
+    if not values:
+        raise ValueError(f"{name}{where} over empty domain has no value")
+
+    if any(isinstance(v, prim.ExpressionNode) for v in values):
+        return _unrolled_arg_extreme(values, node, unrolled, where)
+
+    is_min = node.op == "argmin"
+    best_idx: int | None = None
+    best_val: Any = None
+    for idx, val in enumerate(values):
+        if isinstance(val, bool | np.bool_):
+            from loopty.trace import TraceError
+
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given truth values"
+            )
+        if isinstance(val, complex | np.complexfloating):
+            from loopty.trace import TraceError
+
+            raise TraceError(
+                f"{name} takes integers or real numbers, and was given complex "
+                "numbers: complex numbers have no order"
+            )
+        if best_idx is None:
+            best_idx = idx
+            best_val = val
+        elif (val < best_val) if is_min else (val > best_val):
+            best_idx = idx
+            best_val = val
+    assert best_idx is not None
+    return best_idx
+
+
+def _unrolled_arg_extreme(
+    values: list[Any],
+    node: type[Extreme],
+    unrolled: tuple[str, int] | None,
+    where: str,
+) -> Any:
+    """Fold constant-extent generator ``argmin`` / ``argmax`` via ``where``."""
+    from loopty.math import where as lp_where
+    from loopty.trace import TraceError, _extreme_kind, current_tracer
+
+    name = node.op
+    tracer = current_tracer()
+    over = f" over {unrolled[0]} in Fin[{unrolled[1]}]" if unrolled else ""
+    for value in values:
+        kind: str | None = None
+        if isinstance(value, bool | np.bool_):
+            kind = "b"
+        elif isinstance(value, complex | np.complexfloating):
+            kind = "c"
+        elif tracer is not None and isinstance(value, prim.ExpressionNode):
+            kind = _extreme_kind(value, tracer)
+        if kind in ("b", "c"):
+            given = "truth values" if kind == "b" else "complex numbers"
+            raise TraceError(
+                f"{name}{over}{where} takes integers or real numbers, and was "
+                f"given {given}"
+            )
+    if len(values) == 1:
+        return np.int64(0)
+    is_min = node.op == "argmin"
+    best_idx: Any = np.int64(0)
+    best_val: Any = values[0]
+    for idx in range(1, len(values)):
+        val = values[idx]
+        better = (val < best_val) if is_min else (val > best_val)
+        best_idx = lp_where(better, np.int64(idx), best_idx)
+        if idx + 1 < len(values):
+            best_val = lp_where(better, val, best_val)
+    if (
+        unrolled is not None
+        and len(values) == unrolled[1]
+        and isinstance(best_idx, prim.ExpressionNode)
+        and tracer is not None
+    ):
+        tracer.unrolled_sum(best_idx, *unrolled)
+    return best_idx
 
 
 def _arg_binder_hint(body: Callable[[Any], Any]) -> str:

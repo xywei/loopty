@@ -857,7 +857,7 @@ def test_one_slot_is_refused_with_the_read_that_sees_it_overwritten(attention):
     stored = "m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:"
     assert stored in message
     assert "isl's choice" in message
-    assert message.endswith("lambda b, h, i, t: t % 2")
+    assert message.splitlines()[0].endswith("lambda b, h, i, t: t % 2")
 
 
 def test_two_slots_keep_every_read(attention):

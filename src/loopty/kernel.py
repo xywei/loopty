@@ -210,6 +210,14 @@ class _Decorated:
     def __init__(
         self, fn: Any, *, _annotation_locals: dict[str, Any] | None = None
     ) -> None:
+        sig = inspect.signature(fn)
+        for pname in sig.parameters:
+            if pname in ("queue", "wait_for"):
+                raise TypeError(
+                    f"{fn.__name__} has a parameter called {pname!r}, which Loopty "
+                    "reserves for compiled/OpenCL launch calls (queue, wait_for). "
+                    "Rename the parameter"
+                )
         self.fn = fn
         functools.update_wrapper(self, fn)
         code = fn.__code__

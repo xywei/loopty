@@ -92,6 +92,17 @@ assert not forbidden_mods.intersection(sys.modules)
 
 
 def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
+    expected_core = {
+        "Bool",
+        "Complex",
+        "Int",
+        "LaunchPlan",
+        "Nat",
+        "Real",
+        "launch_plan",
+    }
+    missing = expected_core - set(loopty.__all__)
+    assert not missing, missing
     removed = {
         "when",
         "RaggedFamily",

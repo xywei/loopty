@@ -1,6 +1,10 @@
 # Quickstart
 
 New to numerical kernels? Start with [your first computation](first.md).
+Looking for a one-page cheat sheet of modern v0.10+ patterns (`dims`,
+`Arr[n, m, T]`, `DType`/`Const`, count-free `Ragged("fam")`, `scratch()`,
+`parallel_for(..., device="auto")`, `Schedule.launch`, and `loopty.tools`)?
+Jump straight to [Canonical Loopty Recipes](idioms.md).
 This guide uses a checkout so you can run the same commands as the
 examples and inspect their output. The [glossary](glossary.md) explains the
 notation as you go.
@@ -49,6 +53,14 @@ The output `y` is an argument because the kernel writes into it.
 row, so `val.dom[r]` gives just the indices for row `r`. This is the
 [fiber](glossary.md#arrays-and-indices) over that row. Its length is `cnt[r]`.
 Each column index has type `Fin[m]`, the index type of `x`.
+
+> **Modern v0.10+ shorthand:** New kernels can omit the explicit `cnt`
+> parameter using count-free `Ragged("csr")` (`col: Arr[n, Ragged("csr"),
+> Fin[m]]`, `val: Arr[n, Ragged("csr"), Real]`) and declare dimensions once
+> with `n, m = dims("n m")`. To parallelize the ragged reduction itself on
+> OpenCL without hitting Loopy's data-dependent-axis limit, use
+> `Schedule(spmv, target="opencl").on_groups(spmv.r).parallel_reduce(spmv.j,
+> device="auto")`. See [Canonical Loopty Recipes](idioms.md).
 
 `reduce_sum` combines the products into one value per row. The separate
 `scan` kernel in the same file keeps every running total. Each step depends

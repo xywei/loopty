@@ -420,6 +420,54 @@ class _MultiPhaseCompiled:
             if name in self._arg_plan.types and offsets in self._arg_plan.dtypes
         }
 
+    @property
+    def contract(self) -> tuple[str, ...]:
+        """The argument contract, a line per argument whose values a call checks."""
+        return tuple(
+            f"{fact.statement} ({fact.status.value})" for fact in self.facts()
+        )
+
+    def facts(self) -> list[Any]:
+        """The argument contract as ledger facts, one per argument checked."""
+        from lanky.ledger import Fact, Status, fact_id
+
+        from loopty.schedule import Schedule, definition_of
+
+        rows = []
+        for name in self._arg_plan.names:
+            properties = self._contract.properties(name)
+            if not properties:
+                continue
+            once = name in self._contract.once
+            how = (
+                "checked on first use of this buffer, assumed unchanged since"
+                if once
+                else "checked on the device at every call"
+            )
+            if isinstance(self._schedule, Schedule):
+                identifier = self._schedule.fact_id("argument", detail=name)
+                at = self._schedule.where
+            else:
+                identifier = fact_id(
+                    "argument",
+                    **definition_of(self._schedule, self._term),
+                    detail=name,
+                )
+                at = self._term.where
+            rows.append(
+                Fact(
+                    id=identifier,
+                    kind="argument",
+                    statement=f"{name}: {', '.join(properties)}, {how}",
+                    status=Status.ASSUMED if once else Status.TESTED,
+                    decided_by=None if once else "contract",
+                    provenance={"target": self._target, "once": once},
+                    where=at,
+                    owner=self._term.name,
+                )
+            )
+        return rows
+
     def checking_once(self, *names: str) -> _MultiPhaseCompiled:
         known = [
             name for name in self._arg_plan.names if self._contract.properties(name)
@@ -664,12 +712,32 @@ class _MultiPhaseCompiled:
         queue: Any,
         *args: Any,
         wait_for: Any = None,
+        checking_once: Any = (),
         auto_events: bool = True,
         **kwargs: Any,
     ) -> Any:
         """Enqueue all phases on ``queue`` and return the final phase's ``cl.Event``."""
-        from loopty.compiled import _bind_positional_args
+        from loopty.compiled import _bind_positional_args, _normalize_checking_once
 
+        once_key = _normalize_checking_once(checking_once)
+        if once_key != ():
+            by_once = self.__dict__.get("_launch_once_cache")
+            if by_once is None:
+                by_once = {}
+                self._launch_once_cache = by_once
+            target = by_once.get(once_key)
+            if target is None:
+                target = (
+                    self.checking_once()
+                    if once_key is True
+                    else self.checking_once(*once_key)
+                )
+                by_once[once_key] = target
+            event = target.launch(
+                queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+            )
+            self.last_event = target.last_event
+            return event
         arguments = _bind_positional_args(
             self._arg_plan.names, args, kwargs, self._term.name
         )
@@ -742,6 +810,63 @@ class _PolymorphicMultiPhaseCompiled:
     @property
     def target(self) -> str:
         return self._target
+
+    def _representative_compiled(self) -> _MultiPhaseCompiled | None:
+        """Return a representative concrete multi-phase runner if available."""
+        import inspect
+
+        with self._lock:
+            if self._cache:
+                return next(reversed(self._cache.values()))
+        type_bindings: dict[Any, Any] = {}
+        for dt in self._source.unbound_type_params:
+            if dt.default is None:
+                return None
+            type_bindings[dt] = dt.default
+        const_vals: dict[str, Any] = {}
+        for cname, (_spec, default) in self._source.unbound_const_params.items():
+            if default is inspect.Parameter.empty:
+                return None
+            const_vals[cname] = default
+        key = (
+            tuple(sorted((dt.name, val) for dt, val in type_bindings.items())),
+            tuple(sorted(const_vals.items())),
+        )
+        with self._lock:
+            runner = self._cache.get(key)
+            if runner is None:
+                spec_plan = self._plan.specialize(type_bindings, **const_vals)
+                runner = _MultiPhaseCompiled(
+                    spec_plan, self._ctx_or_queue, _once=self._once
+                )
+                if self._once_all:
+                    runner = runner.checking_once()
+                self._cache[key] = runner
+            return runner
+
+    def _require_representative(self, attr: str) -> _MultiPhaseCompiled:
+        rep = self._representative_compiled()
+        if rep is None:
+            raise TypeError(
+                f"{self!r} has unbound DType/Const parameters with no default; "
+                f"call .specialize(...) or run it once before accessing {attr}"
+            )
+        return rep
+
+    @property
+    def dtypes(self) -> dict[str, np.dtype]:
+        return self._require_representative(".dtypes").dtypes
+
+    @property
+    def offsets_dtypes(self) -> dict[str, np.dtype]:
+        return self._require_representative(".offsets_dtypes").offsets_dtypes
+
+    @property
+    def contract(self) -> tuple[str, ...]:
+        return self._require_representative(".contract").contract
+
+    def facts(self) -> list[Any]:
+        return self._require_representative(".facts()").facts()
 
     def checking_once(self, *names: str) -> _PolymorphicMultiPhaseCompiled:
         if not names:
@@ -821,12 +946,33 @@ class _PolymorphicMultiPhaseCompiled:
         queue: Any,
         *args: Any,
         wait_for: Any = None,
+        checking_once: Any = (),
         auto_events: bool = True,
         **kwargs: Any,
     ) -> Any:
         """Dispatch to the matching multi-phase runner and return its ``cl.Event``."""
-        from loopty.compiled import _bind_positional_args
+        from loopty.compiled import _bind_positional_args, _normalize_checking_once
 
+        once_key = _normalize_checking_once(checking_once)
+        if once_key != ():
+            with self._lock:
+                by_once = self.__dict__.get("_launch_once_cache")
+                if by_once is None:
+                    by_once = {}
+                    self._launch_once_cache = by_once
+                target = by_once.get(once_key)
+                if target is None:
+                    target = (
+                        self.checking_once()
+                        if once_key is True
+                        else self.checking_once(*once_key)
+                    )
+                    by_once[once_key] = target
+            event = target.launch(
+                queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+            )
+            self.last_event = target.last_event
+            return event
         arguments = _bind_positional_args(
             self._pos_names, args, kwargs, self._source.qualname
         )

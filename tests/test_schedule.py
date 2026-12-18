@@ -68,7 +68,9 @@ def test_tiling_the_stencil_is_rejected_with_a_witness() -> None:
     assert ", read by S0[" in message
     # The sizes the witness was read off at are part of the message: the pair
     # isl picks depends on them, and on whether the hint could be honoured.
-    assert message.endswith("scheduled earlier (at nt=16, nx=16, as hinted)")
+    assert message.splitlines()[0].endswith(
+        "scheduled earlier (at nt=16, nx=16, as hinted)"
+    )
 
     # The witness is a pair of real instances of the term, not a set difference.
     (source_id, source), (sink_id, sink), params = caught.value.witness
@@ -2544,7 +2546,8 @@ def test_a_refused_cast_carries_its_message_as_the_reason() -> None:
     }
     for exc in refusals.values():
         assert exc.fact.status.value == "refuted"
-        assert exc.fact.provenance["reason"] == str(exc)
+        assert exc.fact.provenance["reason"] == exc.summary
+        assert str(exc).splitlines()[0] == exc.summary
         # ``detail`` stays, in the oracle's own words.
         assert exc.fact.provenance["detail"]
     assert refusals["monotone"].fact.provenance["reason"].endswith(
@@ -2678,7 +2681,9 @@ def test_a_dependence_through_a_cell_a_size_names_is_found() -> None:
         "at i="
     )
     assert "both update y[3]" in message
-    assert message.endswith("with atomic(into_the_last.y) before this step")
+    assert message.splitlines()[0].endswith(
+        "with atomic(into_the_last.y) before this step"
+    )
     assert caught.value.fact.kind == "disjoint-writes"
     assert caught.value.fact.status.value == "refuted"
 
@@ -2755,7 +2760,7 @@ def test_a_size_named_like_a_dimension_keeps_its_dependences(
     message = str(caught.value)
     assert message.startswith(f"tag({fn.__name__}.i, 'g.0') illegal: {start}")
     assert cell in message
-    assert message.endswith(end)
+    assert message.splitlines()[0].endswith(end)
     (source_id, _source), (sink_id, _sink), params = caught.value.witness
     assert source_id == sink_id == "S0"
     assert params == {size: 4}

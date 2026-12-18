@@ -463,7 +463,7 @@ def check_against_native(
         _positional_names,
     )
     from loopty.executor import exactness_of_output, process_queue
-    from loopty.launches import _MultiPhaseCompiled
+    from loopty.launches import _MultiPhaseCompiled, _PolymorphicMultiPhaseCompiled
     from loopty.schedule import Schedule
 
     native_fn = _unwrap_native_callable(obj)
@@ -481,7 +481,7 @@ def check_against_native(
         display_name = (
             source.qualname if is_generic else obj.term.name
         )
-    elif isinstance(obj, PolymorphicCompiled):
+    elif isinstance(obj, (PolymorphicCompiled, _PolymorphicMultiPhaseCompiled)):
         target = obj.target
         source = obj._source
         is_generic = True
@@ -528,7 +528,11 @@ def check_against_native(
         type_bindings = infer_type_bindings(
             unbound_types, source._param_dtypes, runtime_args
         )
-        base_sched = obj if isinstance(obj, Schedule) else obj._schedule
+        base_sched = (
+            obj
+            if isinstance(obj, Schedule)
+            else getattr(obj, "_schedule", None) or obj._plan.schedule
+        )
         spec_sched = base_sched.specialize(type_bindings, **const_vals)
         native_fn = _unwrap_native_callable(spec_sched)
 
@@ -576,7 +580,7 @@ def check_against_native(
         term = comp._term
         lowering = comp._lowering
         sched_for_exactness = run_sched
-    elif isinstance(obj, PolymorphicCompiled):
+    elif isinstance(obj, (PolymorphicCompiled, _PolymorphicMultiPhaseCompiled)):
         assert spec_sched is not None
         if target == "opencl":
             got_raw = obj(queue=q, **compiled_args, **const_vals)
@@ -879,14 +883,18 @@ def inspect_schedule(obj: Any, queue: Any = None) -> InspectReport:
         PolymorphicCompiled,
         _choose_wg_tile,
     )
-    from loopty.launches import _MultiPhaseCompiled
+    from loopty.launches import _MultiPhaseCompiled, _PolymorphicMultiPhaseCompiled
     from loopty.schedule import Schedule
 
-    if isinstance(obj, PolymorphicCompiled):
-        raise TypeError(
-            "Cannot inspect an unspecialized PolymorphicCompiled directly; "
-            "call compiled.specialize(...) first."
-        )
+    if isinstance(obj, (PolymorphicCompiled, _PolymorphicMultiPhaseCompiled)):
+        rep = obj._representative_compiled()
+        if rep is None:
+            raise TypeError(
+                f"Cannot inspect an unspecialized {type(obj).__name__} with no "
+                "default DType/Const bindings and no cached calls; call "
+                "compiled.specialize(...) first."
+            )
+        return inspect_schedule(rep, queue=queue)
 
     if isinstance(obj, Compiled):
         return _inspect_tunit(

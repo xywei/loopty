@@ -144,7 +144,7 @@ def test_a_window_too_small_is_refused_with_the_read_and_the_overwrite() -> None
     with pytest.raises(IllegalCast) as caught:
         WINDOWS.fused.contract(WINDOWS.burgers.f, lambda j: j % 2)
     # the reader, the producer and the producer's later instance
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "contract(burgers.f, lambda j: j % 2) illegal: rhs[i] = -(f[i + 1] - "
         f"f[i - 1]) / 2 ({where(WINDOWS.divergence, 'rhs[i] =')}) at i=14 reads "
         f"f[13], which f[j] = 0.5 * u[j] * u[j] ({where(WINDOWS.flux, 'f[j] =')}) "
@@ -288,7 +288,7 @@ def test_a_tag_before_the_window_is_refused_and_one_after_is_checked() -> None:
         "stores v[0, 0, 0] in slot 0 of the window lambda e, a, b: b, which "
         "the same statement at e=1, a=0, b=0"
     ) in str(caught.value)
-    assert str(caught.value).endswith(
+    assert str(caught.value).splitlines()[0].endswith(
         "v is kept in a window over the order this tag drops, one for every "
         "work item since its size is not a number (in global memory on "
         "OpenCL); a window of a number of cells is each work item's own"
@@ -387,7 +387,7 @@ def test_a_window_of_a_size_on_opencl_is_shared_and_a_group_axis_refused() -> No
         "the same statement at e=1, a=0, b=0 would now overwrite with "
         "v[1, 0, 0] first"
     ) in message
-    assert message.endswith(
+    assert message.splitlines()[0].endswith(
         "; weak_derivative.v is kept in a window over the order this tag drops, "
         "one for every work item since its size is not a number (in global "
         "memory on OpenCL); a window of a number of cells is each work item's own"
@@ -424,7 +424,7 @@ def test_a_step_after_the_window_keeps_the_order_of_every_slot() -> None:
         ("monotone", "decided"),
     ]
     agrees(WINDOWS.burgers, WINDOWS.split_after, burgers_inputs())
-    assert WINDOWS.rejected_after_window() == (
+    assert WINDOWS.rejected_after_window().splitlines()[0] == (
         "affine({ flux_S0[j] -> [k = j]; divergence_S0[j] -> [k = 1 + j] }) "
         "illegal: rhs[i] = -(f[i + 1] - f[i - 1]) / 2 "
         f"({where(WINDOWS.divergence, 'rhs[i] =')}) at i=1 reads f[0] from slot "
@@ -591,7 +591,7 @@ def test_a_read_of_the_cell_its_own_instance_stores_sees_the_zeros() -> None:
     halving_line = where(halving, "f[i] = x[i] + f[i // 2]")
     with pytest.raises(IllegalCast) as caught:
         Schedule(halved).contract(halved.f, lambda i: i)
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         f"contract(halved.f, lambda i: i) illegal: f[i] = x[i] + f[i // 2] "
         f"({halving_line}) at i=0 reads f[0], the cell it stores, before it "
         "stores it (at n=1, isl's choice), so the read sees the zeros the array "
@@ -735,7 +735,7 @@ def test_a_window_one_short_is_refused_with_the_window_that_fits() -> None:
         message = str(caught.value)
         # the read is in a sum, and the cell it reads is the one stored
         assert "m_0" not in message
-        assert message.endswith(
+        assert message.splitlines()[0].endswith(
             "; contract(weak_derivative.v) finds the smallest window that keeps "
             "every read, lambda e, a, b: b"
         )
@@ -787,7 +787,9 @@ def test_a_second_reader_further_back_widens_the_window() -> None:
         "0.25 * f[i] "
         f"({where(WINDOWS.divergence_and_lag, 'z[i] =')}) at i=14 reads f[12]"
     )
-    assert str(caught.value).endswith("keeps every read, lambda j: j % 4")
+    assert str(caught.value).splitlines()[0].endswith(
+        "keeps every read, lambda j: j % 4"
+    )
 
 
 @kernel
@@ -819,7 +821,7 @@ def test_a_reader_after_the_fused_loop_leaves_no_window() -> None:
     assert f"y[k] = 2.0 * f[k] ({where(doubled, 'y[k] =')}) at k=0 reads f[0]" in str(
         caught.value
     )
-    assert str(caught.value).endswith(
+    assert str(caught.value).splitlines()[0].endswith(
         "; no window of read_after_the_loop.f is smaller than read_after_the_loop.f in "
         "the order as it stands"
     )
@@ -857,7 +859,7 @@ def test_the_loop_of_a_window_on_a_parallel_axis_is_refused(target, tag) -> None
     )
     with pytest.raises(IllegalCast) as caught:
         on_device.contract(WINDOWS.burgers.f).tag(WINDOWS.burgers.flux.j, tag)
-    assert str(caught.value).endswith(
+    assert str(caught.value).splitlines()[0].endswith(
         "each work item keeps a window of burgers.f of its own, which no other "
         "work item sees"
         if tag in ("l.0", "g.0")
@@ -1016,7 +1018,7 @@ def test_a_window_of_a_triangle_its_recurrence_reads_keeps_one_box() -> None:
 def test_a_window_the_recurrence_reads_past_is_refused_with_the_read() -> None:
     copy = where(WINDOWS.triangle, "R[i, a, b] = c[i, a, b]")
     recurrence = where(WINDOWS.triangle, "R[i, a, b] = -R[i, a - 2, b + 2]")
-    assert WINDOWS.rejected_row() == (
+    assert WINDOWS.rejected_row().splitlines()[0] == (
         "contract(triangles.R, lambda i, a, b: b) illegal: R[i, a, b] = "
         "-R[i, a - 2, b + "
         f"2] ({recurrence}) at i=2, a=3, b=0 reads R[2, 1, 2], which R[i, a, b] = "
@@ -1053,7 +1055,7 @@ def test_each_work_item_keeps_its_own_window_of_a_number_of_cells() -> None:
         WINDOWS.one_triangle.tag({box: "g.0", WINDOWS.triangles.triangle.b: "l.0"})
     copy = where(WINDOWS.triangle, "R[i, a, b] = c[i, a, b]")
     recurrence = where(WINDOWS.triangle, "R[i, a, b] = -R[i, a - 2, b + 2]")
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "tag({triangles.triangle.i: 'g.0', triangles.triangle.b: 'l.0'}) "
         f"illegal: R[i, a, b] = c[i, a, b] ({copy}) at i=0, a=0, b=4 writes "
         "R[0, 0, 4], read by R[i, a, b] = -R[i, a - 2, b + 2] "
@@ -1171,7 +1173,7 @@ def test_an_update_may_read_a_window_which_keeps_its_slots_in_order() -> None:
     ):
         with pytest.raises(IllegalCast) as caught:
             windowed.tag(program.flux.j, "ilp")
-        assert str(caught.value).endswith(
+        assert str(caught.value).splitlines()[0].endswith(
             "; burgers_assembled.f is kept in a window over the order this tag drops"
         )
 
