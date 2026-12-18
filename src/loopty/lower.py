@@ -858,7 +858,7 @@ def _c_direct_atomic_op(
     return None
 
 
-class _ExecutableCCode(_CCode):
+class ExecutableCCode(_CCode):
     """Match the argument list the in-process C executor passes through ctypes."""
 
     def get_function_declaration(self, codegen_state, codegen_result, schedule_index):
@@ -891,6 +891,9 @@ class _ExecutableCCode(_CCode):
         return preambles, FunctionDeclarationWrapper(
             FunctionDeclaration(declaration.subdecl.subdecl, args)
         )
+
+
+_ExecutableCCode = ExecutableCCode
 
 
 class _ReadDeclining:
@@ -994,9 +997,12 @@ class _ProcessCompiler(CCompiler):
 
 
 @functools.cache
-def _process_compiler() -> _ProcessCompiler:
+def process_compiler() -> _ProcessCompiler:
     """The default C compiler shared by this process."""
     return _ProcessCompiler()
+
+
+_process_compiler = process_compiler
 
 
 class _ProcessCTarget(lp.ExecutableCTarget):
@@ -1397,7 +1403,7 @@ def target_for(target: str = "c") -> Any:
 # {{{ walking terms
 
 
-def _children(expr: Any) -> tuple[Any, ...]:
+def expr_children(expr: Any) -> tuple[Any, ...]:
     """The subexpressions of a node, for the generic walks below."""
     if isinstance(expr, Access):
         return tuple(expr.indices)
@@ -1413,6 +1419,9 @@ def _children(expr: Any) -> tuple[Any, ...]:
     if isinstance(expr, tuple | list):
         return tuple(expr)
     return ()
+
+
+_children = expr_children
 
 
 def walk(expr: Any) -> Iterator[Any]:

@@ -159,7 +159,7 @@ def _capture_annotation_locals(fn: Any, frame: Any) -> dict[str, Any]:
     """Capture annotation-level locals from ``frame`` when ``fn`` is defined locally.
 
     Under ``from __future__ import annotations``, tokens such as local
-    ``Dim("n")``, ``Ragged("pairs")``, ``RaggedFamily("pairs")``, or
+    ``Dim("n")``, ``Ragged("pairs")``, or
     ``DType("T")`` are not in ``fn.__globals__`` or ``fn.__closure__`` because
     annotations are strings. Capturing only immutable annotation tokens avoids
     retaining runtime data while letting postponed annotations resolve local

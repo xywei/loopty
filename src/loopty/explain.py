@@ -14,10 +14,17 @@ from loopty.handles import Array, Call, Kept, Statement
 from loopty.oracle import sample_point
 from loopty.schedule import Schedule, _replaying, _time_map
 
-__all__ = ["Explanation", "Lifetime", "Visit", "explain"]
+__all__ = [
+    "Explanation",
+    "Lifetime",
+    "Visit",
+    "explain",
+    "specialize_domain",
+    "traversal",
+]
 
 
-def _traversal(schedule: Schedule, sid: str) -> isl.Map:
+def traversal(schedule: Schedule, sid: str) -> isl.Map:
     # Project the uniform instance space down to this statement's axes,
     # permuted from canonical storage order into the schedule's loop order.
     layout = schedule._layout
@@ -32,6 +39,9 @@ def _traversal(schedule: Schedule, sid: str) -> isl.Map:
     for i, name in enumerate(axes):
         projection = projection.set_dim_name(isl.dim_type.out, i, name)
     return schedule._reindex.intersect_domain(schedule._origin).apply_range(projection)
+
+
+_traversal = traversal
 
 
 def _label(values):
@@ -159,12 +169,15 @@ def _select(plan, of):
     return plan.term.stmt(ids[0])
 
 
-def _specialize(relation, sizes):
+def specialize_domain(relation, sizes):
     for i, name in enumerate(relation.get_var_names(isl.dim_type.param)):
         if name not in sizes:
             raise ValueError(f"missing parameter {name} in a schedule prefix")
         relation = relation.fix_val(isl.dim_type.param, i, sizes[name])
     return relation
+
+
+_specialize = specialize_domain
 
 
 def _instance(plan, stmt, point):

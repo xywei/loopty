@@ -55,14 +55,12 @@ __all__ = [
     "Dom",
     "LayoutError",
     "Ragged",
-    "RaggedFamily",
     "RaggedSpec",
     "Scratch",
     "atomic_max",
     "atomic_min",
     "atomic_or",
     "scratch",
-    "store",
 ]
 
 
@@ -152,9 +150,9 @@ class _RaggedType:
 
     * ``Ragged``: an anonymous ragged axis whose row starts are carried by
       :class:`~loopty.compiled.Rows` or :meth:`Arr.ragged`.
-    * ``Ragged("family")`` / ``RaggedFamily("family")``: a typed count-free
-      ragged family token usable directly as an axis (``Arr[Fin[n], pairs,
-      Real]``) or inside ``Ragged[pairs]``, always with ``explicit=False``.
+    * ``Ragged("family")``: a typed count-free ragged family token usable
+      directly as an axis (``Arr[Fin[n], pairs, Real]``) or inside
+      ``Ragged[pairs]``, always with ``explicit=False``.
     * ``Ragged["family"]``: a named ragged family shared across multiple
       ragged arguments (e.g. ``col`` and ``val`` sharing one CSR ``offsets``).
     * ``Ragged[starts]``: a ragged axis tied to an explicit offsets parameter
@@ -190,17 +188,6 @@ class _RaggedType:
 
 #: Count-free CSR ragged fiber axis token and family constructor.
 Ragged: _RaggedType = _RaggedType()
-
-
-def RaggedFamily(family: str) -> RaggedSpec:
-    """Create a typed count-free ragged family token ``RaggedFamily("pairs")``.
-
-    Equivalent to ``Ragged("pairs")``: returns ``RaggedSpec(family=family,
-    explicit=False)`` usable directly as an axis in ``Arr[Fin[n], pairs, Real]``
-    or via ``Arr[Fin[n], Ragged[pairs], Real]``.
-    """
-    name = _validate_ragged_family(family, caller="RaggedFamily(...)")
-    return RaggedSpec(family=name, explicit=False)
 
 
 def _is_bare_dim_expr(axis: Any) -> bool:
@@ -1423,41 +1410,3 @@ def atomic_or(arr: Any, idx: Any, val: Any) -> None:
         hook(idx, "or", val, sys._getframe(1))
         return
     _native_atomic_update(arr, idx, "or", val)
-
-
-def store(out: Any, idx: Any, val: Any, *, accumulate: bool = False) -> None:
-    """Write or accumulate ``val`` into ``out[idx]``.
-
-    When ``accumulate`` is ``True``, executes ``out[idx] += val`` (recording an
-    accumulation statement with ``Stmt.kind == "accumulate"`` when traced,
-    preserving ``Schedule.atomic`` and exact accumulation semantics). When
-    ``False``, executes ``out[idx] = val`` (recording an assignment).
-
-    Supports scalar indices (``store(out, i, val, accumulate=acc)``) and tuple
-    indices (``store(out, (b, o, r), val, accumulate=acc)``), and folds
-    statically when ``accumulate`` is annotated ``Const[bool]``.
-    """
-    if isinstance(accumulate, bool | np.bool_):
-        acc = bool(accumulate)
-    elif isinstance(accumulate, int | np.integer):
-        acc = bool(accumulate)
-    else:
-        from pymbolic.primitives import ExpressionNode
-
-        if isinstance(accumulate, ExpressionNode):
-            from loopty.trace import TraceError
-
-            raise TraceError(
-                "loopty.store(..., accumulate=...) requires a compile-time "
-                "bool (annotate the parameter with Const[bool])"
-            )
-        acc = bool(accumulate)
-
-    hook = getattr(type(out), "_store_at", None)
-    if hook is not None:
-        hook(out, idx, val, accumulate=acc, frame=sys._getframe(1))
-        return
-    if acc:
-        out[idx] += val
-    else:
-        out[idx] = val

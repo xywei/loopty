@@ -12,9 +12,13 @@ from collections.abc import Iterable
 from dataclasses import KW_ONLY, dataclass
 
 
-def _name(value: str) -> None:
+def validate_name(value: str) -> None:
+    """Validate that ``value`` is a nonempty string identifier."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError("expected a nonempty name")
+
+
+_name = validate_name
 
 
 def _names(values: Iterable[str]) -> tuple[str, ...]:

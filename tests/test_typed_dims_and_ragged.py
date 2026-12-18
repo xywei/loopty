@@ -1,9 +1,8 @@
-"""Tests for typed ``Ragged("name")``/``RaggedFamily``, ``Dim``/``dims``, and typing.
+"""Tests for typed ``Ragged("name")``, ``Dim``/``dims``, and typing.
 
 This file intentionally contains ZERO ``# noqa: F821`` or ``# noqa: UP037``
-directives: declaring ``n, m = dims("n m")`` and ``pairs = Ragged("pairs")`` /
-``RaggedFamily("pairs")`` binds every annotation token cleanly for ruff, mypy,
-and pyright.
+directives: declaring ``n, m = dims("n m")`` and ``pairs = Ragged("pairs")``
+binds every annotation token cleanly for ruff, mypy, and pyright.
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ from loopty import (
     DType,
     Fin,
     Ragged,
-    RaggedFamily,
     Rows,
     Schedule,
     Scratch,
@@ -43,7 +41,7 @@ from loopty.trace import explicit_ragged_offsets
 
 n, m, row_starts = dims("n m row_starts")
 pairs = Ragged("pairs")
-fam = RaggedFamily("fam")
+fam = Ragged("fam")
 T = DType("T", default=Real, kind="inexact")
 
 
@@ -131,10 +129,9 @@ def test_top_level_exports_and_lazy_import_hygiene() -> None:
 
     assert loopty.Dim is Dim
     assert loopty.dims is dims
-    assert loopty.RaggedFamily is RaggedFamily
     assert Dim is lanky.Dim
     assert dims is lanky.dims
-    for exported in ("Dim", "RaggedFamily", "dims"):
+    for exported in ("Dim", "Ragged", "dims"):
         assert exported in loopty.__all__
 
     code = (
@@ -146,13 +143,12 @@ def test_top_level_exports_and_lazy_import_hygiene() -> None:
         "assert 'loopy' not in sys.modules; "
         "assert 'islpy' not in sys.modules; "
         "assert 'pyopencl' not in sys.modules; "
-        "from loopty import Ragged, RaggedFamily; "
+        "from loopty import Ragged; "
         "assert 'loopy' not in sys.modules; "
         "assert 'pyopencl' not in sys.modules; "
         "a, b = dims('a b'); "
         "p = Ragged('pairs'); "
-        "q = RaggedFamily('pairs'); "
-        "assert p == q and p.explicit is False"
+        "assert p.family == 'pairs' and p.explicit is False"
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(sys.path)
@@ -168,21 +164,15 @@ def test_top_level_exports_and_lazy_import_hygiene() -> None:
 
 def test_ragged_spec_soundness_and_validation() -> None:
     p_call = Ragged("pairs")
-    p_family = RaggedFamily("pairs")
     p_sub = Ragged["pairs"]
     p_wrap_call = Ragged[p_call]
-    p_wrap_family = Ragged[p_family]
 
     assert isinstance(p_call, RaggedSpec)
     assert p_call == RaggedSpec(family="pairs", explicit=False)
-    assert p_family == p_call
     assert p_sub == p_call
     assert p_wrap_call is p_call
-    assert p_wrap_family is p_family
     assert p_call.explicit is False
-    assert p_family.explicit is False
     assert p_wrap_call.explicit is False
-    assert p_wrap_family.explicit is False
 
     # Explicit offsets parameter tokens preserve explicit=True
     p_explicit_var = Ragged[Var("row_starts")]
@@ -206,15 +196,11 @@ def test_ragged_spec_soundness_and_validation() -> None:
         with pytest.raises(ValueError, match="valid non-empty Python identifier"):
             Ragged(bad)
         with pytest.raises(ValueError, match="valid non-empty Python identifier"):
-            RaggedFamily(bad)
-        with pytest.raises(ValueError, match="valid non-empty Python identifier"):
             _ = Ragged[bad]
 
     for bad_type in (None, 42, ("pairs",)):
         with pytest.raises(TypeError, match="must be a string"):
             Ragged(bad_type)  # type: ignore[arg-type]
-        with pytest.raises(TypeError, match="must be a string"):
-            RaggedFamily(bad_type)  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="expects a family name"):
         _ = Ragged[123]
@@ -297,7 +283,7 @@ def test_dim_comparisons_and_layout_helpers_never_trigger_symbolic_bool_error() 
 def test_local_dims_and_ragged_under_postponed_annotations() -> None:
     rows, cols = dims("rows cols")
     local_pairs = Ragged("local_pairs")
-    local_fam = RaggedFamily("local_fam")
+    local_fam = Ragged("local_fam")
     U = DType("U", default=Real, kind="inexact")
 
     @kernel
@@ -326,7 +312,7 @@ def test_eager_annotations_module_and_local_dims_and_ragged() -> None:
     source = """
 n, m = dims("n m")
 pairs = Ragged("pairs")
-fam = RaggedFamily("fam")
+fam = Ragged("fam")
 T = DType("T", default=Real, kind="inexact")
 
 @kernel
@@ -361,7 +347,7 @@ def eager_distinct(
 
 def make_local_eager():
     k, p = dims("k p")
-    lf = RaggedFamily("lf")
+    lf = Ragged("lf")
     @kernel
     def local_eager(
         col: Arr[Fin[k], lf, Fin[p]],
@@ -379,7 +365,6 @@ def make_local_eager():
         "Distinct": Distinct,
         "Fin": Fin,
         "Ragged": Ragged,
-        "RaggedFamily": RaggedFamily,
         "Real": Real,
         "Scratch": Scratch,
         "dims": dims,
@@ -429,7 +414,7 @@ def make_local_eager():
     eager_dist(np.array([3, 1, 0], dtype=np.int32), np.array([5.0, 6.0, 7.0]), dst)
     np.testing.assert_allclose(dst, [7.0, 6.0, 0.0, 5.0])
 
-    # Local eager Dim + RaggedFamily
+    # Local eager Dim + Ragged("lf")
     local_eager = ns["make_local_eager"]()
     assert not isinstance(local_eager.fn.__annotations__["col"], str)
     assert all(f.status is not Status.REFUTED for f in facts_for(local_eager.term))
@@ -465,7 +450,7 @@ def test_native_and_c_execution_for_all_typed_forms() -> None:
     col_rag = Arr.ragged(offsets=starts64, values=col_vals)
     val_rag = Arr.ragged(offsets=starts64, values=val_vals)
 
-    # Native + C for direct Ragged("pairs") and wrapped Ragged[RaggedFamily("fam")]
+    # Native + C for direct Ragged("pairs") and wrapped Ragged[Ragged("fam")]
     for spmv_kern in (spmv_direct_ragged, spmv_wrapped_ragged_family):
         y_nat = np.zeros(3, dtype=np.float64)
         spmv_kern(col_rag, val_rag, x, y_nat)

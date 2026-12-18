@@ -9,32 +9,36 @@ import numpy as np
 import pytest
 from lanky.prelude import Int, Nat, Real
 
-import loopty
+import loopty.tools
 from loopty import (
     Arr,
-    BenchResult,
-    CompareReport,
     Const,
     DType,
     Fin,
     IllegalCast,
+    Rows,
+    Schedule,
+    kernel,
+    program,
+    reduce_sum,
+)
+from loopty.executor import LoopyExecutor, _compare, agreement, differences
+from loopty.launches import launch_plan
+from loopty.tools import (
+    BenchResult,
+    CompareReport,
     InspectReport,
     LaunchRecord,
     OutputParity,
     ParityReport,
     RooflineEstimate,
-    Rows,
-    Schedule,
     bench,
+    check_against_native,
     compare_schedules,
-    kernel,
-    program,
-    reduce_sum,
+    inspect,
     trace_launches,
 )
-from loopty.executor import LoopyExecutor, _compare, agreement, differences
-from loopty.inspect_tools import compare_arrays
-from loopty.launches import launch_plan
+from loopty.tools.inspect_tools import compare_arrays
 
 T = DType("T", default=Real, kind="inexact")
 
@@ -217,15 +221,26 @@ def test_lazy_exports_present() -> None:
         "BenchResult",
         "CompareReport",
         "RooflineEstimate",
+        "inspect",
         "InspectReport",
+        "check_against_native",
         "OutputParity",
         "ParityReport",
         "LaunchRecord",
         "LaunchTracer",
         "trace_launches",
+        "tune",
+        "TuneCandidate",
+        "TuneResult",
+        "device_fingerprint",
+        "clear_tune_cache",
     ):
-        assert name in loopty.__all__
-        assert getattr(loopty, name) is not None
+        assert name in loopty.tools.__all__
+        assert getattr(loopty.tools, name) is not None
+    assert callable(loopty.tools.bench)
+    assert callable(loopty.tools.tune)
+    assert callable(loopty.tools.inspect)
+    assert callable(loopty.tools.check_against_native)
 
 
 def test_parity_report_worst_index_and_nan_detection() -> None:
@@ -305,7 +320,7 @@ def test_check_against_native_host_dense_ragged_and_non_mutating() -> None:
     y = np.full(16, -99.0, dtype=np.float64)
     y_before = y.copy()
 
-    rep = sched.check_against_native(x, y, 2.5, bias=3, strict=True)
+    rep = check_against_native(sched, x, y, 2.5, bias=3, strict=True)
     assert isinstance(rep, ParityReport)
     assert rep.ok
     assert rep.outputs["y"].max_abs_err <= 1e-12
@@ -321,7 +336,8 @@ def test_check_against_native_host_dense_ragged_and_non_mutating() -> None:
     y_out = np.zeros(4, dtype=np.float64)
 
     spmv_sched = Schedule(spmv, target="c")
-    rep_rag = spmv_sched.check_against_native(
+    rep_rag = check_against_native(
+        spmv_sched,
         cnt=cnt,
         val=Arr(vals, offs),
         col=Arr(cols, offs),
@@ -345,7 +361,7 @@ def test_check_against_native_host_dense_ragged_and_non_mutating() -> None:
 def test_inspect_host_and_static_local_memory() -> None:
     spec = axpy.specialize(T=np.float64)
     sched = Schedule(spec, target="c")
-    rep = sched.inspect()
+    rep = inspect(sched)
     assert isinstance(rep, InspectReport)
     assert rep.target == "c"
     assert "axpy" in rep.code
@@ -354,8 +370,8 @@ def test_inspect_host_and_static_local_memory() -> None:
     assert rep.pocl_opt_disabled is False
     assert "InspectReport(axpy" in str(rep)
 
-    # Compiled.inspect() also works on C
-    comp_rep = sched.compiled().inspect()
+    # inspect(compiled) also works on C
+    comp_rep = inspect(sched.compiled())
     assert comp_rep.code == rep.code
 
     # Static OpenCL schedule with fuse_stages __local memory & barriers
@@ -365,7 +381,7 @@ def test_inspect_host_and_static_local_memory() -> None:
         memory="local",
         group_axis=0,
     )
-    ocl_rep = ocl_sched.inspect()
+    ocl_rep = inspect(ocl_sched)
     assert ocl_rep.target == "opencl"
     assert ocl_rep.local_mem_bytes >= 16 * 8  # 4x4 float64 = 128 bytes
     assert ocl_rep.barrier_count >= 1
@@ -374,7 +390,7 @@ def test_inspect_host_and_static_local_memory() -> None:
 
 
 def test_trace_launches_host_summary_chrome_json_and_contract_warning(tmp_path) -> None:
-    from loopty.launch_trace import _ACTIVE_TRACER
+    from loopty.tools.launch_trace import _ACTIVE_TRACER
 
     assert _ACTIVE_TRACER.get() is None
 
@@ -599,8 +615,16 @@ def test_opencl_check_against_native_dense_and_ragged(cl_ctx) -> None:
     y_d = cla.to_device(q, y_h)
 
     sched = Schedule(scale_bias, target="opencl").on_groups(scale_bias.i)
-    rep = sched.check_against_native(
-        x_d, y_d, 2.0, queue=q, bias=5, rtol=1e-6, atol=1e-6, strict=True
+    rep = check_against_native(
+        sched,
+        x_d,
+        y_d,
+        2.0,
+        queue=q,
+        bias=5,
+        rtol=1e-6,
+        atol=1e-6,
+        strict=True,
     )
     assert rep.ok
     assert rep.target == "opencl"
@@ -616,7 +640,8 @@ def test_opencl_check_against_native_dense_and_ragged(cl_ctx) -> None:
     yv_h = np.zeros(4, dtype=np.float64)
 
     spmv_sched = Schedule(spmv, target="opencl").on_groups(spmv.r)
-    rep_rag = spmv_sched.check_against_native(
+    rep_rag = check_against_native(
+        spmv_sched,
         cnt=cla.to_device(q, cnt_h),
         val=Rows(cla.to_device(q, val_h), offsets=cla.to_device(q, offs_h)),
         col=Rows(cla.to_device(q, col_h), offsets=cla.to_device(q, offs_h)),
@@ -640,7 +665,7 @@ def test_opencl_inspect_local_mem_pocl_opt_disabled_and_resplit(cl_ctx) -> None:
         memory="local",
         group_axis=0,
     )
-    rep_loc = s_loc.inspect(queue=q)
+    rep_loc = inspect(s_loc, queue=q)
     assert isinstance(rep_loc, InspectReport)
     assert rep_loc.target == "opencl"
     assert rep_loc.local_mem_bytes >= 16 * 8
@@ -658,7 +683,7 @@ def test_opencl_inspect_local_mem_pocl_opt_disabled_and_resplit(cl_ctx) -> None:
     s_guard = Schedule(guarded_reduction, target="opencl").on_groups(
         guarded_reduction.r
     )
-    rep_guard = s_guard.inspect(queue=q)
+    rep_guard = inspect(s_guard, queue=q)
     is_pocl7 = "PoCL 7." in q.device.platform.version
     if is_pocl7:
         assert rep_guard.pocl_opt_disabled is True
@@ -676,7 +701,7 @@ def test_opencl_inspect_local_mem_pocl_opt_disabled_and_resplit(cl_ctx) -> None:
         .on_items(spec.i.inner)
     )
     comp_over = s_over.compiled(q)
-    rep_over = comp_over.inspect()
+    rep_over = inspect(comp_over)
     assert rep_over.resplit_applied is True
     assert "resplit" in str(rep_over).lower()
 
@@ -767,7 +792,7 @@ def test_opencl_trace_launches_profiling_non_profiling_adaptive_and_multiphase(
     assert tr_adap.records[0].kernel_name == "mat_scale"
     assert "tile=" in tr_adap.records[0].specialization
     assert tr_adap.records[0].device_ms is not None
-    assert adap_comp.inspect().target == "opencl"
+    assert inspect(adap_comp).target == "opencl"
 
     # 6. Multi-phase compiled runner recorded cleanly
     mp_sched = Schedule(mp_two_stage, target="opencl")
@@ -786,7 +811,7 @@ def test_opencl_trace_launches_profiling_non_profiling_adaptive_and_multiphase(
     assert "phase 1/2" in tr_mp.records[0].specialization
     assert "phase 2/2" in tr_mp.records[1].specialization
     np.testing.assert_allclose(mpy.get(queue=prof_q), np.full(8, 8.0))
-    mp_rep = mp_comp.inspect()
+    mp_rep = inspect(mp_comp)
     assert mp_rep.target == "opencl"
     assert "Phase 1/2" in mp_rep.code and "Phase 2/2" in mp_rep.code
 

@@ -1,6 +1,6 @@
 """Zero-overhead execution tracer for compiled loopty launches.
 
-Activated via ``with loopty.trace_launches(queue=None, profile=False) as tr:``.
+Activated via ``with loopty.tools.trace_launches(queue=None, profile=False) as tr:``.
 When no tracer is active, the hot path performs a single ``ContextVar.get()``
 check (``is None``), adding effectively zero overhead.
 """
@@ -12,12 +12,14 @@ import statistics
 import threading
 from collections import defaultdict
 from collections.abc import Mapping
-from contextvars import ContextVar, Token
+from contextvars import Token
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from loopty.hooks import ACTIVE_LAUNCH_OBSERVER, CONTRACT_SINK
 
 __all__ = [
     "LaunchRecord",
@@ -47,14 +49,10 @@ class LaunchRecord:
 
 
 #: Active tracer in the current execution context (``None`` on the hot path).
-_ACTIVE_TRACER: ContextVar[LaunchTracer | None] = ContextVar(
-    "_loopty_active_launch_tracer", default=None
-)
+_ACTIVE_TRACER = ACTIVE_LAUNCH_OBSERVER
 
 #: Per-invocation contract telemetry sink, only populated while tracing.
-_CONTRACT_SINK: ContextVar[dict[str, Any] | None] = ContextVar(
-    "_loopty_contract_sink", default=None
-)
+_CONTRACT_SINK = CONTRACT_SINK
 
 
 def _queue_has_profiling(queue: Any) -> bool:
@@ -226,6 +224,45 @@ class LaunchTracer:
             self._records.append(rec)
             if event is not None:
                 self._pending.append((idx, event))
+
+    def on_launch(
+        self,
+        *,
+        kernel_name: str,
+        source: Any,
+        trace_spec: str,
+        supplied: Mapping[str, Any],
+        base_kernel: Any,
+        sizes: Mapping[str, int],
+        call: Mapping[str, Any],
+        is_device: bool,
+        host_start_ns: int,
+        host_end_ns: int,
+        contract_check_ms: float,
+        checked_args: tuple[str, ...],
+        unchecked_args: tuple[str, ...],
+        event: Any = None,
+    ) -> None:
+        """Observer hook invoked by core compiled launches when tracing is active."""
+        if is_device:
+            g_size, l_size = extract_grid_sizes(base_kernel, sizes, call)
+        else:
+            g_size, l_size = None, None
+        rec = LaunchRecord(
+            kernel_name=kernel_name,
+            specialization=format_specialization(source, trace_spec),
+            shapes=extract_shapes(supplied),
+            global_size=g_size,
+            local_size=l_size,
+            host_ms=(host_end_ns - host_start_ns) * 1e-6,
+            device_ms=None,
+            contract_check_ms=contract_check_ms,
+            unchecked_args=unchecked_args,
+            checked_args=checked_args,
+            _host_start_ns=host_start_ns,
+            _host_end_ns=host_end_ns,
+        )
+        self.record(rec, event=event)
 
     def _resolve_events(self) -> None:
         """Resolve all pending OpenCL event profile timings."""

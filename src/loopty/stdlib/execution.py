@@ -95,16 +95,16 @@ def sequence(*calls):
     """
     import ctypes as ct
 
-    from loopty.compiled import Prepared, _check_buffers, _Direct
-    from loopty.lower import _process_compiler
+    from loopty.compiled import Prepared, check_buffers
+    from loopty.lower import process_compiler
 
     if not calls or any(not isinstance(c, Prepared) for c in calls):
         raise TypeError("supply one or more prepared host calls")
     guards = {}
     functions, values, body = [], [], []
     for i, call in enumerate(calls):
-        bind = call._bound
-        if not (call._plain and call._layout_only and isinstance(bind, _Direct)):
+        bind = call.direct_binding
+        if bind is None:
             raise ValueError(f"{call!r} needs a direct, layout-only host binding")
         for guard in bind.buffers:
             key = id(guard[0])
@@ -127,7 +127,7 @@ void loopty_sequence(size_t count, kernel const *fn, void *const *v)
   }}
 }}
 """
-    lib = _process_compiler().build("loopty_sequence", source)
+    lib = process_compiler().build("loopty_sequence", source)
     run = lib.loopty_sequence
     indirect = ct.CFUNCTYPE(None)
     run.argtypes = (ct.c_size_t, ct.POINTER(indirect), ct.POINTER(ct.c_void_p))
@@ -150,7 +150,7 @@ void loopty_sequence(size_t count, kernel const *fn, void *const *v)
             or ct.c_size_t(repeat).value != repeat
         ):
             raise ValueError("repeat must be a positive integer fitting size_t")
-        _check_buffers(buffers)
+        check_buffers(buffers)
         run(repeat, entries, cells)
         # Keep all pointer owners (including size scalar objects) alive.
         return calls[-1].results

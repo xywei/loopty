@@ -546,7 +546,7 @@ class _MultiPhaseCompiled:
         cur_wait: list[Any] = _normalize_wait_for(wait_for)
         if auto_events:
             _collect_arg_events(arguments, cur_wait)
-        from loopty.launch_trace import _ACTIVE_TRACER
+        from loopty.hooks import ACTIVE_LAUNCH_OBSERVER, CONTRACT_SINK
 
         checked_arrays = getattr(self._term, "checked_arrays", ())
         wide_list: list[str] = []
@@ -573,15 +573,13 @@ class _MultiPhaseCompiled:
             if wide_indices
             else self._contract
         )
-        tracer = _ACTIVE_TRACER.get()
+        tracer = ACTIVE_LAUNCH_OBSERVER.get()
         mp_contract_info: dict[str, Any] | None = None
         if tracer is not None:
             import time
 
-            from loopty.launch_trace import _CONTRACT_SINK
-
             sink: dict[str, Any] = {}
-            tok = _CONTRACT_SINK.set(sink)
+            tok = CONTRACT_SINK.set(sink)
             tc0 = time.perf_counter()
             try:
                 contract_call.check(
@@ -595,7 +593,7 @@ class _MultiPhaseCompiled:
                 )
             finally:
                 contract_ms = (time.perf_counter() - tc0) * 1e3
-                _CONTRACT_SINK.reset(tok)
+                CONTRACT_SINK.reset(tok)
             mp_contract_info = {
                 "contract_check_ms": contract_ms,
                 "checked_args": sink.get("checked_args", ()),
@@ -681,34 +679,6 @@ class _MultiPhaseCompiled:
             arguments,
             auto_events=auto_events,
             return_outputs=False,
-        )
-
-    def inspect(self) -> Any:
-        """Inspect generated code, memory footprint, barriers, and occupancy."""
-        from loopty.inspect_tools import inspect_schedule
-
-        return inspect_schedule(self)
-
-    def check_against_native(
-        self,
-        *args: Any,
-        queue: Any = None,
-        rtol: float | None = None,
-        atol: float | None = None,
-        strict: bool = False,
-        **kwargs: Any,
-    ) -> Any:
-        """Compare this multi-phase compiled runner against native Python on copies."""
-        from loopty.inspect_tools import check_against_native
-
-        return check_against_native(
-            self,
-            *args,
-            queue=queue,
-            rtol=rtol,
-            atol=atol,
-            strict=strict,
-            **kwargs,
         )
 
     def __repr__(self) -> str:

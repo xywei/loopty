@@ -18,7 +18,7 @@ from pymbolic import evaluate
 from loopty import Schedule, window
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
-from loopty.footprints import _grouped, _points_at
+from loopty.footprints import grouped, points_at
 from loopty.handles import Array, Loop
 from loopty.instructions import Group
 from loopty.stdlib.batches import Batch
@@ -222,7 +222,7 @@ def regions(schedule: Schedule, *, at: tuple[Loop, ...]) -> Regions:
         if len({a.kind for a in accesses}) != 1:
             raise ValueError(f"{name} changes during the computation")
         writing = accesses[0].kind == "write"
-        cells = _grouped(schedule, name, typ, at, accesses)
+        cells = grouped(schedule, name, typ, at, accesses)
         (writes if writing else reads)[name] = cells.relation
     return Regions(MappingProxyType(reads), MappingProxyType(writes))
 
@@ -267,8 +267,8 @@ def partition(
     for arrays, dest in ((effects.reads, reads), (effects.writes, writes)):
         for name, relation in arrays.items():
             domain = isl.Map.from_range(relation.domain())
-            for point in _points_at(domain, (), {}):
-                cells = _points_at(relation, point, {})
+            for point in points_at(domain, (), {}):
+                cells = points_at(relation, point, {})
                 dest[point].extend(Cell(name, idx) for idx in cells)
     if reads.keys() - writes.keys():
         raise ValueError("every tile must have an output")

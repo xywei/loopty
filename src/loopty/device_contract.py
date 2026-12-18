@@ -604,9 +604,9 @@ class CallContract:
                 if self.properties(name):
                     self.runs[name] += 1
                     checked_valued.append(name)
-        from loopty.launch_trace import _CONTRACT_SINK
+        from loopty.hooks import CONTRACT_SINK
 
-        sink = _CONTRACT_SINK.get()
+        sink = CONTRACT_SINK.get()
         if sink is not None:
             unchecked_valued = [name for name in assumed if self.properties(name)]
             sink["checked_args"] = tuple(checked_valued)

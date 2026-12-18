@@ -15,7 +15,7 @@ import loopy as lp
 from loopy.library.reduction import SumReductionOperation
 
 from loopty import Schedule
-from loopty.explain import _specialize
+from loopty.explain import specialize_domain
 from loopty.named import as_isl_set
 from loopty.stdlib.coordinates import Correspondence
 
@@ -180,7 +180,7 @@ def _extent(plan, of, sizes):
         type(v) is not int or v < 0 for v in sizes.values()
     ):
         raise ValueError(f"expected nonnegative integer sizes for {plan.term.sizes}")
-    domain = _specialize(domain, sizes)
+    domain = specialize_domain(domain, sizes)
     if domain.is_empty() or not domain.is_box():
         raise ValueError("expected a nonempty rectangular domain at these sizes")
     i = domain.find_dim_by_name(isl.dim_type.set, axis)

@@ -43,7 +43,7 @@ def _before(plan: Schedule) -> isl.Map:
     return earlier(stamps, plan._origin)
 
 
-def _common_domain(
+def common_domain(
     left: Schedule, right: Schedule, *, allow_removed: bool = False
 ) -> None:
     a, b = left._origin_layout, right._origin_layout
@@ -61,6 +61,9 @@ def _common_domain(
             domain = domain.subtract(domain.fix_val(isl.dim_type.set, 0, a.index(sid)))
     if not domain.is_equal(right._origin):
         raise ValueError("apply both recipes to the same source term and domain")
+
+
+_common_domain = common_domain
 
 
 def compare_order(left: Schedule, right: Schedule) -> OrderComparison:
