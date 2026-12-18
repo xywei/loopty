@@ -3773,7 +3773,7 @@ def _vectorize_stride_reason(draft: _Draft) -> str | None:
 
 
 #: The targets whose code runs in one thread, with no hardware axes.
-_C_TARGETS = ("c", "c-source")
+_C_TARGETS = ("c", "c-source", "wasm")
 
 
 #: The element types loopy's OpenCL target makes an update atomic for: its
@@ -6682,7 +6682,7 @@ class Schedule:
         )
         recipe = ("with_host_isa", (), options)
         draft = self._draft()
-        if draft.target not in _C_TARGETS:
+        if draft.target not in ("c", "c-source"):
             raise ValueError(
                 f"{text}: a host build is the C target's; {draft.target!r} "
                 "builds for its device"

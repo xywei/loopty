@@ -923,6 +923,8 @@ class LoopyExecutor:
         with naming_the_fix(lowering), _quiet_parameter_finder():
             if target_name == "opencl":
                 out = self._run_opencl(kernel, lowering, call)
+            elif target_name == "wasm":
+                out = self._run_wasm(kernel, lowering, call)
             else:
                 out = self._run_c(_executor_of(kernel), lowering, call)
         for name, original in empty.items():
@@ -1022,6 +1024,15 @@ class LoopyExecutor:
     ) -> dict[str, np.ndarray]:
         """Launch the checked, laid-out host call on its cached executor."""
         _event, results = executor(**call)
+        return self._collect(lowering, call, results)
+
+    def _run_wasm(
+        self, kernel: Any, lowering: Lowering, call: dict
+    ) -> dict[str, np.ndarray]:
+        """Compile and launch a checked ``target='wasm'`` kernel via ``loopty.wasm``."""
+        from loopty.wasm import _execute_lowered_wasm
+
+        results = _execute_lowered_wasm(kernel, lowering, call)
         return self._collect(lowering, call, results)
 
     def _run_opencl(
@@ -1545,4 +1556,9 @@ def emit_code(obj: Any, target: str | None = None) -> str:
     if target != "opencl":
         kernel, _heap = _off_the_stack(kernel, term)
     with naming_the_fix(lowering):
-        return lp.generate_code_v2(kernel).device_code()
+        code = lp.generate_code_v2(kernel).device_code()
+    if target == "wasm":
+        from loopty.wasm import postprocess_wasm_c
+
+        return postprocess_wasm_c(code, kernel=kernel, lowering=lowering)
+    return code

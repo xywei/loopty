@@ -244,6 +244,7 @@ GCC_NO_CONTRACTION_PRAGMA = (
 NO_CONTRACTION_PRAGMAS = {
     "c": f"#pragma STDC FP_CONTRACT OFF\n{GCC_NO_CONTRACTION_PRAGMA}",
     "c-source": f"#pragma STDC FP_CONTRACT OFF\n{GCC_NO_CONTRACTION_PRAGMA}",
+    "wasm": "#pragma STDC FP_CONTRACT OFF",
     "opencl": "#pragma OPENCL FP_CONTRACT OFF",
 }
 
@@ -1429,13 +1430,15 @@ def target_for(target: str = "c") -> Any:
     """
     if target in ("c", None):
         return InProcessCTarget()
-    if target == "c-source":
+    if target in ("c-source", "wasm"):
         return SourceCTarget()
     if target == "opencl":
         if not pyopencl_installed():
             return CheckedOpenCLTarget()
         return InKernelOpenCLTarget()
-    raise LoweringError(f"unknown target {target!r}; expected 'c' or 'opencl'")
+    raise LoweringError(
+        f"unknown target {target!r}; expected 'c', 'opencl', or 'wasm'"
+    )
 
 
 # }}}
@@ -6617,7 +6620,7 @@ def _power_preambles(term: Term, target: str | None) -> tuple[tuple[str, str], .
     ``double complex`` above the ``complex.h`` loopy includes, so a term with
     complex values gets that header here too. See note 19.
     """
-    if (target or "c") not in ("c", "c-source"):
+    if (target or "c") not in ("c", "c-source", "wasm"):
         return ()
     nodes = [
         node

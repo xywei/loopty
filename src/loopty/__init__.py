@@ -90,15 +90,20 @@ _EXPORTS = {
     "Term": "loopty.term",
     "TraceError": "loopty.trace",
     "UnbuildableSchedule": "loopty.schedule",
+    "WasmCompiled": "loopty.wasm",
+    "WasmModule": "loopty.wasm",
     "Where": "loopty.domain",
     "argmax": "loopty.reduction",
     "argmin": "loopty.reduction",
     "atomic_max": "loopty.arr",
     "atomic_min": "loopty.arr",
     "atomic_or": "loopty.arr",
+    "compile_wasm": "loopty.wasm",
+    "compile_wasm_module": "loopty.wasm",
     "declare_domain": "loopty.domain",
     "dims": "lanky.terms",
     "domain_product": "loopty.domain",
+    "emit_wasm_c": "loopty.wasm",
     "facts_for": "loopty.typing",
     "from_cuda": "loopty.migrate",
     "from_cython": "loopty.migrate",
@@ -177,6 +182,8 @@ __all__ = [
     "Term",
     "TraceError",
     "UnbuildableSchedule",
+    "WasmCompiled",
+    "WasmModule",
     "Where",
     "__version__",
     "argmax",
@@ -184,9 +191,12 @@ __all__ = [
     "atomic_max",
     "atomic_min",
     "atomic_or",
+    "compile_wasm",
+    "compile_wasm_module",
     "declare_domain",
     "dims",
     "domain_product",
+    "emit_wasm_c",
     "facts_for",
     "from_cuda",
     "from_cython",
@@ -319,6 +329,13 @@ if TYPE_CHECKING:
     from loopty.trace import TraceError, trace
     from loopty.typing import facts_for
     from loopty.upstream import upstream
+    from loopty.wasm import (
+        WasmCompiled,
+        WasmModule,
+        compile_wasm,
+        compile_wasm_module,
+        emit_wasm_c,
+    )
 
     _ConstT = TypeVar("_ConstT")
     Const = Annotated[_ConstT, "Const"]
