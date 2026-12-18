@@ -315,7 +315,7 @@ class StoragePlan:
         return None
 
     def _local(self, stage: Stage) -> bool:
-        return stage.memory == "local" and self._schedule.target == "opencl"
+        return stage.memory == "local" and self._schedule.target in ("opencl", "cuda")
 
     def _part_limit(self) -> str | None:
         """What a part's plan asks that a table cannot give, or ``None``."""

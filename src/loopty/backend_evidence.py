@@ -105,13 +105,14 @@ def check_modulo_window(
 def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
     if output is None:
         raise InvalidStorageEvidence("storage output is missing")
+    is_gpu = request.target in ("opencl", "cuda")
     required_space = (
         lp.AddressSpace.GLOBAL
-        if request.target == "opencl" and not request.private
+        if is_gpu and not request.private
         else lp.AddressSpace.PRIVATE
     )
     if request.scratchpad:
-        if request.target != "opencl" or request.private or request.registers:
+        if not is_gpu or request.private or request.registers:
             raise InvalidStorageEvidence("invalid scratchpad owner")
         required_space = lp.AddressSpace.LOCAL
     if space != required_space:
@@ -158,7 +159,7 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
     pad = getattr(request, "pad", ())
     pad_tuple = tuple(pad) if len(pad) == len(shape) else (0,) * len(shape)
     if (
-        request.target == "opencl"
+        is_gpu
         and (request.private or request.scratchpad)
         and any(not isinstance(x, int) for x in shape)
     ):

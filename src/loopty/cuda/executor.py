@@ -253,6 +253,7 @@ class CudaKernel:
     def __init__(self, t_unit: Any, *, device: int = 0,
                  include_dirs: tuple[Path, ...] = ()) -> None:
         from loopty.cuda.build import build_kernel
+        from loopty.isl_reading import declining
 
         self.t_unit = t_unit
         kernel = t_unit.default_entrypoint
@@ -261,13 +262,16 @@ class CudaKernel:
         #: The parameters of the generated device function, in its order:
         #: what a launch passes (loopy leaves out an argument the body does
         #: not read).
-        self.signature: tuple[str, ...] = _signature(t_unit, self.name,
-                                                     self.arguments)
-        self.device = device
-        gsize, lsize = kernel.get_grid_size_upper_bounds_as_exprs(
-            t_unit.callables_table)
-        self._sizes_exprs = (tuple(gsize), tuple(lsize))
-        self.build: Build = build_kernel(t_unit, include_dirs=include_dirs)
+        with declining():
+            self.signature: tuple[str, ...] = _signature(
+                t_unit, self.name, self.arguments
+            )
+            self.device = device
+            gsize, lsize = kernel.get_grid_size_upper_bounds_as_exprs(
+                t_unit.callables_table
+            )
+            self._sizes_exprs = (tuple(gsize), tuple(lsize))
+            self.build: Build = build_kernel(t_unit, include_dirs=include_dirs)
         self._loaded: Any = None
 
     @property

@@ -1,7 +1,8 @@
-"""Head-to-head attention benchmark harness: Loopty vs PyTorch SDPA, flash_attn, Triton.
+"""Head-to-head attention benchmark harness: Loopty vs SDPA, flash_attn, FlashInfer.
 
 Benchmarks Loopty's derived and evolved FlashAttention-2 / Split-K FlashDecoding
-kernels against available third-party baselines across four regimes:
+kernels (OpenCL, CUDA, and Host C) against available third-party baselines across
+four regimes:
 
 * ``fp32_prefill``  — Dense FP32 2D cooperative FlashAttention-2
 * ``gpt_oss_fused`` — Sliding-window GQA + per-head ``sink[h]`` FlashAttention-2
@@ -10,8 +11,10 @@ kernels against available third-party baselines across four regimes:
 
 Baselines (each gracefully skipped when unavailable or unsupported for the
 regime's device/dtype/mask):
+* Loopty ``target="cuda"`` (warp-shuffle Split-K & CUDA FA2 when ``nvcc`` exists)
 * PyTorch SDPA (``flash``, ``cudnn``, ``efficient``, ``math``)
 * ``flash_attn`` (FA2 / FA3)
+* ``flashinfer`` (SGLang/vLLM production single-decode & single-prefill kernels)
 * Inline Triton FlashAttention-2 reference (on CUDA when ``triton`` is installed)
 
 Reports wall-clock ms, TFLOP/s, effective HBM GB/s, speedup vs each baseline,
@@ -39,6 +42,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 import statistics
 import sys
 import time
@@ -169,11 +173,21 @@ def _default_genome(regime: str, *, d: int) -> ScheduleGenome:
             B_c=4,
             split_k=4,
             warp_coalesced=True,
+            gqa_share=True,
+            par_j=True,
             exactness="approx",
         )
     if regime == "gpt_oss_fused":
         return ScheduleGenome(
-            regime, B_r=4, B_c=d, pad=(0, 1), alias_sp=True, exactness="approx"
+            regime,
+            B_r=4,
+            B_c=d,
+            R_r=2 if d % 2 == 0 and d >= 4 else 1,
+            R_d=2 if d % 2 == 0 and d >= 4 else 1,
+            pad=(0, 1),
+            cache_local="kv",
+            alias_sp=True,
+            exactness="approx",
         )
     return ScheduleGenome(
         regime,
@@ -268,10 +282,81 @@ def _bench_loopty(
         }
 
 
+def _bench_loopty_cuda(
+    genome: ScheduleGenome,
+    data: dict[str, Any],
+    ref: np.ndarray,
+    *,
+    device_pref: str,
+    d: int,
+    mask: str,
+    warmup: int,
+    repeat: int,
+) -> dict[str, Any]:
+    if device_pref != "gpu" or genome.regime == "cpu_streaming":
+        return {"backend": "loopty_cuda", "status": "skipped: requires CUDA GPU"}
+    if shutil.which("nvcc") is None:
+        return {"backend": "loopty_cuda", "status": "skipped: nvcc not found"}
+    if importlib.util.find_spec("cuda") is None:
+        return {"backend": "loopty_cuda", "status": "skipped: cuda.core not installed"}
+    try:
+        import torch
+    except ImportError:
+        return {"backend": "loopty_cuda", "status": "skipped: torch not installed"}
+    if not torch.cuda.is_available():
+        return {"backend": "loopty_cuda", "status": "skipped: CUDA unavailable"}
+
+    flops, nbytes = _workload_flops_and_bytes(data, mask)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", PerformanceWarning)
+            sched, plan = build_schedule(genome, d=d, target="cuda")
+            runnable = plan if plan is not None else sched
+            compiled = runnable.compiled()
+
+        cuda_inputs = {
+            name: (
+                torch.tensor(val.numpy(), device="cuda")
+                if isinstance(val, Arr)
+                else val
+            )
+            for name, val in data.items()
+        }
+        torch.cuda.reset_peak_memory_stats()
+        median_ms, min_ms, max_ms = _time_callable(
+            lambda: compiled(**cuda_inputs),
+            sync=torch.cuda.synchronize,
+            warmup=warmup,
+            repeat=repeat,
+        )
+        peak_mb = torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)
+        out = cuda_inputs["o"].detach().cpu().numpy()
+        max_abs, max_rel = _error_metrics(out, ref)
+        sec = median_ms / 1e3
+        return {
+            "backend": "loopty_cuda",
+            "status": "ok",
+            "median_ms": round(median_ms, 4),
+            "min_ms": round(min_ms, 4),
+            "max_ms": round(max_ms, 4),
+            "tflops": round(flops / (sec * 1e12), 6) if sec > 0 else 0.0,
+            "hbm_gbs": round(nbytes / (sec * 1e9), 4) if sec > 0 else 0.0,
+            "max_abs_err": max_abs,
+            "max_rel_err": max_rel,
+            "peak_mem_mb": round(peak_mb, 3),
+            "genome": genome.to_dict(),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "backend": "loopty_cuda",
+            "status": f"skipped: {str(exc).splitlines()[0][:80]}",
+        }
+
+
 # }}}
 
 
-# {{{ Optional third-party baselines (PyTorch SDPA, flash_attn, Triton FA2)
+# {{{ Optional third-party baselines (PyTorch SDPA, flash_attn, FlashInfer, Triton FA2)
 
 
 def _bench_pytorch_sdpa(
@@ -464,6 +549,98 @@ def _bench_flash_attn(
     except Exception as exc:  # noqa: BLE001
         return {
             "backend": "flash_attn",
+            "status": f"skipped: {str(exc).splitlines()[0][:80]}",
+        }
+
+
+def _bench_flashinfer(
+    data: dict[str, Any],
+    ref: np.ndarray,
+    *,
+    regime: str,
+    device_pref: str,
+    mask: str,
+    warmup: int,
+    repeat: int,
+) -> dict[str, Any]:
+    if device_pref != "gpu" or regime == "cpu_streaming":
+        return {"backend": "flashinfer", "status": "skipped: requires CUDA GPU"}
+    try:
+        import flashinfer
+        import torch
+    except ImportError:
+        return {"backend": "flashinfer", "status": "skipped: flashinfer not installed"}
+    if not torch.cuda.is_available():
+        return {"backend": "flashinfer", "status": "skipped: CUDA unavailable"}
+    q_np = data["q"].numpy()
+    if q_np.dtype == np.float32:
+        return {"backend": "flashinfer", "status": "skipped: requires fp16/bf16"}
+    nb, _nh, nq, _d = q_np.shape
+    if nb != 1:
+        return {
+            "backend": "flashinfer",
+            "status": "skipped: single-request helper expects nb=1",
+        }
+    try:
+        flops, nbytes = _workload_flops_and_bytes(data, mask)
+        scale = float(data["scale"])
+        k_t = torch.tensor(data["k"].numpy()[0], device="cuda").contiguous()
+        v_t = torch.tensor(data["v"].numpy()[0], device="cuda").contiguous()
+        if regime == "splitk_decode" and nq == 1:
+            q_t = torch.tensor(q_np[0, :, 0, :], device="cuda").contiguous()
+
+            def _run():
+                return flashinfer.single_decode_with_kv_cache(
+                    q_t, k_t, v_t, kv_layout="HND", sm_scale=scale
+                )
+
+        else:
+            q_t = (
+                torch.tensor(q_np[0], device="cuda")
+                .transpose(0, 1)
+                .contiguous()
+            )
+            is_causal = mask != "dense"
+            win_left = WINDOW - 1 if mask == "sliding_window" else -1
+
+            def _run():
+                return flashinfer.single_prefill_with_kv_cache(
+                    q_t,
+                    k_t,
+                    v_t,
+                    causal=is_causal,
+                    kv_layout="HND",
+                    window_left=win_left,
+                    sm_scale=scale,
+                )
+
+        torch.cuda.reset_peak_memory_stats()
+        out_t = _run()
+        median_ms, min_ms, max_ms = _time_callable(
+            _run, sync=torch.cuda.synchronize, warmup=warmup, repeat=repeat
+        )
+        peak_mb = torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)
+        if regime == "splitk_decode" and nq == 1:
+            got_np = out_t.detach().cpu().numpy()[None, :, None, :]
+        else:
+            got_np = out_t.transpose(0, 1).detach().cpu().numpy()[None, ...]
+        max_abs, max_rel = _error_metrics(got_np, ref)
+        sec = median_ms / 1e3
+        return {
+            "backend": "flashinfer",
+            "status": "ok",
+            "median_ms": round(median_ms, 4),
+            "min_ms": round(min_ms, 4),
+            "max_ms": round(max_ms, 4),
+            "tflops": round(flops / (sec * 1e12), 6) if sec > 0 else 0.0,
+            "hbm_gbs": round(nbytes / (sec * 1e9), 4) if sec > 0 else 0.0,
+            "max_abs_err": max_abs,
+            "max_rel_err": max_rel,
+            "peak_mem_mb": round(peak_mb, 3),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "backend": "flashinfer",
             "status": f"skipped: {str(exc).splitlines()[0][:80]}",
         }
 
@@ -786,6 +963,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     and ev_row["max_abs_err"] < 1e-3
                 )
 
+        rows.append(
+            _bench_loopty_cuda(
+                derived_genome,
+                data,
+                ref,
+                device_pref=args.device,
+                d=d,
+                mask=mask,
+                warmup=warmup,
+                repeat=repeat,
+            )
+        )
         rows.extend(
             _bench_pytorch_sdpa(
                 data,
@@ -800,6 +989,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             _bench_flash_attn(
                 data,
                 ref,
+                device_pref=args.device,
+                mask=mask,
+                warmup=warmup,
+                repeat=repeat,
+            )
+        )
+        rows.append(
+            _bench_flashinfer(
+                data,
+                ref,
+                regime=regime,
                 device_pref=args.device,
                 mask=mask,
                 warmup=warmup,
