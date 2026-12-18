@@ -30,24 +30,26 @@ def _versions() -> tuple[str, ...]:
 
 
 def _request_key(request: Any, name: str, space: Any) -> str:
-    return LoopyKeyBuilder()(
-        (
-            request.array,
-            request.removed,
-            request.placement.names,
-            request.placement.slots,
-            request.extents,
-            request.target,
-            request.registers,
-            request.private,
-            request.scratchpad,
-            request.producers,
-            request.nest,
-            request.strides,
-            name,
-            space,
-        )
-    )
+    pad = getattr(request, "pad", ())
+    parts: list[Any] = [
+        request.array,
+        request.removed,
+        request.placement.names,
+        request.placement.slots,
+        request.extents,
+        request.target,
+        request.registers,
+        request.private,
+        request.scratchpad,
+        request.producers,
+        request.nest,
+        request.strides,
+        name,
+        space,
+    ]
+    if any(pad):
+        parts.append(tuple(pad))
+    return LoopyKeyBuilder()(tuple(parts))
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,8 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
     temps = dict(before.temporary_variables)
     old = temps.pop(request.array)
     shape = request.extents
+    pad = getattr(request, "pad", ())
+    pad_tuple = tuple(pad) if len(pad) == len(shape) else (0,) * len(shape)
     if (
         request.target == "opencl"
         and (request.private or request.scratchpad)
@@ -167,31 +171,37 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
             or len(fresh.shape) != len(shape)
         ):
             raise InvalidStorageEvidence(f"{kind} allocation rank differs")
-        for extent, capacity in zip(shape, fresh.shape, strict=True):
-            if isinstance(extent, int) and capacity == extent:
+        for extent, capacity, p_val in zip(shape, fresh.shape, pad_tuple, strict=True):
+            logical = capacity - p_val if type(capacity) is int else capacity
+            if isinstance(extent, int) and logical == extent:
                 continue
             if (
                 not isinstance(extent, p.Variable)
-                or type(capacity) is not int
-                or capacity < 1
+                or type(logical) is not int
+                or logical < 1
             ):
                 raise InvalidStorageEvidence(f"invalid constant {kind} allocation")
             axis = bounds.find_dim_by_name(isl.dim_type.param, extent.name)
             if (
                 axis < 0
                 or not bounds.lower_bound_val(
-                    isl.dim_type.param, axis, capacity + 1
+                    isl.dim_type.param, axis, logical + 1
                 ).is_empty()
             ):
                 raise InvalidStorageEvidence(f"{kind} allocation can be too small")
             if (
-                capacity > 1
-                and bounds.fix_val(isl.dim_type.param, axis, capacity).is_empty()
+                logical > 1
+                and bounds.fix_val(isl.dim_type.param, axis, logical).is_empty()
             ):
                 raise InvalidStorageEvidence(
                     f"{kind} allocation differs from the checked bound"
                 )
         shape = fresh.shape
+    elif any(pad_tuple):
+        shape = tuple(
+            ext + p_val if p_val else ext
+            for ext, p_val in zip(shape, pad_tuple, strict=True)
+        )
     temps[name] = lp.TemporaryVariable(
         name,
         old.dtype,

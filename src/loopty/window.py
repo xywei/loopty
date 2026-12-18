@@ -102,6 +102,7 @@ __all__ = [
     "earlier",
     "infer",
     "live_pairs",
+    "normalize_pad",
     "placement_of",
     "window_accesses",
 ]
@@ -119,6 +120,47 @@ def _render(expr: Any) -> str:
     return str(expr)
 
 
+def normalize_pad(
+    pad: int | Sequence[int] | None, ndim: int, text: str = "contract()"
+) -> tuple[int, ...]:
+    """Normalize bank-conflict stride padding to one non-negative int per axis.
+
+    ``0`` or ``None`` gives ``(0,) * ndim``. A positive integer ``p`` pads the
+    innermost (trailing) axis by ``p``, ``(0, ..., 0, p)``, to break shared-memory
+    bank-conflict strides without wasting outer rows. A sequence of length
+    ``ndim`` pads each axis ``k`` by ``pad[k]``.
+    """
+    if pad is None or (isinstance(pad, int) and not isinstance(pad, bool) and pad == 0):
+        return (0,) * ndim
+    if isinstance(pad, bool):
+        raise WindowError(
+            f"{text}: pad must be a non-negative integer or tuple, not {pad!r}"
+        )
+    if isinstance(pad, int):
+        if pad < 0:
+            raise WindowError(f"{text}: pad must be non-negative, not {pad!r}")
+        if ndim == 0:
+            raise WindowError(f"{text}: cannot pad a 0-dimensional placement")
+        return (*(0 for _ in range(ndim - 1)), pad)
+    if isinstance(pad, tuple | list):
+        if len(pad) != ndim:
+            raise WindowError(
+                f"{text}: pad has {len(pad)} entries, and the window has {ndim} axes"
+            )
+        out: list[int] = []
+        for entry in pad:
+            if isinstance(entry, bool) or not isinstance(entry, int) or entry < 0:
+                raise WindowError(
+                    f"{text}: each pad entry must be a non-negative integer, "
+                    f"not {entry!r}"
+                )
+            out.append(entry)
+        return tuple(out)
+    raise TypeError(
+        f"{text}: pad must be a non-negative integer or tuple of integers, not {pad!r}"
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class Placement:
     """Where each cell of a contracted array is kept: a slot of its window.
@@ -126,11 +168,20 @@ class Placement:
     ``names`` name the array's indices, one per axis, and ``slots`` are the
     slot's indices as terms over them. Its repr is the Python it reads as,
     ``lambda j: j % 3``, which is how a schedule's steps and the ids of its
-    facts name it.
+    facts name it. Optional ``pad`` adds physical stride padding per slot axis
+    (e.g. ``(0, 1)``) without changing logical isl slot bounds.
     """
 
     names: tuple[str, ...]
     slots: tuple[Any, ...]
+    pad: tuple[int, ...] = ()
+
+    @property
+    def normalized_pad(self) -> tuple[int, ...]:
+        """Per-axis padding of length ``len(self.slots)``."""
+        if not self.pad:
+            return (0,) * len(self.slots)
+        return self.pad
 
     @property
     def text(self) -> str:
@@ -148,10 +199,15 @@ class Placement:
         return self.text
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, Placement) and other.text == self.text
+        return (
+            isinstance(other, Placement)
+            and other.text == self.text
+            and other.normalized_pad == self.normalized_pad
+        )
 
     def __hash__(self) -> int:
-        return hash(self.text)
+        pad = self.normalized_pad
+        return hash((self.text, pad) if any(pad) else self.text)
 
     def at(self, indices: Sequence[Any]) -> tuple[Any, ...]:
         """The slot of the cell ``indices``, as terms in what they are in."""
@@ -176,7 +232,14 @@ class Placement:
         return isl.Map(f"{{ [{', '.join(cells)}] -> [{', '.join(texts)}] }}")
 
 
-def placement_of(given: Any, rank: int, array: str, text: str) -> Placement:
+def placement_of(
+    given: Any,
+    rank: int,
+    array: str,
+    text: str,
+    *,
+    pad: int | Sequence[int] = 0,
+) -> Placement:
     """The placement an author gave, read off the Python function it is.
 
     ``given`` takes one index per axis of ``array`` and returns the slot's
@@ -192,6 +255,10 @@ def placement_of(given: Any, rank: int, array: str, text: str) -> Placement:
                 f"{text}: the placement {given} takes {len(given.names)} indices, "
                 f"and {array} has {rank} axes"
             )
+        if pad:
+            pad_tuple = normalize_pad(pad, len(given.slots), text)
+            norm = pad_tuple if any(pad_tuple) else ()
+            return Placement(given.names, given.slots, norm)
         return given
     example = "lambda j: j % 3" if rank == 1 else "lambda e, a, b: b"
     if not callable(given):
@@ -241,7 +308,8 @@ def placement_of(given: Any, rank: int, array: str, text: str) -> Placement:
                 f"{array}; a window's slots are numbers, so write the sizes as "
                 "numbers"
             )
-    return Placement(names, slots)
+    pad_tuple = normalize_pad(pad, len(slots), text)
+    return Placement(names, slots, pad_tuple if any(pad_tuple) else ())
 
 
 def _walk(expr: Any) -> list[Any]:

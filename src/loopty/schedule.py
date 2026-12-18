@@ -1453,27 +1453,56 @@ def _dependences(
     # padded instance. All unrolled statements with the same coordinate
     # pairs share a single test, including guards and statement order.
     # Select the statement ids only after computing this family relation.
-    listed = [
-        [
-            (
-                kind,
-                name,
-                indices,
-                part,
-                _direct_axes(
-                    layout.coords[stmt.id], _scoped_indices(term, name, indices)
-                ),
+    from loopty import window as win
+    from loopty.flow import statement_accesses
+
+    listed = []
+    for stmt in term.stmts:
+        own = len(stmt.inames)
+        entries = []
+        for name, indices, kind, inames, domain in statement_accesses(stmt, term):
+            part = "" if len(inames) == own else "sum" if len(inames) > own else "row"
+            idx_tuple = tuple(indices)
+            direct = _direct_axes(
+                layout.coords[stmt.id], _scoped_indices(term, name, idx_tuple)
             )
-            for kind, name, indices, part in _accesses(stmt, term)
-        ]
-        for stmt in term.stmts
-    ]
+            kinds = ("write", "read") if kind == "acc" else (kind,)
+            for one in kinds:
+                entries.append(
+                    (one, name, idx_tuple, part, direct, tuple(inames), domain)
+                )
+        listed.append(entries)
+    uniform_cache: dict[tuple[int, int], isl.Map | None] = {}
+
+    def _exact_access(stmt_idx: int, acc_idx: int) -> isl.Map | None:
+        key = (stmt_idx, acc_idx)
+        if key not in uniform_cache:
+            stmt = term.stmts[stmt_idx]
+            _, name, idx_tuple, part, _, acc_inames, acc_domain = listed[stmt_idx][
+                acc_idx
+            ]
+            if part == "row":
+                uniform_cache[key] = None
+            else:
+                try:
+                    scoped = _scoped_indices(term, name, idx_tuple)
+                    uniform_cache[key] = win.uniform_access(
+                        stmt, stmt_idx, layout.width, acc_inames, acc_domain, scoped
+                    )
+                except Exception:  # noqa: BLE001 - fall back to conservative _same_cell
+                    uniform_cache[key] = None
+        return uniform_cache[key]
+
     families = {}
     for ia, (a, a_accesses) in enumerate(zip(term.stmts, listed, strict=True)):
         for ib, (b, b_accesses) in enumerate(zip(term.stmts, listed, strict=True)):
             selected = {}
-            for a_kind, a_array, a_indices, a_part, left in a_accesses:
-                for b_kind, b_array, b_indices, b_part, right in b_accesses:
+            for ja, (a_kind, a_array, a_indices, a_part, left, _, _) in enumerate(
+                a_accesses
+            ):
+                for jb, (b_kind, b_array, b_indices, b_part, right, _, _) in enumerate(
+                    b_accesses
+                ):
                     if a_array != b_array:
                         continue
                     if a_kind == "read" and b_kind == "read":
@@ -1499,20 +1528,41 @@ def _dependences(
                             )
                         relation = selected[key]
                     else:
-                        relation = (
-                            _same_cell(
-                                a,
-                                b,
-                                _scoped_indices(term, a_array, a_indices),
-                                _scoped_indices(term, b_array, b_indices),
-                                layout,
-                                params,
-                                term.distinct_inputs,
+                        exact = None
+                        if (
+                            (a_part == "sum" or b_part == "sum")
+                            and not term.distinct_inputs
+                        ):
+                            map_a = _exact_access(ia, ja)
+                            map_b = _exact_access(ib, jb)
+                            if map_a is not None and map_b is not None:
+                                map_a, map_b = win._aligned(map_a, map_b)
+                                exact = map_a.apply_range(map_b.reverse())
+                        if exact is not None:
+                            exact, inst_a, bef_a = win._aligned(
+                                exact, instances, before
                             )
-                            .intersect_domain(instances)
-                            .intersect_range(instances)
-                            .intersect(before)
-                        )
+                            relation = (
+                                exact.intersect_domain(inst_a)
+                                .intersect_range(inst_a)
+                                .intersect(bef_a)
+                                .align_params(before.get_space())
+                            )
+                        else:
+                            relation = (
+                                _same_cell(
+                                    a,
+                                    b,
+                                    _scoped_indices(term, a_array, a_indices),
+                                    _scoped_indices(term, b_array, b_indices),
+                                    layout,
+                                    params,
+                                    term.distinct_inputs,
+                                )
+                                .intersect_domain(instances)
+                                .intersect_range(instances)
+                                .intersect(before)
+                            )
                     if relation.is_empty():
                         continue
                     kind = {
@@ -3204,6 +3254,45 @@ def _axis_reason(draft: _Draft) -> str | None:
         for tag in tags[name]:
             if isinstance(tag, grid_tags):
                 grid.setdefault(tag.key, (tag, name))
+    def _is_private_only(insn: Any) -> bool:
+        assignees = insn.assignee_var_names()
+        if not assignees:
+            return False
+        return all(
+            v in entry.temporary_variables
+            and entry.temporary_variables[v].address_space == lp.AddressSpace.PRIVATE
+            for v in assignees
+        )
+
+    def _local_axis_constant(axis_num: int) -> bool:
+        from loopy.diagnostic import StaticValueFindingError
+        from loopy.isl_helpers import static_max_of_pw_aff
+
+        from loopty.named import as_isl
+
+        for iname, itags in tags.items():
+            if not any(
+                isinstance(t, LocalInameTag) and t.axis == axis_num for t in itags
+            ):
+                continue
+            try:
+                width = entry.get_constant_iname_length(iname)
+                if isinstance(width, int) and width >= 1:
+                    return True
+            except (StaticValueFindingError, Exception):
+                try:
+                    max_aff = as_isl(
+                        static_max_of_pw_aff(
+                            entry.get_iname_bounds(iname).size, constants_only=True
+                        )
+                    )
+                    max_val = max_aff.get_constant_val()
+                    if max_val.is_int() and int(max_val.to_python()) >= 1:
+                        return True
+                except Exception:
+                    pass
+        return False
+
     for insn in entry.instructions:
         base = set(insn.within_inames)
         sums: dict[str, list[str]] = {}
@@ -3230,9 +3319,17 @@ def _axis_reason(draft: _Draft) -> str | None:
                     base | set(names) | set(around),
                 )
             )
+        statement = _statement_of(draft, insn.id)
+        priv_replicable = statement is not None and _is_private_only(insn)
         for subject, over, loops in runs:
             missing = [key for key in grid if key not in axes(loops)]
             if not missing:
+                continue
+            if priv_replicable and all(
+                isinstance(grid[key][0], LocalInameTag)
+                and _local_axis_constant(grid[key][0].axis)
+                for key in missing
+            ):
                 continue
             tag, loop = grid[missing[0]]
             kind = "group" if isinstance(tag, GroupInameTag) else "local"
@@ -3247,7 +3344,6 @@ def _axis_reason(draft: _Draft) -> str | None:
                 else "loopy generates code only when every instruction of a "
                 "kernel runs on every hardware axis the kernel uses"
             )
-            statement = _statement_of(draft, insn.id)
             remedy = (
                 f"put a loop of the statement {draft.show_stmt(statement)} on "
                 f"{shown} as well"
@@ -3293,6 +3389,8 @@ def _axis_reason(draft: _Draft) -> str | None:
         # one expression of the sizes; a piecewise one is refused in codegen.
         from loopy.diagnostic import StaticValueFindingError
         from loopy.isl_helpers import static_max_of_pw_aff
+
+        from loopty.named import as_isl
 
         tag = next(
             t for t in tags[names[0]] if isinstance(t, grid_tags) and t.key == key
@@ -4277,6 +4375,17 @@ class Window:
     private: bool = True
     versioned: bool = False
     scratchpad: bool = False
+    pad: tuple[int, ...] = ()
+
+    @property
+    def padded_extents(self) -> tuple[Any, ...]:
+        """Physical window extents after adding per-axis bank-conflict padding."""
+        if not self.pad or not any(self.pad):
+            return self.extents
+        return tuple(
+            ext + p_val if p_val else ext
+            for ext, p_val in zip(self.extents, self.pad, strict=True)
+        )
 
     @property
     def producer(self) -> Stmt:
@@ -8128,22 +8237,108 @@ class Schedule:
                 (arr, temp_name, min(touches), max(touches), tv.dtype)
             )
 
+        def _is_inplace_boundary(
+            prev_arr: str,
+            prev_tname: str,
+            next_arr: str,
+            next_tname: str,
+            stmt_idx: int,
+        ) -> bool:
+            """True iff ``stmt_idx`` is a single elementwise in-place handoff A -> B."""
+            tv_a = entry.temporary_variables.get(prev_tname)
+            tv_b = entry.temporary_variables.get(next_tname)
+            if tv_a is None or tv_b is None or tv_a.shape != tv_b.shape:
+                return False
+            win_a = self._windows.get(prev_arr)
+            win_b = self._windows.get(next_arr)
+            if win_a is None or win_b is None:
+                return False
+            a_prods = {
+                self._layout.index(s.id)
+                for s in win_a.producers
+                if s.id not in self._gone
+            }
+            b_prods = {
+                self._layout.index(s.id)
+                for s in win_b.producers
+                if s.id not in self._gone
+            }
+            b_reads = {
+                self._layout.index(s.id)
+                for s in win_b.readers
+                if s.id not in self._gone
+            }
+            if stmt_idx in a_prods or b_prods != {stmt_idx} or stmt_idx in b_reads:
+                return False
+            (b_prod_stmt,) = [s for s in win_b.producers if s.id not in self._gone]
+            insn_id = self._lowering.insn_ids.get(b_prod_stmt.id)
+            if insn_id not in entry.id_to_insn:
+                return False
+            insn = entry.id_to_insn[insn_id]
+            if insn.reduction_inames():
+                return False
+            if not isinstance(insn.assignee, prim.Subscript):
+                return False
+            if (
+                not isinstance(insn.assignee.aggregate, prim.Variable)
+                or insn.assignee.aggregate.name != next_tname
+            ):
+                return False
+            from loopy.symbolic import WalkMapper
+
+            write_idx = insn.assignee.index
+            found_read = False
+            mismatch = False
+
+            class _InPlaceCheck(WalkMapper):
+                def map_subscript(self, expr: Any) -> None:
+                    nonlocal found_read, mismatch
+                    if (
+                        isinstance(expr.aggregate, prim.Variable)
+                        and expr.aggregate.name == prev_tname
+                    ):
+                        if expr.index != write_idx:
+                            mismatch = True
+                        else:
+                            found_read = True
+                        return
+                    super().map_subscript(expr)
+
+                def map_variable(self, expr: Any) -> None:
+                    nonlocal mismatch
+                    if expr.name == prev_tname:
+                        mismatch = True
+
+            _InPlaceCheck()(insn.expression)
+            return found_read and not mismatch
+
         # Greedy interval coloring: alias strictly disjoint intervals (last < first)
-        # of matching dtype.
+        # or verified in-place elementwise handoffs (last == first) of matching dtype.
         records_info.sort(key=lambda item: (item[2], item[3], item[0]))
-        groups: list[tuple[Any, int, list[tuple[str, str]]]] = []
+        groups: list[tuple[Any, int, bool, list[tuple[str, str]]]] = []
         for arr, tname, first, last, dtype in records_info:
             placed = False
-            for idx_g, (g_dtype, g_last, members) in enumerate(groups):
-                if g_dtype == dtype and g_last < first:
+            for idx_g, (g_dtype, g_last, g_inplace, members) in enumerate(groups):
+                if g_dtype != dtype:
+                    continue
+                if g_last < first:
                     members.append((arr, tname))
-                    groups[idx_g] = (g_dtype, last, members)
+                    groups[idx_g] = (g_dtype, last, g_inplace, members)
+                    placed = True
+                    break
+                if g_last == first and _is_inplace_boundary(
+                    members[-1][0], members[-1][1], arr, tname, first
+                ):
+                    members.append((arr, tname))
+                    groups[idx_g] = (g_dtype, last, True, members)
                     placed = True
                     break
             if not placed:
-                groups.append((dtype, last, [(arr, tname)]))
+                groups.append((dtype, last, False, [(arr, tname)]))
 
-        alias_groups = [members for _, _, members in groups if len(members) >= 2]
+        alias_groups = [
+            (members, inplace) for _, _, inplace, members in groups if len(members) >= 2
+        ]
         if not alias_groups:
             return self
 
@@ -8161,13 +8356,13 @@ class Schedule:
             }
         )
         new_tvs = dict(cur_entry.temporary_variables)
-        for members in alias_groups:
+        for members, inplace in alias_groups:
             base_name = vng(f"{members[0][0]}_shared")
             for _, tname in members:
                 tv = new_tvs[tname]
                 new_tvs[tname] = tv.copy(
                     base_storage=base_name,
-                    _base_storage_access_may_be_aliasing=False,
+                    _base_storage_access_may_be_aliasing=inplace,
                 )
         draft.kernel = draft.kernel.with_kernel(
             cur_entry.copy(temporary_variables=new_tvs)
@@ -8178,7 +8373,13 @@ class Schedule:
 
             alloc_fn = getattr(lp_data, "allocate_temporaries_for_base_storage", None)
         if alloc_fn is not None:
-            draft.kernel = alloc_fn(draft.kernel)
+            from loopty.isl_reading import declining
+
+            with declining():
+                inferred = lp.infer_unknown_types(
+                    draft.kernel, expect_completion=False
+                )
+            draft.kernel = alloc_fn(inferred)
         return self._commit_storage(draft, text, recipe, [])
 
     def _fuse_spelled(self, items: Sequence[Any], spelled: Mapping[str, Any]) -> str:
@@ -8307,10 +8508,20 @@ class Schedule:
                 f"at one depth in every call, and the loops named are {listed}"
             )
         depth = depths[0]
+        prefix_len = 0
+        while prefix_len < depth and len({nest[prefix_len] for nest in nests}) == 1:
+            prefix_len += 1
+        if prefix_len == depth:
+            raise ValueError(
+                f"{text}: {handles[0]!r} and {handles[1]!r} run in one "
+                f"loop already, {self._shown(nests[0][0])}"
+            )
+        suffixes = [nest[prefix_len:] for nest in nests]
+        suffix_depth = depth - prefix_len
         for k in range(1, len(handles)):
             for j in range(k):
                 common = sorted(set(sides[j]) & set(sides[k]))
-                shared = [name for name in nests[j] if name in nests[k]]
+                shared = [name for name in suffixes[j] if name in suffixes[k]]
                 if common or shared:
                     loop = shared[0] if shared else named[k]
                     raise ValueError(
@@ -8327,35 +8538,39 @@ class Schedule:
                     f"{self._handles.name}; name the loops in the order their "
                     "calls run"
                 )
-        shifts = _shifts(given, depth, text)
-        first = nests[0]
-        identity = _reindexing(first, first, [f"b{k} = a{k}" for k in range(depth)])
+        shifts = _shifts(given, suffix_depth, text)
+        first = suffixes[0]
+        identity = _reindexing(
+            first, first, [f"b{k} = a{k}" for k in range(suffix_depth)]
+        )
         maps = [identity]
-        for k, nest in enumerate(nests[1:], start=1):
+        for k, suffix in enumerate(suffixes[1:], start=1):
             maps.append(
                 _reindexing(
-                    nest,
+                    suffix,
                     first,
-                    [f"b{j} = a{j} + ({k * shifts[j]})" for j in range(depth)],
+                    [f"b{j} = a{j} + ({k * shifts[j]})" for j in range(suffix_depth)],
                 )
             )
         pieces: dict[str, isl.Map] = {}
         for stmt_id, coords in self._layout.coords.items():
             if stmt_id in self._gone:
                 continue
-            for nest, piece in zip(nests, maps, strict=True):
-                if set(coords) & set(nest):
+            for suffix, piece in zip(suffixes, maps, strict=True):
+                if set(coords) & set(suffix):
                     pieces[stmt_id] = piece
                     break
         renamed = {
-            nest[j]: first[j] for nest in nests[1:] for j in range(depth)
+            suffix[j]: first[j]
+            for suffix in suffixes[1:]
+            for j in range(suffix_depth)
         }
         try:
             return self._moved(identity, pieces, text, recipe, renamed=renamed)
         except IllegalCast as exc:
             if not hint or exc.fact is None or exc.fact.kind != "monotone":
                 raise
-            accepted = self._accepted_fusions(sides, nests, shifts)
+            accepted = self._accepted_fusions(sides, suffixes, shifts)
             checked = self._fused_check(handles, exc.witness)
             if not accepted and checked is None:
                 raise
@@ -9416,6 +9631,7 @@ class Schedule:
         *,
         registers: bool | None = None,
         memory: str = "auto",
+        pad: int | Sequence[int] = 0,
     ) -> Schedule:
         """Keep an array the program makes in the cells live at once: a window.
 
@@ -9545,6 +9761,17 @@ class Schedule:
             kwargs["registers"] = registers
         if memory != "auto":
             kwargs["memory"] = memory
+        explicit_pad = pad if (isinstance(pad, int) and pad != 0) or (
+            isinstance(pad, tuple | list) and any(pad)
+        ) else None
+        if explicit_pad is not None:
+            kwargs["pad"] = tuple(pad) if isinstance(pad, list) else pad
+        elif not isinstance(pad, int) or isinstance(pad, bool) or pad < 0:
+            # Validate invalid pad types/values eagerly (including bool or negative)
+            if not (isinstance(pad, tuple | list) and all(
+                isinstance(x, int) and not isinstance(x, bool) and x == 0 for x in pad
+            )):
+                win.normalize_pad(pad, 1, head)
         recipe = (
             "contract", (handle,) if given is None else (handle, given), kwargs
         )
@@ -9730,6 +9957,17 @@ class Schedule:
         from loopty.flow import cell_set
 
         extents = win.extents_of(chosen, cell_set(arrtype), sizes, text, array)
+        effective_pad = pad
+        if (
+            (isinstance(pad, int) and pad == 0)
+            or (isinstance(pad, tuple | list) and not any(pad))
+        ) and chosen.pad:
+            effective_pad = chosen.pad
+        pad_tuple = win.normalize_pad(effective_pad, len(extents), text)
+        if any(pad_tuple) and registers:
+            raise win.WindowError(
+                f"{text}: pad= cannot be combined with registers=True"
+            )
         # the step as it reads, the window it keeps the array in written out
         shown = _call_text(("contract", (handle, chosen), kwargs))
         literal = all(isinstance(extent, int) for extent in extents)
@@ -9744,6 +9982,7 @@ class Schedule:
             private=not scratchpad and (literal or memory == "private"),
             scratchpad=scratchpad,
             versioned=versioned,
+            pad=pad_tuple if any(pad_tuple) else (),
         )
         clobbered = self._clobbered(
             window, found, reads, writes, before, shown, selected
@@ -9869,6 +10108,7 @@ class Schedule:
                     if loop in self._layout.coords[producers[0].id]
                 ),
                 description=shown,
+                pad=window.pad,
             )
             result = lower_window(request)
             from loopy.tools import LoopyKeyBuilder
@@ -10251,6 +10491,8 @@ class Schedule:
             ],
         )
         other._code, other._strides = _stepped(other._kernel, draft.order, draft.tags)
+        if self._target == "opencl":
+            other._code = _prepare_opencl_local(other._code)
         earlier = self._buildable_into(other, draft, text, recipe, facts)
         other._history = (*self._history, text)
         other._steps = (*self._steps, recipe)
@@ -10910,6 +11152,14 @@ class Schedule:
         out._tabulates = self.__dict__.get("_tabulates", ())
         out._implementations = self.__dict__.get("_implementations", ())
         out._term_steps = len(out._steps)
+        for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):
+            if name in self.__dict__:
+                out.__dict__[name] = self.__dict__[name]
+        for orig_binder, loop_name in out.__dict__.get("_expanded_aliases", ()):
+            if loop_name in out._order:
+                out._loops.setdefault((orig_binder, None, ()), (loop_name,))
+        if out.__dict__.get("_blocks") is not None:
+            out._sums_loops(out._blocks, out.__dict__.get("_walk"))
         steps = out._steps
 
         def identifier(detail: str) -> str:
@@ -11211,7 +11461,9 @@ class Schedule:
         out._sums_loops(blocks, None)
         return out
 
-    def running(self, sums: Any, *, keep: Any) -> Schedule:
+    def running(
+        self, sums: Any, *, keep: Any, dtype: Any | None = None
+    ) -> Schedule:
         """Keep each sum ``sums`` names running, one cell per block, in ``keep``.
 
         ``running(f.o.j.outer, keep=("O", "l"))`` reads "keep o's sums over
@@ -11231,13 +11483,19 @@ class Schedule:
         block (lanky's ``running_sum``), tested on drawn inputs.
 
         ``running(f.o.j, keep=...)`` keeps the sums over the keys
-        themselves running, one cell per key.
+        themselves running, one cell per key. Pass ``dtype=np.float32`` to
+        accumulate running states in a wider precision than the output array.
         """
         from loopty.streaming import IllegalStreaming, Step, running_term
 
         names = (keep,) if isinstance(keep, str) else tuple(keep)
-        text = f"running({sums!r}, keep={_keep_text(names)})"
-        recipe = ("running", (sums,), {"keep": keep})
+        options = [f"keep={_keep_text(names)}"]
+        kwargs: dict[str, Any] = {"keep": keep}
+        if dtype is not None:
+            options.append(f"dtype={dtype!r}")
+            kwargs["dtype"] = dtype
+        text = f"running({sums!r}, {', '.join(options)})"
+        recipe = ("running", (sums,), kwargs)
         if not isinstance(sums, Loop) or not sums.sums:
             raise IllegalStreaming(
                 f"{text}: running keeps an array's sums running, named through the "
@@ -11309,7 +11567,7 @@ class Schedule:
             )
         at = _called_at() or self._kernel_where()
         after, walk, kept = running_term(
-            self._term, array, targets, names, text, at, "running"
+            self._term, array, targets, names, text, at, "running", dtype=dtype
         )
         shown = self._shown_array(array)
         loops = walk.loops
@@ -11382,7 +11640,16 @@ class Schedule:
             out._sums_loops(blocks, walk)
         return out
 
-    def offset(self, where: Any, *, by: Any, keep: Any) -> Schedule:
+    def offset(
+        self,
+        where: Any,
+        *,
+        by: Any,
+        keep: Any,
+        weights: str | None = None,
+        rescale: str | None = None,
+        dtype: Any | None = None,
+    ) -> Schedule:
         """Take an offset of ``where`` out of every exponential of the running states.
 
         ``offset(f.s, by=running_max, keep="m")`` reads "offset the scores s
@@ -11396,6 +11663,14 @@ class Schedule:
         through ``log(l)``, which becomes ``m + log(l)`` (a log-sum-exp); an
         output that reads them otherwise is refused.
 
+        When ``weights`` is named (e.g. ``weights="P"``), one assignment
+        materializes ``exp(x - m_new)`` per block and every running state
+        reads it instead of recomputing the exponential. When ``rescale`` is
+        named (e.g. ``rescale="alpha"``), one pinned assignment materializes
+        ``exp(m_old - m_new)`` per block and every running state reuses it.
+        Pass ``dtype=np.float32`` to store the offset, weights, and rescale
+        arrays in a chosen precision.
+
         Over the reals a running sum kept at any scale is the running sum
         times its last scale (lanky's ``rescaled_running_sum``), so every
         offset gives the same output: the running maximum needs no reason of
@@ -11404,8 +11679,19 @@ class Schedule:
         """
         from loopty.streaming import IllegalStreaming, RunningMax, Step, offset_term
 
-        text = f"offset({where!r}, by={by!r}, keep={keep!r})"
-        recipe = ("offset", (where,), {"by": by, "keep": keep})
+        options = [f"by={by!r}", f"keep={keep!r}"]
+        kwargs: dict[str, Any] = {"by": by, "keep": keep}
+        if weights is not None:
+            options.append(f"weights={weights!r}")
+            kwargs["weights"] = weights
+        if rescale is not None:
+            options.append(f"rescale={rescale!r}")
+            kwargs["rescale"] = rescale
+        if dtype is not None:
+            options.append(f"dtype={dtype!r}")
+            kwargs["dtype"] = dtype
+        text = f"offset({where!r}, {', '.join(options)})"
+        recipe = ("offset", (where,), kwargs)
         x_array = self._array(where, text)
         self._derivation_order(text, text)
         if not isinstance(by, RunningMax):
@@ -11421,7 +11707,16 @@ class Schedule:
             )
         at = _called_at() or self._kernel_where()
         after, walk2, kept = offset_term(
-            self._term, walk, x_array, keep, text, at, "offset"
+            self._term,
+            walk,
+            x_array,
+            keep,
+            text,
+            at,
+            "offset",
+            weights=weights,
+            rescale=rescale,
+            dtype=dtype,
         )
         made = dict(self.__dict__.get("_made_by", {}))
         made.update(dict(walk2.made))
@@ -11478,6 +11773,8 @@ class Schedule:
                 *walk2.offset.start,
                 *walk2.offset.copies,
                 walk2.offset.step,
+                *((walk2.weights_stmt,) if walk2.weights_stmt is not None else ()),
+                *((walk2.rescale_stmt,) if walk2.rescale_stmt is not None else ()),
                 *(
                     identifier
                     for state in walk2.states
@@ -11513,6 +11810,10 @@ class Schedule:
                 for identifier in state.copies:
                     roles[identifier] = FIRST_BLOCK.format(keep=state.name)
                 roles[state.step] = "each block of the row, after the one before"
+            if walk.weights_stmt is not None:
+                roles[walk.weights_stmt] = "each block of the row, after the one before"
+            if walk.rescale_stmt is not None:
+                roles[walk.rescale_stmt] = "each block of the row, after the one before"
             for identifier in walk.stmts:
                 roles[identifier] = "after the row's last block"
         return listing(
@@ -11734,6 +12035,7 @@ class Schedule:
         axes: Any = None,
         name: str | None = None,
         placement: Any = None,
+        pad: int | Sequence[int] = 0,
     ) -> Schedule:
         """Cache ``handle`` in OpenCL ``__local`` memory scoped to ``at``.
 
@@ -11743,9 +12045,11 @@ class Schedule:
         * For a read-only input array (e.g. a small ``(p, q)`` matrix or box
           slice) or read handle ``out.read(inp)``, inserts a verified scoped
           fill inside ``at`` and contracts it into OpenCL ``__local`` storage.
+        * Pass ``pad=1`` or ``pad=(0, 1)`` to pad physical ``__local`` storage
+          extents against 32-way bank conflicts without changing logical bounds.
         """
         return self._cache(
-            handle, "local", at=at, axes=axes, name=name, placement=placement
+            handle, "local", at=at, axes=axes, name=name, placement=placement, pad=pad
         )
 
     def cache_private(
@@ -11756,6 +12060,7 @@ class Schedule:
         axes: Any = None,
         name: str | None = None,
         placement: Any = None,
+        pad: int | Sequence[int] = 0,
     ) -> Schedule:
         """Cache ``handle`` in per-work-item / thread-private memory scoped to ``at``.
 
@@ -11767,7 +12072,7 @@ class Schedule:
           storage.
         """
         return self._cache(
-            handle, "private", at=at, axes=axes, name=name, placement=placement
+            handle, "private", at=at, axes=axes, name=name, placement=placement, pad=pad
         )
 
     def _fresh_cache_name(self, stem: str) -> str:
@@ -11799,6 +12104,7 @@ class Schedule:
         axes: Any = None,
         name: str | None = None,
         placement: Any = None,
+        pad: int | Sequence[int] = 0,
     ) -> Schedule:
         from loopty.precompute import Part, statement_of
         from loopty.storage import UnsupportedStoragePlan
@@ -11859,6 +12165,7 @@ class Schedule:
                         memory=memory,
                         at=at_tuple,
                         placement=placement,
+                        pad=pad,
                     )
                 else:
                     plan.stage(
@@ -11866,6 +12173,7 @@ class Schedule:
                         memory=memory,
                         at=at_tuple,
                         placement=placement,
+                        pad=pad,
                     )
                 return self.materialize(plan)
             finally:
@@ -11894,7 +12202,7 @@ class Schedule:
                     )
                     plan = sched.storage(handle)
                     plan.stage(
-                        name=stage_name, memory=memory, placement=placement
+                        name=stage_name, memory=memory, placement=placement, pad=pad
                     )
                     return sched.materialize(plan)
                 finally:
@@ -12029,6 +12337,7 @@ class Schedule:
                         memory=memory,
                         at=at_tuple,
                         placement=placement,
+                        pad=pad,
                     )
                 else:
                     plan.stage(
@@ -12036,6 +12345,7 @@ class Schedule:
                         memory=memory,
                         at=at_tuple,
                         placement=placement,
+                        pad=pad,
                     )
                 return self.materialize(plan)
 
@@ -12064,7 +12374,7 @@ class Schedule:
             inner = at_tuple[-1]
             fill = getattr(kept.loops, inner.binder.binder)
             staged = staged.fuse(fill, inner)
-            return staged.contract(kept, placement, memory=memory)
+            return staged.contract(kept, placement, memory=memory, pad=pad)
         finally:
             _REPLAYED_AT.reset(token)
 
@@ -12674,21 +12984,36 @@ class Schedule:
         """What :meth:`assume` was told of the sizes, as terms."""
         return self._assumptions
 
-    def realize(self, handle: Any, tree: bool = True) -> Schedule:
-        """Realize an accumulation, optionally as a reduction tree: ``realize(spmv.y)``.
+    def realize(
+        self, handle: Any, tree: bool = True, *, exactness: str | None = None
+    ) -> Schedule:
+        """Realize an accumulation or set transcendental exactness: ``realize(spmv.y)``.
 
         A floating-point tree needs permission to reassociate and records a
         ``reassoc`` comparison. An exact floating-point accumulation keeps
         its source order. Fixed-width integer sums may use a tree with an
-        exact, bitwise comparison. The step moves no instance and changes no
-        order, so, as :meth:`atomic`, it records no ``bijective`` or
-        ``monotone`` fact of its own (#203).
+        exact, bitwise comparison. Pass ``exactness="approx"`` to allow
+        approximate hardware transcendental intrinsics (such as OpenCL
+        ``native_exp2`` for single-precision ``exp2``), recorded as an
+        explicit ``exactness`` fact in the ledger. The step moves no instance
+        and changes no order, so, as :meth:`atomic`, it records no
+        ``bijective`` or ``monotone`` fact of its own (#203).
         """
-        text = f"realize({handle!r}, tree={tree})"
-        recipe = ("realize", (handle,), {"tree": tree})
+        if exactness is not None and exactness not in ("exact", "reassoc", "approx"):
+            raise ValueError(
+                f"realize(): exactness must be 'exact', 'reassoc', or 'approx', "
+                f"not {exactness!r}"
+            )
+        kwargs: dict[str, Any] = {"tree": tree}
+        if exactness is not None:
+            kwargs["exactness"] = exactness
+            text = f"realize({handle!r}, tree={tree}, exactness={exactness!r})"
+        else:
+            text = f"realize({handle!r}, tree={tree})"
+        recipe = ("realize", (handle,), kwargs)
         var = self._array(handle, text)
-        exactness = self._exactness_of(var)
-        if exactness is None:
+        acc_exactness = self._exactness_of(var)
+        if exactness is None and acc_exactness is None:
             raise ValueError(
                 f"{text}: {handle!r} is not accumulated by {self._handles.name}"
             )
@@ -12712,10 +13037,69 @@ class Schedule:
                 about=var,
             )
             raise IllegalCast(message, witness=None, fact=fact)
+        leading: list[Any] = []
         draft = self._draft()
         if tree and floating is not None:
             draft.reassoc.add(var)
-        return self._commit(draft, text, recipe, cast=False)
+        if exactness == "approx":
+            from loopty.tolerance import output_class
+
+            current_class = output_class(self._term, var, self._reassoc)
+            if current_class == "exact":
+                message = (
+                    f"{text} illegal: {handle!r} is compared exact, bit for bit, "
+                    "and exactness='approx' allows approximate device intrinsics "
+                    "(such as native_exp2)"
+                )
+                fact = self._fact(
+                    "exactness",
+                    f"{handle!r} may use approximate transcendental intrinsics",
+                    status="refuted",
+                    witness=None,
+                    detail=f"exactness of {var} is exact",
+                    step=recipe,
+                    reason=message,
+                    about=var,
+                )
+                raise IllegalCast(message, witness=None, fact=fact)
+            leading.append(
+                self._fact(
+                    "exactness",
+                    f"{handle!r} lowers transcendental intrinsics at "
+                    "exactness='approx' (native_exp2 on OpenCL float32)",
+                    status="decided",
+                    witness=None,
+                    detail=(
+                        f"exactness of {var} lowered to approx for hardware "
+                        "transcendental intrinsics"
+                    ),
+                    step=recipe,
+                    about=var,
+                )
+            )
+            if self._target == "opencl" and draft.kernel is not None:
+                from loopty.backend import lower_native_exp2
+
+                ids = self._lowering.insn_ids
+                target_stmts = {
+                    stmt.id
+                    for stmt in self._term.stmts
+                    if stmt.assignee.array == var
+                }
+                walk = self.__dict__.get("_walk")
+                if walk is not None and walk.array == var:
+                    for state in walk.states:
+                        target_stmts.update((*state.start, state.step))
+                    if walk.weights_stmt is not None:
+                        target_stmts.add(walk.weights_stmt)
+                    if walk.rescale_stmt is not None:
+                        target_stmts.add(walk.rescale_stmt)
+                    target_stmts.update(walk.stmts)
+                selected_insns = {
+                    ids[sid] for sid in target_stmts if sid in ids
+                }
+                draft.kernel = lower_native_exp2(draft.kernel, selected_insns)
+        return self._commit(draft, text, recipe, cast=False, leading=tuple(leading))
 
     def atomic(self, handle: Any) -> Schedule:
         """Make every update of ``array`` atomic, so two may run at the same time.
@@ -13123,6 +13507,8 @@ class Schedule:
         other._code, other._strides = _stepped(
             other._kernel, draft.order, draft.tags
         )
+        if self._target == "opencl":
+            other._code = _prepare_opencl_local(other._code)
         other._reassoc = frozenset(draft.reassoc)
         other._atomic = frozenset(draft.atomic)
         other._reductions = dict(draft.reductions)
@@ -16156,6 +16542,277 @@ def _stepped(
         mapper.map_kernel(entry, map_args=False, map_tvs=False)
     )
     return kernel.with_kernel(entry), shown
+
+
+def _prepare_opencl_local(kernel: Any) -> Any:
+    """Normalize local-tagged domains and replicate private-only instructions.
+
+    On OpenCL kernels with ``LocalInameTag`` axes:
+    1. Detach any local-tagged inner iname whose domain sits under a sequential
+       ancestor into its own root bounding-box domain ``0 <= loc < width``,
+       moving any remaining data- or outer-loop-dependent constraints (such as
+       causal/window masks) onto predicates of instructions running in ``loc``.
+       This prevents ``CannotBranchDomainTree`` when multiple sibling stages
+       inside a sequential loop share a local axis.
+    2. When every non-private instruction already covers every local axis and
+       each local axis has a positive constant extent, replicate any
+       private-temporary-only instruction missing a local axis onto a fresh
+       root domain for that axis so every work item maintains its own private
+       copy without data races.
+    """
+    if kernel is None:
+        return None
+    from loopy.diagnostic import StaticValueFindingError
+    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
+    from loopy.kernel.data import GroupInameTag, LocalInameTag
+    from loopy.symbolic import constraint_to_cond_expr, get_dependencies
+
+    from loopty.named import as_isl, as_isl_set
+
+    entry = kernel.default_entrypoint
+    local_axes: dict[str, int] = {}
+    hw_inames: set[str] = set()
+    for iname in entry.all_inames():
+        ltags = entry.iname_tags_of_type(iname, LocalInameTag)
+        if ltags:
+            local_axes[iname] = next(iter(ltags)).axis
+            hw_inames.add(iname)
+        elif entry.iname_tags_of_type(iname, GroupInameTag):
+            hw_inames.add(iname)
+    if not local_axes:
+        return kernel
+
+    def _const_local_bounds(iname: str) -> tuple[int, int] | None:
+        try:
+            bnds = entry.get_iname_bounds(iname)
+            lo_aff = as_isl(
+                static_min_of_pw_aff(bnds.lower_bound_pw_aff, constants_only=True)
+            )
+            lo_val = lo_aff.get_constant_val()
+            if not lo_val.is_int():
+                return None
+            lo = int(lo_val.to_python())
+            try:
+                width = entry.get_constant_iname_length(iname)
+            except StaticValueFindingError:
+                hi_aff = as_isl(
+                    static_max_of_pw_aff(bnds.size, constants_only=True)
+                )
+                hi_val = hi_aff.get_constant_val()
+                if not hi_val.is_int():
+                    return None
+                width = int(hi_val.to_python())
+            if isinstance(width, int) and width >= 1:
+                return lo, width
+        except Exception:
+            return None
+        return None
+
+    # Pass 1: detach local-tagged inames nested under sequential loops when
+    # multiple inames share that local axis.
+    axis_members: dict[int, list[str]] = {}
+    for iname, ax in local_axes.items():
+        axis_members.setdefault(ax, []).append(iname)
+    multi_local = {
+        iname
+        for members in axis_members.values()
+        if len(members) > 1
+        for iname in members
+    }
+    if multi_local:
+        parents = entry.parents_per_domain()
+        assumptions = as_isl_set(entry.assumptions)
+        domains = [as_isl(d) for d in entry.domains]
+        insns = list(entry.instructions)
+        changed = False
+        new_root_domains: list[Any] = []
+        extra_preds: dict[str, list[Any]] = {}
+
+        def _has_seq_ancestor(dom_idx: int) -> bool:
+            cur = parents[dom_idx]
+            while cur is not None:
+                anc_inames = set(domains[cur].get_var_names(isl.dim_type.set))
+                if any(n not in hw_inames for n in anc_inames):
+                    return True
+                cur = parents[cur]
+            return False
+
+        updated_domains: list[Any] = []
+        for dom_i, dom in enumerate(domains):
+            set_names = list(dom.get_var_names(isl.dim_type.set))
+            candidates = [n for n in set_names if n in multi_local]
+            seq_anc = _has_seq_ancestor(dom_i)
+            detach = [n for n in candidates if seq_anc]
+            if not detach:
+                updated_domains.append(dom)
+                continue
+            remaining = dom
+            detached_here: list[str] = []
+            for loc in detach:
+                bnds = _const_local_bounds(loc)
+                if bnds is None:
+                    continue
+                lo, width = bnds
+                hi = lo + width - 1
+                try:
+                    full_ctx = as_isl_set(
+                        entry.get_inames_domain(frozenset({loc}))
+                    )
+                    full_ctx, assumed = isl.align_two(full_ctx, assumptions)
+                    full_ctx = full_ctx.intersect_params(assumed).coalesce()
+                    loc_pos = full_ctx.find_dim_by_name(isl.dim_type.set, loc)
+                    if loc_pos < 0:
+                        continue
+                    box_set = isl.BasicSet(
+                        f"{{ [{loc}] : {lo} <= {loc} <= {hi} }}"
+                    )
+                    without_loc = full_ctx.project_out(
+                        isl.dim_type.set, loc_pos, 1
+                    )
+                    box_full = (
+                        without_loc.insert_dims(isl.dim_type.set, loc_pos, 1)
+                        .set_dim_name(isl.dim_type.set, loc_pos, loc)
+                        .lower_bound_val(isl.dim_type.set, loc_pos, lo)
+                        .upper_bound_val(isl.dim_type.set, loc_pos, hi)
+                    )
+                    extra = full_ctx.gist(box_full).coalesce()
+                    conds: list[Any] = []
+                    if not extra.plain_is_universe():
+                        bsets = extra.get_basic_sets()
+                        if len(bsets) != 1:
+                            continue
+                        (ebset,) = bsets
+                        if ebset.dim(isl.dim_type.div) > 0:
+                            continue
+                        ok_conds = True
+                        for c in ebset.get_constraints():
+                            if not c.involves_dims(
+                                isl.dim_type.set, loc_pos, 1
+                            ):
+                                continue
+                            cond_expr = constraint_to_cond_expr(c)
+                            conds.append(cond_expr)
+                        if not ok_conds:
+                            continue
+                    # Ensure every instruction in `loc` has all predicate vars
+                    # in scope.
+                    arg_names = set(entry.arg_dict)
+                    preds_ok = True
+                    for insn in insns:
+                        if loc not in insn.within_inames:
+                            continue
+                        avail = set(insn.within_inames) | arg_names
+                        for cond_expr in conds:
+                            if not (get_dependencies(cond_expr) <= avail):
+                                preds_ok = False
+                                break
+                        if not preds_ok:
+                            break
+                    if not preds_ok:
+                        continue
+                    rem_pos = remaining.find_dim_by_name(isl.dim_type.set, loc)
+                    if rem_pos < 0:
+                        continue
+                    remaining = remaining.project_out(
+                        isl.dim_type.set, rem_pos, 1
+                    )
+                    new_root_domains.append(box_set)
+                    if conds:
+                        extra_preds.setdefault(loc, []).extend(conds)
+                    detached_here.append(loc)
+                    changed = True
+                except Exception:
+                    continue
+            if not detached_here:
+                updated_domains.append(dom)
+            elif remaining.dim(isl.dim_type.set) > 0:
+                updated_domains.append(remaining)
+        if changed:
+            if extra_preds:
+                new_insns = []
+                for insn in insns:
+                    add_c = [
+                        c
+                        for loc, conds in extra_preds.items()
+                        if loc in insn.within_inames
+                        for c in conds
+                    ]
+                    if add_c:
+                        insn = insn.copy(
+                            predicates=insn.predicates | frozenset(add_c)
+                        )
+                    new_insns.append(insn)
+                insns = new_insns
+            entry = with_domains(
+                entry,
+                [*updated_domains, *new_root_domains],
+                instructions=insns,
+            )
+            kernel = kernel.with_kernel(entry)
+
+    # Pass 2: replicate private-only instructions onto missing local axes.
+    wg_size: dict[int, int] = {}
+    for iname, ax in local_axes.items():
+        bnds = _const_local_bounds(iname)
+        if bnds is None or bnds[0] != 0:
+            return kernel
+        wg_size[ax] = max(wg_size.get(ax, 0), bnds[1])
+    if not wg_size:
+        return kernel
+
+    def _priv_only(insn: Any) -> bool:
+        assignees = insn.assignee_var_names()
+        if not assignees:
+            return False
+        return all(
+            v in entry.temporary_variables
+            and entry.temporary_variables[v].address_space == lp.AddressSpace.PRIVATE
+            for v in assignees
+        )
+
+    need_rep: list[tuple[int, set[int]]] = []
+    for idx_i, insn in enumerate(entry.instructions):
+        used = {
+            local_axes[n]
+            for n in (set(insn.within_inames) | set(insn.reduction_inames()))
+            if n in local_axes
+        }
+        missing_ax = set(wg_size) - used
+        if not missing_ax:
+            continue
+        if not _priv_only(insn):
+            return kernel
+        need_rep.append((idx_i, missing_ax))
+    if not need_rep:
+        return kernel
+
+    vng = entry.get_var_name_generator()
+    rep_inames: dict[int, str] = {}
+    rep_domains: list[Any] = []
+    for ax in sorted({ax for _, axes in need_rep for ax in axes}):
+        rname = vng(f"_rep_l{ax}")
+        rep_inames[ax] = rname
+        rep_domains.append(
+            isl.BasicSet(f"{{ [{rname}] : 0 <= {rname} < {wg_size[ax]} }}")
+        )
+    rep_map = dict(need_rep)
+    new_insns = []
+    for idx_i, insn in enumerate(entry.instructions):
+        missing_ax = rep_map.get(idx_i)
+        if missing_ax:
+            extra_inames = frozenset(rep_inames[ax] for ax in missing_ax)
+            insn = insn.copy(within_inames=insn.within_inames | extra_inames)
+        new_insns.append(insn)
+    entry = with_domains(
+        entry,
+        [*domains_of(entry), *rep_domains],
+        instructions=new_insns,
+    )
+    kernel = kernel.with_kernel(entry)
+    kernel = lp.tag_inames(
+        kernel, {rname: f"l.{ax}" for ax, rname in rep_inames.items()}
+    )
+    return kernel
 
 
 def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:

@@ -481,6 +481,12 @@ class _RealExp2(_RealLog2):
     model = "exp"
 
 
+class _NativeExp2(_RealExp2):
+    """OpenCL ``native_exp2``: single-precision SFU base-2 exponential."""
+
+    model = "exp"
+
+
 @tag_dataclass
 class HostThreads(UniqueTag):
     """A loop whose iterations run on the host's threads: ``Schedule.parallel``.
@@ -1235,6 +1241,33 @@ def _natural_power(base: Any, n: int) -> Any:
         square = prim.Product((square, square))
 
 
+class _DTypeRegistryWithFP16:
+    """Wrap an OpenCL DTypeRegistry so ``np.float16`` maps to OpenCL ``half``."""
+
+    def __init__(self, wrapped: Any) -> None:
+        self.wrapped_registry = wrapped
+
+    def dtype_to_ctype(self, dtype: Any) -> str:
+        if (isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16) or (
+            isinstance(dtype, np.dtype) and dtype == np.float16
+        ):
+            return "half"
+        return self.wrapped_registry.dtype_to_ctype(dtype)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped_registry, name)
+
+
+def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
+    """Emit ``#pragma OPENCL EXTENSION cl_khr_fp16 : enable`` when half is used."""
+    has_half = any(
+        isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16
+        for dtype in preamble_info.seen_dtypes
+    )
+    if has_half:
+        yield ("00_enable_half", "#pragma OPENCL EXTENSION cl_khr_fp16 : enable")
+
+
 class _OpenCLCode(PyOpenCLCASTBuilder):
     """The kernel code of :class:`InKernelOpenCLTarget`; see :class:`_CCode`."""
 
@@ -1245,7 +1278,11 @@ class _OpenCLCode(PyOpenCLCASTBuilder):
         return callables
 
     def preamble_generators(self) -> Any:
-        return [*super().preamble_generators(), numpy_arithmetic_preambles]
+        return [
+            *super().preamble_generators(),
+            _opencl_fp16_preamble_generator,
+            numpy_arithmetic_preambles,
+        ]
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _OpenCLExpressions(codegen_state)
@@ -1277,6 +1314,9 @@ class InKernelOpenCLTarget(_ReadDeclining, lp.PyOpenCLTarget):
 
     def get_device_ast_builder(self) -> Any:
         return _OpenCLCode(self)
+
+    def get_dtype_registry(self) -> Any:
+        return _DTypeRegistryWithFP16(super().get_dtype_registry())
 
 
 class CheckedOpenCLTarget(_ReadDeclining, lp.OpenCLTarget):
@@ -1340,6 +1380,7 @@ def _checked_opencl_types(atomics_flavor: str, use_int8_for_bool: bool) -> Any:
 
     registry = DTypeRegistry()
     fill_registry_with_opencl_c_types(registry)
+    registry.get_or_register_dtype("half", np.float16)
     registry.get_or_register_dtype("cfloat_t", np.complex64)
     registry.get_or_register_dtype("cdouble_t", np.complex128)
     _register_vector_types(registry)
@@ -2879,6 +2920,13 @@ class ExpressionLowerer(Mapper):
         if name in ("rint", "exp1"):
             return prim.Call(prim.Variable(f"loopty_{name}"), (lowered,))
         if (
+            name == "exp2"
+            and self.lowering.target == "opencl"
+            and target == np.float32
+            and self.lowering.fast_math
+        ):
+            name = "native_exp2"
+        elif (
             name in ("log2", "exp2")
             and self.lowering.target == "c"
             and target == np.float32
@@ -4006,10 +4054,16 @@ class _Builder:
     """Mutable scratch space for one lowering; see :func:`lower_generic`."""
 
     def __init__(
-        self, term: Term, target: str, layouts: Mapping[str, str | Layout] | None = None
+        self,
+        term: Term,
+        target: str,
+        layouts: Mapping[str, str | Layout] | None = None,
+        *,
+        fast_math: bool = False,
     ) -> None:
         self.term = term
         self.target = target
+        self.fast_math = fast_math
         self.direct_bounds: dict[str, list[DirectBound]] = {}
         for stmt in term.stmts:
             for site in direct_bounds(stmt, term):
@@ -5470,6 +5524,7 @@ def _statement_domains(
 
     out: list[isl.Set] = []
     start = 0
+    ragged_row_inames = {inames[row] for row in rows.values()}
     for end in ends:
         stretch = _outer_part(full, end + 1)
         # A row length whose row is not one of these loops at all is forgotten
@@ -5480,10 +5535,70 @@ def _statement_domains(
                 if rows.get(param, start) >= start or not _names_param(stretch, param)
             ],
         )
-        out.append(_domain_over(stretch, inames[start : end + 1]))
+        piece = _domain_over(stretch, inames[start : end + 1])
+        if out:
+            piece = _gist_against_outer(piece, out, ragged_row_inames)
+        out.append(piece)
         start = end + 1
-    out.append(_domain_over(full, inames[start:]))
+    tail = _domain_over(full, inames[start:])
+    if out:
+        tail = _gist_against_outer(tail, out, ragged_row_inames)
+    out.append(tail)
     return out
+
+
+def _gist_against_outer(
+    inner: isl.Set,
+    outer_domains: Sequence[isl.Set],
+    keep_params: Collection[str] = (),
+) -> isl.Set:
+    """Drop constraints from ``inner`` already implied by ``outer_domains``,
+    and remove outer-loop parameters that ``inner`` no longer constrains.
+
+    When a loop nest is cut (e.g. two sibling inner loops inside a shared outer
+    prefix), an independent inner loop such as ``0 <= e < d`` no longer carries
+    redundant constraints on the outer loops, so Loopy places it as its own
+    root domain rather than branching the parent domain tree against sibling
+    reduction domains.
+    """
+    outer_inames: list[str] = []
+    context: isl.Set | None = None
+    for dom in outer_domains:
+        names = list(dom.get_var_names(isl.dim_type.set))
+        outer_inames.extend(names)
+        as_param = dom.move_dims(
+            isl.dim_type.param,
+            dom.dim(isl.dim_type.param),
+            isl.dim_type.set,
+            0,
+            dom.dim(isl.dim_type.set),
+        ).params()
+        if context is None:
+            context = as_param
+        else:
+            context = context.align_params(as_param.get_space()).intersect(
+                as_param.align_params(context.get_space())
+            )
+    if context is None:
+        return inner
+    context = context.align_params(inner.get_space())
+    gisted = inner.align_params(context.get_space()).gist_params(context)
+    keep = set(keep_params)
+    # Only detach as an independent root domain when every outer iname is unused
+    # and not kept; dropping a middle outer iname while keeping an ancestor
+    # (e.g. keeping `r` and dropping `i` in `r -> i -> j`) would branch Loopy's
+    # domain tree.
+    if outer_inames and all(
+        name not in keep and not _names_param(gisted, name) for name in outer_inames
+    ):
+        unused = [
+            name
+            for name in outer_inames
+            if gisted.find_dim_by_name(isl.dim_type.param, name) >= 0
+        ]
+        if unused:
+            gisted = _forget_params(gisted, unused)
+    return gisted
 
 
 def _refuse_redefined_inames(domains: Sequence[isl.Set], term: Term) -> None:
@@ -5765,7 +5880,11 @@ def _writes_its_row(writer: Stmt, row: int, shifts: Sequence[int]) -> bool:
 
 @declining()
 def lower_generic(
-    term: Term, target: str = "c", layouts: Mapping[str, str | Layout] | None = None
+    term: Term,
+    target: str = "c",
+    layouts: Mapping[str, str | Layout] | None = None,
+    *,
+    fast_math: bool = False,
 ) -> Lowering:
     """Lower ``term``, keeping the map from term statements to instructions.
 
@@ -5800,7 +5919,7 @@ def lower_generic(
                     f"array reads. {fact.statement} is {answer.status.value}. "
                     "Guard the index before reading it"
                 )
-    builder = _Builder(term, target, layouts)
+    builder = _Builder(term, target, layouts, fast_math=fast_math)
     _refuse_packed_without_interval_rows(term, builder)
     _refuse_bounds_over_reduction_binders(term, builder)
     builder.plan_reductions()
@@ -6309,6 +6428,8 @@ def lower_generic(
         if function in called:
             for name in (function, f"{function}f"):
                 kernel = lp.register_callable(kernel, name, callable_type(name))
+    if fast_math and target == "opencl" and "exp2" in called:
+        kernel = lp.register_callable(kernel, "native_exp2", _NativeExp2("native_exp2"))
     kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:
@@ -7382,10 +7503,14 @@ def _names_in(expr: Any) -> set[str]:
 
 
 def lower(
-    term: Term, target: str = "c", layouts: Mapping[str, str | Layout] | None = None
+    term: Term,
+    target: str = "c",
+    layouts: Mapping[str, str | Layout] | None = None,
+    *,
+    fast_math: bool = False,
 ) -> Any:
     """Build the loopy kernel for ``term`` on ``target``."""
-    return lower_generic(term, target, layouts).kernel
+    return lower_generic(term, target, layouts, fast_math=fast_math).kernel
 
 
 def _register_term_lowering() -> None:

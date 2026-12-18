@@ -848,6 +848,19 @@ class NumpyArithmetic:
         if isinstance(expr, np.uint8 | np.uint16 | np.uint32):
             suffix = "u" if isinstance(expr, np.uint32) else ""
             return Literal(f"{int(expr)}{suffix}")
+        if isinstance(expr, np.float16):
+            val = float(expr)
+            if np.isnan(val):
+                return Literal("(half)(NAN)")
+            if np.isinf(val):
+                return Literal("(half)(-INFINITY)" if val < 0 else "(half)(INFINITY)")
+            return Literal(f"(half)({val!r}f)")
+        if isinstance(expr, float) and type_context is None:
+            if np.isnan(expr):
+                return Literal("NAN")
+            if np.isinf(expr):
+                return Literal("-INFINITY" if expr < 0 else "INFINITY")
+            return Literal(f"{expr!r}f")
         smallest = _smallest(expr, type_context) if self.wraps else None
         if smallest is not None:
             return Literal(smallest)
