@@ -71,7 +71,7 @@ from loopty.arr import (
     offsets_end_message,
     offsets_start_message,
 )
-from loopty.compiled import PerformanceWarning, Rows, on_a_device
+from loopty.compiled import Rows, on_a_device
 from loopty.contract import (
     INDEX_RANGE,
     _base_sort,
@@ -97,6 +97,7 @@ from loopty.contract import (
     truth_sort,
     writeable_outputs,
 )
+from loopty.cost_model import PerformanceWarning
 from loopty.term import ArrType
 
 __all__ = [

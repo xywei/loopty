@@ -72,6 +72,7 @@ _EXPORTS = {
     "Kernel": "loopty.kernel",
     "LaunchPlan": "loopty.launches",
     "Nat": "lanky.prelude",
+    "PerformanceWarning": "loopty.cost_model",
     "Program": "loopty.kernel",
     "Ragged": "loopty.arr",
     "Real": "lanky.prelude",
@@ -144,6 +145,7 @@ __all__ = [
     "Kernel",
     "LaunchPlan",
     "Nat",
+    "PerformanceWarning",
     "Program",
     "Ragged",
     "Real",
@@ -249,6 +251,7 @@ if TYPE_CHECKING:
         scratch,
     )
     from loopty.compiled import Rows
+    from loopty.cost_model import PerformanceWarning
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain, domain_product
     from loopty.handles import scope

@@ -81,17 +81,29 @@ class TuneCandidate:
 
     params: dict[str, Any]
     median_ms: float | None
-    status: str  # "ok", "invalid", "mismatch"
+    status: str  # "ok", "invalid", "mismatch", "pruned"
     error: str | None = None
     max_abs_err: float | None = None
+    predicted_score: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        score_val = (
+            self.predicted_score
+            if (
+                self.predicted_score is not None
+                and isinstance(self.predicted_score, int | float)
+                and self.predicted_score == self.predicted_score
+                and abs(self.predicted_score) != float("inf")
+            )
+            else None
+        )
         return {
             "params": _json_safe(self.params),
             "median_ms": self.median_ms,
             "status": self.status,
             "error": self.error,
             "max_abs_err": self.max_abs_err,
+            "predicted_score": score_val,
         }
 
 
@@ -650,14 +662,20 @@ def _make_cache_key(
     device_key: str,
     problem_key: str,
     specs: Sequence[_CandidateSpec],
+    *,
+    top_k: int | None = None,
+    use_cost_model: bool = True,
 ) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "v": _CACHE_FORMAT,
         "kernel": kernel_digest,
         "device": device_key,
         "problem": problem_key,
         "candidates": [_json_safe(s.params) for s in specs],
     }
+    if top_k is not None:
+        payload["top_k"] = int(top_k)
+        payload["use_cost_model"] = bool(use_cost_model)
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()[:32]
 
 
@@ -720,6 +738,7 @@ def _entries_from_cache(raw_entries: Any) -> tuple[TuneCandidate, ...]:
                 status=str(item.get("status", "ok")),
                 error=item.get("error"),
                 max_abs_err=item.get("max_abs_err"),
+                predicted_score=item.get("predicted_score"),
             )
         )
     return tuple(out)
@@ -832,6 +851,46 @@ def _time_candidate(
     return float(statistics.median(samples_ms))
 
 
+def _infer_shape_hints(
+    sched: Any, inputs: Mapping[str, Any]
+) -> dict[str, int]:
+    """Infer symbolic dimension hints from ``inputs`` and ``sched.term``."""
+    from loopty.compiled import Rows, on_a_device
+
+    hints: dict[str, int] = {}
+    for name, val in inputs.items():
+        if isinstance(val, int | np.integer) and not isinstance(val, bool):
+            hints[name] = int(val)
+
+    term = getattr(getattr(sched, "schedule", sched), "term", None)
+    if term is None:
+        return hints
+    for name, typ in getattr(term, "params", ()):
+        if name not in inputs:
+            continue
+        val = inputs[name]
+        shape: tuple[int, ...] | None = None
+        if isinstance(val, Rows):
+            shape = (int(val.nrows),)
+        elif isinstance(val, np.ndarray) or on_a_device(val):
+            shape = tuple(int(s) for s in val.shape)
+        elif hasattr(val, "shape"):
+            try:
+                shape = tuple(int(s) for s in val.shape)
+            except Exception:  # noqa: BLE001
+                shape = None
+        if shape is None:
+            continue
+        extents = getattr(typ, "extents", None) or getattr(typ, "shape", None)
+        if not isinstance(extents, tuple):
+            continue
+        for sym, concrete in zip(extents, shape, strict=False):
+            sym_name = getattr(sym, "name", None)
+            if isinstance(sym_name, str) and sym_name not in hints:
+                hints[sym_name] = int(concrete)
+    return hints
+
+
 def tune(
     schedule_factory: Callable[..., Any] | None,
     inputs: Mapping[str, Any],
@@ -846,6 +905,8 @@ def tune(
     atol: float | None = None,
     cache_dir: str | os.PathLike[str] | None = None,
     use_cache: bool = True,
+    use_cost_model: bool = True,
+    top_k: int | None = None,
     _kernel_digest: str | None = None,
 ) -> TuneResult:
     """Autotune a Loopty schedule across ``candidates`` keyed by device fingerprint.
@@ -885,11 +946,21 @@ def tune(
         uses an in-memory cache only.
     use_cache:
         When ``True`` (default), checks and updates the tune cache.
+    use_cost_model:
+        When ``True`` (default), statically pre-ranks buildable candidates with
+        :func:`~loopty.cost_model.rank_schedules` before compiling and
+        benchmarking them.
+    top_k:
+        Optional cap on the number of top-ranked buildable candidates to
+        compile and benchmark. Remaining candidates are recorded with
+        ``status="pruned"`` without spending device compile/execution time.
     """
     if warmup < 0:
         raise ValueError(f"warmup must be non-negative, got {warmup}")
     if repeat < 1:
         raise ValueError(f"repeat must be at least 1, got {repeat}")
+    if top_k is not None and top_k < 1:
+        raise ValueError(f"top_k must be at least 1, got {top_k}")
     if not isinstance(inputs, Mapping):
         raise TypeError(f"inputs must be a mapping, got {type(inputs).__name__}")
 
@@ -900,7 +971,14 @@ def tune(
         str(problem_key) if problem_key is not None else _infer_problem_key(inputs)
     )
     k_digest = _compute_kernel_digest(schedule_factory, specs, _kernel_digest)
-    cache_hash = _make_cache_key(k_digest, device_key, resolved_problem, specs)
+    cache_hash = _make_cache_key(
+        k_digest,
+        device_key,
+        resolved_problem,
+        specs,
+        top_k=top_k,
+        use_cost_model=use_cost_model,
+    )
     disk_dir = _resolve_cache_dir(cache_dir)
     cache_scope = str(disk_dir.resolve()) if disk_dir is not None else "__memory__"
 
@@ -956,18 +1034,21 @@ def tune(
                             problem_key=resolved_problem,
                         )
 
-    # Cache miss (or use_cache=False): evaluate all candidates safely.
+    # Cache miss (or use_cache=False): build, statically pre-rank, and benchmark.
     entries_list: list[TuneCandidate] = []
     valid_results: list[tuple[float, dict[str, Any], Any]] = []
     ref_outputs: dict[str, np.ndarray] | None = None
 
-    for spec in specs:
+    # Phase 1: construct candidate schedules and catch build/WG errors early.
+    built_items: list[tuple[int, dict[str, Any], Any]] = []
+    invalid_entries: list[TuneCandidate] = []
+    for idx, spec in enumerate(specs):
         params_copy = dict(spec.params)
         try:
             sched = _build_candidate_schedule(schedule_factory, spec)
             wg_err = _check_opencl_wg_limits(sched, queue)
             if wg_err is not None:
-                entries_list.append(
+                invalid_entries.append(
                     TuneCandidate(
                         params=params_copy,
                         median_ms=None,
@@ -977,6 +1058,63 @@ def tune(
                     )
                 )
                 continue
+        except Exception as exc:  # noqa: BLE001
+            invalid_entries.append(
+                TuneCandidate(
+                    params=params_copy,
+                    median_ms=None,
+                    status="invalid",
+                    error=f"{type(exc).__name__}: {exc}",
+                    max_abs_err=None,
+                )
+            )
+            continue
+        built_items.append((idx, params_copy, sched))
+
+    # Phase 2: static cost-model pre-ranking (and optional top_k pruning).
+    ordered_items: list[tuple[dict[str, Any], Any, float | None]] = []
+    if use_cost_model and built_items:
+        from loopty.cost_model import rank_schedules
+
+        shape_hints = _infer_shape_hints(built_items[0][2], inputs)
+        by_idx = {idx: (params_copy, sched) for idx, params_copy, sched in built_items}
+        ranked = rank_schedules(
+            [(str(idx), sched) for idx, _p, sched in built_items],
+            device=queue,
+            shape_hints=shape_hints,
+        )
+        for key_str, report in ranked:
+            params_copy, sched = by_idx[int(key_str)]
+            pred = (
+                float(report.score)
+                if (report.buildable and abs(report.score) != float("inf"))
+                else None
+            )
+            ordered_items.append((params_copy, sched, pred))
+    else:
+        ordered_items = [
+            (params_copy, sched, None) for _idx, params_copy, sched in built_items
+        ]
+
+    pruned_entries: list[TuneCandidate] = []
+    if top_k is not None and len(ordered_items) > top_k:
+        for params_copy, _sched, pred in ordered_items[top_k:]:
+            score_note = f", score={pred:.2f}" if pred is not None else ""
+            pruned_entries.append(
+                TuneCandidate(
+                    params=params_copy,
+                    median_ms=None,
+                    status="pruned",
+                    error=f"pruned by static cost model (top_k={top_k}{score_note})",
+                    max_abs_err=None,
+                    predicted_score=pred,
+                )
+            )
+        ordered_items = ordered_items[:top_k]
+
+    # Phase 3: compile, verify, and benchmark selected candidates.
+    for params_copy, sched, pred_score in ordered_items:
+        try:
             runner = sched.compiled(queue) if queue is not None else sched.compiled()
             work_inputs = _clone_inputs(inputs, queue)
             if queue is not None:
@@ -1000,6 +1138,7 @@ def tune(
                     status="invalid",
                     error=f"{type(exc).__name__}: {exc}",
                     max_abs_err=None,
+                    predicted_score=pred_score,
                 )
             )
             continue
@@ -1031,6 +1170,7 @@ def tune(
                             status="mismatch",
                             error=err_msg,
                             max_abs_err=max_abs_err,
+                            predicted_score=pred_score,
                         )
                     )
                     continue
@@ -1054,6 +1194,7 @@ def tune(
                     status="invalid",
                     error=f"{type(exc).__name__}: {exc}",
                     max_abs_err=max_abs_err,
+                    predicted_score=pred_score,
                 )
             )
             continue
@@ -1065,9 +1206,13 @@ def tune(
                 status="ok",
                 error=None,
                 max_abs_err=max_abs_err,
+                predicted_score=pred_score,
             )
         )
         valid_results.append((median_ms, params_copy, sched))
+
+    entries_list.extend(pruned_entries)
+    entries_list.extend(invalid_entries)
 
     if not valid_results:
         reasons = "; ".join(

@@ -54,6 +54,8 @@ from typing import Any
 
 import numpy as np
 
+from loopty.cost_model import PerformanceWarning
+
 __all__ = [
     "AdaptiveCompiled",
     "Compiled",
@@ -65,16 +67,6 @@ __all__ = [
     "compiled_only",
     "on_a_device",
 ]
-
-
-class PerformanceWarning(UserWarning):
-    """Issued once when an OpenCL buffer triggers repeated uncached contract checks.
-
-    Pass ``checking_once=(...)`` to :meth:`~loopty.schedule.Schedule.launch` or
-    :meth:`~loopty.compiled.Compiled.launch` (or call
-    :meth:`~loopty.compiled.Compiled.checking_once`) for static index/CSR
-    buffers, or set ``LOOPTY_NO_PERF_WARNINGS=1`` to silence this warning.
-    """
 
 
 class SlowCall(UserWarning):
@@ -1205,10 +1197,12 @@ class Compiled:
             self._context = context
             self._device = device
             cache_key = _context_cache_key(obj, plan, term, device)
+            fresh_core = False
             with _CONTEXT_CACHE_LOCK:
                 bucket = _context_bucket(context) if cache_key is not None else None
                 core = bucket.get(cache_key) if bucket is not None else None
                 if core is None:
+                    fresh_core = True
                     exec_ctx = _inner_context(context)
                     built_kernel = for_device(
                         _with_auto_offsets(kernel, lowering), lowering, device
@@ -1270,6 +1264,16 @@ class Compiled:
             self._pads = core.pads
             self._resplit_applied = core.resplit_applied
             self._build_info = core.build_info
+            if fresh_core:
+                from loopty.cost_model import emit_perf_warnings_for_kernel
+
+                emit_perf_warnings_for_kernel(
+                    core.kernel,
+                    target=target,
+                    device=device,
+                    kernel_name=self._term.name,
+                    stacklevel=3,
+                )
         else:
             if queue is not None:
                 raise TypeError(

@@ -11,9 +11,12 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from loopty.cost_model import CostModelReport
 
 __all__ = [
     "InspectReport",
@@ -660,6 +663,7 @@ class InspectReport:
     kernel_local_mem_size: int | None = None
     kernel_private_mem_size: int | None = None
     resplit_applied: bool = False
+    cost_model: CostModelReport | None = None
 
     def __str__(self) -> str:
         lines = [
@@ -677,6 +681,37 @@ class InspectReport:
                 lines.append(f"    - {loc}")
         else:
             lines.append("  Barriers: 0")
+        if self.cost_model is not None:
+            cm = self.cost_model
+            occ_s = (
+                f"{cm.estimated_occupancy_pct:.1f}% ({cm.estimated_wgs_per_sm} WGs/SM)"
+                if cm.estimated_occupancy_pct is not None
+                else "n/a"
+            )
+            wg_s = str(cm.wg_size) if cm.wg_size is not None else "symbolic"
+            lines.append(
+                f"  Cost model ({cm.device.name}): wg={wg_s}, occ={occ_s}, "
+                f"est_regs={cm.estimated_registers_per_item}/item, "
+                f"score={cm.score:.1f}"
+            )
+            if (
+                cm.coalesced_global_reads
+                or cm.strided_global_reads
+                or cm.coalesced_global_writes
+                or cm.strided_global_writes
+            ):
+                lines.append(
+                    f"  Global coalescing: reads={cm.coalesced_global_reads} coalesced "
+                    f"/ {cm.strided_global_reads} strided, "
+                    f"writes={cm.coalesced_global_writes} coalesced "
+                    f"/ {cm.strided_global_writes} strided"
+                )
+            if cm.warnings:
+                lines.append(f"  Perf warnings ({len(cm.warnings)}):")
+                for diag in cm.warnings:
+                    lines.append(
+                        f"    - [{diag.severity.upper()}] {diag.code}: {diag.summary}"
+                    )
         if self.device_name is not None or self.max_work_group_size is not None:
             lines.append(
                 f"  Work-group info: max_wg={self.max_work_group_size}, "
@@ -853,6 +888,20 @@ def _inspect_tunit(
         if isinstance(raw_max_wg, int):
             max_wg = raw_max_wg
 
+    cost_model: CostModelReport | None
+    try:
+        from loopty.cost_model import analyze_tunit
+
+        cost_model = analyze_tunit(
+            t_unit,
+            kernel_name=kernel_name,
+            target=target,
+            device=device,
+            barrier_count_override=len(barriers),
+        )
+    except Exception:  # noqa: BLE001
+        cost_model = None
+
     return InspectReport(
         kernel_name=kernel_name,
         target=target,
@@ -868,6 +917,7 @@ def _inspect_tunit(
         kernel_local_mem_size=k_local,
         kernel_private_mem_size=k_priv,
         resplit_applied=resplit_applied,
+        cost_model=cost_model,
     )
 
 
@@ -948,6 +998,19 @@ def inspect_schedule(obj: Any, queue: Any = None) -> InspectReport:
             for r in phase_reports
             if r.kernel_private_mem_size is not None
         ]
+        phase_cms = [
+            r.cost_model for r in phase_reports if r.cost_model is not None
+        ]
+        agg_cm: CostModelReport | None = None
+        if phase_cms:
+            from loopty.cost_model import _aggregate_phase_reports
+
+            agg_cm = _aggregate_phase_reports(
+                obj._term.name,
+                obj._target,
+                phase_cms[0].device,
+                phase_cms,
+            )
         return InspectReport(
             kernel_name=obj._term.name,
             target=obj._target,
@@ -963,6 +1026,7 @@ def inspect_schedule(obj: Any, queue: Any = None) -> InspectReport:
             kernel_local_mem_size=max(klocs) if klocs else None,
             kernel_private_mem_size=max(kprivs) if kprivs else None,
             resplit_applied=any(r.resplit_applied for r in phase_reports),
+            cost_model=agg_cm,
         )
 
     if isinstance(obj, Schedule):
