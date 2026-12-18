@@ -1,19 +1,24 @@
-"""Head-to-head WebAssembly LLM Showdown in Live V8 (Node.js).
+"""Head-to-head WebAssembly LLM Showdown & V8 Roofline Benchmark in Node.js.
 
-Compares Loopty's formally verified ~7.5 KB WebAssembly SIMD128 engine directly
-against real production Wasm inference runtimes in the exact same Node.js V8
-process (single-threaded):
+Compares Loopty's formally verified ~11 KB WebAssembly Relaxed-SIMD / SIMD128
+engine directly against real production Wasm inference runtimes in the exact
+same Node.js V8 process (single-threaded):
 
-* **Loopty Gen-2 Wasm SIMD128** — ``Q4_0 × Q8_0`` / ``Q8_0 × Q8_0`` integer
-  ``i32x4.dot_i16x8_s`` + 8-row/4-row ``x``-reuse blocking + unit-stride GQA
-  (~7.5 KB standalone ``.wasm``, zero libc/Emscripten)
-* **Loopty Gen-1 Wasm SIMD128** — FP32 on-the-fly dequantization
+* **Loopty Gen-3 Relaxed-SIMD** — 8-row packed tiles, unsigned Q4 nibble trick
+  (``i16x8.relaxed_dot_i8x16_i7x16_s`` + ``i32x4.extadd_pairwise_i16x8_s`` +
+  ``f32x4.relaxed_madd``), disjoint-sign Q8 relaxed dot, fused QKV, fused
+  Gate+Up+SwiGLU, and zero-copy KV-cache GQA (~11.3 KB standalone ``.wasm``)
+* **Loopty Gen-3 Portable SIMD128** — same packed/fused kernels compiled with
+  ``relaxed_simd=False`` (portable baseline ``i32x4.dot_i16x8_s``, ~12.6 KB)
+* **Loopty Gen-2 SIMD128** — row-major ``i32x4.dot_i16x8_s`` (~7.5 KB)
+* **Loopty Gen-1 SIMD128** — FP32 on-the-fly dequantization
 * **Loopty Scalar Wasm** — ``simd128=False`` baseline
 * **Pure JS TypedArray** — idiomatic JavaScript ``Float32Array``/``Uint8Array``
 * **@wllama/wllama** (``llama.cpp`` Wasm, ~9.7 MiB ``wllama.wasm``) on matching
   deterministic synthetic GGUF v3 models (optional, auto-detected)
 * **onnxruntime-web** (ORT Wasm, ~14.3 MiB ``ort-wasm-simd-threaded.wasm``) on
-  matching pure-Python ONNX INT8/FP32 Transformer layer graphs (optional)
+  matching pure-Python ONNX INT8 Transformer layer graphs (optional)
+* **Raw V8 ``v128.load`` Memory-Bandwidth Ceiling** (L3-hot & DRAM-streaming)
 
 Run::
 
@@ -355,20 +360,101 @@ def build_transformer_layer_onnx(
 # ---------------------------------------------------------------------------
 
 
+def layer_weight_bytes(cfg: ModelConfig) -> int:
+    """Total quantized weight + scale bytes streamed per Transformer layer."""
+    n_weights = (
+        cfg.dim * cfg.dim
+        + 2 * cfg.kv_dim * cfg.dim
+        + cfg.dim * cfg.dim
+        + 3 * cfg.hidden_dim * cfg.dim
+    )
+    # 32-element block: Q4_0 = 16 B nibbles + 4 B f32 scale; Q8_0 = 32 B + 4 B
+    bytes_per_block = 20 if cfg.quant == "q4" else 36
+    return (n_weights // 32) * bytes_per_block
+
+
+def bench_v8_bandwidth_roofline() -> dict[str, float] | None:
+    """Measure raw single-core V8 ``v128.load`` L3 and DRAM memory bandwidth (GB/s)."""
+    from loopty.wasm import _compile_c_to_wasm, detect_wasm_toolchain
+
+    node = shutil.which("node")
+    if node is None or detect_wasm_toolchain() is None:
+        return None
+    c_src = """\
+#include <stdint.h>
+#include <wasm_simd128.h>
+
+__attribute__((export_name("sum_v128")))
+int32_t sum_v128(uint8_t const *__restrict__ ptr, int32_t n_vec) {
+  v128_t a0 = wasm_i32x4_splat(0);
+  v128_t a1 = wasm_i32x4_splat(0);
+  v128_t a2 = wasm_i32x4_splat(0);
+  v128_t a3 = wasm_i32x4_splat(0);
+  int32_t i = 0;
+  for (; i + 3 < n_vec; i += 4) {
+    a0 = wasm_i32x4_add(a0, wasm_v128_load(ptr + (i + 0) * 16));
+    a1 = wasm_i32x4_add(a1, wasm_v128_load(ptr + (i + 1) * 16));
+    a2 = wasm_i32x4_add(a2, wasm_v128_load(ptr + (i + 2) * 16));
+    a3 = wasm_i32x4_add(a3, wasm_v128_load(ptr + (i + 3) * 16));
+  }
+  v128_t s = wasm_i32x4_add(wasm_i32x4_add(a0, a1), wasm_i32x4_add(a2, a3));
+  return wasm_i32x4_extract_lane(s, 0) + wasm_i32x4_extract_lane(s, 1)
+       + wasm_i32x4_extract_lane(s, 2) + wasm_i32x4_extract_lane(s, 3);
+}
+"""
+    wasm_bytes, _ = _compile_c_to_wasm(c_src, simd128=True, fast_math=True)
+    with tempfile.TemporaryDirectory(prefix="loopty_v8_bw_") as tmpdir:
+        tmp = Path(tmpdir)
+        (tmp / "bw.wasm").write_bytes(wasm_bytes)
+        js = r"""
+import { readFileSync } from "node:fs";
+const { instance } = await WebAssembly.instantiate(readFileSync("./bw.wasm"), {});
+const ex = instance.exports;
+const mem = ex.memory;
+const dramBytes = 64 * 1024 * 1024;
+mem.grow(Math.ceil((dramBytes + 2 * 1024 * 1024) / 65536));
+const base = 65536;
+const u8 = new Uint8Array(mem.buffer, base, dramBytes);
+for (let i = 0; i < dramBytes; i += 4096) u8[i] = (i >> 12) & 255;
+
+function measure(nBytes, reps) {
+  const nVec = nBytes >> 4;
+  let sink = 0;
+  for (let w = 0; w < 4; w++) sink ^= ex.sum_v128(base, nVec);
+  const t0 = performance.now();
+  for (let r = 0; r < reps; r++) sink ^= ex.sum_v128(base, nVec);
+  const sec = (performance.now() - t0) / 1000;
+  return { gbs: (nBytes * reps) / sec / 1e9, sink };
+}
+const l3 = measure(2 * 1024 * 1024, 150);
+const dram = measure(dramBytes, 12);
+console.log(JSON.stringify({ l3_gbs: l3.gbs, dram_gbs: dram.gbs }));
+"""
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", js],
+            cwd=tmp,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout.strip())
+
+
 def bench_loopty_v8(
     mod: Any,
     cfg: ModelConfig,
     *,
     label: str,
-    use_gen2: bool,
-    warmup_toks: int = 8,
+    use_gen3: bool = False,
+    use_gen2: bool = True,
+    warmup_toks: int = 10,
     bench_toks: int = 24,
 ) -> dict[str, Any]:
     """Run full end-to-end multi-layer Transformer decode live in V8."""
     node = shutil.which("node")
     assert node is not None, "node is required"
     model = init_random_model(cfg, seed=7)
-    weights_bin, manifest = serialize_model_weights(model)
+    weights_bin, manifest = serialize_model_weights(model, pack_gen3=use_gen3)
 
     with tempfile.TemporaryDirectory(prefix="loopty_showdown_") as tmpdir:
         tmp = Path(tmpdir)
@@ -376,6 +462,7 @@ def bench_loopty_v8(
         (tmp / "engine.mjs").write_text(_build_engine_js())
         (tmp / "weights.bin").write_bytes(weights_bin)
         (tmp / "manifest.json").write_text(json.dumps(manifest))
+        use_g3 = "true" if use_gen3 else "false"
         use_g2 = "true" if use_gen2 else "false"
         driver = tmp / "bench.mjs"
         driver.write_text(
@@ -391,7 +478,9 @@ const t0 = performance.now();
 const {{ instance }} = await WebAssembly.instantiate(wasmBytes, {{}});
 const coldStartMs = performance.now() - t0;
 
-const engine = new EdgeLLMEngine(instance, manifest.config, {{ useGen2: {use_g2} }});
+const engine = new EdgeLLMEngine(instance, manifest.config, {{
+  useGen3: {use_g3}, useGen2: {use_g2},
+}});
 engine.loadFromBinary(weightsBin, manifest);
 
 // Warmup V8 TurboFan!
@@ -421,23 +510,180 @@ console.log(JSON.stringify({{
             [node, str(driver)], cwd=tmp, capture_output=True, text=True, check=True
         )
         stats = json.loads(proc.stdout.strip())
+        bd = mod.simd_opcode_breakdown
+        wt_bytes = layer_weight_bytes(cfg)
+        eff_gbs = (wt_bytes / 1e9) / (stats["layerMs"] / 1e3)
         return {
             "engine": label,
             "model": cfg.name,
             "wasm_bytes": mod.size_bytes,
             "simd_opcodes": mod.simd_opcode_count,
-            "dot_i16x8_opcodes": mod.simd_opcode_breakdown.get(
-                "i32x4.dot_i16x8_s", 0
-            ),
+            "dot_i16x8_opcodes": bd.get("i32x4.dot_i16x8_s", 0),
+            "relaxed_dot_opcodes": bd.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0)
+            + bd.get("i32x4.relaxed_dot_i8x16_i7x16_add_s", 0),
+            "relaxed_madd_opcodes": bd.get("f32x4.relaxed_madd", 0),
             "cold_start_ms": stats["coldStartMs"],
             "ms_per_tok": stats["msPerTok"],
             "layer_ms": stats["layerMs"],
             "tok_per_sec": stats["tokPerSec"],
+            "eff_gbs": eff_gbs,
             "rss_mb": stats["rssMB"],
             "wasm_mem_mb": stats["wasmMemMB"],
             "fits_cf_worker_128mb": cfg.memory_budget_mb()["total_mb"] < 128.0
             and mod.size_bytes < 3_000_000,
         }
+
+
+def profile_loopty_gen3_stages(
+    mod: Any, cfg: ModelConfig, *, warmup_toks: int = 10, bench_toks: int = 24
+) -> dict[str, float]:
+    """Measure per-stage microsecond breakdown of Loopty Gen-3 inside V8."""
+    node = shutil.which("node")
+    assert node is not None
+    model = init_random_model(cfg, seed=7)
+    wbin, manifest = serialize_model_weights(model, pack_gen3=True)
+    with tempfile.TemporaryDirectory(prefix="loopty_stage_prof_") as tmpdir:
+        tmp = Path(tmpdir)
+        (tmp / "m.wasm").write_bytes(mod.wasm_bytes)
+        (tmp / "w.bin").write_bytes(wbin)
+        (tmp / "m.json").write_text(json.dumps(manifest))
+        (tmp / "prof.mjs").write_text(
+            f"""\
+import {{ readFileSync }} from "node:fs";
+const {{ instance }} = await WebAssembly.instantiate(readFileSync("./m.wasm"), {{}});
+const ex = instance.exports;
+const mem = ex.memory;
+const binBuf = readFileSync("./w.bin");
+const manifest = JSON.parse(readFileSync("./m.json", "utf8"));
+const cfg = manifest.config;
+let off = ((ex.__heap_base ? Number(ex.__heap_base.value) : 65536) + 15) & ~15;
+const alloc = (n) => {{
+  const ptr = (off + 15) & ~15;
+  const end = ptr + Math.max(n, 16);
+  if (end > mem.buffer.byteLength) {{
+    mem.grow(Math.ceil((end - mem.buffer.byteLength) / 65536));
+  }}
+  off = end;
+  return ptr;
+}};
+const up = (e) => {{
+  const ptr = alloc(e.nbytes);
+  new Uint8Array(mem.buffer).set(binBuf.subarray(e.offset, e.offset + e.nbytes), ptr);
+  return ptr;
+}};
+const lp = (p) => ({{
+  w_q: up(p.w_q), w_scale: up(p.w_scale), m: p.m, m8: p.m >> 3, nb: p.nb,
+}});
+const layers = manifest.layers.map((ly) => ({{
+  an: up(ly.attn_norm), fn: up(ly.ffn_norm),
+  w_qkv: lp(ly.w_qkv), wo: lp(ly.wo), w_gu: lp(ly.w_gu), w_down: lp(ly.w_down),
+}}));
+const tokEmb = up(manifest.tok_emb), finalNorm = up(manifest.final_norm);
+const lmHead = lp(manifest.lm_head);
+const cos = up(manifest.cos), sin = up(manifest.sin);
+const kvBytes = cfg.n_kv_heads * cfg.max_seq_len * cfg.head_dim * 4;
+const kCaches = Array.from({{ length: cfg.n_layers }}, () => alloc(kvBytes));
+const vCaches = Array.from({{ length: cfg.n_layers }}, () => alloc(kvBytes));
+const maxAct = Math.max(cfg.dim, cfg.hidden_dim);
+const x = alloc(cfg.dim * 4), xn = alloc(cfg.dim * 4);
+const xq = alloc(maxAct), xs = alloc((maxAct >> 5) * 4);
+const xsum = alloc((maxAct >> 5) * 4);
+const qkv = alloc((cfg.dim + 2 * cfg.kv_dim) * 4);
+const q = qkv, k = qkv + cfg.dim * 4, v = qkv + (cfg.dim + cfg.kv_dim) * 4;
+const qRot = alloc(cfg.dim * 4), kRot = alloc(cfg.kv_dim * 4);
+const attnOut = alloc(cfg.dim * 4), projOut = alloc(cfg.dim * 4);
+const guAcc = alloc(cfg.hidden_dim * 2 * 4), ffn = alloc(cfg.hidden_dim * 4);
+const logits = alloc(cfg.vocab_size * 4), rmsScale = alloc(16);
+
+const isQ4 = cfg.quant === "q4";
+const gemv = (pr, out) => isQ4
+  ? ex.q4_q8_gemv_packed(pr.m8, pr.nb, pr.w_q, pr.w_scale, xq, xs, xsum, out)
+  : ex.q8_q8_gemv_packed(pr.m8, pr.nb, pr.w_q, pr.w_scale, xq, xs, out);
+const gusu = (pr, out) => isQ4
+  ? ex.q4_q8_gate_up_swiglu(pr.m8, pr.nb, pr.w_q, pr.w_scale, xq, xs, xsum, out, guAcc)
+  : ex.q8_q8_gate_up_swiglu(pr.m8, pr.nb, pr.w_q, pr.w_scale, xq, xs, out, guAcc);
+
+const f32 = new Float32Array(mem.buffer);
+const dim = cfg.dim, kvDim = cfg.kv_dim, hd = cfg.head_dim, hd2 = hd >> 1;
+const invDim = 1.0 / dim, invSqrtD = 1.0 / Math.sqrt(hd);
+const nbDim = dim >> 5, nbHid = cfg.hidden_dim >> 5;
+const T = {{
+  rmsnorm: 0, quantize: 0, qkv_proj: 0, rope: 0, kv_write: 0,
+  gqa_attn: 0, o_proj: 0, residual: 0, gate_up_swiglu: 0, down_proj: 0, lm_head: 0,
+}};
+const now = () => process.hrtime.bigint();
+
+function runTok(tok, pos, rec) {{
+  let t;
+  const seq = pos + 1;
+  const embOff = (tokEmb >> 2) + tok * dim;
+  f32.copyWithin(x >> 2, embOff, embOff + dim);
+  const cosPtr = cos + pos * hd2 * 4, sinPtr = sin + pos * hd2 * 4;
+  const kRotOff = kRot >> 2, vOff = v >> 2, posKv = pos * kvDim;
+  for (let li = 0; li < cfg.n_layers; li++) {{
+    const ly = layers[li];
+    t = now(); ex.rmsnorm(dim, x, ly.an, invDim, cfg.rms_eps, xn, rmsScale);
+    if (rec) T.rmsnorm += Number(now() - t);
+    t = now(); ex.quantize_q8_vec_sum(nbDim, xn, xs, xq, xsum);
+    if (rec) T.quantize += Number(now() - t);
+    t = now(); gemv(ly.w_qkv, qkv);
+    if (rec) T.qkv_proj += Number(now() - t);
+    t = now();
+    ex.apply_rope(hd2, cfg.n_heads, q, cosPtr, sinPtr, qRot);
+    ex.apply_rope(hd2, cfg.n_kv_heads, k, cosPtr, sinPtr, kRot);
+    if (rec) T.rope += Number(now() - t);
+    t = now();
+    f32.copyWithin((kCaches[li] >> 2) + posKv, kRotOff, kRotOff + kvDim);
+    f32.copyWithin((vCaches[li] >> 2) + posKv, vOff, vOff + kvDim);
+    if (rec) T.kv_write += Number(now() - t);
+    t = now();
+    ex.gqa_decode_attention_zc(
+      hd, cfg.n_kv_heads, seq, qRot, kCaches[li], vCaches[li], invSqrtD, attnOut
+    );
+    if (rec) T.gqa_attn += Number(now() - t);
+    t = now(); ex.quantize_q8_vec_sum(nbDim, attnOut, xs, xq, xsum);
+    if (rec) T.quantize += Number(now() - t);
+    t = now(); gemv(ly.wo, projOut);
+    if (rec) T.o_proj += Number(now() - t);
+    t = now(); ex.residual_add(dim, x, projOut, x);
+    if (rec) T.residual += Number(now() - t);
+    t = now(); ex.rmsnorm(dim, x, ly.fn, invDim, cfg.rms_eps, xn, rmsScale);
+    if (rec) T.rmsnorm += Number(now() - t);
+    t = now(); ex.quantize_q8_vec_sum(nbDim, xn, xs, xq, xsum);
+    if (rec) T.quantize += Number(now() - t);
+    t = now(); gusu(ly.w_gu, ffn);
+    if (rec) T.gate_up_swiglu += Number(now() - t);
+    t = now(); ex.quantize_q8_vec_sum(nbHid, ffn, xs, xq, xsum);
+    if (rec) T.quantize += Number(now() - t);
+    t = now(); gemv(ly.w_down, projOut);
+    if (rec) T.down_proj += Number(now() - t);
+    t = now(); ex.residual_add(dim, x, projOut, x);
+    if (rec) T.residual += Number(now() - t);
+  }}
+  t = now();
+  ex.rmsnorm(dim, x, finalNorm, invDim, cfg.rms_eps, xn, rmsScale);
+  ex.quantize_q8_vec_sum(nbDim, xn, xs, xq, xsum);
+  gemv(lmHead, logits);
+  if (rec) T.lm_head += Number(now() - t);
+}}
+for (let i = 0; i < {warmup_toks}; i++) runTok(3 + (i % 5), i, false);
+const nTok = {bench_toks};
+for (let i = 0; i < nTok; i++) runTok(5 + (i % 5), {warmup_toks} + i, true);
+const div = nTok * cfg.n_layers * 1e3;
+const out = {{}};
+let sumUs = 0;
+for (const [k, v] of Object.entries(T)) {{
+  if (k === "lm_head") out.lm_head_us_per_tok = +(v / (nTok * 1e3)).toFixed(1);
+  else {{ const us = v / div; out[k + "_us"] = +us.toFixed(1); sumUs += us; }}
+}}
+out.total_layer_us = +sumUs.toFixed(1);
+console.log(JSON.stringify(out));
+"""
+        )
+        proc = subprocess.run(
+            [node, "prof.mjs"], cwd=tmp, capture_output=True, text=True, check=True
+        )
+        return json.loads(proc.stdout.strip())
 
 
 def bench_pure_js_v8(
@@ -618,6 +864,7 @@ console.log(JSON.stringify({{
             [node, str(driver)], cwd=tmp, capture_output=True, text=True, check=True
         )
         stats = json.loads(proc.stdout.strip())
+        eff_gbs = (layer_weight_bytes(cfg) / 1e9) / (stats["layerMs"] / 1e3)
         return {
             "engine": "Pure JS (TypedArray)",
             "model": cfg.name,
@@ -628,6 +875,7 @@ console.log(JSON.stringify({{
             "ms_per_tok": stats["msPerTok"],
             "layer_ms": stats["layerMs"],
             "tok_per_sec": stats["tokPerSec"],
+            "eff_gbs": eff_gbs,
             "rss_mb": stats["rssMB"],
             "fits_cf_worker_128mb": cfg.memory_budget_mb()["total_mb"] < 128.0,
         }
@@ -681,6 +929,7 @@ console.log(JSON.stringify({{ initMs, layerMs, rssMB }}));
         stats = json.loads(proc.stdout.strip())
         ms_per_tok = stats["layerMs"] * cfg.n_layers
         tag = "INT8" if quantized else "FP32"
+        eff_gbs = (layer_weight_bytes(cfg) / 1e9) / (stats["layerMs"] / 1e3)
         return {
             "engine": f"onnxruntime-web ({tag}, proj+MLP)",
             "model": cfg.name,
@@ -691,6 +940,7 @@ console.log(JSON.stringify({{ initMs, layerMs, rssMB }}));
             "ms_per_tok": ms_per_tok,
             "layer_ms": stats["layerMs"],
             "tok_per_sec": 1000.0 / ms_per_tok,
+            "eff_gbs": eff_gbs,
             "rss_mb": stats["rssMB"],
             "fits_cf_worker_128mb": False,  # 14.2 MB wasm + >150 MB RSS
         }
@@ -816,6 +1066,9 @@ process.exit(0);
             tim.get("predicted_per_second")
             or (1000.0 / ms_per_tok if ms_per_tok > 0 else 0.0)
         )
+        layer_ms = ms_per_tok / cfg.n_layers
+        wt_gb = layer_weight_bytes(cfg) / 1e9
+        eff_gbs = wt_gb / (layer_ms / 1e3) if layer_ms else 0.0
         return {
             "engine": "@wllama/wllama (llama.cpp Wasm)",
             "model": cfg.name,
@@ -824,8 +1077,9 @@ process.exit(0);
             "dot_i16x8_opcodes": None,
             "cold_start_ms": stats["loadMs"],
             "ms_per_tok": ms_per_tok,
-            "layer_ms": ms_per_tok / cfg.n_layers,
+            "layer_ms": layer_ms,
             "tok_per_sec": tok_s,
+            "eff_gbs": eff_gbs,
             "rss_mb": stats["rssMB"],
             "fits_cf_worker_128mb": False,  # 9.66 MiB wasm + >280 MB RSS
         }
@@ -843,17 +1097,18 @@ def print_table(rows: list[dict[str, Any]], title: str) -> None:
     print(f"\n### {title}\n")
     hdr = (
         "| Engine | `.wasm` Size | Cold Start | RSS (MB) | Layer (ms) | "
-        "Decode (tok/s) | CF Worker 128 MB |"
+        "Eff. GB/s | Decode (tok/s) | CF Worker 128 MB |"
     )
-    sep = "| --- | ---: | ---: | ---: | ---: | ---: | :---: |"
+    sep = "| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |"
     print(hdr)
     print(sep)
     for r in rows:
         cf = "YES" if r["fits_cf_worker_128mb"] else "NO"
+        gbs = r.get("eff_gbs", 0.0)
         print(
             f"| {r['engine']} | {_fmt_size(r['wasm_bytes'])} | "
             f"{r['cold_start_ms']:.1f} ms | {r['rss_mb']:.1f} | "
-            f"{r['layer_ms']:.2f} ms | **{r['tok_per_sec']:.1f}** | {cf} |"
+            f"{r['layer_ms']:.2f} ms | {gbs:.2f} | **{r['tok_per_sec']:.1f}** | {cf} |"
         )
 
 
@@ -863,17 +1118,36 @@ def run_showdown(
     quick: bool = False,
 ) -> dict[str, Any]:
     """Run the full head-to-head showdown across SmolLM2-135M and Stories-15M."""
-    mod_gen2 = compile_edge_llm_wasm(simd128=True, fast_math=True, include_gen1=False)
-    mod_gen1 = compile_edge_llm_wasm(simd128=True, fast_math=True, include_gen1=True)
-    mod_scal = compile_edge_llm_wasm(simd128=False, fast_math=True, include_gen1=True)
+    mod_gen3_rel = compile_edge_llm_wasm(
+        mode="gen3", simd128=True, relaxed_simd=True, fast_math=True
+    )
+    mod_gen3_por = compile_edge_llm_wasm(
+        mode="gen3", simd128=True, relaxed_simd=False, fast_math=True
+    )
+    mod_gen2 = compile_edge_llm_wasm(
+        mode="gen2", simd128=True, relaxed_simd=False, fast_math=True
+    )
+    mod_gen1 = compile_edge_llm_wasm(
+        mode="all", simd128=True, relaxed_simd=False, fast_math=True
+    )
+    mod_scal = compile_edge_llm_wasm(mode="all", simd128=False, fast_math=True)
 
-    warmup = 4 if quick else 10
-    bench_toks_135m = 8 if quick else 24
-    bench_toks_15m = 12 if quick else 40
+    roofline = bench_v8_bandwidth_roofline()
+    if roofline is not None:
+        print(
+            f"\nV8 raw v128.load bandwidth ceiling: "
+            f"L3 (2 MB) = {roofline['l3_gbs']:.2f} GB/s | "
+            f"DRAM (64 MB) = {roofline['dram_gbs']:.2f} GB/s"
+        )
+
+    warmup = 6 if quick else 12
+    bench_toks_135m = 10 if quick else 32
+    bench_toks_15m = 16 if quick else 48
     ort_iters = 10 if quick else 40
     wllama_toks = 10 if quick else 25
 
     all_results: dict[str, list[dict[str, Any]]] = {}
+    stage_profiles: dict[str, dict[str, float]] = {}
     for cfg, n_tok in (
         (SMOLLM2_BENCH, bench_toks_135m),
         (STORIES_BENCH, bench_toks_15m),
@@ -881,9 +1155,32 @@ def run_showdown(
         rows: list[dict[str, Any]] = []
         rows.append(
             bench_loopty_v8(
+                mod_gen3_rel,
+                cfg,
+                label="Loopty Gen-3 Relaxed-SIMD (packed+fused)",
+                use_gen3=True,
+                use_gen2=False,
+                warmup_toks=warmup,
+                bench_toks=n_tok,
+            )
+        )
+        rows.append(
+            bench_loopty_v8(
+                mod_gen3_por,
+                cfg,
+                label="Loopty Gen-3 Portable SIMD128 (packed+fused)",
+                use_gen3=True,
+                use_gen2=False,
+                warmup_toks=warmup,
+                bench_toks=n_tok,
+            )
+        )
+        rows.append(
+            bench_loopty_v8(
                 mod_gen2,
                 cfg,
                 label="Loopty Gen-2 SIMD128 (i32x4.dot_i16x8_s)",
+                use_gen3=False,
                 use_gen2=True,
                 warmup_toks=warmup,
                 bench_toks=n_tok,
@@ -894,9 +1191,10 @@ def run_showdown(
                 mod_gen1,
                 cfg,
                 label="Loopty Gen-1 SIMD128 (FP32 dequant)",
+                use_gen3=False,
                 use_gen2=False,
                 warmup_toks=warmup,
-                bench_toks=n_tok,
+                bench_toks=max(6, n_tok // 2),
             )
         )
         rows.append(
@@ -904,16 +1202,17 @@ def run_showdown(
                 mod_scal,
                 cfg,
                 label="Loopty Scalar Wasm (simd128=False)",
+                use_gen3=False,
                 use_gen2=False,
-                warmup_toks=max(2, warmup // 2),
-                bench_toks=max(4, n_tok // 3),
+                warmup_toks=max(2, warmup // 3),
+                bench_toks=max(4, n_tok // 4),
             )
         )
         rows.append(
             bench_pure_js_v8(
                 cfg,
-                warmup_toks=max(2, warmup // 2),
-                bench_toks=max(4, n_tok // 3),
+                warmup_toks=max(2, warmup // 3),
+                bench_toks=max(4, n_tok // 4),
             )
         )
 
@@ -927,15 +1226,32 @@ def run_showdown(
             rows.append(ort_res)
 
         all_results[cfg.name] = rows
+        stage_profiles[cfg.name] = profile_loopty_gen3_stages(
+            mod_gen3_rel, cfg, warmup_toks=warmup, bench_toks=n_tok
+        )
         print_table(rows, f"{cfg.name} — Single-Threaded Node.js V8 Showdown")
+        print(f"  Gen-3 Relaxed per-stage (µs/layer): {stage_profiles[cfg.name]}")
 
+    bd_rel = mod_gen3_rel.simd_opcode_breakdown
+    bd_por = mod_gen3_por.simd_opcode_breakdown
     return {
+        "v8_bandwidth_roofline": roofline,
+        "loopty_gen3_relaxed_wasm_bytes": mod_gen3_rel.size_bytes,
+        "loopty_gen3_relaxed_simd_opcodes": mod_gen3_rel.simd_opcode_count,
+        "loopty_gen3_relaxed_dot_opcodes": bd_rel.get(
+            "i16x8.relaxed_dot_i8x16_i7x16_s", 0
+        ),
+        "loopty_gen3_relaxed_madd_opcodes": bd_rel.get("f32x4.relaxed_madd", 0),
+        "loopty_gen3_relaxed_opcode_breakdown": bd_rel,
+        "loopty_gen3_portable_wasm_bytes": mod_gen3_por.size_bytes,
+        "loopty_gen3_portable_simd_opcodes": mod_gen3_por.simd_opcode_count,
+        "loopty_gen3_portable_dot_i16x8_opcodes": bd_por.get("i32x4.dot_i16x8_s", 0),
         "loopty_gen2_wasm_bytes": mod_gen2.size_bytes,
         "loopty_gen2_simd_opcodes": mod_gen2.simd_opcode_count,
         "loopty_gen2_dot_i16x8_opcodes": mod_gen2.simd_opcode_breakdown.get(
             "i32x4.dot_i16x8_s", 0
         ),
-        "loopty_gen2_opcode_breakdown": mod_gen2.simd_opcode_breakdown,
+        "stage_profiles_us_per_layer": stage_profiles,
         "benchmarks": all_results,
     }
 

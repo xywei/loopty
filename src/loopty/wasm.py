@@ -533,6 +533,7 @@ class WasmModule:
     toolchain: str = ""
     opt_level: int = 3
     fast_math: bool = False
+    relaxed_simd: bool = False
     _terms: dict[str, Any] = field(default_factory=dict, repr=False)
     _lowerings: dict[str, Any] = field(default_factory=dict, repr=False)
     _kernels: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -695,6 +696,7 @@ class WasmCompiled:
         schedule_or_kernel: Any,
         *,
         simd128: bool = True,
+        relaxed_simd: bool = False,
         opt_level: int = 3,
         fast_math: bool | None = None,
         name: str | None = None,
@@ -703,6 +705,7 @@ class WasmCompiled:
         self.module = compile_wasm(
             schedule_or_kernel,
             simd128=simd128,
+            relaxed_simd=relaxed_simd,
             opt_level=opt_level,
             fast_math=fast_math,
             name=name,
@@ -836,21 +839,42 @@ def _needed_math_symbols(c_source: str) -> list[str]:
     return ordered
 
 
+_WASM_SIMD_HSUM4_I32X4 = """\
+static inline v128_t loopty_wasm_hsum4_i32x4(
+    v128_t r0, v128_t r1, v128_t r2, v128_t r3) {
+  v128_t t0 = wasm_i32x4_shuffle(r0, r1, 0, 1, 4, 5);
+  v128_t t1 = wasm_i32x4_shuffle(r0, r1, 2, 3, 6, 7);
+  v128_t t2 = wasm_i32x4_shuffle(r2, r3, 0, 1, 4, 5);
+  v128_t t3 = wasm_i32x4_shuffle(r2, r3, 2, 3, 6, 7);
+  v128_t s01 = wasm_i32x4_add(t0, t1);
+  v128_t s23 = wasm_i32x4_add(t2, t3);
+  v128_t ev = wasm_i32x4_shuffle(s01, s23, 0, 2, 4, 6);
+  v128_t od = wasm_i32x4_shuffle(s01, s23, 1, 3, 5, 7);
+  return wasm_i32x4_add(ev, od);
+}"""
+
+_WASM_SIMD_HSUM4_I16X8_TO_I32X4 = """\
+static inline v128_t loopty_wasm_hsum4_i16x8_to_i32x4(
+    v128_t r0, v128_t r1, v128_t r2, v128_t r3) {
+  v128_t s01 = wasm_i16x8_add(
+      wasm_i64x2_shuffle(r0, r1, 0, 2), wasm_i64x2_shuffle(r0, r1, 1, 3));
+  v128_t s23 = wasm_i16x8_add(
+      wasm_i64x2_shuffle(r2, r3, 0, 2), wasm_i64x2_shuffle(r2, r3, 1, 3));
+  v128_t u0 = wasm_i32x4_shuffle(s01, s23, 0, 2, 4, 6);
+  v128_t u1 = wasm_i32x4_shuffle(s01, s23, 1, 3, 5, 7);
+  return wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(u0, u1));
+}"""
+
 _WASM_SIMD_DOT_I8_32 = """\
 static inline int32_t loopty_wasm_dot_i8_32(
     int8_t const *__restrict__ a, int8_t const *__restrict__ b) {
-  v128_t a0 = wasm_v128_load(a);
-  v128_t a1 = wasm_v128_load(a + 16);
-  v128_t b0 = wasm_v128_load(b);
-  v128_t b1 = wasm_v128_load(b + 16);
-  v128_t d0 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_i8x16(a0), wasm_i16x8_extend_low_i8x16(b0));
+  v128_t d0 = wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(a), wasm_i16x8_load8x8(b));
   v128_t d1 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_i8x16(a0), wasm_i16x8_extend_high_i8x16(b0));
+      wasm_i16x8_load8x8(a + 8), wasm_i16x8_load8x8(b + 8));
   v128_t d2 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_i8x16(a1), wasm_i16x8_extend_low_i8x16(b1));
+      wasm_i16x8_load8x8(a + 16), wasm_i16x8_load8x8(b + 16));
   v128_t d3 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_i8x16(a1), wasm_i16x8_extend_high_i8x16(b1));
+      wasm_i16x8_load8x8(a + 24), wasm_i16x8_load8x8(b + 24));
   v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
   v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
   return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
@@ -864,19 +888,275 @@ static inline int32_t loopty_wasm_dot_q4_i8_32(
   v128_t wb = wasm_v128_load(wq);
   v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
   v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-  v128_t xl = wasm_v128_load(xq);
-  v128_t xh = wasm_v128_load(xq + 16);
   v128_t d0 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_i8x16(wl), wasm_i16x8_extend_low_i8x16(xl));
+      wasm_i16x8_extend_low_i8x16(wl), wasm_i16x8_load8x8(xq));
   v128_t d1 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_i8x16(wl), wasm_i16x8_extend_high_i8x16(xl));
+      wasm_i16x8_extend_high_i8x16(wl), wasm_i16x8_load8x8(xq + 8));
   v128_t d2 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_low_i8x16(wh), wasm_i16x8_extend_low_i8x16(xh));
+      wasm_i16x8_extend_low_i8x16(wh), wasm_i16x8_load8x8(xq + 16));
   v128_t d3 = wasm_i32x4_dot_i16x8(
-      wasm_i16x8_extend_high_i8x16(wh), wasm_i16x8_extend_high_i8x16(xh));
+      wasm_i16x8_extend_high_i8x16(wh), wasm_i16x8_load8x8(xq + 24));
   v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
   v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
   return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
+}"""
+
+_WASM_SIMD_DOT_U4_I8_32_PORTABLE = """\
+static inline int32_t loopty_wasm_dot_u4_i8_32(
+    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
+  v128_t mask = wasm_i8x16_splat(0x0f);
+  v128_t wb = wasm_v128_load(wq);
+  v128_t wl = wasm_v128_and(wb, mask);
+  v128_t wh = wasm_u8x16_shr(wb, 4);
+  v128_t d0 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_low_u8x16(wl), wasm_i16x8_load8x8(xq));
+  v128_t d1 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_high_u8x16(wl), wasm_i16x8_load8x8(xq + 8));
+  v128_t d2 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_low_u8x16(wh), wasm_i16x8_load8x8(xq + 16));
+  v128_t d3 = wasm_i32x4_dot_i16x8(
+      wasm_i16x8_extend_high_u8x16(wh), wasm_i16x8_load8x8(xq + 24));
+  v128_t s = wasm_i32x4_add(wasm_i32x4_add(d0, d1), wasm_i32x4_add(d2, d3));
+  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
+  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
+}"""
+
+_WASM_SIMD_DOT_U4_I8_32_RELAXED = """\
+static inline int32_t loopty_wasm_dot_u4_i8_32(
+    uint8_t const *__restrict__ wq, int8_t const *__restrict__ xq) {
+  v128_t mask = wasm_i8x16_splat(0x0f);
+  v128_t wb = wasm_v128_load(wq);
+  v128_t p0 = wasm_i16x8_relaxed_dot_i8x16_i7x16(
+      wasm_v128_load(xq), wasm_v128_and(wb, mask));
+  v128_t p1 = wasm_i16x8_relaxed_dot_i8x16_i7x16(
+      wasm_v128_load(xq + 16), wasm_u8x16_shr(wb, 4));
+  v128_t s = wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(p0, p1));
+  v128_t s2 = wasm_i32x4_add(s, wasm_i32x4_shuffle(s, s, 2, 3, 0, 1));
+  return wasm_i32x4_extract_lane(s2, 0) + wasm_i32x4_extract_lane(s2, 1);
+}"""
+
+_WASM_SIMD_DOT4_U4_I8_32_PORTABLE = """\
+static inline void loopty_wasm_dot4_u4_i8_32_acc(
+    uint8_t const *__restrict__ wq,
+    float const *__restrict__ ws,
+    int8_t const *__restrict__ xq,
+    float xs,
+    int32_t xsum,
+    float *__restrict__ out) {
+  (void)xsum;
+  v128_t mask = wasm_i8x16_splat(0x0f);
+  v128_t eight = wasm_i8x16_splat(8);
+  v128_t xl0 = wasm_i16x8_load8x8(xq);
+  v128_t xl1 = wasm_i16x8_load8x8(xq + 8);
+  v128_t xh0 = wasm_i16x8_load8x8(xq + 16);
+  v128_t xh1 = wasm_i16x8_load8x8(xq + 24);
+  v128_t d0, d1, d2, d3;
+  {
+    v128_t wb = wasm_v128_load(wq);
+    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
+    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
+    d0 = wasm_i32x4_add(
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
+  }
+  {
+    v128_t wb = wasm_v128_load(wq + 16);
+    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
+    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
+    d1 = wasm_i32x4_add(
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
+  }
+  {
+    v128_t wb = wasm_v128_load(wq + 32);
+    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
+    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
+    d2 = wasm_i32x4_add(
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
+  }
+  {
+    v128_t wb = wasm_v128_load(wq + 48);
+    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
+    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
+    d3 = wasm_i32x4_add(
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
+        wasm_i32x4_add(
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
+            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
+  }
+  v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
+  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
+  v128_t cur = wasm_v128_load(out);
+  wasm_v128_store(out, wasm_f32x4_add(cur, wasm_f32x4_mul(sums, sc)));
+}"""
+
+_WASM_SIMD_DOT4_U4_I8_32_RELAXED = """\
+static inline void loopty_wasm_dot4_u4_i8_32_acc(
+    uint8_t const *__restrict__ wq,
+    float const *__restrict__ ws,
+    int8_t const *__restrict__ xq,
+    float xs,
+    int32_t xsum,
+    float *__restrict__ out) {
+  v128_t mask = wasm_i8x16_splat(0x0f);
+  v128_t xl = wasm_v128_load(xq);
+  v128_t xh = wasm_v128_load(xq + 16);
+  v128_t wb0 = wasm_v128_load(wq);
+  v128_t r0 = wasm_i16x8_add(
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb0, mask)),
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb0, 4)));
+  v128_t wb1 = wasm_v128_load(wq + 16);
+  v128_t r1 = wasm_i16x8_add(
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb1, mask)),
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb1, 4)));
+  v128_t wb2 = wasm_v128_load(wq + 32);
+  v128_t r2 = wasm_i16x8_add(
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb2, mask)),
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb2, 4)));
+  v128_t wb3 = wasm_v128_load(wq + 48);
+  v128_t r3 = wasm_i16x8_add(
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb3, mask)),
+      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb3, 4)));
+  v128_t bias = wasm_i32x4_splat(-8 * xsum);
+  v128_t iv = wasm_i32x4_add(
+      loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3), bias);
+  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
+  v128_t cur = wasm_v128_load(out);
+  wasm_v128_store(
+      out, wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, cur));
+}"""
+
+_WASM_SIMD_DOT4_I8_32_PORTABLE = """\
+static inline void loopty_wasm_dot4_i8_32_acc(
+    int8_t const *__restrict__ wq,
+    float const *__restrict__ ws,
+    int8_t const *__restrict__ xq,
+    float xs,
+    float *__restrict__ out) {
+  v128_t xl0 = wasm_i16x8_load8x8(xq);
+  v128_t xl1 = wasm_i16x8_load8x8(xq + 8);
+  v128_t xh0 = wasm_i16x8_load8x8(xq + 16);
+  v128_t xh1 = wasm_i16x8_load8x8(xq + 24);
+  v128_t d0 = wasm_i32x4_add(
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq), xl0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 8), xl1)),
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 16), xh0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 24), xh1)));
+  v128_t d1 = wasm_i32x4_add(
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 32), xl0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 40), xl1)),
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 48), xh0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 56), xh1)));
+  v128_t d2 = wasm_i32x4_add(
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 64), xl0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 72), xl1)),
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 80), xh0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 88), xh1)));
+  v128_t d3 = wasm_i32x4_add(
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 96), xl0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 104), xl1)),
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 112), xh0),
+          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 120), xh1)));
+  v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
+  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
+  v128_t cur = wasm_v128_load(out);
+  wasm_v128_store(out, wasm_f32x4_add(cur, wasm_f32x4_mul(sums, sc)));
+}"""
+
+_WASM_SIMD_DOT4_I8_32_RELAXED = """\
+static inline void loopty_wasm_dot4_i8_32_acc(
+    int8_t const *__restrict__ wq,
+    float const *__restrict__ ws,
+    int8_t const *__restrict__ xq,
+    float xs,
+    float *__restrict__ out) {
+  v128_t zero = wasm_i8x16_splat(0);
+  v128_t xl = wasm_v128_load(xq);
+  v128_t xh = wasm_v128_load(xq + 16);
+  v128_t xlp = wasm_i8x16_max(xl, zero);
+  v128_t xln = wasm_i8x16_sub(xlp, xl);
+  v128_t xhp = wasm_i8x16_max(xh, zero);
+  v128_t xhn = wasm_i8x16_sub(xhp, xh);
+  v128_t d0, d1, d2, d3;
+  {
+    v128_t wl = wasm_v128_load(wq);
+    v128_t wh = wasm_v128_load(wq + 16);
+    v128_t pl = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xlp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xln));
+    v128_t ph = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhn));
+    d0 = wasm_i32x4_add(
+        wasm_i32x4_extadd_pairwise_i16x8(pl),
+        wasm_i32x4_extadd_pairwise_i16x8(ph));
+  }
+  {
+    v128_t wl = wasm_v128_load(wq + 32);
+    v128_t wh = wasm_v128_load(wq + 48);
+    v128_t pl = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xlp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xln));
+    v128_t ph = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhn));
+    d1 = wasm_i32x4_add(
+        wasm_i32x4_extadd_pairwise_i16x8(pl),
+        wasm_i32x4_extadd_pairwise_i16x8(ph));
+  }
+  {
+    v128_t wl = wasm_v128_load(wq + 64);
+    v128_t wh = wasm_v128_load(wq + 80);
+    v128_t pl = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xlp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xln));
+    v128_t ph = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhn));
+    d2 = wasm_i32x4_add(
+        wasm_i32x4_extadd_pairwise_i16x8(pl),
+        wasm_i32x4_extadd_pairwise_i16x8(ph));
+  }
+  {
+    v128_t wl = wasm_v128_load(wq + 96);
+    v128_t wh = wasm_v128_load(wq + 112);
+    v128_t pl = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xlp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wl, xln));
+    v128_t ph = wasm_i16x8_sub(
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhp),
+        wasm_i16x8_relaxed_dot_i8x16_i7x16(wh, xhn));
+    d3 = wasm_i32x4_add(
+        wasm_i32x4_extadd_pairwise_i16x8(pl),
+        wasm_i32x4_extadd_pairwise_i16x8(ph));
+  }
+  v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
+  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
+  v128_t cur = wasm_v128_load(out);
+  wasm_v128_store(out, wasm_f32x4_relaxed_madd(sums, sc, cur));
 }"""
 
 _DOT_I8_32_RE = re.compile(
@@ -894,28 +1174,191 @@ _DOT_Q4_I8_32_RE = re.compile(
     r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
     r"(?P=j)\s*<=\s*15;\s*\+\+(?P=j)\s*\)\n"
-    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int16_t\)\s*)?\(\s*"
-    r"(?:\(int16_t\)\s*\(\s*)?"
-    r"(?:\(int16_t\)\s*)?\(\s*-8\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
+    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*"
+    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
+    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*-8\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
     r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
-    r"\s*\*\s*(?:\(int16_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
+    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
     r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
     r"\s*\+\s*"
-    r"(?:\(int16_t\)\s*\(\s*)?"
-    r"(?:\(int16_t\)\s*)?\(\s*-8\s*\+\s*loopty_rshift_uint8\("
+    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
+    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*-8\s*\+\s*loopty_rshift_uint8\("
     r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
-    r"\s*\*\s*(?:\(int16_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
+    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
     r"\[16\s*\+\s*(?P=xbase)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
 )
 
+_DOT_U4_I8_32_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
+    r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=j)\s*<=\s*15;\s*\+\+(?P=j)\s*\)\n"
+    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*"
+    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
+    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
+    r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
+    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
+    r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
+    r"\s*\+\s*"
+    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
+    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*loopty_rshift_uint8\("
+    r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
+    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
+    r"\[16\s*\+\s*(?P=xbase)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
+)
+
+_DOT_CALL_LINE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
+    r"loopty_wasm_dot_(?P<kind>u4_i8|i8)_32\(&\((?P<w>[A-Za-z_]\w*)\[(?P<widx>[^\]]+)\]\),\s*"
+    r"&\((?P<x>[A-Za-z_]\w*)\[(?P<xidx>[^\]]+)\]\)\);$"
+)
+
+_ACC_U4_LINE_RE = re.compile(
+    r"^[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
+    r"(?:\(float\)\s*\(\s*)?(?P=out)\[(?P=oidx)\]\s*\+\s*"
+    r"(?:\(double\)\s*)?\(\s*(?P<s>[A-Za-z_]\w*)\[(?P<sidx>[^\]]+)\]\s*\*\s*"
+    r"(?P<xs>[^)]+)\)\s*\*\s*\(\s*(?P<acc>[A-Za-z_]\w*)\s*"
+    r"(?:\+\s*-1\s*\*\s*\(\s*8\s*\*\s*(?P<xsum1>[^)]+)\s*\)|-\s*8\s*\*\s*(?P<xsum2>[^)]+))\s*\)\s*\)?;$"
+)
+
+_ACC_I8_LINE_RE = re.compile(
+    r"^[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
+    r"(?:\(float\)\s*\(\s*)?(?P=out)\[(?P=oidx)\]\s*\+\s*"
+    r"(?:\(double\)\s*)?\(\s*(?P<s>[A-Za-z_]\w*)\[(?P<sidx>[^\]]+)\]\s*\*\s*"
+    r"(?P<xs>[^)]+)\)\s*\*\s*(?P<acc>[A-Za-z_]\w*)\s*\)?;$"
+)
+
+
+def _split_additive_index(expr: str) -> tuple[tuple[str, ...], int] | None:
+    """Decompose an additive C index expression into ``(symbolic_terms, const)``."""
+    terms: list[str] = []
+    const = 0
+    for raw in expr.split("+"):
+        part = raw.strip()
+        if not part:
+            return None
+        if re.fullmatch(r"-?\d+", part):
+            const += int(part)
+            continue
+        mul_m = re.fullmatch(r"(\d+)\s*\*\s*(\d+)", part)
+        if mul_m:
+            const += int(mul_m.group(1)) * int(mul_m.group(2))
+            continue
+        terms.append(re.sub(r"\s+", " ", part))
+    terms.sort()
+    return tuple(terms), const
+
+
+def _index_offset(expr_a: str, expr_b: str) -> int | None:
+    """Return ``expr_b - expr_a`` if they differ only by an integer constant."""
+    da = _split_additive_index(expr_a)
+    db = _split_additive_index(expr_b)
+    if da is None or db is None or da[0] != db[0]:
+        return None
+    return db[1] - da[1]
+
+
+def _parse_dot_acc_pair(line1: str, line2: str) -> dict[str, str] | None:
+    m1 = _DOT_CALL_LINE_RE.match(line1)
+    if m1 is None:
+        return None
+    kind = m1.group("kind")
+    acc = m1.group("acc")
+    if kind == "u4_i8":
+        m2 = _ACC_U4_LINE_RE.match(line2)
+        if m2 is None or m2.group("acc") != acc:
+            return None
+        xsum = (m2.group("xsum1") or m2.group("xsum2") or "").strip()
+    else:
+        m2 = _ACC_I8_LINE_RE.match(line2)
+        if m2 is None or m2.group("acc") != acc:
+            return None
+        xsum = ""
+    return {
+        "indent": m1.group("indent"),
+        "kind": kind,
+        "w": m1.group("w"),
+        "widx": m1.group("widx").strip(),
+        "x": m1.group("x"),
+        "xidx": m1.group("xidx").strip(),
+        "out": m2.group("out"),
+        "oidx": m2.group("oidx").strip(),
+        "s": m2.group("s"),
+        "sidx": m2.group("sidx").strip(),
+        "xs": m2.group("xs").strip(),
+        "xsum": xsum,
+    }
+
+
+def _fuse_simd128_dot4_groups(c_body: str) -> str:
+    """Fuse 4 consecutive row-packed 32-el block dot updates into one SIMD128 call."""
+    lines = c_body.splitlines()
+    out_lines: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if i + 7 < n:
+            g = [
+                _parse_dot_acc_pair(lines[i + 2 * k], lines[i + 2 * k + 1])
+                for k in range(4)
+            ]
+            if all(p is not None for p in g):
+                p0 = g[0]
+                assert p0 is not None
+                w_step = 16 if p0["kind"] == "u4_i8" else 32
+                same_ctx = all(
+                    p is not None
+                    and p["indent"] == p0["indent"]
+                    and p["kind"] == p0["kind"]
+                    and p["w"] == p0["w"]
+                    and p["x"] == p0["x"]
+                    and p["xidx"] == p0["xidx"]
+                    and p["out"] == p0["out"]
+                    and p["s"] == p0["s"]
+                    and p["xs"] == p0["xs"]
+                    and p["xsum"] == p0["xsum"]
+                    for p in g[1:]
+                )
+                if same_ctx and all(
+                    g[k] is not None
+                    and _index_offset(p0["widx"], g[k]["widx"]) == k * w_step
+                    and _index_offset(p0["sidx"], g[k]["sidx"]) == k
+                    and _index_offset(p0["oidx"], g[k]["oidx"]) == k
+                    for k in (1, 2, 3)
+                ):
+                    if p0["kind"] == "u4_i8":
+                        out_lines.append(
+                            f"{p0['indent']}loopty_wasm_dot4_u4_i8_32_acc("
+                            f"&({p0['w']}[{p0['widx']}]), "
+                            f"&({p0['s']}[{p0['sidx']}]), "
+                            f"&({p0['x']}[{p0['xidx']}]), "
+                            f"{p0['xs']}, {p0['xsum']}, "
+                            f"&({p0['out']}[{p0['oidx']}]));"
+                        )
+                    else:
+                        out_lines.append(
+                            f"{p0['indent']}loopty_wasm_dot4_i8_32_acc("
+                            f"&({p0['w']}[{p0['widx']}]), "
+                            f"&({p0['s']}[{p0['sidx']}]), "
+                            f"&({p0['x']}[{p0['xidx']}]), "
+                            f"{p0['xs']}, "
+                            f"&({p0['out']}[{p0['oidx']}]));"
+                        )
+                    i += 8
+                    continue
+        out_lines.append(lines[i])
+        i += 1
+    return "\n".join(out_lines)
+
 
 def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
-    """Lower exact 32-element int8 / packed-4-bit dot loops to ``i32x4.dot_i16x8_s``.
+    """Lower exact 32-element int8 / packed-4-bit dot loops to Wasm SIMD128 helpers.
 
-    LLVM's wasm32 backend does not consistently auto-match ``i32x4.dot_i16x8_s``
-    from scalar C99 int32-widened loops. This pass rewrites those exact 32-element
-    block dot-product idioms to bit-exact ``<wasm_simd128.h>`` intrinsics when
-    ``simd128=True`` (leaving scalar builds completely untouched).
+    Rewrites single-row 32-element dot idioms and fuses contiguous 4-row packed
+    dot-accumulate groups into vector-transposed ``v128`` helpers (using
+    ``i16x8.relaxed_dot_i8x16_i7x16_s`` + ``f32x4.relaxed_madd`` when
+    ``relaxed_simd=True`` or portable ``i32x4.dot_i16x8_s`` when
+    ``relaxed_simd=False``). Scalar builds (``simd128=False``) are untouched.
     """
     if not simd128:
         return c_body
@@ -935,13 +1378,27 @@ def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
         ),
         c_body,
     )
-    return c_body
+    c_body = _DOT_U4_I8_32_RE.sub(
+        lambda m: (
+            f"{m.group('indent')}{m.group('acc')} = loopty_wasm_dot_u4_i8_32("
+            f"&({m.group('w')}[{m.group('wbase')}]), "
+            f"&({m.group('x')}[{m.group('xbase')}]));"
+        ),
+        c_body,
+    )
+    return _fuse_simd128_dot4_groups(c_body)
 
 
-def _build_math_preamble(c_source: str) -> str:
+def _build_math_preamble(c_source: str, *, relaxed_simd: bool = False) -> str:
     symbols = _needed_math_symbols(c_source)
     uses_dot_i8 = "loopty_wasm_dot_i8_32(" in c_source
     uses_dot_q4 = "loopty_wasm_dot_q4_i8_32(" in c_source
+    uses_dot_u4 = "loopty_wasm_dot_u4_i8_32(" in c_source
+    uses_dot4_u4 = "loopty_wasm_dot4_u4_i8_32_acc(" in c_source
+    uses_dot4_i8 = "loopty_wasm_dot4_i8_32_acc(" in c_source
+    uses_simd = any(
+        (uses_dot_i8, uses_dot_q4, uses_dot_u4, uses_dot4_u4, uses_dot4_i8)
+    )
     parts: list[str] = [
         "#include <stdint.h>",
         "#include <stdbool.h>",
@@ -949,7 +1406,7 @@ def _build_math_preamble(c_source: str) -> str:
         "#include <float.h>",
         "#include <limits.h>",
     ]
-    if uses_dot_i8 or uses_dot_q4:
+    if uses_simd:
         parts.append("#include <wasm_simd128.h>")
     parts.extend([
         "",
@@ -977,13 +1434,36 @@ def _build_math_preamble(c_source: str) -> str:
         parts.append("/* Freestanding Wasm32 math helpers (no libm required) */")
         for sym in symbols:
             parts.append(_MATH_IMPLS[sym])
-    if uses_dot_i8 or uses_dot_q4:
+    if uses_simd:
         parts.append("")
-        parts.append("/* Freestanding Wasm SIMD128 i32x4.dot_i16x8_s helpers */")
+        mode_note = "Relaxed SIMD" if relaxed_simd else "portable SIMD128"
+        parts.append(f"/* Freestanding Wasm {mode_note} block dot-product helpers */")
+        if uses_dot4_i8 or (uses_dot4_u4 and not relaxed_simd):
+            parts.append(_WASM_SIMD_HSUM4_I32X4)
+        if uses_dot4_u4 and relaxed_simd:
+            parts.append(_WASM_SIMD_HSUM4_I16X8_TO_I32X4)
         if uses_dot_i8:
             parts.append(_WASM_SIMD_DOT_I8_32)
         if uses_dot_q4:
             parts.append(_WASM_SIMD_DOT_Q4_I8_32)
+        if uses_dot_u4:
+            parts.append(
+                _WASM_SIMD_DOT_U4_I8_32_RELAXED
+                if relaxed_simd
+                else _WASM_SIMD_DOT_U4_I8_32_PORTABLE
+            )
+        if uses_dot4_u4:
+            parts.append(
+                _WASM_SIMD_DOT4_U4_I8_32_RELAXED
+                if relaxed_simd
+                else _WASM_SIMD_DOT4_U4_I8_32_PORTABLE
+            )
+        if uses_dot4_i8:
+            parts.append(
+                _WASM_SIMD_DOT4_I8_32_RELAXED
+                if relaxed_simd
+                else _WASM_SIMD_DOT4_I8_32_PORTABLE
+            )
     return "\n".join(parts)
 
 
@@ -1103,8 +1583,11 @@ def postprocess_wasm_c(
     lowering: Any = None,
     export_name: str | None = None,
     simd128: bool = True,
+    relaxed_simd: bool = False,
 ) -> str:
     """Transform Loopy-generated C99 into standalone freestanding Wasm32 C99."""
+    if relaxed_simd and not simd128:
+        raise ValueError("relaxed_simd=True requires simd128=True")
     fn_name: str | None = None
     if kernel is not None:
         fn_name = kernel.default_entrypoint.name
@@ -1118,7 +1601,7 @@ def postprocess_wasm_c(
     body = _strip_headers_and_pragmas(c_source, simd128=simd128)
     body = _annotate_entrypoint(body, fn_name, exp_name)
     body = _lower_simd128_dot_idioms(body, simd128=simd128)
-    preamble = _build_math_preamble(body)
+    preamble = _build_math_preamble(body, relaxed_simd=relaxed_simd)
     return f"{preamble}\n\n{body}\n"
 
 
@@ -1199,6 +1682,7 @@ def _generate_bundle_c(
     items: Sequence[tuple[str, Any]],
     *,
     simd128: bool = True,
+    relaxed_simd: bool = False,
 ) -> tuple[
     str,
     dict[str, WasmKernelSig],
@@ -1211,6 +1695,9 @@ def _generate_bundle_c(
 
     from loopty.isl_reading import declining
     from loopty.refusal import naming_the_fix
+
+    if relaxed_simd and not simd128:
+        raise ValueError("relaxed_simd=True requires simd128=True")
 
     exports: dict[str, WasmKernelSig] = {}
     terms: dict[str, Any] = {}
@@ -1244,7 +1731,7 @@ def _generate_bundle_c(
 
     combined_body = "\n\n".join([*seen_helpers.values(), *kernel_bodies])
     combined_body = _lower_simd128_dot_idioms(combined_body, simd128=simd128)
-    preamble = _build_math_preamble(combined_body)
+    preamble = _build_math_preamble(combined_body, relaxed_simd=relaxed_simd)
     full_c = f"{preamble}\n\n{combined_body}\n"
     return full_c, exports, terms, lowerings, kernels
 
@@ -1283,6 +1770,7 @@ def emit_wasm_c(
     sched_or_list: Any,
     *,
     simd128: bool = True,
+    relaxed_simd: bool = False,
     name: str | None = None,
 ) -> str:
     """Emit standalone freestanding Wasm32 C99 source (no Wasm compiler required).
@@ -1292,7 +1780,7 @@ def emit_wasm_c(
     """
     items = _normalize_bundle(sched_or_list, name=name)
     c_source, _exports, _terms, _lowerings, _kernels = _generate_bundle_c(
-        items, simd128=simd128
+        items, simd128=simd128, relaxed_simd=relaxed_simd
     )
     return c_source
 
@@ -1324,9 +1812,11 @@ _SIMD_MNEMONICS: dict[int, str] = {
     0x13: "f32x4.splat",
     0x14: "f64x2.splat",
     0x1B: "i32x4.extract_lane",
+    0x1C: "i32x4.replace_lane",
     0x1F: "f32x4.extract_lane",
     0x20: "f32x4.replace_lane",
     0x21: "f64x2.extract_lane",
+    0x22: "f64x2.replace_lane",
     0x41: "f32x4.eq",
     0x42: "f32x4.ne",
     0x43: "f32x4.lt",
@@ -1337,8 +1827,20 @@ _SIMD_MNEMONICS: dict[int, str] = {
     0x50: "v128.or",
     0x51: "v128.xor",
     0x52: "v128.bitselect",
+    0x54: "v128.load8_lane",
+    0x55: "v128.load16_lane",
+    0x56: "v128.load32_lane",
+    0x57: "v128.load64_lane",
+    0x58: "v128.store8_lane",
+    0x59: "v128.store16_lane",
+    0x5A: "v128.store32_lane",
+    0x5B: "v128.store64_lane",
     0x5C: "v128.load32_zero",
     0x5D: "v128.load64_zero",
+    0x60: "i8x16.abs",
+    0x61: "i8x16.neg",
+    0x65: "i8x16.narrow_i16x8_s",
+    0x66: "i8x16.narrow_i16x8_u",
     0x67: "f32x4.ceil",
     0x68: "f32x4.floor",
     0x69: "f32x4.trunc",
@@ -1347,12 +1849,21 @@ _SIMD_MNEMONICS: dict[int, str] = {
     0x6C: "i8x16.shr_s",
     0x6D: "i8x16.shr_u",
     0x6E: "i8x16.add",
-    0x7E: "i8x16.sub",
+    0x71: "i8x16.sub",
+    0x76: "i8x16.min_s",
+    0x78: "i8x16.max_s",
+    0x7C: "i16x8.extadd_pairwise_i8x16_s",
+    0x7D: "i16x8.extadd_pairwise_i8x16_u",
+    0x7E: "i32x4.extadd_pairwise_i16x8_s",
+    0x7F: "i32x4.extadd_pairwise_i16x8_u",
+    0x85: "i16x8.narrow_i32x4_s",
+    0x86: "i16x8.narrow_i32x4_u",
     0x87: "i16x8.extend_low_i8x16_s",
     0x88: "i16x8.extend_high_i8x16_s",
     0x89: "i16x8.extend_low_i8x16_u",
     0x8A: "i16x8.extend_high_i8x16_u",
     0x8E: "i16x8.add",
+    0x91: "i16x8.sub",
     0x95: "i16x8.mul",
     0x9C: "i16x8.extmul_low_i8x16_s",
     0x9D: "i16x8.extmul_high_i8x16_s",
@@ -1391,6 +1902,23 @@ _SIMD_MNEMONICS: dict[int, str] = {
     0xF9: "i32x4.trunc_sat_f32x4_u",
     0xFA: "f32x4.convert_i32x4_s",
     0xFB: "f32x4.convert_i32x4_u",
+    # WebAssembly Relaxed SIMD (0xFD 0x100 .. 0x113)
+    0x100: "i8x16.relaxed_swizzle",
+    0x101: "i32x4.relaxed_trunc_f32x4_s",
+    0x102: "i32x4.relaxed_trunc_f32x4_u",
+    0x105: "f32x4.relaxed_madd",
+    0x106: "f32x4.relaxed_nmadd",
+    0x107: "f64x2.relaxed_madd",
+    0x108: "f64x2.relaxed_nmadd",
+    0x109: "i8x16.relaxed_laneselect",
+    0x10A: "i16x8.relaxed_laneselect",
+    0x10B: "i32x4.relaxed_laneselect",
+    0x10C: "i64x2.relaxed_laneselect",
+    0x10D: "f32x4.relaxed_min",
+    0x10E: "f32x4.relaxed_max",
+    0x111: "i16x8.relaxed_q15mulr_s",
+    0x112: "i16x8.relaxed_dot_i8x16_i7x16_s",
+    0x113: "i32x4.relaxed_dot_i8x16_i7x16_add_s",
 }
 
 
@@ -1545,11 +2073,14 @@ def _compile_c_to_wasm(
     c_source: str,
     *,
     simd128: bool = True,
+    relaxed_simd: bool = False,
     opt_level: int = 3,
     fast_math: bool = False,
     stack_size: int = 65536,
     toolchain: WasmToolchain | None = None,
 ) -> tuple[bytes, str]:
+    if relaxed_simd and not simd128:
+        raise ValueError("relaxed_simd=True requires simd128=True")
     tc = toolchain or detect_wasm_toolchain()
     if tc is None:
         raise RuntimeError(
@@ -1568,6 +2099,7 @@ def _compile_c_to_wasm(
             "-fassociative-math",
             "-fno-signed-zeros",
             "-freciprocal-math",
+            "-ffp-contract=fast",
         ]
         if fast_math
         else ["-fno-fast-math", "-fno-math-errno", "-fno-trapping-math"]
@@ -1585,6 +2117,7 @@ def _compile_c_to_wasm(
             feat_flags = (
                 [
                     "-msimd128",
+                    *(["-mrelaxed-simd"] if relaxed_simd else []),
                     "-mnontrapping-fptoint",
                     "-mbulk-memory",
                     "-msign-ext",
@@ -1631,8 +2164,9 @@ def _compile_c_to_wasm(
             if r2.returncode != 0:
                 raise RuntimeError(f"wasm-ld linking failed:\n{r2.stderr}")
         elif tc.kind == "zig":
+            relaxed_ext = "+relaxed_simd" if relaxed_simd else ""
             mcpu = (
-                "generic+simd128+nontrapping_fptoint+bulk_memory+sign_ext"
+                f"generic+simd128{relaxed_ext}+nontrapping_fptoint+bulk_memory+sign_ext"
                 if simd128
                 else "generic-simd128+nontrapping_fptoint+bulk_memory+sign_ext"
             )
@@ -1663,6 +2197,7 @@ def _compile_c_to_wasm(
             feat_flags = (
                 [
                     "-msimd128",
+                    *(["-mrelaxed-simd"] if relaxed_simd else []),
                     "-mnontrapping-fptoint",
                     "-mbulk-memory",
                     "-msign-ext",
@@ -1708,6 +2243,7 @@ def compile_wasm(
     sched_or_list: Any,
     *,
     simd128: bool = True,
+    relaxed_simd: bool = False,
     opt_level: int = 3,
     fast_math: bool | None = None,
     name: str | None = None,
@@ -1722,26 +2258,33 @@ def compile_wasm(
         ``{export_name: kernel_or_schedule}`` mapping.
     simd128:
         Enable WebAssembly SIMD128 (``v128``) vector instructions (default ``True``).
+    relaxed_simd:
+        Enable WebAssembly Relaxed SIMD (``i16x8.relaxed_dot_i8x16_i7x16_s``,
+        ``f32x4.relaxed_madd``, etc.; supported in V8/Node/Chrome/Cloudflare
+        Workers). Defaults to ``False`` for portable baseline SIMD128.
     opt_level:
         Optimization level ``0..3`` (default ``3``).
     fast_math:
-        ``True`` enables ``-ffast-math`` (enables SIMD128 vectorization of
-        floating-point reductions); ``False`` enforces strict IEEE rounding;
-        ``None`` (default) enables ``-ffast-math`` iff every bundled kernel's
+        ``True`` enables associative/contracting math (enables SIMD128 reduction
+        vectorization and hardware FMA contraction); ``False`` enforces strict
+        IEEE rounding; ``None`` (default) enables it iff every bundled kernel's
         output types permit non-exact rounding (never for ``exact`` outputs).
     name:
         Optional export name when compiling a single kernel/schedule.
     stack_size:
         Wasm linear stack size in bytes (default 64 KiB).
     """
+    if relaxed_simd and not simd128:
+        raise ValueError("relaxed_simd=True requires simd128=True")
     items = _normalize_bundle(sched_or_list, name=name)
     c_source, exports, terms, lowerings, kernels = _generate_bundle_c(
-        items, simd128=simd128
+        items, simd128=simd128, relaxed_simd=relaxed_simd
     )
     use_fast_math = _infer_fast_math(terms) if fast_math is None else bool(fast_math)
     wasm_bytes, tc_kind = _compile_c_to_wasm(
         c_source,
         simd128=simd128,
+        relaxed_simd=relaxed_simd,
         opt_level=opt_level,
         fast_math=use_fast_math,
         stack_size=stack_size,
@@ -1757,6 +2300,7 @@ def compile_wasm(
         toolchain=tc_kind,
         opt_level=opt_level,
         fast_math=use_fast_math,
+        relaxed_simd=relaxed_simd,
         _terms=terms,
         _lowerings=lowerings,
         _kernels=kernels,
@@ -1767,6 +2311,7 @@ def compile_wasm_module(
     schedules: Sequence[Any] | Mapping[str, Any],
     *,
     simd128: bool = True,
+    relaxed_simd: bool = False,
     opt_level: int = 3,
     fast_math: bool | None = None,
     stack_size: int = 65536,
@@ -1775,6 +2320,7 @@ def compile_wasm_module(
     return compile_wasm(
         schedules,
         simd128=simd128,
+        relaxed_simd=relaxed_simd,
         opt_level=opt_level,
         fast_math=fast_math,
         stack_size=stack_size,
@@ -1871,6 +2417,8 @@ def _run_with_wasmtime(
 
     config = wasmtime.Config()
     config.wasm_simd = True
+    if mod.relaxed_simd and hasattr(config, "wasm_relaxed_simd"):
+        config.wasm_relaxed_simd = True
     engine = wasmtime.Engine(config)
     store = wasmtime.Store(engine)
     module = wasmtime.Module(engine, mod.wasm_bytes)
