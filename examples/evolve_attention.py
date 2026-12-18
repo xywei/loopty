@@ -159,6 +159,9 @@ class ScheduleGenome:
     exactness: str = "approx"
     cache_local: str = "none"  # "none", "k", "kv"
     alias_sp: bool = False
+    R_r: int = 1
+    R_d: int = 1
+    warp_coalesced: bool = True
 
     def key(self) -> tuple[Any, ...]:
         return (
@@ -172,6 +175,9 @@ class ScheduleGenome:
             self.exactness,
             self.cache_local,
             self.alias_sp,
+            self.R_r,
+            self.R_d,
+            self.warp_coalesced,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -186,6 +192,9 @@ class ScheduleGenome:
             "exactness": self.exactness,
             "cache_local": self.cache_local,
             "alias_sp": self.alias_sp,
+            "R_r": self.R_r,
+            "R_d": self.R_d,
+            "warp_coalesced": self.warp_coalesced,
         }
 
 
@@ -265,32 +274,66 @@ def build_schedule(
     """
     if genome.regime == "cpu_streaming":
         fn = gpt_oss_window_attn
-        base = (
-            Schedule(fn, target="c")
-            .split(fn.o.j, genome.B_c)
-            .running(fn.o.j.outer, keep=("O", "l"))
-            .offset(fn.s, by=running_max, keep="m")
-        )
-        if genome.B_r <= 1:
+        if genome.vectorize:
+            base = (
+                Schedule(fn, target="c")
+                .split(fn.o.j, genome.B_c)
+                .running(fn.o.j.outer, keep=("O", "l"))
+                .offset(
+                    fn.s,
+                    by=running_max,
+                    keep="m",
+                    weights="P",
+                    rescale="alpha",
+                    dtype=np.float32,
+                )
+            )
+            base = base.expand_reduction(base.O, over=fn.o.e)
             sched = (
                 base.fuse(fn.s.i, fn.o.i)
-                .contract(fn.s, lambda b, h, i, j: (h, j % WINDOW))
+                .split(fn.s.j, genome.B_c)
+                .fuse(fn.s.j.outer, fn.o.j.outer)
+                .split(base.P.j, genome.B_c)
+                .contract(fn.s, lambda b, h, i, j: (h, j % genome.B_c))
+                .contract(base.P, lambda b, h, i, j: (h, j % genome.B_c))
+                .contract(base.alpha, lambda b, h, i, t: h)
                 .contract(base.m, lambda b, h, i, t: (h, t % 2))
                 .contract(base.l, lambda b, h, i, t: (h, t % 2))
                 .contract(base.O, lambda b, h, i, t, e: (h, t % 2, e))
+                .parallel(fn.o.h)
+                .simd(fn.s.e)
+                .simd(base.loops.e_acc)
+                .simd(base.loops.e_zero)
+                .simd(fn.o.e)
+                .with_host_isa()
             )
         else:
-            rows = genome.B_r
-            sched = (
-                base.split(fn.o.i, rows)
-                .interchange(fn.o.j.outer, fn.o.i.inner)
-                .contract(base.m, lambda b, h, i, t: (h, i % rows, t % 2))
-                .contract(base.l, lambda b, h, i, t: (h, i % rows, t % 2))
-                .contract(base.O, lambda b, h, i, t, e: (h, i % rows, t % 2, e))
+            base = (
+                Schedule(fn, target="c")
+                .split(fn.o.j, genome.B_c)
+                .running(fn.o.j.outer, keep=("O", "l"))
+                .offset(fn.s, by=running_max, keep="m")
             )
-        sched = sched.parallel(fn.o.h).with_host_isa()
-        if genome.unroll:
-            sched = sched.tag({fn.o.e: "unr"})
+            if genome.B_r <= 1:
+                sched = (
+                    base.fuse(fn.s.i, fn.o.i)
+                    .contract(fn.s, lambda b, h, i, j: (h, j % WINDOW))
+                    .contract(base.m, lambda b, h, i, t: (h, t % 2))
+                    .contract(base.l, lambda b, h, i, t: (h, t % 2))
+                    .contract(base.O, lambda b, h, i, t, e: (h, t % 2, e))
+                )
+            else:
+                rows = genome.B_r
+                sched = (
+                    base.split(fn.o.i, rows)
+                    .interchange(fn.o.j.outer, fn.o.i.inner)
+                    .contract(base.m, lambda b, h, i, t: (h, i % rows, t % 2))
+                    .contract(base.l, lambda b, h, i, t: (h, i % rows, t % 2))
+                    .contract(base.O, lambda b, h, i, t, e: (h, i % rows, t % 2, e))
+                )
+            sched = sched.parallel(fn.o.h).with_host_isa()
+            if genome.unroll:
+                sched = sched.tag({fn.o.e: "unr"})
         if genome.exactness == "approx":
             sched = sched.realize(fn.o, exactness="approx")
         return sched, None
@@ -298,6 +341,7 @@ def build_schedule(
     if genome.regime == "splitk_decode":
         fn = decode_attn
         parts = max(1, genome.split_k)
+        use_warp = genome.warp_coalesced and d >= 2 and (d & (d - 1)) == 0
         sr = (
             Schedule(fn, target=target)
             .split(fn.o.j, genome.B_c)
@@ -325,7 +369,9 @@ def build_schedule(
                 .fuse(fn.s.j.outer.inner, ps.m_part.p)
                 .fuse(fn.s.j.outer.outer, ps.m_part.q)
                 .contract(
-                    fn.s, lambda b, h, i, j: j % genome.B_c, memory="private"
+                    fn.s,
+                    lambda b, h, i, j: j % genome.B_c,
+                    memory="local" if use_warp else "private",
                 )
                 .contract(
                     ps.P, lambda b, h, i, j: j % genome.B_c, memory="private"
@@ -334,14 +380,33 @@ def build_schedule(
                 .contract(ps.m, memory="private")
                 .contract(ps.l, memory="private")
                 .contract(ps.O, memory="private")
-                .tag({ps.m_part.p: "g.0", ps.m_part.h: "g.1", ps.m_part.b: "g.2"})
             )
+            if use_warp:
+                s1 = s1.parallel_reduce(fn.s.e, axis=0, width=d).tag(
+                    {
+                        ps.m_part.p: "g.0",
+                        ps.m_part.h: "g.1",
+                        ps.m_part.b: "g.2",
+                        ps.O_part.e: "l.0",
+                    }
+                )
+            else:
+                s1 = s1.tag(
+                    {ps.m_part.p: "g.0", ps.m_part.h: "g.1", ps.m_part.b: "g.2"}
+                )
             if genome.unroll:
                 s1 = s1.tag({fn.s.j.inner: "unr"})
             return s1
 
         def sched_s2(ps: Schedule) -> Schedule:
-            s2 = ps.tag({ps.o.h: "g.0", ps.o.b: "g.1"})
+            if use_warp:
+                s2 = (
+                    ps.assume(fn.d == d)
+                    .contract(ps.m_merge, memory="private")
+                    .tag({ps.o.h: "g.0", ps.o.b: "g.1", ps.o.e: "l.0"})
+                )
+            else:
+                s2 = ps.tag({ps.o.h: "g.0", ps.o.b: "g.1"})
             if genome.exactness == "approx":
                 s2 = s2.realize(ps.o, exactness="approx")
             return s2
@@ -352,6 +417,12 @@ def build_schedule(
     # GPU 2D cooperative FlashAttention-2 (fp32_prefill or gpt_oss_fused)
     fn = dense_attn if genome.regime == "fp32_prefill" else gpt_oss_window_attn
     B_r, B_c = genome.B_r, genome.B_c
+    R_r, R_d = max(1, genome.R_r), max(1, genome.R_d)
+    if B_r % R_r != 0 or d % R_d != 0:
+        raise ValueError(
+            f"register tile ({R_r}, {R_d}) must divide (B_r={B_r}, d={d})"
+        )
+    wg_x, wg_y = d // R_d, B_r // R_r
     base = (
         Schedule(fn, target=target)
         .split(fn.o.j, B_c)
@@ -378,28 +449,72 @@ def build_schedule(
         .interchange(fn.o.j.outer, fn.o.i.inner)
         .split(base.P.j, B_c)
     )
+    use_k = genome.regime == "fp32_prefill" and genome.cache_local in ("k", "kv")
+    use_v = genome.regime == "fp32_prefill" and genome.cache_local == "kv"
+    if use_k and (B_c == B_r or (B_c % wg_y == 0 and d % wg_x == 0)):
+        s1 = s1.cache_local(fn.k, at=fn.o.j.outer, name="k_loc", pad=genome.pad)
+    else:
+        use_k = False
+    if use_v and (B_c == B_r or (B_c % wg_y == 0 and d % wg_x == 0)):
+        s1 = s1.cache_local(fn.v, at=fn.o.j.outer, name="v_loc", pad=genome.pad)
+    else:
+        use_v = False
+
     tag_map: dict[Any, str] = {
         fn.o.b: "g.2",
         fn.o.h: "g.1",
         fn.o.i.outer: "g.0",
-        fn.o.i.inner: "l.1",
-        fn.s.j.inner: "l.0",
-        base.P.j.inner: "l.0",
-        fn.o.e: "l.0",
     }
-    if genome.regime == "fp32_prefill" and genome.cache_local in ("k", "kv"):
-        if B_c == B_r:
-            s1 = s1.cache_local(
-                fn.k, at=fn.o.j.outer, name="k_loc", pad=genome.pad
-            )
+    if R_r > 1:
+        s1 = s1.split(fn.o.i.inner, R_r).interchange(
+            fn.o.j.outer, fn.o.i.inner.inner
+        )
+        tag_map[fn.o.i.inner.outer] = "l.1"
+    else:
+        tag_map[fn.o.i.inner] = "l.1"
+
+    if R_d > 1:
+        s1 = s1.split(fn.o.e, wg_x)
+        tag_map[fn.o.e.inner] = "l.0"
+        tag_map[fn.o.e.outer] = "unr"
+    else:
+        tag_map[fn.o.e] = "l.0"
+
+    if B_c > wg_x and B_c % wg_x == 0:
+        s1 = s1.split(fn.s.j.inner, wg_x).split(base.P.j.inner, wg_x)
+        tag_map[fn.s.j.inner.inner] = "l.0"
+        tag_map[fn.s.j.inner.outer] = "unr"
+        tag_map[base.P.j.inner.inner] = "l.0"
+        tag_map[base.P.j.inner.outer] = "unr"
+    else:
+        tag_map[fn.s.j.inner] = "l.0"
+        tag_map[base.P.j.inner] = "l.0"
+
+    if use_k:
+        if B_c > wg_y and B_c % wg_y == 0:
+            s1 = s1.split(s1.k_loc.j, wg_y)
+            tag_map[s1.k_loc.j.inner] = "l.1"
+        else:
             tag_map[s1.k_loc.j] = "l.1"
+        if R_d > 1:
+            s1 = s1.split(s1.k_loc.e, wg_x)
+            tag_map[s1.k_loc.e.inner] = "l.0"
+        else:
             tag_map[s1.k_loc.e] = "l.0"
-        if genome.cache_local == "kv" and B_c == B_r:
-            s1 = s1.cache_local(
-                fn.v, at=fn.o.j.outer, name="v_loc", pad=genome.pad
-            )
+    if use_v:
+        if B_c > wg_y and B_c % wg_y == 0:
+            s1 = s1.split(s1.v_loc.j, wg_y)
+            tag_map[s1.v_loc.j.inner] = "l.1"
+        else:
             tag_map[s1.v_loc.j] = "l.1"
+        if R_d > 1:
+            s1 = s1.split(s1.v_loc.e, wg_x)
+            tag_map[s1.v_loc.e.inner] = "l.0"
+        else:
             tag_map[s1.v_loc.e] = "l.0"
+
+    if genome.unroll:
+        tag_map[fn.o.j.inner] = "unr"
 
     s2 = s1.contract(
         fn.s,
@@ -436,18 +551,49 @@ def build_schedule(
 def _seed_population(regime: str, *, d: int, quick: bool) -> list[ScheduleGenome]:
     if regime == "cpu_streaming":
         seeds = [
+            ScheduleGenome(
+                regime, B_r=1, B_c=4, vectorize=True, exactness="approx"
+            ),
             ScheduleGenome(regime, B_r=1, B_c=4, exactness="strict"),
             ScheduleGenome(regime, B_r=2, B_c=4, exactness="approx"),
-            ScheduleGenome(regime, B_r=4, B_c=4, unroll=True, exactness="approx"),
-            ScheduleGenome(regime, B_r=6, B_c=4, exactness="approx"),
+            ScheduleGenome(
+                regime, B_r=1, B_c=6, vectorize=True, exactness="approx"
+            ),
         ]
     elif regime == "splitk_decode":
         seeds = [
-            ScheduleGenome(regime, B_r=1, B_c=4, split_k=2, exactness="strict"),
-            ScheduleGenome(regime, B_r=1, B_c=4, split_k=4, exactness="approx"),
-            ScheduleGenome(regime, B_r=1, B_c=8, split_k=2, exactness="approx"),
             ScheduleGenome(
-                regime, B_r=1, B_c=4, split_k=4, unroll=True, exactness="approx"
+                regime,
+                B_r=1,
+                B_c=4,
+                split_k=4,
+                warp_coalesced=True,
+                exactness="approx",
+            ),
+            ScheduleGenome(
+                regime,
+                B_r=1,
+                B_c=4,
+                split_k=2,
+                warp_coalesced=True,
+                exactness="strict",
+            ),
+            ScheduleGenome(
+                regime,
+                B_r=1,
+                B_c=8,
+                split_k=2,
+                warp_coalesced=True,
+                exactness="approx",
+            ),
+            ScheduleGenome(
+                regime,
+                B_r=1,
+                B_c=4,
+                split_k=4,
+                warp_coalesced=False,
+                unroll=True,
+                exactness="approx",
             ),
         ]
     elif regime == "gpt_oss_fused":
@@ -480,14 +626,17 @@ def _seed_population(regime: str, *, d: int, quick: bool) -> list[ScheduleGenome
                 pad=(0, 1),
                 cache_local="kv",
                 alias_sp=True,
+                unroll=True,
                 exactness="approx",
             ),
             ScheduleGenome(
                 regime,
                 B_r=d,
                 B_c=d,
+                R_r=2 if d % 2 == 0 and d >= 4 else 1,
+                R_d=2 if d % 2 == 0 and d >= 4 else 1,
                 pad=(0, 1),
-                cache_local="none",
+                cache_local="kv",
                 alias_sp=True,
                 exactness="approx",
             ),
@@ -512,10 +661,14 @@ def _mutate(genome: ScheduleGenome, rng: random.Random, *, d: int) -> ScheduleGe
             "B_c",
             "split_k",
             "pad",
+            "vectorize",
             "unroll",
             "exactness",
             "cache_local",
             "alias_sp",
+            "R_r",
+            "R_d",
+            "warp_coalesced",
         ]
     )
     if genome.regime == "cpu_streaming":
@@ -523,6 +676,8 @@ def _mutate(genome: ScheduleGenome, rng: random.Random, *, d: int) -> ScheduleGe
             g["B_r"] = rng.choice([1, 2, 4, 6])
         elif field == "B_c":
             g["B_c"] = rng.choice([4, 6])
+        elif field == "vectorize":
+            g["vectorize"] = not g["vectorize"]
         elif field == "unroll":
             g["unroll"] = not g["unroll"]
         else:
@@ -532,6 +687,8 @@ def _mutate(genome: ScheduleGenome, rng: random.Random, *, d: int) -> ScheduleGe
             g["split_k"] = rng.choice([2, 4])
         elif field == "B_c":
             g["B_c"] = rng.choice([4, 8])
+        elif field == "warp_coalesced":
+            g["warp_coalesced"] = not g["warp_coalesced"]
         elif field == "unroll":
             g["unroll"] = not g["unroll"]
         else:
@@ -543,6 +700,11 @@ def _mutate(genome: ScheduleGenome, rng: random.Random, *, d: int) -> ScheduleGe
             g["alias_sp"] = not g["alias_sp"]
         elif field == "cache_local" and genome.regime == "fp32_prefill":
             g["cache_local"] = rng.choice(["none", "k", "kv"])
+        elif field == "unroll" and genome.regime == "fp32_prefill":
+            g["unroll"] = not g["unroll"]
+        elif field in ("R_r", "R_d") and genome.regime == "fp32_prefill":
+            choices = [r for r in (1, 2, 4) if d % r == 0 and g["B_r"] % r == 0]
+            g[field] = rng.choice(choices or [1])
         elif field == "exactness":
             g["exactness"] = "strict" if g["exactness"] == "approx" else "approx"
         elif field == "B_r" and genome.regime == "gpt_oss_fused":

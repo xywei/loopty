@@ -382,11 +382,12 @@ def verify_local_barriers(
         "at least one scratchpad array or local reduction buffer",
     )
     _require(
-        schedule.target == "opencl"
-        and schedule._code is not None
-        and schedule.buildable[0]
-        and not schedule._strides,
-        "a buildable OpenCL kernel without strided counters",
+        schedule.target == "opencl" and schedule._code is not None,
+        "an OpenCL kernel with generated code",
+    )
+    _require(
+        schedule.buildable[0],
+        f"a buildable OpenCL kernel ({schedule.buildable[1]})",
     )
     for array in array_names:
         window = schedule.windows.get(array)

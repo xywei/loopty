@@ -18,16 +18,27 @@ Reports wall-clock ms, TFLOP/s, effective HBM GB/s, speedup vs each baseline,
 max abs/rel error vs float64 NumPy reference, and peak memory footprint, using
 strictly neutral hardware labels.
 
+Note on OpenCL + Triton coexistence on Linux GPU hosts:
+When both a GPU OpenCL ICD (e.g. NVIDIA) and an LLVM-based CPU OpenCL ICD
+(PoCL / Intel SYCL CPU) are installed simultaneously, ``pyopencl.get_platforms()``
+loads the CPU ICD's LLVM into the process symbol table, which can collide with
+``libtriton.so``'s bundled LLVM on ``import triton``. Set ``OCL_ICD_VENDORS``
+to a directory containing only the GPU vendor ``.icd`` file (e.g.
+``OCL_ICD_VENDORS=/etc/OpenCL/vendors/nvidia.icd`` or a GPU-only vendor dir)
+so ``pyopencl``, ``torch.cuda``, and ``triton`` coexist cleanly.
+
 Usage::
 
     python examples/bench_attention.py --device cpu --quick
-    python examples/bench_attention.py --device gpu --evolved-json ev.json
+    OCL_ICD_VENDORS=/path/to/gpu-icd-dir python examples/bench_attention.py --device gpu
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import statistics
 import sys
 import time
@@ -148,9 +159,18 @@ def _time_callable(
 
 def _default_genome(regime: str, *, d: int) -> ScheduleGenome:
     if regime == "cpu_streaming":
-        return ScheduleGenome(regime, B_r=4, B_c=4, exactness="approx")
+        return ScheduleGenome(
+            regime, B_r=1, B_c=4, vectorize=True, exactness="approx"
+        )
     if regime == "splitk_decode":
-        return ScheduleGenome(regime, B_r=1, B_c=4, split_k=4, exactness="approx")
+        return ScheduleGenome(
+            regime,
+            B_r=1,
+            B_c=4,
+            split_k=4,
+            warp_coalesced=True,
+            exactness="approx",
+        )
     if regime == "gpt_oss_fused":
         return ScheduleGenome(
             regime, B_r=4, B_c=d, pad=(0, 1), alias_sp=True, exactness="approx"
@@ -178,6 +198,11 @@ def _bench_loopty(
     warmup: int,
     repeat: int,
 ) -> dict[str, Any]:
+    if queue is None and genome.regime in ("fp32_prefill", "gpt_oss_fused"):
+        return {
+            "backend": label,
+            "status": "skipped: requires OpenCL",
+        }
     target = "c" if (genome.regime == "cpu_streaming" or queue is None) else "opencl"
     flops, nbytes = _workload_flops_and_bytes(data, mask)
     try:
@@ -575,6 +600,33 @@ def _bench_triton_fa2(
 # {{{ CLI & reporting
 
 
+def _warn_opencl_triton_coexistence(device_pref: str) -> None:
+    """Emit an actionable hint if GPU OpenCL + Triton may collide on LLVM ICDs."""
+    if device_pref != "gpu" or os.environ.get("OCL_ICD_VENDORS"):
+        return
+    if importlib.util.find_spec("triton") is None:
+        return
+    vendor_dir = Path("/etc/OpenCL/vendors")
+    if not vendor_dir.is_dir():
+        return
+    icds = sorted(p.name for p in vendor_dir.glob("*.icd"))
+    has_cpu_llvm = any(
+        any(tok in name.lower() for tok in ("pocl", "intel", "cpu"))
+        for name in icds
+    )
+    has_gpu = any(
+        any(tok in name.lower() for tok in ("nvidia", "amd", "rocm"))
+        for name in icds
+    )
+    if has_cpu_llvm and has_gpu:
+        print(
+            "NOTE: Both GPU and CPU LLVM-based OpenCL ICDs detected while "
+            "triton is installed and OCL_ICD_VENDORS is unset. If importing "
+            "triton segfaults after pyopencl.get_platforms(), set "
+            "OCL_ICD_VENDORS to a directory containing only the GPU .icd file."
+        )
+
+
 def _print_regime_table(regime: str, rows: list[dict[str, Any]]) -> None:
     print(f"\n=== Regime: {regime} ===")
     header = (
@@ -659,6 +711,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw = json.loads(args.evolved_json.read_text())
         evolved_map = raw.get("regimes", {})
 
+    _warn_opencl_triton_coexistence(args.device)
     queue = _opencl_queue(args.device)
     device_label = _neutral_device_label(queue, args.device)
     print(
@@ -702,7 +755,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             repeat=repeat,
         )
         rows.append(derived_row)
-        ok = ok and derived_row["status"] == "ok" and derived_row["max_abs_err"] < 1e-3
+        if not derived_row["status"].startswith("skipped"):
+            ok = (
+                ok
+                and derived_row["status"] == "ok"
+                and derived_row["max_abs_err"] < 1e-3
+            )
 
         best_ev = evolved_entry.get("best")
         if best_ev and best_ev.get("genome"):
@@ -721,7 +779,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 repeat=repeat,
             )
             rows.append(ev_row)
-            ok = ok and ev_row["status"] == "ok" and ev_row["max_abs_err"] < 1e-3
+            if not ev_row["status"].startswith("skipped"):
+                ok = (
+                    ok
+                    and ev_row["status"] == "ok"
+                    and ev_row["max_abs_err"] < 1e-3
+                )
 
         rows.extend(
             _bench_pytorch_sdpa(
