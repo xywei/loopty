@@ -1388,6 +1388,15 @@ class _Run:
                 )
             # As the native reduce_max folds them: C's fmax from -inf.
             return _folded(terms, node.op, f"reduce_{node.op}")
+        if node.dtype is not None:
+            from loopty.contract import compiled_storage, convert_scalar
+
+            target = compiled_storage(node.dtype)
+            assert target is not None
+            total: Any = target.type(0)
+            for item in terms:
+                total = total + convert_scalar(target, item)
+            return total
         return builtins.sum(terms)
 
     # }}}

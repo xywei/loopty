@@ -160,19 +160,33 @@ def _phase_terms(
     ]
     ends = [0]
     for cut in cuts:
-        if isinstance(cut, Call):
+        if isinstance(cut, Call) and type(cut).__name__ != "Kept":
             schedule._own(cut, "after")
             statements = _call_statements(term, cut._labels)
             matches = [i for i, (stmt, _) in enumerate(active) if stmt.id in statements]
-        elif isinstance(cut, Array):
+        elif isinstance(cut, Array) or (
+            hasattr(cut, "name") and type(cut).__name__ == "Kept"
+        ):
             arr_name = schedule._array(cut, "after")
             matches = [
                 i
                 for i, (stmt, _) in enumerate(active)
                 if stmt.assignee.array == arr_name
             ]
-            if len(matches) > 1:
+            split_red = schedule.__dict__.get("_split_reduce")
+            is_sr_cut = (
+                split_red is not None and arr_name in split_red.partial_names
+            )
+            if len(matches) > 1 and not is_sr_cut:
                 raise ValueError("choose a boundary with a single writer")
+            if is_sr_cut and matches:
+                # Cut after ALL Stage-1 statements of split_reduce.
+                s1_set = set(split_red.stage1_stmts)
+                s1_matches = [
+                    i for i, (stmt, _) in enumerate(active) if stmt.id in s1_set
+                ]
+                if s1_matches:
+                    matches = s1_matches
         else:
             raise TypeError("after expects a call or a single-writer array handle")
         if not matches or matches[0] < ends[-1] or matches[-1] + 1 >= len(active):
@@ -685,6 +699,7 @@ class _MultiPhaseCompiled:
                 return_outputs=False,
                 _trace_spec=f"phase {p_idx + 1}/{n_phases}",
                 _trace_contract_override=mp_contract_info if p_idx == 0 else None,
+                _extra_sizes=sizes,
             )
             if phase_ev is not None:
                 cur_wait = [phase_ev]
@@ -1156,8 +1171,14 @@ class LaunchPlan:
         )
 
 
+def _has_loop_transforms(s: Schedule) -> bool:
+    """True if ``s`` has loop/cast steps beyond pure term-level derivations."""
+    term_steps = s.__dict__.get("_term_steps", 0)
+    return len(s._steps) > term_steps
+
+
 def _partition(s, unit, cuts):
-    if s.target != "opencl" or s.history:
+    if s.target != "opencl" or _has_loop_transforms(s):
         raise ValueError("cut an original OpenCL schedule before loop transforms")
     entry = unit.default_entrypoint
     names = s.lowering.insn_ids
@@ -1167,21 +1188,63 @@ def _partition(s, unit, cuts):
         if names.get(stmt.id) in entry.id_to_insn
     ]
     ids = [name for _, name in active]
+    extra_insns = set(entry.id_to_insn) - set(ids)
+    if extra_insns:
+        # Assign lowering-generated helper instructions (e.g. extracted
+        # reductions like ``<insn>_sum0``) to the same source phase as the
+        # instruction that consumes them.
+        id_to_pos = {name: pos for pos, name in enumerate(ids)}
+        assigned_before: dict[int, list[str]] = {}
+        unassigned: set[str] = set()
+        for eid in sorted(extra_insns):
+            owner_pos: int | None = None
+            e_insn = entry.id_to_insn[eid]
+            e_written = set(e_insn.assignee_var_names())
+            for cand_id, pos in id_to_pos.items():
+                c_insn = entry.id_to_insn[cand_id]
+                if eid in c_insn.depends_on or (
+                    e_written & set(c_insn.read_dependency_names())
+                ):
+                    owner_pos = pos if owner_pos is None else min(owner_pos, pos)
+            if owner_pos is None:
+                unassigned.add(eid)
+            else:
+                assigned_before.setdefault(owner_pos, []).append(eid)
+        if unassigned:
+            raise ValueError("cannot assign generated instructions to source phases")
+        expanded_active: list[tuple[Any, str]] = []
+        for pos, (stmt, iname_id) in enumerate(active):
+            for eid in assigned_before.get(pos, ()):
+                expanded_active.append((stmt, eid))
+            expanded_active.append((stmt, iname_id))
+        active = expanded_active
+        ids = [name for _, name in active]
     if set(ids) != set(entry.id_to_insn):
         raise ValueError("cannot assign generated instructions to source phases")
     ends = [0]
     for cut in cuts:
-        if isinstance(cut, Call):
+        if isinstance(cut, Call) and type(cut).__name__ != "Kept":
             s._own(cut, "after")
             statements = _call_statements(s.term, cut._labels)
             matches = [i for i, (stmt, _) in enumerate(active) if stmt.id in statements]
-        elif isinstance(cut, Array):
+        elif isinstance(cut, Array) or (
+            hasattr(cut, "name") and type(cut).__name__ == "Kept"
+        ):
             name = s._array(cut, "after")
             matches = [
                 i for i, (stmt, _) in enumerate(active) if stmt.assignee.array == name
             ]
-            if len(matches) > 1:
+            split_red = s.__dict__.get("_split_reduce")
+            is_sr_cut = split_red is not None and name in split_red.partial_names
+            if len(matches) > 1 and not is_sr_cut:
                 raise ValueError("choose a boundary with a single writer")
+            if is_sr_cut and matches:
+                s1_set = set(split_red.stage1_stmts)
+                s1_matches = [
+                    i for i, (stmt, _) in enumerate(active) if stmt.id in s1_set
+                ]
+                if s1_matches:
+                    matches = s1_matches
         else:
             raise TypeError("after expects a call or a single-writer array handle")
         if not matches or matches[0] < ends[-1] or matches[-1] + 1 >= len(ids):
@@ -1258,7 +1321,7 @@ def _build_scheduled_plan(
     from loopty.executor import _resolve
     from loopty.refusal import naming_the_fix
 
-    if schedule.target != "opencl" or schedule.history:
+    if schedule.target != "opencl" or _has_loop_transforms(schedule):
         raise ValueError("cut an original OpenCL schedule before loop transforms")
     _term, original, _lowering, _target = _resolve(schedule, running=False)
     # Validate cuts with _partition first
@@ -1337,6 +1400,10 @@ def launch_plan(
     if not isinstance(schedule, Schedule):
         raise TypeError("launch_plan expects a Schedule")
     cuts = after if isinstance(after, tuple) else (after,)
+    if not cuts and schedule.target == "opencl" and not _has_loop_transforms(schedule):
+        split_red = schedule.__dict__.get("_split_reduce")
+        if split_red is not None:
+            cuts = (getattr(schedule, split_red.stage1_cut_array),)
     if schedules is not None:
         if not cuts:
             raise ValueError("per-phase schedules require at least one cut via after=")

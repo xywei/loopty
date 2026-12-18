@@ -37,14 +37,12 @@ def proof_gate(
             for change in getattr(schedule, "rewrites", ())
             for step in change.steps
         ]
-        # and the library fact a derivation step's row applies (loopty.streaming)
-        from loopty.streaming import cited_fact
+        # and the library fact(s) a derivation step's row applies (loopty.streaming)
+        from loopty.streaming import cited_facts_for
 
         for rows in getattr(schedule, "__dict__", {}).get("_rewrites", ()):
             step = getattr(rows, "step", None)
-            found = cited_fact(step.kind) if step is not None else None
-            if found is not None:
-                claims.append(found)
+            claims.extend(cited_facts_for(step))
         for claim in claims:
             if claim.fact_id not in known_ids:
                 reading = claim.faithful_fact()

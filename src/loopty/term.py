@@ -281,6 +281,7 @@ class Reduction:
     unnarrowed: tuple[tuple[str, str], ...] = ()
     clause: Expression | None = None
     outer: isl.Set | None = None
+    dtype: Any | None = None
 
     def __post_init__(self) -> None:
         binders = ", ".join(self.inames)

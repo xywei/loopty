@@ -34,11 +34,13 @@ import numpy as np
 import pymbolic.primitives as prim
 from lanky import sum as _lanky_sum
 from lanky.terms import Sum as _LankySum
+from pymbolic.primitives import expr_dataclass
 
 __all__ = [
     "ArgMax",
     "ArgMin",
     "Extreme",
+    "TypedSum",
     "argmax",
     "argmin",
     "reduce_max",
@@ -47,13 +49,36 @@ __all__ = [
 ]
 
 
-def reduce_sum(gen: Iterable[Any]) -> Any:
+@expr_dataclass(eq=False)
+class TypedSum(_LankySum):
+    """``reduce_sum(..., dtype=...)`` over a symbolic domain with explicit dtype."""
+
+    acc_dtype: Any = None
+
+
+def _resolve_reduction_dtype(dtype: Any, name: str) -> np.dtype:
+    from loopty.contract import compiled_storage
+
+    resolved = compiled_storage(dtype)
+    if resolved is None:
+        raise TypeError(
+            f"{name}(): dtype= must be a scalar numeric type "
+            f"(such as np.float32 or Real), not {dtype!r}"
+        )
+    return resolved
+
+
+def reduce_sum(gen: Iterable[Any], *, dtype: Any | None = None) -> Any:
     """Sum a generator over a concrete or symbolic Loopty domain.
 
     On concrete domains this behaves like Python's :func:`sum`. During
     tracing, Lanky captures the generator binders and Loopty immediately lowers
     that temporary node to :class:`loopty.term.Reduction` with its polyhedral
     iteration domain.
+
+    Pass ``dtype=np.float32`` (or another numeric type such as ``Real``) to
+    accumulate the sum in that explicit precision (e.g. FP16xFP16 dot products
+    accumulated in FP32 without precision loss or overflow).
 
     A sum over a ``Fin`` of a number, ``reduce_sum(... for d in Fin[3])``, is
     traced as its terms added up, since lanky walks the ``Fin`` as a
@@ -62,14 +87,44 @@ def reduce_sum(gen: Iterable[Any]) -> Any:
     the terms' accesses once, over ``d``, as the source writes them.
     """
     unrolled = _over_a_number(gen)
-    value = _lanky_sum(gen)
-    if unrolled is not None and isinstance(value, prim.ExpressionNode):
+    if dtype is None:
+        value = _lanky_sum(gen)
+        if unrolled is not None and isinstance(value, prim.ExpressionNode):
+            from loopty.trace import current_tracer
+
+            tracer = current_tracer()
+            if tracer is not None:
+                tracer.unrolled_sum(value, *unrolled)
+        return value
+
+    target = _resolve_reduction_dtype(dtype, "reduce_sum")
+    from lanky.terms import Var, _drive, _refuse_a_dropped_guard
+
+    driven = _drive(gen)
+    if driven.binders:
+        return TypedSum(driven.binders, driven.body, driven.guard, acc_dtype=dtype)
+    _refuse_a_dropped_guard(driven, "reduce_sum")
+    values = list(driven.values)
+    if not values:
+        return target.type(0)
+    if any(isinstance(v, prim.ExpressionNode) for v in values):
+        from loopty.contract import conversion_name
         from loopty.trace import current_tracer
 
-        tracer = current_tracer()
-        if tracer is not None:
-            tracer.unrolled_sum(value, *unrolled)
-    return value
+        conv_fn = Var(conversion_name(target))
+        casted = [prim.Call(conv_fn, (v,)) for v in values]
+        value: Any = casted[0] if len(casted) == 1 else prim.Sum(tuple(casted))
+        if unrolled is not None and isinstance(value, prim.ExpressionNode):
+            tracer = current_tracer()
+            if tracer is not None:
+                tracer.unrolled_sum(value, *unrolled)
+        return value
+    from loopty.contract import convert_scalar
+
+    total: Any = target.type(0)
+    for item in values:
+        total = total + convert_scalar(target, item)
+    return total
 
 
 def _over_a_number(gen: Any) -> tuple[str, int] | None:

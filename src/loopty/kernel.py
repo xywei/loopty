@@ -2332,14 +2332,12 @@ def cited_claim_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> t
             identities = [step.identity for step in rewritten.steps]
             identities += list(getattr(rewritten, "cited", ()))
             theorems += [identity.theorem for identity in identities]
-        # the library fact a derivation step's row applies (loopty.streaming)
-        from loopty.streaming import cited_fact
+        # the library fact(s) a derivation step's row applies (loopty.streaming)
+        from loopty.streaming import cited_facts_for
 
         for rows in schedule.__dict__.get("_rewrites", ()):
             step = getattr(rows, "step", None)
-            found = cited_fact(step.kind) if step is not None else None
-            if found is not None:
-                theorems.append(found)
+            theorems.extend(cited_facts_for(step))
         for theorem in theorems:
             path = getattr(theorem, "path", None)
             if path is None or here is None or Path(path).resolve() == here:

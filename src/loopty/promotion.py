@@ -1065,6 +1065,18 @@ class Promotion:
             # A maximum is one of its terms, in their type, natively (the fmax
             # of numpy from a weak -inf) and compiled (loopy's, in the body's).
             return body_native, compiled
+        acc_dtype = getattr(expr, "dtype", None)
+        if acc_dtype is None:
+            acc_dtype = getattr(expr, "acc_dtype", None)
+        if acc_dtype is not None:
+            from loopty.contract import compiled_storage
+
+            explicit = compiled_storage(acc_dtype)
+            if explicit is not None:
+                native = (_sample(explicit, False),)
+                if compiled is None or compiled != explicit:
+                    self._steps[id(expr)] = (Step(None, explicit, native, explicit),)
+                return native, explicit
         native = _apply(operator.add, (0,), body_native)
         target = _one_dtype(native)
         if (

@@ -18,6 +18,8 @@ Covers Phases P1 & P2:
 
 from __future__ import annotations
 
+import time
+
 import lanky
 import loopy as lp
 import numpy as np
@@ -672,6 +674,283 @@ def test_2d_cooperative_gpu_flashattention2_opencl_verified():
     assert code.count("exp2(") - code.count("native_exp2(") == 0
     assert code.count("exp(") == 2  # only compile-time log2(exp(1.0)) constants
     assert code.count("barrier(CLK_LOCAL_MEM_FENCE)") >= 2
+
+
+# }}}
+
+
+# {{{ P4A: Compiler polish (cache_local, reduce_sum dtype, fast realize, sliding_window)
+
+
+def _opencl_pocl_queue():
+    pyopencl = pytest.importorskip("pyopencl")
+    try:
+        platforms = pyopencl.get_platforms()
+    except pyopencl.LogicError:
+        pytest.skip("no OpenCL platforms available")
+    if not platforms:
+        pytest.skip("no OpenCL platforms available")
+    pocl = [p for p in platforms if "portable" in p.name.lower()]
+    dev = (pocl[0] if pocl else platforms[0]).get_devices()[0]
+    ctx = pyopencl.Context([dev])
+    return pyopencl.CommandQueue(ctx)
+
+
+def _to_ocl(queue, data: dict) -> dict:
+    import pyopencl.array as cl_array
+
+    return {
+        k: (cl_array.to_device(queue, v.numpy()) if isinstance(v, Arr) else v)
+        for k, v in data.items()
+    }
+
+
+def test_p4a1_post_split_cache_local_kv_gqa_opencl():
+    """Post-split ``cache_local(k/v, at=o.j.outer, pad=(0, 1))`` with GQA on OpenCL."""
+    queue = _opencl_pocl_queue()
+    B_r, B_c = 4, BLOCK
+    base = (
+        Schedule(dense_attn, target="opencl")
+        .split(dense_attn.o.j, B_c)
+        .running(dense_attn.o.j.outer, keep=("O", "l"))
+        .offset(
+            dense_attn.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+    )
+    staged = (
+        base.rewrite(base.P, by=exp_as_exp2)
+        .rewrite(base.alpha, by=exp_as_exp2)
+        .assume(dense_attn.n % B_r == 0)
+        .assume(dense_attn.n % B_c == 0)
+        .assume(dense_attn.d == 4)
+        .fuse(dense_attn.s.i, dense_attn.o.i)
+        .split(dense_attn.s.j, B_c)
+        .fuse(dense_attn.s.j.outer, dense_attn.o.j.outer)
+        .split(dense_attn.o.i, B_r)
+        .interchange(dense_attn.o.j.outer, dense_attn.o.i.inner)
+        .split(base.P.j, B_c)
+        .cache_local(dense_attn.k, at=dense_attn.o.j.outer, name="k_loc", pad=(0, 1))
+        .cache_local(dense_attn.v, at=dense_attn.o.j.outer, name="v_loc", pad=(0, 1))
+    )
+    assert staged.windows["k_loc"].padded_extents == (4, 5)
+    assert staged.windows["v_loc"].padded_extents == (4, 5)
+
+    sched = (
+        staged.contract(
+            dense_attn.s,
+            lambda b, h, i, j: (i % B_r, j % B_c),
+            memory="local",
+            pad=(0, 1),
+        )
+        .contract(
+            base.P,
+            lambda b, h, i, j: (i % B_r, j % B_c),
+            memory="local",
+            pad=(0, 1),
+        )
+        .alias_scratchpads(dense_attn.s, base.P)
+        .contract(base.m, memory="private")
+        .contract(base.l, memory="private")
+        .contract(base.alpha, memory="private")
+        .contract(base.O, memory="private")
+        .tag(
+            {
+                dense_attn.o.b: "g.2",
+                dense_attn.o.h: "g.1",
+                dense_attn.o.i.outer: "g.0",
+                dense_attn.o.i.inner: "l.0",
+                dense_attn.s.j.inner: "l.1",
+                base.P.j.inner: "l.1",
+                dense_attn.o.e: "l.1",
+                staged.k_loc.j: "l.0",
+                staged.k_loc.e: "l.1",
+                staged.v_loc.j: "l.0",
+                staged.v_loc.e: "l.1",
+            }
+        )
+    )
+
+    # P4A.3: fast realize(..., exactness="approx") commit path after 2D tag
+    t0 = time.perf_counter()
+    approx = sched.realize(dense_attn.o, exactness="approx")
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0, f"fast realize(approx) took {elapsed:.2f}s (expected < 2s)"
+    assert not any(f.status is Status.REFUTED for f in approx.facts())
+
+    code = emit_code(approx)
+    assert "__local float k_loc_window[20];" in code
+    assert "__local float v_loc_window[20];" in code
+    assert code.count("native_exp2(") == 2
+
+    rng = np.random.default_rng(3)
+    nh = GROUP * 2
+    data = {
+        "q": Arr.from_numpy(rng.normal(size=(1, nh, 12, 4)).astype(np.float32)),
+        "k": Arr.from_numpy(rng.normal(size=(1, 2, 12, 4)).astype(np.float32)),
+        "v": Arr.from_numpy(rng.normal(size=(1, 2, 12, 4)).astype(np.float32)),
+        "sink": Arr.from_numpy(rng.normal(size=nh).astype(np.float32)),
+        "scale": np.float32(0.5),
+        "o": Arr.zeros((1, nh, 12, 4), np.float32),
+    }
+    dev = _to_ocl(queue, data)
+    approx.compiled(queue)(**dev)
+    out = dev["o"].get()
+    q64 = data["q"].numpy().astype(np.float64)
+    k64 = np.repeat(data["k"].numpy().astype(np.float64), GROUP, axis=1)
+    v64 = np.repeat(data["v"].numpy().astype(np.float64), GROUP, axis=1)
+    sink64 = data["sink"].numpy().astype(np.float64)
+    sc = 0.5 * np.einsum("bhie,bhje->bhij", q64, k64)
+    top = np.maximum(sc.max(axis=-1), sink64[None, :, None])
+    w = np.exp(sc - top[..., None])
+    ref = np.einsum("bhij,bhje->bhie", w, v64) / (
+        np.exp(sink64[None, :, None] - top) + w.sum(axis=-1)
+    )[..., None]
+    assert float(np.max(np.abs(out - ref))) < 1e-4
+
+
+def test_p4a2_reduce_sum_explicit_fp32_accumulator_on_fp16():
+    """``reduce_sum(..., dtype=np.float32)`` accumulates FP16 products in FP32."""
+    queue = _opencl_pocl_queue()
+
+    @kernel
+    def fp16_dot(
+        a: Arr[Fin[m], Fin[k], np.float16],  # noqa: F821
+        b: Arr[Fin[m], Fin[k], np.float16],  # noqa: F821
+        out: Arr[Fin[m], np.float32],  # noqa: F821
+    ):
+        for i in out.dom:
+            out[i] = reduce_sum(
+                (a[i, j] * b[i, j] for j in a.dom[i]), dtype=np.float32
+            )
+
+    # 4 * 200 * 200 = 160000 overflows float16 (max 65504), requires float32 acc.
+    a_np = np.full((2, 4), 200.0, dtype=np.float16)
+    b_np = np.full((2, 4), 200.0, dtype=np.float16)
+    out_native = Arr.zeros((2,), np.float32)
+    fp16_dot(a=Arr.from_numpy(a_np), b=Arr.from_numpy(b_np), out=out_native)
+    np.testing.assert_allclose(out_native.numpy(), [160000.0, 160000.0], rtol=1e-5)
+
+    sched = Schedule(fp16_dot, target="opencl").tag({fp16_dot.out.i: "g.0"})
+    code = emit_code(sched)
+    assert "cl_khr_fp16" in code
+    assert "float acc_j;" in code
+    dev = _to_ocl(
+        queue,
+        {
+            "a": Arr.from_numpy(a_np),
+            "b": Arr.from_numpy(b_np),
+            "out": Arr.zeros((2,), np.float32),
+        },
+    )
+    sched.compiled(queue)(**dev)
+    np.testing.assert_allclose(dev["out"].get(), [160000.0, 160000.0], rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("mask", "fn"),
+    [("sliding_window", sliding_window_attn), ("causal", causal_attn)],
+)
+def test_p4a4_uniform_barriers_gpu_masked_fa2_opencl(mask: str, fn):
+    """2D cooperative GPU FA2 on ``sliding_window``/``causal`` has uniform barriers."""
+    queue = _opencl_pocl_queue()
+    B_r, B_c = 4, BLOCK
+    base = (
+        Schedule(fn, target="opencl")
+        .split(fn.o.j, B_c)
+        .running(fn.o.j.outer, keep=("O", "l"))
+        .offset(
+            fn.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+    )
+    sched = (
+        base.rewrite(base.P, by=exp_as_exp2)
+        .rewrite(base.alpha, by=exp_as_exp2)
+        .assume(fn.n % B_r == 0)
+        .assume(fn.n % B_c == 0)
+        .assume(fn.d == 4)
+        .fuse(fn.s.i, fn.o.i)
+        .split(fn.s.j, B_c)
+        .fuse(fn.s.j.outer, fn.o.j.outer)
+        .split(fn.o.i, B_r)
+        .interchange(fn.o.j.outer, fn.o.i.inner)
+        .split(base.P.j, B_c)
+        .contract(
+            fn.s,
+            lambda b, h, i, j: (i % B_r, j % B_c),
+            memory="local",
+            pad=(0, 1),
+        )
+        .contract(
+            base.P,
+            lambda b, h, i, j: (i % B_r, j % B_c),
+            memory="local",
+            pad=(0, 1),
+        )
+        .alias_scratchpads(fn.s, base.P)
+        .contract(base.m, memory="private")
+        .contract(base.l, memory="private")
+        .contract(base.alpha, memory="private")
+        .contract(base.O, memory="private")
+        .tag(
+            {
+                fn.o.b: "g.2",
+                fn.o.h: "g.1",
+                fn.o.i.outer: "g.0",
+                fn.o.i.inner: "l.0",
+                fn.s.j.inner: "l.1",
+                base.P.j.inner: "l.1",
+                fn.o.e: "l.1",
+            }
+        )
+        .realize(fn.o, exactness="approx")
+    )
+    facts = sched.facts()
+    assert not any(f.status is Status.REFUTED for f in facts)
+    bar_facts = [f for f in facts if f.kind == "local-barriers"]
+    assert bar_facts and all(f.status is Status.DECIDED for f in bar_facts)
+
+    rng = np.random.default_rng(5)
+    nh = GROUP * 2
+    n = 12
+    data = {
+        "q": Arr.from_numpy(rng.normal(size=(1, nh, n, 4)).astype(np.float32)),
+        "k": Arr.from_numpy(rng.normal(size=(1, 2, n, 4)).astype(np.float32)),
+        "v": Arr.from_numpy(rng.normal(size=(1, 2, n, 4)).astype(np.float32)),
+        "sink": Arr.from_numpy(rng.normal(size=nh).astype(np.float32)),
+        "scale": np.float32(0.5),
+        "o": Arr.zeros((1, nh, n, 4), np.float32),
+    }
+    dev = _to_ocl(queue, data)
+    sched.compiled(queue)(**dev)
+    out = dev["o"].get()
+
+    i_idx, j_idx = np.indices((n, n))
+    seen = (
+        j_idx <= i_idx
+        if mask == "causal"
+        else (j_idx <= i_idx) & (i_idx - WINDOW < j_idx)
+    )
+    q64 = data["q"].numpy().astype(np.float64)
+    k64 = np.repeat(data["k"].numpy().astype(np.float64), GROUP, axis=1)
+    v64 = np.repeat(data["v"].numpy().astype(np.float64), GROUP, axis=1)
+    sink64 = data["sink"].numpy().astype(np.float64)
+    sc = np.where(seen, 0.5 * np.einsum("bhie,bhje->bhij", q64, k64), -np.inf)
+    top = np.maximum(sc.max(axis=-1), sink64[None, :, None])
+    w = np.exp(sc - top[..., None])
+    ref = np.einsum("bhij,bhje->bhie", w, v64) / (
+        np.exp(sink64[None, :, None] - top) + w.sum(axis=-1)
+    )[..., None]
+    assert float(np.max(np.abs(out - ref))) < 1e-4
 
 
 # }}}

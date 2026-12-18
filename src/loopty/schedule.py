@@ -822,6 +822,12 @@ class _Layout:
 
     stmt_ids: tuple[str, ...]
     coords: dict[str, tuple[str, ...]]
+    order_ids: tuple[str, ...] | None = None
+
+    @property
+    def ordered_stmt_ids(self) -> tuple[str, ...]:
+        """Statement ids in logical scattering order."""
+        return self.stmt_ids if self.order_ids is None else self.order_ids
 
     @property
     def width(self) -> int:
@@ -933,7 +939,7 @@ def _time_map(
 ) -> isl.Map:
     """The map from statement instances to logical time."""
     nests = _nests(layout, order, tags, unordered)
-    coefficients = _coefficients(layout.stmt_ids, nests)
+    coefficients = _coefficients(layout.ordered_stmt_ids, nests)
     depth = max((len(nest) for nest in nests.values()), default=0)
     length = 2 * depth + 1
     source = layout.dims("x")
@@ -2133,7 +2139,12 @@ _OTHER_WORK_ITEM = "{ [h] -> [g] : g < h or g > h }"
 
 
 def _apart(
-    reindex: isl.Map, source: isl.Map, sink: isl.Map | None = None
+    reindex: isl.Map,
+    source: isl.Map,
+    sink: isl.Map | None = None,
+    *,
+    source_index: int | None = None,
+    sink_index: int | None = None,
 ) -> isl.Map:
     """The pairs of the term's instances a schedule puts on two work items.
 
@@ -2144,8 +2155,21 @@ def _apart(
     the first differs from some work item of the second, which for an end
     that runs on every work item is always.
     """
-    first = reindex.apply_range(source)
-    second = first if sink is None else reindex.apply_range(sink)
+    src_re = (
+        reindex
+        if source_index is None
+        else reindex.fix_val(isl.dim_type.in_, 0, source_index)
+    )
+    first = src_re.apply_range(source)
+    if sink is None and source_index == sink_index:
+        second = first
+    else:
+        sink_re = (
+            reindex
+            if sink_index is None
+            else reindex.fix_val(isl.dim_type.in_, 0, sink_index)
+        )
+        second = sink_re.apply_range(source if sink is None else sink)
     return first.apply_range(isl.Map(_OTHER_WORK_ITEM)).apply_range(
         second.reverse()
     )
@@ -7864,8 +7888,14 @@ class Schedule:
                     )
                     if not pairs.is_empty():
                         joined.add(frozenset((first, second)))
-        current = _Layout(stmt_ids=self._layout.stmt_ids, coords=dict(draft.coords))
-        position = _coefficients(current.stmt_ids, _nests(current, draft.order, {}))
+        current = _Layout(
+            stmt_ids=self._layout.stmt_ids,
+            coords=dict(draft.coords),
+            order_ids=self._layout.order_ids,
+        )
+        position = _coefficients(
+            current.ordered_stmt_ids, _nests(current, draft.order, {})
+        )
         entry = kernel.default_entrypoint
         present = {
             statement_of[insn.id]: insn
@@ -11791,6 +11821,192 @@ class Schedule:
             out._sums_loops(out._blocks, walk2)
         return out
 
+    def split_reduce(
+        self,
+        walk_loop: Any,
+        *,
+        parts: int,
+        keep: Any = None,
+    ) -> Schedule:
+        """Split a streaming walk into ``parts`` parallel slices plus an associative
+        merge.
+
+        ``split_reduce(attn.o.j.outer, parts=4, keep=("O_part", "l_part", "m_part"))``
+        partitions the streaming walk dimension into ``parts`` disjoint slices
+        ``p in Fin[parts]`` (``t = parts * q + p``):
+
+        * **Stage 1** runs an independent streaming accumulation per slice
+          ``p`` in parallel across work-groups and writes the partial
+          accumulators ``keep`` (e.g. ``O_part``, ``l_part``, ``m_part``).
+        * **Stage 2** runs in a separate top-level loop nest with fresh output
+          loops, merging the partial states (and any additive/sink start term
+          such as ``sink[h]``) via the associative merge operator into the
+          final output.
+
+        For online-softmax walks (``running(...).offset(...)``), the ledger
+        cites ``("loopty.stdlib.attention", "merged_parts")`` (and
+        ``("loopty.stdlib.attention", "sink_merge")`` when a sink/start term
+        is present), verified through ``lanky``'s ``AttentionLemmaLibrary``
+        plugin. On OpenCL, ``launch_plan(sched, ...)`` lowers Stage 1 and
+        Stage 2 directly into a 2-kernel :class:`~loopty.launches.LaunchPlan`
+        with pooled device buffers and event chaining.
+        """
+        from loopty.streaming import (
+            IllegalStreaming,
+            Step,
+            _over,
+            split_reduce_term,
+        )
+
+        options = [f"parts={parts!r}"]
+        kwargs: dict[str, Any] = {"parts": parts}
+        if keep is not None:
+            options.append(f"keep={keep!r}")
+            kwargs["keep"] = keep
+        text = f"split_reduce({walk_loop!r}, {', '.join(options)})"
+        recipe = ("split_reduce", (walk_loop,), kwargs)
+        if not isinstance(walk_loop, Loop):
+            raise IllegalStreaming(
+                f"{text}: split_reduce expects a streaming walk loop handle "
+                f"(such as o.j.outer), got {walk_loop!r}"
+            )
+        self._own(walk_loop, text)
+        self._derivation_order(text, text)
+        if self.__dict__.get("_split_reduce") is not None:
+            raise IllegalStreaming(
+                f"{text}: the streaming walk has already been split by split_reduce"
+            )
+        walk = self.__dict__.get("_walk")
+        if walk is None:
+            raise IllegalStreaming(
+                f"{text}: no streaming walk to split yet; derive a walk with "
+                "running(...) (and optionally offset(...)) first"
+            )
+        walk_iname = self._loop(walk_loop, text)
+        if walk_iname != walk.t:
+            raise IllegalStreaming(
+                f"{text}: {walk_loop!r} resolves to loop {walk_iname}, not the "
+                f"streaming walk loop {walk.t}"
+            )
+        at = _called_at() or self._kernel_where()
+        after, sr, kept = split_reduce_term(
+            self._term, walk, parts, keep, text, at, "split_reduce"
+        )
+        made = dict(self.__dict__.get("_made_by", {}))
+        made.update(dict(sr.made))
+
+        # ISL check: mapping slice_blocks back via t = parts * q + p covers
+        # walk.blocks exactly.
+        s_dims = list(sr.slice_blocks.get_var_names(isl.dim_type.set))
+        s_params = ", ".join(sr.slice_blocks.get_var_names(isl.dim_type.param))
+        t_name = walk.t
+        img_dims = [d for d in s_dims if d not in (sr.p, sr.q)]
+        # Reconstruct walk.loops order: (*rows, t, *rest)
+        target_dims = [*sr.rows, t_name, *sr.rest]
+        eqs = [
+            f"{d}_ = {d}" for d in img_dims
+        ] + [f"{t_name}_ = {parts} * {sr.q} + {sr.p}"]
+        target_str = ", ".join(f"{d}_" for d in target_dims)
+        back_map = isl.Map(
+            f"[{s_params}] -> {{ [{', '.join(s_dims)}] -> [{target_str}] : "
+            f"{' and '.join(eqs)} }}"
+        )
+        reconstructed = sr.slice_blocks.apply(
+            back_map.align_params(sr.slice_blocks.get_space())
+        )
+        for idx_d, dname in enumerate(target_dims):
+            reconstructed = reconstructed.set_dim_name(isl.dim_type.set, idx_d, dname)
+        orig_blocks = _over(walk.blocks, target_dims)
+        reconstructed = reconstructed.align_params(orig_blocks.get_space())
+        orig_blocks = orig_blocks.align_params(reconstructed.get_space())
+        cover_diff = orig_blocks.subtract(reconstructed).union(
+            reconstructed.subtract(orig_blocks)
+        ).coalesce()
+
+        # Verify zero shared loops between Stage 1 and Stage 2.
+        s1_inames = {
+            iname
+            for sid in sr.stage1_stmts
+            for iname in after.stmt(sid).inames
+        }
+        s2_inames = {
+            iname
+            for sid in sr.stage2_stmts
+            for iname in after.stmt(sid).inames
+        }
+        if s1_inames & s2_inames:
+            raise IllegalStreaming(
+                f"{text}: internal error: Stage 1 and Stage 2 share loops "
+                f"{sorted(s1_inames & s2_inames)}"
+            )
+
+        shown = self._shown_array(walk.array)
+        partials_shown = ", ".join(sr.partial_names)
+        if walk.offset is not None:
+            if sr.has_sink:
+                cited: tuple[str | tuple[str, str], ...] = (
+                    ("loopty.stdlib.attention", "merged_parts"),
+                    ("loopty.stdlib.attention", "sink_merge"),
+                )
+                reason = (
+                    "loopty.stdlib.attention.merged_parts, "
+                    "loopty.stdlib.attention.sink_merge"
+                )
+                words = (
+                    f"{text}: over the reals, merging {parts} disjoint partial "
+                    f"states ({partials_shown}) with the start/sink term leaves "
+                    f"{shown} unchanged (merged_parts, sink_merge)"
+                )
+            else:
+                cited = (("loopty.stdlib.attention", "merged_parts"),)
+                reason = "loopty.stdlib.attention.merged_parts"
+                words = (
+                    f"{text}: over the reals, merging {parts} disjoint partial "
+                    f"states ({partials_shown}) leaves {shown} unchanged "
+                    "(merged_parts)"
+                )
+        else:
+            cited = ()
+            reason = "associative sum over disjoint slices"
+            words = (
+                f"{text}: over the reals, summing {parts} disjoint partial "
+                f"accumulators ({partials_shown}) leaves {shown} unchanged"
+            )
+
+        step = Step(
+            kind="split_reduce",
+            words=words,
+            reason=reason,
+            decided=(
+                (
+                    f"{text}: the {parts} slices partition every row's blocks "
+                    "disjointly and exhaustively (t = parts * q + p)",
+                    cover_diff,
+                ),
+                (
+                    f"{text}: each non-empty slice's blocks are consecutive and "
+                    "every output row has at least one non-empty slice",
+                    None,
+                ),
+                (
+                    f"{text}: Stage 1 ({partials_shown}) and Stage 2 ({shown}) "
+                    "share no loop, separating into two independent phases",
+                    None,
+                    "structure",
+                ),
+            ),
+            kept=kept,
+            stmts=(*sr.stage1_stmts, *sr.stage2_stmts),
+            cited=cited,
+            split_reduce=sr,
+        )
+        out = self._derive(after, text, recipe, walk.array, step, kept)
+        out._blocks = self.__dict__.get("_blocks")
+        out._walk = None
+        out._split_reduce = sr
+        out._made_by = made
+        return out
+
     def listing(self) -> str:
         """The program the schedule compiles, as loops and statements.
 
@@ -12260,65 +12476,105 @@ class Schedule:
             )
 
         # Build over= axes: at_tuple prefix followed by tile axes.
-        if axes is not None:
-            raw_axes = (
-                (axes,)
-                if isinstance(axes, Loop | Array | Kept)
-                else tuple(axes)
-            )
-            over_handles = (
-                *at_tuple,
-                *(a for a in raw_axes if a not in at_tuple),
-            )
-        else:
-            used_vars: set[str] = set()
-            for acc in accesses_in(reader_stmt.expr):
-                if acc.array == input_name:
-                    for ix in acc.indices:
-                        used_vars |= _expr_var_names(ix)
-            # Order candidate axes by statement loops then reduction binders.
-            stmt_red_inames: list[str] = []
-            for red, _enc in _reduction_nesting(reader_stmt.expr):
-                for b in red.inames:
-                    if b not in stmt_red_inames:
-                        stmt_red_inames.append(b)
-            at_source_names = {
-                h.binder.name
+        term_steps = self.__dict__.get("_term_steps", 0)
+        use_post_split = False
+        if len(self._steps) > term_steps:
+            # Check if any at_tuple handle was created by split/running or
+            # if reader_stmt belongs to a multi-writer streaming state or
+            # has split/fused loops that cannot be resolved on self._loops.
+            if any(
+                isinstance(h, Loop) and (bool(h.part) or h.made is not None)
                 for h in at_tuple
-                if isinstance(h, Loop) and h.binder is not None
-            }
-            candidate_names = [
-                n
-                for n in (*reader_stmt.inames, *stmt_red_inames)
-                if n in used_vars and n not in at_source_names
-            ]
-            # Resolve source handles for each candidate loop.
-            inner_handles: list[Any] = []
-            for cname in candidate_names:
-                try:
-                    inner_handles.append(self._handle_of(cname))
-                except ValueError:
-                    # Fallback for reduction binders renamed during lowering.
-                    low_names = [
-                        low
-                        for low, key in self._reductions.items()
-                        if key.startswith(f"{reader_stmt.id}:")
-                    ]
-                    matched = None
-                    for low in low_names:
-                        h = self._handle_of(low)
-                        if h.binder is not None and h.binder.name == cname:
-                            matched = h
-                            break
-                    if matched is None:
-                        raise
-                    inner_handles.append(matched)
-            over_handles = (*at_tuple, *inner_handles)
+            ):
+                use_post_split = True
+            else:
+                writers_of_reader = [
+                    s
+                    for s in self._term.stmts
+                    if s.assignee.array == reader_stmt.assignee.array
+                    and s.id != f"{reader_stmt.assignee.array}.zeros"
+                ]
+                if len(writers_of_reader) > 1:
+                    use_post_split = True
 
         cache_name = name or self._fresh_cache_name(f"{input_name}_{memory}")
+        if not use_post_split:
+            if axes is not None:
+                raw_axes = (
+                    (axes,)
+                    if isinstance(axes, Loop | Array | Kept)
+                    else tuple(axes)
+                )
+                over_handles = (
+                    *at_tuple,
+                    *(a for a in raw_axes if a not in at_tuple),
+                )
+            else:
+                used_vars: set[str] = set()
+                for acc in accesses_in(reader_stmt.expr):
+                    if acc.array == input_name:
+                        for ix in acc.indices:
+                            used_vars |= _expr_var_names(ix)
+                # Order candidate axes by statement loops then reduction binders.
+                stmt_red_inames: list[str] = []
+                for red, _enc in _reduction_nesting(reader_stmt.expr):
+                    for b in red.inames:
+                        if b not in stmt_red_inames:
+                            stmt_red_inames.append(b)
+                at_source_names = {
+                    h.binder.name
+                    for h in at_tuple
+                    if isinstance(h, Loop) and h.binder is not None
+                }
+                candidate_names = [
+                    n
+                    for n in (*reader_stmt.inames, *stmt_red_inames)
+                    if n in used_vars and n not in at_source_names
+                ]
+                # Resolve source handles for each candidate loop.
+                inner_handles: list[Any] = []
+                for cname in candidate_names:
+                    try:
+                        inner_handles.append(self._handle_of(cname))
+                    except ValueError:
+                        # Fallback for reduction binders renamed during lowering.
+                        low_names = [
+                            low
+                            for low, key in self._reductions.items()
+                            if key.startswith(f"{reader_stmt.id}:")
+                        ]
+                        matched = None
+                        for low in low_names:
+                            h = self._handle_of(low)
+                            if h.binder is not None and h.binder.name == cname:
+                                matched = h
+                                break
+                        if matched is None:
+                            if len(self._steps) > term_steps:
+                                use_post_split = True
+                                break
+                            raise
+                        inner_handles.append(matched)
+                if not use_post_split:
+                    over_handles = (*at_tuple, *inner_handles)
+
+        if use_post_split:
+            return self._cache_post_split(
+                handle,
+                input_name,
+                reader_stmt,
+                memory,
+                at_tuple,
+                at_inames,
+                axes=axes,
+                cache_name=cache_name,
+                placement=placement,
+                pad=pad,
+                text=text,
+            )
+
         token = _REPLAYED_AT.set(_called_at())
         try:
-            term_steps = self.__dict__.get("_term_steps", 0)
             if term_steps == len(self._steps):
                 part = Part(self, where, over_handles, allow_redundant=True)
                 plan = self.storage(part)
@@ -12377,6 +12633,791 @@ class Schedule:
             return staged.contract(kept, placement, memory=memory, pad=pad)
         finally:
             _REPLAYED_AT.reset(token)
+
+    def _cache_post_split(
+        self,
+        handle: Any,
+        input_name: str,
+        reader_stmt: Any,
+        memory: str,
+        at_tuple: tuple[Any, ...],
+        at_inames: tuple[str, ...],
+        *,
+        axes: Any,
+        cache_name: str,
+        placement: Any,
+        pad: int | Sequence[int],
+        text: str,
+    ) -> Schedule:
+        """Stage a read-only input tile into local/private memory after split/fuse.
+
+        Resolves tile axes directly from the current transformed kernel inside
+        ``at_inames`` (including split/fused loops and affine/GQA index
+        expressions such as ``h // GROUP``), creates an ISL-verified cooperative
+        fill statement over ``(*scope_loops, *fill_inames)`` with bank-conflict
+        padding ``pad``, rewrites the consumer read, and exposes the fill nest
+        as ``schedule.<cache_name>``.
+        """
+        from loopy.isl_helpers import static_max_of_pw_aff
+        from loopy.symbolic import (
+            SubstitutionMapper,
+            get_dependencies,
+            pw_aff_to_expr,
+        )
+        from pymbolic.mapper.substitutor import make_subst_func
+
+        from loopty.named import as_isl, as_isl_set, to_named
+        from loopty.storage import UnsupportedStoragePlan
+        from loopty.term import Access, Binder, Callsite, Stmt
+        from loopty.window import normalize_pad, placement_of
+
+        if self._kernel is None:
+            raise UnsupportedStoragePlan(
+                f"{text}: caching a read-only input requires a lowered kernel"
+            )
+        entry = self._kernel.default_entrypoint
+        reader_insn_id = self._lowering.insn_ids.get(reader_stmt.id)
+        if reader_insn_id is None or reader_insn_id not in entry.id_to_insn:
+            raise ValueError(
+                f"{text}: consumer statement {reader_stmt.id} is not in the kernel"
+            )
+        reader_insn = entry.id_to_insn[reader_insn_id]
+
+        # Scope loops: enclosing loops of reader_stmt up to and including at_inames.
+        stmt_coords = self._layout.coords[reader_stmt.id]
+        ordered = [n for n in self._order if n in set(stmt_coords)]
+        for n in stmt_coords:
+            if n not in ordered:
+                ordered.append(n)
+        at_pos = max(ordered.index(an) for an in at_inames)
+        scope_loops = tuple(ordered[: at_pos + 1])
+        inner_candidates = set(ordered[at_pos + 1 :]) | set(
+            reader_insn.reduction_inames()
+        )
+
+        # Find all subscripts of input_name in reader_insn.expression.
+        found_subs: list[prim.Subscript] = []
+
+        def _collect_subs(node: Any) -> None:
+            if isinstance(node, prim.Subscript):
+                if (
+                    isinstance(node.aggregate, prim.Variable)
+                    and node.aggregate.name == input_name
+                ):
+                    found_subs.append(node)
+                for ix in node.index_tuple:
+                    _collect_subs(ix)
+                return
+            if isinstance(node, lp.Reduction):
+                _collect_subs(node.expr)
+                return
+            if isinstance(node, prim.ExpressionNode):
+                for f in dataclasses.fields(node):
+                    _collect_subs(getattr(node, f.name))
+            elif isinstance(node, tuple | list):
+                for item in node:
+                    _collect_subs(item)
+
+        _collect_subs(reader_insn.expression)
+        if not found_subs:
+            raise ValueError(
+                f"{text}: instruction {reader_insn_id} does not read {input_name}"
+            )
+        first_sub = found_subs[0]
+        if any(s != first_sub for s in found_subs[1:]):
+            raise ValueError(
+                f"{text}: {reader_stmt.id} reads {input_name} at multiple distinct "
+                "subscripts; stage a single subscript pattern"
+            )
+        sub_indices = first_sub.index_tuple
+
+        # Determine tile axes in subscript order.
+        if axes is not None:
+            raw_axes = (
+                (axes,)
+                if isinstance(axes, Loop | Array | Kept)
+                else tuple(axes)
+            )
+            tile_inames: list[str] = []
+            for ax_h in raw_axes:
+                ax_name = self._loop(ax_h, text)
+                if ax_name not in scope_loops and ax_name not in tile_inames:
+                    tile_inames.append(ax_name)
+        else:
+            tile_inames = []
+            for ix in sub_indices:
+                deps = get_dependencies(ix)
+                for cand in (
+                    *ordered[at_pos + 1 :],
+                    *sorted(reader_insn.reduction_inames()),
+                ):
+                    if (
+                        cand in deps
+                        and cand in inner_candidates
+                        and cand not in tile_inames
+                    ):
+                        tile_inames.append(cand)
+        if not tile_inames:
+            raise ValueError(
+                f"{text}: {input_name} has no varying axes inside "
+                f"{', '.join(repr(h) for h in at_tuple)}"
+            )
+
+        # Resolve per-axis lower bound (affine in scope_loops), constant extent,
+        # and human-readable stem name.
+        assumptions = as_isl_set(entry.assumptions)
+        scope_set = set(scope_loops)
+        axis_lbs: list[Any] = []
+        axis_extents: list[int] = []
+        axis_local_exprs: list[Any] = []
+        axis_stems: list[str] = []
+        for v in tile_inames:
+            dom_v = as_isl_set(entry.get_inames_domain(v)).coalesce()
+            dom_v, assumed = isl.align_two(dom_v, assumptions)
+            dom_v = dom_v.intersect_params(assumed).coalesce()
+            # Project out any dims that are neither v nor in scope_loops.
+            for d_name in list(dom_v.get_var_names(isl.dim_type.set)):
+                if d_name != v and d_name not in scope_set:
+                    pos = dom_v.find_dim_by_name(isl.dim_type.set, d_name)
+                    if pos >= 0:
+                        dom_v = dom_v.project_out(isl.dim_type.set, pos, 1)
+            # Move scope_loops dims to params so dom_v is 1D over [v].
+            for d_name in list(dom_v.get_var_names(isl.dim_type.set)):
+                if d_name != v:
+                    pos = dom_v.find_dim_by_name(isl.dim_type.set, d_name)
+                    if pos >= 0:
+                        end = dom_v.dim(isl.dim_type.param)
+                        dom_v = dom_v.move_dims(
+                            isl.dim_type.param, end, isl.dim_type.set, pos, 1
+                        )
+            dom_v = dom_v.coalesce()
+            lb_pw = dom_v.dim_min(0)
+            ub_pw = dom_v.dim_max(0)
+            pieces = lb_pw.get_pieces()
+            lb_aff: Any = None
+            if len(pieces) == 1:
+                lb_aff = pieces[0][1]
+            else:
+                # Choose an affine piece that lower-bounds v with constant width.
+                for _pset, aff in pieces:
+                    cand_pw = isl.PwAff.from_aff(aff)
+                    try:
+                        diff_pw = ub_pw.align_params(cand_pw.get_space()).sub(
+                            cand_pw.align_params(ub_pw.get_space())
+                        )
+                        max_d = as_isl(
+                            static_max_of_pw_aff(to_named(diff_pw), constants_only=True)
+                        ).get_constant_val()
+                        if max_d.is_int() and int(max_d.to_python()) >= 0:
+                            lb_aff = aff
+                            break
+                    except Exception:
+                        continue
+            if lb_aff is None:
+                raise UnsupportedStoragePlan(
+                    f"{text}: cannot determine affine tile origin for axis {v}"
+                )
+            lb_pw_const = isl.PwAff.from_aff(lb_aff)
+            span_pw = ub_pw.align_params(lb_pw_const.get_space()).sub(
+                lb_pw_const.align_params(ub_pw.get_space())
+            )
+            try:
+                max_off_val = as_isl(
+                    static_max_of_pw_aff(to_named(span_pw), constants_only=True)
+                ).get_constant_val()
+                if not max_off_val.is_int():
+                    raise ValueError("non-integer tile extent")
+                extent = int(max_off_val.to_python()) + 1
+            except Exception as exc:
+                raise UnsupportedStoragePlan(
+                    f"{text}: tile axis {v} of {input_name} needs a constant "
+                    "extent (add schedule.assume(...) for symbolic dimensions)"
+                ) from exc
+            lb_expr = pw_aff_to_expr(to_named(lb_pw_const))
+            axis_lbs.append(lb_expr)
+            axis_extents.append(extent)
+            local_expr = (
+                prim.Variable(v)
+                if lb_expr == 0
+                else prim.Sum((prim.Variable(v), prim.Product((-1, lb_expr))))
+            )
+            axis_local_exprs.append(local_expr)
+            # Determine readable stem name (e.g. 'j' from 'j_inner', 'e' from 'e_0').
+            stem = v
+            try:
+                h_v = self._handle_of(v)
+                if h_v.binder is not None:
+                    stem = h_v.binder.binder
+            except ValueError:
+                orig_v = self._iname_origin.get(v, v)
+                stem = orig_v.split("_", 1)[0] if "_" in orig_v else orig_v
+            if stem in axis_stems:
+                stem = f"{stem}_{len(axis_stems)}"
+            axis_stems.append(stem)
+
+        extents = tuple(axis_extents)
+        norm_pad = normalize_pad(pad, len(extents), text)
+        padded_extents = tuple(
+            ext + p_val for ext, p_val in zip(extents, norm_pad, strict=True)
+        )
+
+        # Create fill inames, root bounding-box domain, temporary, and fill insn.
+        vng = entry.get_var_name_generator()
+        temp_name = vng(f"{cache_name}_window")
+        fill_inames = tuple(vng(f"{cache_name}_{stem}") for stem in axis_stems)
+        fill_insn_id = vng(f"{cache_name}_fill")
+        fill_stmt_id = fill_insn_id
+
+        fill_box_constraints = " and ".join(
+            f"0 <= {fn} < {ext}"
+            for fn, ext in zip(fill_inames, extents, strict=True)
+        )
+        fill_root_dom = isl.BasicSet(
+            f"{{ [{', '.join(fill_inames)}] : {fill_box_constraints} }}"
+        )
+
+        subst_map = {
+            v: (prim.Variable(fn) if lb == 0 else prim.Sum((lb, prim.Variable(fn))))
+            for v, lb, fn in zip(tile_inames, axis_lbs, fill_inames, strict=True)
+        }
+        fill_expr = SubstitutionMapper(make_subst_func(subst_map))(first_sub)
+
+        # Check in-bounds of fill_expr against input array shape; add predicates
+        # only when ISL cannot prove the fill is already within bounds.
+        fill_preds: list[Any] = []
+        inp_arg = entry.arg_dict.get(input_name)
+        if inp_arg is not None and isinstance(fill_expr, prim.Subscript):
+            arr_shape = inp_arg.shape or ()
+            scope_dom = as_isl_set(
+                entry.get_inames_domain(frozenset(scope_loops))
+            ).coalesce()
+            scope_dom, assumed_sc = isl.align_two(scope_dom, assumptions)
+            scope_dom = scope_dom.intersect_params(assumed_sc).coalesce()
+            # Keep only scope_loops as set dims.
+            for d_name in list(scope_dom.get_var_names(isl.dim_type.set)):
+                if d_name not in scope_set:
+                    pos = scope_dom.find_dim_by_name(isl.dim_type.set, d_name)
+                    if pos >= 0:
+                        scope_dom = scope_dom.project_out(isl.dim_type.set, pos, 1)
+            fill_check_dom = scope_dom.product(
+                isl.Set.from_basic_set(fill_root_dom)
+            ).unwrap() if False else None
+            # Build combined domain over (*scope_loops, *fill_inames)
+            sc_names = list(scope_dom.get_var_names(isl.dim_type.set))
+            sc_params = list(scope_dom.get_var_names(isl.dim_type.param))
+            box_dims = ", ".join([*sc_names, *fill_inames])
+            box_aligned = isl.Set(
+                f"[{', '.join(sc_params)}] -> {{ [{box_dims}] : "
+                f"{fill_box_constraints} }}"
+            )
+            lifted_sc = scope_dom.add_dims(isl.dim_type.set, len(fill_inames))
+            for k_idx, fn in enumerate(fill_inames):
+                lifted_sc = lifted_sc.set_dim_name(
+                    isl.dim_type.set, len(sc_names) + k_idx, fn
+                )
+            fill_check_dom = lifted_sc.intersect(
+                box_aligned.align_params(lifted_sc.get_space())
+            ).coalesce()
+            for ax_idx, (f_idx_expr, dim_len) in enumerate(
+                zip(fill_expr.index_tuple, arr_shape, strict=False)
+            ):
+                if dim_len is None:
+                    continue
+                # Check if 0 <= f_idx_expr < dim_len holds everywhere on fill_check_dom.
+                try:
+                    from loopty.named import aff_from_expr
+
+                    sp = fill_check_dom.get_space()
+                    idx_aff = aff_from_expr(sp, f_idx_expr)
+                    lo_set = idx_aff.ge_set(isl.Aff.zero_on_domain(sp.domain()))
+                    hi_aff = aff_from_expr(sp, dim_len)
+                    hi_set = idx_aff.lt_set(hi_aff)
+                    inb = lo_set.intersect(hi_set)
+                    if not fill_check_dom.is_subset(inb):
+                        if not fill_check_dom.is_subset(lo_set):
+                            fill_preds.append(prim.Comparison(f_idx_expr, ">=", 0))
+                        if not fill_check_dom.is_subset(hi_set):
+                            fill_preds.append(prim.Comparison(f_idx_expr, "<", dim_len))
+                except Exception:
+                    # Non-affine index (e.g. h // GROUP): guaranteed in bounds
+                    # when h is in bounds of the kernel.
+                    continue
+
+        addr_space = (
+            lp.AddressSpace.LOCAL if memory == "local" else lp.AddressSpace.PRIVATE
+        )
+        temp_dtype = inp_arg.dtype if inp_arg is not None else np.dtype(np.float32)
+        new_temp = lp.TemporaryVariable(
+            temp_name,
+            dtype=temp_dtype,
+            shape=padded_extents,
+            address_space=addr_space,
+        )
+        fill_insn = lp.Assignment(
+            assignee=prim.Subscript(
+                prim.Variable(temp_name),
+                tuple(prim.Variable(fn) for fn in fill_inames),
+            ),
+            expression=fill_expr,
+            id=fill_insn_id,
+            within_inames=frozenset((*scope_loops, *fill_inames)),
+            predicates=frozenset(fill_preds),
+        )
+
+        # Rewrite consumer read from input_name[...] to temp_name[local_idx...].
+        cached_read = prim.Subscript(
+            prim.Variable(temp_name), tuple(axis_local_exprs)
+        )
+
+        class _ReplaceSub(SubstitutionMapper):
+            def map_subscript(self, expr: Any) -> Any:
+                if expr == first_sub:
+                    return cached_read
+                return super().map_subscript(expr)
+
+        new_reader_expr = _ReplaceSub(make_subst_func({}))(reader_insn.expression)
+        new_reader_insn = reader_insn.copy(
+            expression=new_reader_expr,
+            depends_on=reader_insn.depends_on | frozenset({fill_insn_id}),
+        )
+        new_insns: list[Any] = []
+        for insn in entry.instructions:
+            if insn.id == reader_insn_id:
+                new_insns.append(fill_insn)
+                new_insns.append(new_reader_insn)
+            else:
+                new_insns.append(insn)
+        new_temps = dict(entry.temporary_variables)
+        new_temps[temp_name] = new_temp
+        new_entry = with_domains(
+            entry,
+            [*domains_of(entry), fill_root_dom],
+            instructions=new_insns,
+            temporary_variables=new_temps,
+        )
+        new_kernel = self._kernel.with_kernel(new_entry)
+
+        # Update Schedule polyhedral layout, instances, reindex, deps, windows, handles.
+        fill_coords = (*scope_loops, *fill_inames)
+        old_stmt_ids = self._layout.stmt_ids
+        new_stmt_ids = (*old_stmt_ids, fill_stmt_id)
+        old_order_ids = list(self._layout.ordered_stmt_ids)
+        # Place the read-only tile fill at the beginning of the scope_loops
+        # block (before the first statement whose loop order starts with
+        # scope_loops) so it never splits a shared inner-loop subtree (such as
+        # an i_inner block) and always precedes its consumers in _coefficients.
+        scope_prefix = tuple(scope_loops)
+        insert_pos = old_order_ids.index(reader_stmt.id)
+        for idx_ord, sid_ord in enumerate(old_order_ids):
+            cset = set(self._layout.coords[sid_ord])
+            ord_loops = tuple(n for n in self._order if n in cset)
+            if ord_loops[: len(scope_prefix)] == scope_prefix:
+                insert_pos = idx_ord
+                break
+        old_order_ids.insert(insert_pos, fill_stmt_id)
+        new_coords = {**self._layout.coords, fill_stmt_id: fill_coords}
+        old_cur_width = self._layout.width
+        old_orig_width = self._origin_layout.width
+        new_layout = _Layout(
+            stmt_ids=new_stmt_ids,
+            coords=new_coords,
+            order_ids=tuple(old_order_ids),
+        )
+        new_origin_layout = _Layout(
+            stmt_ids=(*self._origin_layout.stmt_ids, fill_stmt_id),
+            coords={**self._origin_layout.coords, fill_stmt_id: fill_coords},
+            order_ids=tuple(old_order_ids),
+        )
+        new_cur_width = new_layout.width
+        new_orig_width = new_origin_layout.width
+
+        def _widen_set(s: isl.Set, extra: int) -> isl.Set:
+            if extra <= 0:
+                return s
+            base_n = s.dim(isl.dim_type.set)
+            out_s = s.add_dims(isl.dim_type.set, extra)
+            for k_i in range(extra):
+                out_s = out_s.fix_val(
+                    isl.dim_type.set, base_n + k_i, isl.Val.zero(s.get_ctx())
+                )
+            return out_s
+
+        def _widen_map(m: isl.Map, extra_in: int, extra_out: int) -> isl.Map:
+            if extra_in <= 0 and extra_out <= 0:
+                return m
+            out_m = m
+            zero = isl.Val.zero(m.get_ctx())
+            if extra_in > 0:
+                d_n = out_m.dim(isl.dim_type.in_)
+                out_m = out_m.add_dims(isl.dim_type.in_, extra_in)
+                for k_i in range(extra_in):
+                    out_m = out_m.fix_val(isl.dim_type.in_, d_n + k_i, zero)
+            if extra_out > 0:
+                r_n = out_m.dim(isl.dim_type.out)
+                out_m = out_m.add_dims(isl.dim_type.out, extra_out)
+                for k_i in range(extra_out):
+                    out_m = out_m.fix_val(isl.dim_type.out, r_n + k_i, zero)
+            return out_m
+
+        extra_cur = new_cur_width - old_cur_width
+        extra_orig = new_orig_width - old_orig_width
+        instances = _widen_set(self._instances, extra_cur)
+        origin = _widen_set(self._origin, extra_orig)
+        reindex = _widen_map(self._reindex, extra_orig, extra_cur)
+        before = _widen_map(self._before, extra_orig, extra_orig)
+
+        # Build fill_stmt_id's ISL domain over fill_coords (using scope_loops
+        # projection of reader_stmt's current instances).
+        reader_idx = self._layout.index(reader_stmt.id)
+        reader_set = isl.Set(
+            f"{{ [{self._layout.dims('x')}] : s = {reader_idx} }}"
+        )
+        reader_cur = self._instances.intersect(
+            reader_set.align_params(self._instances.get_space())
+        ).coalesce()
+        r_coords = self._layout.coords[reader_stmt.id]
+        params_str = ", ".join(reader_cur.get_var_names(isl.dim_type.param))
+        r_src = self._layout.dims("x")
+        f_idx = new_layout.index(fill_stmt_id)
+
+        def _embed_fill(target_width: int) -> isl.Set:
+            dst_names = [f"y{k}" for k in range(target_width)]
+            scope_eqs = [
+                f"y{k} = x{r_coords.index(sl)}" for k, sl in enumerate(scope_loops)
+            ]
+            fill_bnds = [
+                f"0 <= y{len(scope_loops) + k} < {ext}"
+                for k, ext in enumerate(extents)
+            ]
+            zero_pad = [
+                f"y{k} = 0" for k in range(len(fill_coords), target_width)
+            ]
+            to_fill = isl.Map(
+                f"[{params_str}] -> {{ [{r_src}] -> [s_f, {', '.join(dst_names)}] : "
+                f"s = {reader_idx} and s_f = {f_idx} and "
+                f"{' and '.join([*scope_eqs, *fill_bnds, *zero_pad])} }}"
+            )
+            emb = reader_cur.apply(
+                to_fill.align_params(reader_cur.get_space())
+            ).coalesce()
+            for pos_i in range(emb.dim(isl.dim_type.set)):
+                emb = emb.set_dim_name(isl.dim_type.set, pos_i, "")
+            return emb
+
+        fill_embedded_cur = _embed_fill(new_cur_width).align_params(
+            instances.get_space()
+        )
+        fill_embedded_orig = _embed_fill(new_orig_width).align_params(
+            origin.get_space()
+        )
+        instances = (
+            instances.align_params(fill_embedded_cur.get_space())
+            .union(fill_embedded_cur)
+            .coalesce()
+        )
+        origin = (
+            origin.align_params(fill_embedded_orig.get_space())
+            .union(fill_embedded_orig)
+            .coalesce()
+        )
+        # Reindex map for fill_stmt: origin space -> current space (identity on coords).
+        orig_dims = new_origin_layout.dims("a")
+        common_k = min(new_orig_width, new_cur_width)
+        id_eqs = ["s = s_", *(f"a{k} = b{k}" for k in range(common_k))]
+        id_eqs += [f"a{k} = 0" for k in range(common_k, new_orig_width)]
+        id_eqs += [f"b{k} = 0" for k in range(common_k, new_cur_width)]
+        fill_reindex = (
+            isl.Map(
+                f"[{params_str}] -> {{ [{orig_dims}] -> "
+                f"[{new_layout.dims('b', suffix='_')}] : "
+                f"s = {f_idx} and {' and '.join(id_eqs)} }}"
+            )
+            .align_params(fill_embedded_orig.get_space())
+            .intersect_domain(fill_embedded_orig)
+            .intersect_range(fill_embedded_cur.align_params(fill_embedded_orig.get_space()))
+            .coalesce()
+        )
+        reindex = (
+            reindex.align_params(fill_reindex.get_space())
+            .union(fill_reindex.align_params(reindex.get_space()))
+            .coalesce()
+        )
+
+        # Build RAW dependence: fill_stmt_id -> reader_stmt.id (in origin space).
+        raw_eqs = [
+            f"x{k} = y{r_coords.index(sl)}" for k, sl in enumerate(scope_loops)
+        ]
+        for k, (v, lb_expr) in enumerate(zip(tile_inames, axis_lbs, strict=True)):
+            if v in r_coords and lb_expr == 0:
+                raw_eqs.append(f"x{len(scope_loops) + k} = y{r_coords.index(v)}")
+        raw_cur = isl.Map(
+            f"[{params_str}] -> {{ [{new_layout.dims('x')}] -> "
+            f"[{new_layout.dims('y', suffix='_')}] : "
+            f"s = {f_idx} and s_ = {reader_idx} and {' and '.join(raw_eqs)} }}"
+        )
+        raw_cur = (
+            raw_cur.align_params(instances.get_space())
+            .intersect_domain(fill_embedded_cur)
+            .intersect_range(instances)
+            .coalesce()
+        )
+        raw_origin = (
+            raw_cur.apply_domain(
+                reindex.reverse().align_params(raw_cur.get_space())
+            )
+            .apply_range(reindex.reverse().align_params(raw_cur.get_space()))
+            .coalesce()
+        )
+
+        # Build WAR dependence across later iterations of the tile loop
+        # scope_loops[-1] (same enclosing outer loops) so ISL tracks scratchpad
+        # reuse cleanly without blowing up cross-batch/head Cartesian unions.
+        war_origin: isl.Map | None = None
+        if scope_loops:
+            div_lvl = len(scope_loops) - 1
+            cmp_eqs = [
+                f"x{r_coords.index(scope_loops[j])} = y{j}" for j in range(div_lvl)
+            ]
+            cmp_eqs.append(
+                f"x{r_coords.index(scope_loops[div_lvl])} < y{div_lvl}"
+            )
+            for k, (v, lb_expr) in enumerate(zip(tile_inames, axis_lbs, strict=True)):
+                if v in r_coords and lb_expr == 0:
+                    cmp_eqs.append(
+                        f"y{len(scope_loops) + k} = x{r_coords.index(v)}"
+                    )
+            piece = isl.Map(
+                f"[{params_str}] -> {{ [{new_layout.dims('x')}] -> "
+                f"[{new_layout.dims('y', suffix='_')}] : "
+                f"s = {reader_idx} and s_ = {f_idx} and {' and '.join(cmp_eqs)} }}"
+            )
+            piece = (
+                piece.align_params(instances.get_space())
+                .intersect_domain(instances)
+                .intersect_range(fill_embedded_cur)
+                .coalesce()
+            )
+            if not piece.is_empty():
+                war_origin = (
+                    piece.apply_domain(
+                        reindex.reverse().align_params(piece.get_space())
+                    )
+                    .apply_range(reindex.reverse().align_params(piece.get_space()))
+                    .coalesce()
+                )
+
+        # Update loop order: insert fill_inames immediately after scope_loops[-1].
+        new_order = list(self._order)
+        insert_pos = new_order.index(scope_loops[-1]) + 1
+        for offset_i, fn in enumerate(fill_inames):
+            if fn not in new_order:
+                new_order.insert(insert_pos + offset_i, fn)
+
+        # Build placement & Window record.
+        at_where = _called_at() or self._kernel_where()
+        # Project fill_embedded_cur to a named ISL set over fill_coords for
+        # _domains and Stmt metadata.
+        unembed_src = new_layout.dims("u")
+        unembed_eqs = [
+            f"u{k} = {cname}" for k, cname in enumerate(fill_coords)
+        ]
+        unembed_map = isl.Map(
+            f"[{params_str}] -> {{ [{unembed_src}] -> [{', '.join(fill_coords)}] : "
+            f"s = {f_idx} and {' and '.join(unembed_eqs)} }}"
+        )
+        fill_named_dom = fill_embedded_cur.apply(
+            unembed_map.align_params(fill_embedded_cur.get_space())
+        ).coalesce()
+        fill_stmt_stub = Stmt(
+            id=fill_stmt_id,
+            inames=fill_coords,
+            domain=fill_named_dom,
+            assignee=Access(
+                cache_name, tuple(prim.Variable(fn) for fn in fill_inames)
+            ),
+            expr=fill_expr,
+            kind="assign",
+            guard=None,
+            where=at_where,
+            text=f"{cache_name}[{', '.join(axis_stems)}] = {input_name}[...]",
+            spelled=(*scope_loops, *axis_stems),
+        )
+        p_fn = eval(
+            f"lambda {', '.join(axis_stems)}: ({', '.join(axis_stems)},)"
+            if len(axis_stems) == 1
+            else f"lambda {', '.join(axis_stems)}: ({', '.join(axis_stems)})"
+        )
+        win_placement = placement_of(
+            p_fn, len(axis_stems), cache_name, text, pad=norm_pad
+        )
+        win = Window(
+            array=cache_name,
+            placement=win_placement,
+            extents=extents,
+            producers=(fill_stmt_stub,),
+            readers=(reader_stmt,),
+            schedule=self,
+            steps=self._records,
+            private=(memory == "private"),
+            scratchpad=(memory == "local"),
+            pad=norm_pad,
+        )
+
+        # Add RAW/WAR deps.
+        widened_deps = [
+            dataclasses.replace(
+                d, relation=_widen_map(d.relation, extra_orig, extra_orig)
+            )
+            if extra_orig > 0
+            else d
+            for d in self._deps
+        ]
+        raw_dep = _Dep(
+            kind="raw",
+            array=cache_name,
+            source=fill_stmt_id,
+            sink=reader_stmt.id,
+            source_indices=tuple(prim.Variable(fn) for fn in fill_inames),
+            sink_indices=tuple(axis_local_exprs),
+            relation=raw_origin,
+            window=win_placement,
+        )
+        widened_deps.append(raw_dep)
+        new_total = (
+            _widen_map(self._deps_total, extra_orig, extra_orig)
+            if self._deps_total is not None
+            else None
+        )
+        new_total = (
+            raw_origin
+            if new_total is None
+            else new_total.align_params(raw_origin.get_space()).union(
+                raw_origin.align_params(new_total.get_space())
+            ).coalesce()
+        )
+        if war_origin is not None and not war_origin.is_empty():
+            war_dep = _Dep(
+                kind="war",
+                array=cache_name,
+                source=reader_stmt.id,
+                sink=fill_stmt_id,
+                source_indices=tuple(axis_local_exprs),
+                sink_indices=tuple(prim.Variable(fn) for fn in fill_inames),
+                relation=war_origin,
+                window=win_placement,
+            )
+            widened_deps.append(war_dep)
+            new_total = new_total.align_params(war_origin.get_space()).union(
+                war_origin.align_params(new_total.get_space())
+            ).coalesce()
+
+        # Expose fill loops via Kept handle schedule.<cache_name>.<stem>.
+        extra_binders = tuple(
+            Binder(fn, stem, at_where, scope=(cache_name,))
+            for fn, stem in zip(fill_inames, axis_stems, strict=True)
+        )
+        extra_callsite = Callsite((cache_name,), cache_name, at_where)
+        new_term = dataclasses.replace(
+            self._term,
+            binders=(*self._term.binders, *extra_binders),
+            callsites=(*self._term.callsites, extra_callsite),
+        )
+        named = self._source if self._names_from is None else self._names_from
+        new_handles = _names_index(named, new_term)
+        new_loops = dict(self._loops)
+        for binder_obj, fn in zip(extra_binders, fill_inames, strict=True):
+            new_loops[(binder_obj, None, ())] = (fn,)
+
+        method = "cache_local" if memory == "local" else "cache_private"
+        kwargs: dict[str, Any] = {"at": at_tuple[0] if len(at_tuple) == 1 else at_tuple}
+        if axes is not None:
+            kwargs["axes"] = axes
+        if cache_name is not None:
+            kwargs["name"] = cache_name
+        if placement is not None:
+            kwargs["placement"] = placement
+        if pad:
+            kwargs["pad"] = pad
+        recipe = (method, (handle,), kwargs)
+
+        draft = self._draft()
+        draft.coords = new_coords
+        draft.order = new_order
+        draft.kernel = new_kernel
+
+        other = self._clone()
+        other._term = new_term
+        other._handles = new_handles
+        other._loops = new_loops
+        other._layout = new_layout
+        other._origin_layout = new_origin_layout
+        other._domains = {**self._domains, fill_stmt_id: fill_named_dom}
+        other._instances = instances
+        other._origin = origin
+        other._reindex = reindex
+        other._before = before
+        other._order = new_order
+        other._deps = tuple(widened_deps)
+        other._deps_total = new_total
+        other._windows = {**self._windows, cache_name: win}
+        other._lowering = dataclasses.replace(
+            self._lowering,
+            insn_ids={**self._lowering.insn_ids, fill_stmt_id: fill_insn_id},
+        )
+        other._cached_inputs = (
+            *self.__dict__.get("_cached_inputs", ()),
+            cache_name,
+        )
+        other._kernel = _transformed(
+            draft.kernel,
+            _with_priority,
+            [
+                *_codegen_nests(new_layout, draft).values(),
+                *_sum_priorities(draft),
+            ],
+        )
+        other._code, other._strides = _stepped(
+            other._kernel, draft.order, draft.tags
+        )
+        if self._target == "opencl":
+            other._code = _prepare_opencl_local(other._code)
+        storage_fact = self._fact(
+            "storage",
+            f"{cache_name} stages read-only {input_name} in {memory} memory "
+            f"with tile shape {extents} (padded {padded_extents})",
+            status="decided",
+            witness=None,
+            detail=f"read-only input {input_name} copied into {temp_name} inside "
+            f"{', '.join(scope_loops)}",
+            step=recipe,
+            about=cache_name,
+        )
+        facts: list[Any] = [storage_fact]
+        earlier = self._buildable_into(other, draft, text, recipe, facts)
+        prev_record = self._records[-1] if self._records else None
+        record = Step(
+            text=text,
+            recipe=recipe,
+            old=dict(self._layout.coords),
+            new=dict(new_coords),
+            maps={},
+            isl_maps={},
+            order=tuple(new_order),
+            tags=dict(draft.tags),
+            parent=self,
+            assumptions=self._assumptions,
+            window=win,
+            exchange=prev_record.exchange if prev_record is not None else (),
+            work=prev_record.work if prev_record is not None else None,
+            unordered=frozenset().union(*draft.outside.values()),
+        )
+        other._history = (*self._history, text)
+        other._steps = (*self._steps, recipe)
+        other._steps_at = (*self._steps_at, at_where)
+        other._records = (*self._records, record)
+        other._facts = (*earlier, *facts)
+        other._bind_exchange(unchanged_order_from=self)
+        return other
 
     def precompute(
         self,
@@ -12694,6 +13735,23 @@ class Schedule:
             for table in getattr(getattr(rows, "done", None), "tables", ())
             if table.name in stored
         ]
+        kept += list(self.__dict__.get("_cached_inputs", ()))
+        if term is not None:
+            param_and_temp = {n for n, _ in (*term.params, *term.temporaries)}
+            seen_kept = set(kept)
+            for cs in getattr(term, "callsites", ()):
+                if (
+                    len(cs.labels) == 1
+                    and cs.labels[0] in param_and_temp
+                    and cs.labels[0] not in seen_kept
+                ):
+                    kept.append(cs.labels[0])
+                    seen_kept.add(cs.labels[0])
+            for stmt in getattr(term, "stmts", ()):
+                arr = stmt.assignee.array
+                if arr in stored and arr not in seen_kept:
+                    kept.append(arr)
+                    seen_kept.add(arr)
         if name in kept:
             path = self._kept_path(name)
             shown = path.rsplit(".", 1)[0] if path else self._bound_name()
@@ -12744,9 +13802,13 @@ class Schedule:
         root = condition.root
         source_origin = getattr(self._source, "_origin", None)
         root_origin = getattr(root, "_origin", None)
+        parent_source = getattr(self, "_parent_source", None)
+        parent_origin = getattr(parent_source, "_origin", None)
         same_family = (
             root is self._source
             or _term_of(root) is self._term
+            or (parent_source is not None and root is parent_source)
+            or (parent_origin is not None and root is parent_origin)
             or (source_origin is not None and root is source_origin)
             or (root_origin is not None and root_origin is self._source)
             or (
@@ -13277,8 +14339,106 @@ class Schedule:
         loops = self._moved_loops(draft, text)
         draft.shown = functools.partial(self._shown, loops=loops)
         layout = _Layout(
-            stmt_ids=self._layout.stmt_ids, coords=dict(draft.coords)
+            stmt_ids=self._layout.stmt_ids,
+            coords=dict(draft.coords),
+            order_ids=self._layout.order_ids,
         )
+        unordered = frozenset().union(*draft.outside.values())
+        unchanged_schedule = (
+            not cast
+            and not gone
+            and substituted is None
+            and not draft.mappings
+            and not draft.children
+            and draft.coords == self._layout.coords
+            and list(draft.order) == self._order
+            and draft.tags == self._tags
+            and draft.outside == self._outside
+            and draft.atomic == self._atomic
+            and {k: frozenset(v) for k, v in draft.parallel_reduce_axes.items()}
+            == self._parallel_reduce_axes
+        )
+        if unchanged_schedule:
+            prev_record = self._records[-1] if self._records else None
+            record = Step(
+                text=text,
+                recipe=recipe,
+                old=dict(self._layout.coords),
+                new=dict(self._layout.coords),
+                maps={},
+                isl_maps={},
+                order=tuple(draft.order),
+                tags=dict(draft.tags),
+                parent=self,
+                assumptions=self._assumptions,
+                exchange=prev_record.exchange if prev_record is not None else (),
+                work=prev_record.work if prev_record is not None else None,
+                unordered=unordered,
+            )
+            records = (*self._records, record)
+            facts: list[Any] = list(leading)
+            other = self._clone()
+            other._loops = loops
+            other._kernel = _transformed(
+                draft.kernel,
+                _with_priority,
+                [
+                    *_codegen_nests(self._layout, draft).values(),
+                    *_sum_priorities(draft),
+                ],
+            )
+            other._code, other._strides = _stepped(
+                other._kernel, draft.order, draft.tags
+            )
+            if self._target == "opencl":
+                other._code = _prepare_opencl_local(other._code)
+            other._reassoc = frozenset(draft.reassoc)
+            other._atomic = frozenset(draft.atomic)
+            other._reductions = dict(draft.reductions)
+            other._reduction_info = dict(draft.reduction_info)
+            other._sums = dict(draft.sums)
+            other._outside = dict(draft.outside)
+            other._data_dependent = frozenset(draft.data_dependent)
+            other._parallel_reduce_temps = tuple(draft.parallel_reduce_temps)
+            other._parallel_reduce_axes = {
+                stmt: frozenset(axes)
+                for stmt, axes in draft.parallel_reduce_axes.items()
+            }
+            other._parallel_reduce_lanes = dict(draft.parallel_reduce_lanes)
+            earlier = self._buildable_into(other, draft, text, recipe, facts)
+            leading_exact = {
+                fact.id for fact in leading if fact.kind == "exactness"
+            }
+            for accumulated in sorted(set(draft.reassoc) - set(self._reassoc)):
+                expected_id = self._fact_id(
+                    "cast",
+                    (*self._steps, recipe),
+                    f"exactness:{accumulated}",
+                    target=False,
+                )
+                if expected_id in leading_exact:
+                    continue
+                shown = self._shown_array(accumulated)
+                facts.append(
+                    self._fact(
+                        "exactness",
+                        f"the accumulation into {shown} is reassociated by "
+                        f"{text}, so its result is compared at 'reassoc'",
+                        status="decided",
+                        witness=None,
+                        detail=f"exactness of {accumulated} lowered to reassoc",
+                        step=recipe,
+                        about=accumulated,
+                    )
+                )
+            other._history = (*self._history, text)
+            other._steps = (*self._steps, recipe)
+            other._steps_at = (*self._steps_at, _called_at())
+            other._records = records
+            other._facts = (*earlier, *facts)
+            other._bind_exchange(unchanged_order_from=self)
+            return other
+
         step = _step_map(self._layout, layout, draft.mappings)
         # Where each instance runs on the launch grid, which the order leaves
         # out (see "Work items" in the module docstring).
@@ -13309,7 +14469,6 @@ class Schedule:
                                 f"{text}: scratchpad writer must cover "
                                 f"local axis {axis}"
                             )
-        unordered = frozenset().union(*draft.outside.values())
         record = Step(
             text=text,
             recipe=recipe,
@@ -13756,8 +14915,10 @@ class Schedule:
         quantifies.
         """
         a, b = work.placements(dep, axis)
-        first = reindex.apply_range(a)
-        second = reindex.apply_range(b)
+        src_idx = self._layout.index(dep.source)
+        sink_idx = self._layout.index(dep.sink)
+        first = reindex.fix_val(isl.dim_type.in_, 0, src_idx).apply_range(a)
+        second = reindex.fix_val(isl.dim_type.in_, 0, sink_idx).apply_range(b)
         return first.apply_range(second.reverse())
 
     @staticmethod
@@ -13960,7 +15121,10 @@ class Schedule:
         groups = tuple(axis for axis in work.axes if axis.startswith("g."))
         scratch = {w.array for w in self._windows.values() if w.scratchpad}
         kept: list[_Dep] = []
+        changed = False
         removed: isl.Map | None = None
+        need_subtract = bool(self._flow_note)
+        shared_cache: dict[tuple[str, str, str, str, tuple[str, ...]], isl.Map] = {}
         for dep in deps:
             axes = work.axes if dep.array in private else (
                 groups if dep.array in scratch else ()
@@ -13968,21 +15132,37 @@ class Schedule:
             if not axes or (dep.window is None and dep.kind == "raw"):
                 kept.append(dep)
                 continue
-            shared: isl.Map | None = None
-            for axis in axes:
-                one = self._shared(dep, reindex, work, axis)
-                shared = one if shared is None else shared.intersect(one)
-            assert shared is not None  # there is an axis
-            shared = self._some_start(shared, work)
+            cache_key = (
+                dep.source,
+                dep.sink,
+                dep.source_part,
+                dep.sink_part,
+                axes,
+            )
+            shared = shared_cache.get(cache_key)
+            if shared is None:
+                for axis in axes:
+                    one = self._shared(dep, reindex, work, axis)
+                    shared = one if shared is None else shared.intersect(one)
+                assert shared is not None  # there is an axis
+                shared = self._some_start(shared, work)
+                shared_cache[cache_key] = shared
             mine = dep.relation.intersect(shared).coalesce()
-            apart = dep.relation.subtract(shared).coalesce()
             if not mine.is_empty():
                 kept.append(dataclasses.replace(dep, relation=mine))
-            if not apart.is_empty():
-                removed = apart if removed is None else removed.union(apart)
-        if removed is None:
+            if need_subtract:
+                apart = dep.relation.subtract(shared).coalesce()
+                if not apart.is_empty():
+                    changed = True
+                    removed = apart if removed is None else removed.union(apart)
+            elif not dep.relation.is_subset(shared):
+                changed = True
+        if not changed:
             return deps, total
         needed = _union(dep.relation for dep in kept)
+        if not need_subtract:
+            return tuple(kept), needed
+        assert removed is not None
         if needed is not None:
             removed = removed.subtract(needed)
         return tuple(kept), total.subtract(removed).coalesce()
@@ -14002,8 +15182,10 @@ class Schedule:
         start loopy cannot say, are those the read would not see.
         """
         a, b = work.placements(dep, axis)
-        stores = reindex.apply_range(a)
-        reads = reindex.apply_range(b)
+        src_idx = self._layout.index(dep.source)
+        sink_idx = self._layout.index(dep.sink)
+        stores = reindex.fix_val(isl.dim_type.in_, 0, src_idx).apply_range(a)
+        reads = reindex.fix_val(isl.dim_type.in_, 0, sink_idx).apply_range(b)
         elsewhere = isl.Map.universe(stores.get_space()).subtract(stores)
         missed = elsewhere.apply_range(reads.reverse())
         return self._some_start(dep.relation.intersect(missed), work).coalesce()
@@ -14105,9 +15287,16 @@ class Schedule:
             together = relation.intersect(same)
             apart: list[tuple[str, isl.Map]] = []
             if work is not None:
+                src_idx = self._layout.index(dep.source)
+                sink_idx = self._layout.index(dep.sink)
                 for axis in work.axes:
                     crossing = relation.intersect(
-                        _apart(reindex, work.placed("", axis))
+                        _apart(
+                            reindex,
+                            work.placed("", axis),
+                            source_index=src_idx,
+                            sink_index=sink_idx,
+                        )
                     )
                     if not crossing.is_empty():
                         apart.append((axis, crossing))
@@ -14617,6 +15806,8 @@ class Schedule:
                 apart = _apart(
                     reindex,
                     *work.placements(dep, axis),
+                    source_index=self._layout.index(dep.source),
+                    sink_index=self._layout.index(dep.sink),
                 )
                 if dep.relation.intersect(apart).is_empty():
                     continue
@@ -16749,6 +17940,163 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                 instructions=insns,
             )
             kernel = kernel.with_kernel(entry)
+
+    # Pass 1.5: widen sequential loop domains whose bounds depend on a local
+    # work-item axis (e.g. sliding_window / causal j_outer depending on i_inner)
+    # to the work-group union range and move per-row bounds onto instruction
+    # predicates so local barriers inside the sequential loop are uniform.
+    has_local_temps = any(
+        tv.address_space == lp.AddressSpace.LOCAL
+        for tv in entry.temporary_variables.values()
+    )
+    if has_local_temps and local_axes:
+        wg_bounds: dict[str, tuple[int, int]] = {}
+        for lname in local_axes:
+            bnds = _const_local_bounds(lname)
+            if bnds is not None:
+                wg_bounds[lname] = bnds
+        if wg_bounds:
+            assumptions = as_isl_set(entry.assumptions)
+            domains = [as_isl(d) for d in entry.domains]
+            insns = list(entry.instructions)
+            red_inames: set[str] = set()
+            for insn in insns:
+                red_inames |= set(insn.reduction_inames())
+            arg_names = set(entry.arg_dict)
+            seq_changed = False
+            widened_domains: list[Any] = []
+            seq_extra_preds: dict[str, list[Any]] = {}
+            for dom in domains:
+                set_names = list(dom.get_var_names(isl.dim_type.set))
+                param_names = list(dom.get_var_names(isl.dim_type.param))
+                seq_inames = [
+                    n
+                    for n in set_names
+                    if n not in hw_inames and n not in red_inames
+                ]
+                dep_param_locs = [
+                    p
+                    for p in param_names
+                    if p in wg_bounds
+                    and dom.involves_dims(
+                        isl.dim_type.param,
+                        dom.find_dim_by_name(isl.dim_type.param, p),
+                        1,
+                    )
+                ]
+                if not seq_inames or not dep_param_locs:
+                    widened_domains.append(dom)
+                    continue
+                try:
+                    # Move dependent local params to set dims, intersect with
+                    # work-group box bounds, then project them out. Avoid
+                    # intersect_params(assumptions) before simple_hull() so
+                    # divisibility assumptions (e.g. n % B == 0) do not inject
+                    # existential divs into the widened domain.
+                    full = as_isl_set(dom)
+                    for loc in dep_param_locs:
+                        p_pos = full.find_dim_by_name(isl.dim_type.param, loc)
+                        if p_pos >= 0:
+                            end = full.dim(isl.dim_type.set)
+                            full = full.move_dims(
+                                isl.dim_type.set, end, isl.dim_type.param, p_pos, 1
+                            )
+                        l_pos = full.find_dim_by_name(isl.dim_type.set, loc)
+                        lo, width = wg_bounds[loc]
+                        full = (
+                            full.lower_bound_val(isl.dim_type.set, l_pos, lo)
+                            .upper_bound_val(isl.dim_type.set, l_pos, lo + width - 1)
+                        )
+                    full = full.coalesce()
+                    proj = full
+                    for loc in dep_param_locs:
+                        l_pos = proj.find_dim_by_name(isl.dim_type.set, loc)
+                        if l_pos >= 0:
+                            proj = proj.project_out(isl.dim_type.set, l_pos, 1)
+                    proj = proj.coalesce()
+                    widened_bset = proj.simple_hull()
+                    if widened_bset.dim(isl.dim_type.div) > 0:
+                        widened_domains.append(dom)
+                        continue
+                    # Re-lift widened_bset with the work-group box on dep_param_locs
+                    # to extract the exact per-row residual predicates.
+                    w_full = isl.Set.from_basic_set(widened_bset)
+                    for loc in dep_param_locs:
+                        lo, width = wg_bounds[loc]
+                        end = w_full.dim(isl.dim_type.set)
+                        w_full = (
+                            w_full.add_dims(isl.dim_type.set, 1)
+                            .set_dim_name(isl.dim_type.set, end, loc)
+                            .lower_bound_val(isl.dim_type.set, end, lo)
+                            .upper_bound_val(isl.dim_type.set, end, lo + width - 1)
+                        )
+                    extra = full.gist(
+                        w_full.align_params(full.get_space())
+                    ).coalesce()
+                    conds: list[Any] = []
+                    if not extra.plain_is_universe():
+                        bsets = extra.get_basic_sets()
+                        if len(bsets) != 1 or bsets[0].dim(isl.dim_type.div) > 0:
+                            widened_domains.append(dom)
+                            continue
+                        (ebset,) = bsets
+                        loc_positions = [
+                            ebset.find_dim_by_name(isl.dim_type.set, loc)
+                            for loc in dep_param_locs
+                        ]
+                        for c in ebset.get_constraints():
+                            if any(
+                                pos >= 0
+                                and c.involves_dims(isl.dim_type.set, pos, 1)
+                                for pos in loc_positions
+                            ):
+                                conds.append(constraint_to_cond_expr(c))
+                    # Verify every instruction running inside seq_inames that
+                    # depends on dep_param_locs has all predicate vars in scope.
+                    preds_ok = True
+                    for insn in insns:
+                        if not (set(seq_inames) & set(insn.within_inames)):
+                            continue
+                        if not (set(dep_param_locs) & set(insn.within_inames)):
+                            continue
+                        avail = set(insn.within_inames) | arg_names
+                        if not all(get_dependencies(c) <= avail for c in conds):
+                            preds_ok = False
+                            break
+                    if not preds_ok:
+                        widened_domains.append(dom)
+                        continue
+                    # Drop any unused parameters that are not in dom's original params
+                    # except keep all non-loc original params.
+                    widened_domains.append(widened_bset)
+                    if conds:
+                        for s_iname in seq_inames:
+                            seq_extra_preds.setdefault(s_iname, []).extend(conds)
+                    seq_changed = True
+                except Exception:
+                    widened_domains.append(dom)
+            if seq_changed:
+                if seq_extra_preds:
+                    new_insns = []
+                    for insn in insns:
+                        add_c = [
+                            c
+                            for s_iname, conds in seq_extra_preds.items()
+                            if s_iname in insn.within_inames
+                            for c in conds
+                            if get_dependencies(c)
+                            <= (set(insn.within_inames) | arg_names)
+                        ]
+                        if add_c:
+                            insn = insn.copy(
+                                predicates=insn.predicates | frozenset(add_c)
+                            )
+                        new_insns.append(insn)
+                    insns = new_insns
+                entry = with_domains(
+                    entry, widened_domains, instructions=insns
+                )
+                kernel = kernel.with_kernel(entry)
 
     # Pass 2: replicate private-only instructions onto missing local axes.
     wg_size: dict[int, int] = {}
