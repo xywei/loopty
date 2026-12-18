@@ -123,6 +123,7 @@ __all__ = [
     "collect",
     "example_inputs",
     "main",
+    "migrate",
     "select_inputs",
     "version_line",
 ]
@@ -856,6 +857,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the outline of each proof, as written or as lanky found it "
         "(as lanky check does)",
     )
+
+    migrate_parser = verbs.add_parser(
+        "migrate",
+        help="lift a legacy Loopy, OpenCL C, or CUDA C kernel into verified Loopty",
+    )
+    migrate_parser.add_argument(
+        "file",
+        help="path to a .cl (OpenCL C), .cu (CUDA C), or .py (Loopy) source file",
+    )
+    migrate_parser.add_argument(
+        "--kind",
+        choices=("auto", "opencl", "cuda", "loopy"),
+        default="auto",
+        help="legacy source kind (default: auto-detected from file extension/content)",
+    )
+    migrate_parser.add_argument(
+        "--kernel-name",
+        default=None,
+        help="specific kernel name to lift when the file defines multiple kernels",
+    )
+    migrate_parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="run the zero-trust verification oracle and emit a MigrationCertificate",
+    )
+    migrate_parser.add_argument(
+        "--output",
+        default=None,
+        help="write the generated Loopty Python module to this path",
+    )
+    migrate_parser.add_argument(
+        "--report",
+        default=None,
+        help="write the Markdown MigrationCertificate to this path (implies --verify)",
+    )
+    migrate_parser.add_argument(
+        "--json",
+        dest="json_out",
+        default=None,
+        help="write the JSON MigrationCertificate to this path (implies --verify)",
+    )
     return parser
 
 
@@ -889,6 +931,130 @@ def version_line() -> str:
     return f"loopty {__version__} on {describe()}"
 
 
+def _load_loopy_from_py(path: Path, kernel_name: str | None) -> Any:
+    """Import a Python file and locate a Loopy ``TranslationUnit`` or ``LoopKernel``."""
+    import importlib.util
+
+    import loopy as lp
+
+    spec = importlib.util.spec_from_file_location("_loopty_migrate_src", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load Python file {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    candidates: list[Any] = []
+    for name, val in vars(module).items():
+        if name.startswith("_"):
+            continue
+        if isinstance(val, lp.TranslationUnit | lp.LoopKernel):
+            candidates.append(val)
+    if not candidates:
+        for factory_name in ("make_kernel", "build_kernel", "kernel"):
+            fn = getattr(module, factory_name, None)
+            if callable(fn):
+                produced = fn()
+                if isinstance(produced, lp.TranslationUnit | lp.LoopKernel):
+                    candidates.append(produced)
+                    break
+    if not candidates:
+        raise ValueError(
+            f"no loopy.TranslationUnit or LoopKernel found in {path}"
+        )
+    if kernel_name is not None:
+        for cand in candidates:
+            entry = getattr(cand, "default_entrypoint", cand)
+            if entry.name == kernel_name:
+                return cand
+            if (
+                isinstance(cand, lp.TranslationUnit)
+                and kernel_name in cand.callables_table
+            ):
+                return cand
+    return candidates[0]
+
+
+def migrate(args: Any) -> int:
+    """Run ``loopty migrate`` on a legacy Loopy, OpenCL C, or CUDA C file."""
+    from loopty.migrate import from_cuda, from_loopy, from_opencl, verify_migration
+
+    path = Path(args.file)
+    if not path.is_file():
+        print(f"error: file not found: {path}")
+        return 1
+
+    kind = getattr(args, "kind", "auto")
+    kname = getattr(args, "kernel_name", None)
+    if kind == "auto":
+        ext = path.suffix.lower()
+        if ext in (".cl", ".ocl"):
+            kind = "opencl"
+        elif ext in (".cu", ".cuh"):
+            kind = "cuda"
+        elif ext == ".py":
+            kind = "loopy"
+        else:
+            raw = path.read_text(encoding="utf-8")
+            if "__global__" in raw:
+                kind = "cuda"
+            elif "__kernel" in raw or "kernel void" in raw:
+                kind = "opencl"
+            else:
+                kind = "loopy"
+
+    try:
+        if kind == "loopy":
+            legacy: Any = _load_loopy_from_py(path, kname)
+            draft = from_loopy(legacy, kernel_name=kname)
+        elif kind == "opencl":
+            legacy = path.read_text(encoding="utf-8")
+            draft = from_opencl(legacy, kernel_name=kname)
+        elif kind == "cuda":
+            legacy = path.read_text(encoding="utf-8")
+            draft = from_cuda(legacy, kernel_name=kname)
+        else:
+            print(f"error: unsupported kind {kind!r}")
+            return 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"error lifting {path}: {type(exc).__name__}: {exc}")
+        return 1
+
+    output_path = getattr(args, "output", None)
+    if output_path:
+        Path(output_path).write_text(draft.full_source, encoding="utf-8")
+    elif not (
+        getattr(args, "verify", False)
+        or getattr(args, "report", None)
+        or getattr(args, "json_out", None)
+    ):
+        print(draft.full_source)
+
+    do_verify = bool(
+        getattr(args, "verify", False)
+        or getattr(args, "report", None)
+        or getattr(args, "json_out", None)
+    )
+    if not do_verify:
+        return 0
+
+    cert = verify_migration(
+        legacy,
+        draft,
+        source_kind=kind,
+        kernel_name=kname,
+    )
+    report_path = getattr(args, "report", None)
+    json_path = getattr(args, "json_out", None)
+    md = cert.to_markdown()
+    if report_path:
+        Path(report_path).write_text(md, encoding="utf-8")
+    else:
+        print(md)
+    if json_path:
+        Path(json_path).write_text(cert.to_json(), encoding="utf-8")
+    return 0 if cert.passed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``loopty`` console script."""
     parser = build_parser()
@@ -901,6 +1067,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.verb == "run":
         return RunVerb().run(args)
+    if args.verb == "migrate":
+        return migrate(args)
     return check(args)
 
 
