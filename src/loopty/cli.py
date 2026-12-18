@@ -860,15 +860,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     migrate_parser = verbs.add_parser(
         "migrate",
-        help="lift a legacy Loopy, OpenCL C, or CUDA C kernel into verified Loopty",
+        help="lift a legacy Loopy, OpenCL/CUDA, NumPy/SciPy/JAX/Numba/Cython, "
+        "or Julia kernel into verified Loopty",
     )
     migrate_parser.add_argument(
         "file",
-        help="path to a .cl (OpenCL C), .cu (CUDA C), or .py (Loopy) source file",
+        help="path to a .cl, .cu, .py, .pyx, or .jl legacy source file",
     )
     migrate_parser.add_argument(
         "--kind",
-        choices=("auto", "opencl", "cuda", "loopy"),
+        choices=(
+            "auto",
+            "opencl",
+            "cuda",
+            "loopy",
+            "numpy",
+            "scipy",
+            "jax",
+            "numba",
+            "cython",
+            "julia",
+        ),
         default="auto",
         help="legacy source kind (default: auto-detected from file extension/content)",
     )
@@ -974,9 +986,56 @@ def _load_loopy_from_py(path: Path, kernel_name: str | None) -> Any:
     return candidates[0]
 
 
+def _detect_migrate_kind(path: Path) -> str:
+    """Auto-detect legacy source kind from extension and file contents."""
+    ext = path.suffix.lower()
+    if ext in (".cl", ".ocl"):
+        return "opencl"
+    if ext in (".cu", ".cuh"):
+        return "cuda"
+    if ext in (".pyx", ".pxd"):
+        return "cython"
+    if ext == ".jl":
+        return "julia"
+    raw = path.read_text(encoding="utf-8")
+    if ext == ".py":
+        if "import loopy" in raw or "from loopy" in raw or "lp.make_kernel" in raw:
+            return "loopy"
+        if (
+            "import numba" in raw
+            or "from numba" in raw
+            or "@njit" in raw
+            or "@cuda.jit" in raw
+        ):
+            return "numba"
+        if "import jax" in raw or "from jax" in raw or "jnp." in raw:
+            return "jax"
+        if "import scipy" in raw or "from scipy" in raw:
+            return "scipy"
+        return "numpy"
+    if "__global__" in raw:
+        return "cuda"
+    if "__kernel" in raw or "kernel void" in raw:
+        return "opencl"
+    if "cdef " in raw or "cpdef " in raw or "cimport " in raw:
+        return "cython"
+    return "loopy"
+
+
 def migrate(args: Any) -> int:
-    """Run ``loopty migrate`` on a legacy Loopy, OpenCL C, or CUDA C file."""
-    from loopty.migrate import from_cuda, from_loopy, from_opencl, verify_migration
+    """Run ``loopty migrate`` on a legacy kernel source file."""
+    from loopty.migrate import (
+        from_cuda,
+        from_cython,
+        from_jax,
+        from_julia,
+        from_loopy,
+        from_numba,
+        from_numpy,
+        from_opencl,
+        from_scipy,
+        verify_migration,
+    )
 
     path = Path(args.file)
     if not path.is_file():
@@ -986,32 +1045,26 @@ def migrate(args: Any) -> int:
     kind = getattr(args, "kind", "auto")
     kname = getattr(args, "kernel_name", None)
     if kind == "auto":
-        ext = path.suffix.lower()
-        if ext in (".cl", ".ocl"):
-            kind = "opencl"
-        elif ext in (".cu", ".cuh"):
-            kind = "cuda"
-        elif ext == ".py":
-            kind = "loopy"
-        else:
-            raw = path.read_text(encoding="utf-8")
-            if "__global__" in raw:
-                kind = "cuda"
-            elif "__kernel" in raw or "kernel void" in raw:
-                kind = "opencl"
-            else:
-                kind = "loopy"
+        kind = _detect_migrate_kind(path)
+
+    source_lifters = {
+        "opencl": from_opencl,
+        "cuda": from_cuda,
+        "numpy": from_numpy,
+        "scipy": from_scipy,
+        "jax": from_jax,
+        "numba": from_numba,
+        "cython": from_cython,
+        "julia": from_julia,
+    }
 
     try:
         if kind == "loopy":
             legacy: Any = _load_loopy_from_py(path, kname)
             draft = from_loopy(legacy, kernel_name=kname)
-        elif kind == "opencl":
+        elif kind in source_lifters:
             legacy = path.read_text(encoding="utf-8")
-            draft = from_opencl(legacy, kernel_name=kname)
-        elif kind == "cuda":
-            legacy = path.read_text(encoding="utf-8")
-            draft = from_cuda(legacy, kernel_name=kname)
+            draft = source_lifters[kind](legacy, kernel_name=kname)
         else:
             print(f"error: unsupported kind {kind!r}")
             return 1

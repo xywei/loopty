@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -915,7 +916,13 @@ def _needs_positive_inputs(term: Any) -> bool:
 
 def _has_extreme_reduction(term: Any) -> bool:
     text = repr(term)
-    return "Extreme(" in text or "reduce_max" in text or "reduce_min" in text
+    if "Extreme(" in text or "reduce_max" in text or "reduce_min" in text:
+        return True
+    # Also skip empty size 0 when any statement guards on a size > 0 (e.g. mean/softmax)
+    for stmt in getattr(term, "stmts", ()):
+        if getattr(stmt, "guard", None) is not None and "> 0" in str(stmt.guard):
+            return True
+    return False
 
 
 def _make_inputs(
@@ -1340,7 +1347,11 @@ def _prepare_callable_runner(
         if isinstance(ret, Mapping):
             return {w: np.asarray(ret[w]) for w in written}, elapsed
         if ret is not None and len(written) == 1:
-            return {written[0]: np.asarray(ret)}, elapsed
+            arr = np.asarray(ret)
+            expected_shape = inputs[written[0]].shape
+            if arr.ndim == 0 and expected_shape == (1,):
+                arr = arr.reshape((1,))
+            return {written[0]: arr}, elapsed
         return {w: np.asarray(args_copy[w]) for w in written}, elapsed
 
     return _run_py
@@ -1499,6 +1510,155 @@ def _resolve_candidate(candidate: Any) -> tuple[Any, Any, int, tuple[str, ...]]:
     return candidate, None, loc, ()
 
 
+def _try_compile_python_source(
+    source: str,
+    kernel_name: str | None,
+) -> Callable[..., Any] | None:
+    """Best-effort exec of a Python/NumPy/SciPy source string to get a callable."""
+    ns: dict[str, Any] = {"np": np, "numpy": np}
+    try:
+        import scipy
+        import scipy.linalg
+        import scipy.special
+
+        ns["scipy"] = scipy
+        ns["special"] = scipy.special
+        ns["linalg"] = scipy.linalg
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        exec(compile(source, "<legacy_python>", "exec"), ns)
+    except Exception:  # noqa: BLE001
+        return None
+    if kernel_name and callable(ns.get(kernel_name)):
+        return ns[kernel_name]
+    for name, val in ns.items():
+        if name.startswith("_") or name in (
+            "np",
+            "numpy",
+            "scipy",
+            "special",
+            "linalg",
+        ):
+            continue
+        if callable(val) and getattr(val, "__module__", None) is None:
+            return val
+    return None
+
+
+def _try_prepare_julia_runner(
+    source: str,
+    kernel_name: str | None,
+) -> Callable[..., tuple[dict[str, np.ndarray], float]] | None:
+    """If ``julia`` is installed on PATH, build a live Julia subprocess runner."""
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+
+    julia_bin = shutil.which("julia")
+    if julia_bin is None:
+        return None
+
+    from loopty.migrate.julia_lifter import _extract_julia_function
+
+    try:
+        raw_name, params, _, _ = _extract_julia_function(source, kernel_name, [])
+    except Exception:  # noqa: BLE001
+        return None
+
+    def _run_julia(
+        inputs: Mapping[str, Any],
+        sizes: Mapping[str, int],
+        written: Sequence[str],
+    ) -> tuple[dict[str, np.ndarray], float]:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Write inputs as JSON (small differential test arrays)
+            payload = {
+                "arrays": {
+                    k: {"shape": list(v.shape), "data": v.ravel(order="C").tolist()}
+                    for k, v in inputs.items()
+                    if isinstance(v, np.ndarray)
+                },
+                "scalars": {
+                    k: float(v) if isinstance(v, float | np.floating) else int(v)
+                    for k, v in inputs.items()
+                    if not isinstance(v, np.ndarray)
+                },
+                "sizes": dict(sizes),
+                "written": list(written),
+            }
+            in_path = f"{tmpdir}/in.json"
+            out_path = f"{tmpdir}/out.json"
+            with open(in_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+
+            arg_exprs = []
+            for p in params:
+                if p.name in inputs and isinstance(inputs[p.name], np.ndarray):
+                    arg_exprs.append(f"arrs[{p.name!r}]")
+                elif p.name in inputs:
+                    arg_exprs.append(f"scalars[{p.name!r}]")
+                elif p.name in sizes:
+                    arg_exprs.append(f"Int(sizes[{p.name!r}])")
+
+            driver = f"""
+{source}
+using JSON
+data = JSON.parsefile({in_path!r})
+arrs = Dict{{String, Any}}()
+for (k, v) in data["arrays"]
+    sh = Tuple(Int(x) for x in v["shape"])
+    flat = Float64.(v["data"])
+    if length(sh) <= 1
+        arrs[k] = flat
+    else
+        arrs[k] = permutedims(reshape(flat, reverse(sh)...), reverse(1:length(sh)))
+    end
+end
+scalars = data["scalars"]
+sizes = data["sizes"]
+t0 = time_ns()
+ret = {raw_name}({", ".join(arg_exprs)})
+elapsed = (time_ns() - t0) * 1e-9
+out = Dict{{String, Any}}("elapsed" => elapsed, "written" => Dict{{String, Any}}())
+for w in data["written"]
+    a = haskey(arrs, w) ? arrs[w] : ret
+    flat = (
+        ndims(a) <= 1
+        ? collect(vec(a))
+        : collect(vec(permutedims(a, reverse(1:ndims(a)))))
+    )
+    out["written"][w] = flat
+end
+open({out_path!r}, "w") do io
+    JSON.print(io, out)
+end
+"""
+            jl_path = f"{tmpdir}/driver.jl"
+            with open(jl_path, "w", encoding="utf-8") as fh:
+                fh.write(driver)
+            proc = subprocess.run(
+                [julia_bin, jl_path],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"Julia execution failed: {proc.stderr}")
+            with open(out_path, encoding="utf-8") as fh:
+                res = json.load(fh)
+            outs = {
+                w: np.asarray(res["written"][w], dtype=inputs[w].dtype).reshape(
+                    inputs[w].shape
+                )
+                for w in written
+            }
+            return outs, float(res["elapsed"])
+
+    return _run_julia
+
+
 def _detect_legacy_kind(legacy: Any, source_kind: str | None) -> tuple[str, int]:
     if isinstance(legacy, str):
         kind = source_kind
@@ -1507,9 +1667,22 @@ def _detect_legacy_kind(legacy: Any, source_kind: str | None) -> tuple[str, int]
                 kind = "cuda"
             elif "__kernel" in legacy or "kernel void" in legacy:
                 kind = "opencl"
+            elif "cdef " in legacy or "cpdef " in legacy or "cimport " in legacy:
+                kind = "cython"
+            elif re.search(r"^\s*function\s+\w+!?\s*\(", legacy, re.M):
+                kind = "julia"
+            elif "numba" in legacy or "@njit" in legacy or "@cuda.jit" in legacy:
+                kind = "numba"
+            elif "jax" in legacy or "jnp." in legacy:
+                kind = "jax"
+            elif "scipy" in legacy:
+                kind = "scipy"
+            elif "def " in legacy:
+                kind = "numpy"
             else:
                 kind = "opencl"
-        return kind, _count_loc(legacy, comment_prefix="//")
+        comment = "//" if kind in ("opencl", "cuda") else "#"
+        return kind, _count_loc(legacy, comment_prefix=comment)
 
     if callable(legacy) and not hasattr(legacy, "default_entrypoint"):
         kind = source_kind or "python"
@@ -1645,6 +1818,31 @@ def verify_migration(
             "pass reference=<callable> "
             "or legacy=<numpy_fn> for differential verification."
         )
+    elif isinstance(legacy, str) and kind == "julia":
+        jl_runner = _try_prepare_julia_runner(legacy, kernel_name=resolved_name)
+        if jl_runner is not None:
+            legacy_runner = jl_runner
+        else:
+            warnings.append(
+                "Julia runtime not found on PATH; pass reference=<callable> for "
+                "differential verification."
+            )
+    elif isinstance(legacy, str) and kind in (
+        "numpy",
+        "scipy",
+        "jax",
+        "numba",
+        "cython",
+        "python",
+    ):
+        fn_ref = _try_compile_python_source(legacy, resolved_name)
+        if fn_ref is not None:
+            legacy_runner = _prepare_callable_runner(fn_ref)
+        else:
+            warnings.append(
+                f"Could not execute legacy {kind} source directly in this environment; "
+                "pass reference=<callable> for differential verification."
+            )
     elif callable(legacy):
         legacy_runner = _prepare_callable_runner(legacy)
 
