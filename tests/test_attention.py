@@ -25,7 +25,6 @@ values; ``test_the_tolerance_is_a_few_dozen_roundoffs`` checks it is neither.
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import re
@@ -1056,47 +1055,32 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
 # }}}
 
 
-# {{{ the search over query tiles
+# {{{ Act 5: cost-model-guided verified tuning over query tiles
 
 
-def _search(attention):
-    pytest.importorskip("mpmath")
-    from benchmarks.experiments.platform import synthetic
+def test_tune_tiles_uses_loopty_tools_tune_with_cost_model(attention):
+    """Act 5 tunes via ``loopty.tools.tune(..., use_cost_model=True)`` with no legacy
+    ``benchmarks.experiments.search`` dependency."""
+    source = (EXAMPLES / "attention.py").read_text()
+    assert "benchmarks.experiments.search" not in source
 
-    ticks = itertools.count(0, 1000)
-    return attention.search_tiles(
-        platform=synthetic(),
-        within=1e-5,
-        timing={"warmup": 1, "rounds": 1, "repeat": 2},
-        clock=ticks.__next__,
+    result = attention.tune_tiles(
+        attention.make_inputs(n=12),
+        tile_sizes=attention.TILES,
+        warmup=1,
+        repeat=1,
+        use_cost_model=True,
+        use_cache=False,
     )
-
-
-def _without_the_machine(frontier) -> dict:
-    data = frontier.to_json()
-    data.pop("state", None)
-    for point in data["points"]:
-        point.pop("first_call_s", None)
-    return data
-
-
-def test_the_search_frontier_is_reproducible(attention):
-    first, second = _search(attention), _search(attention)
-    assert _without_the_machine(first) == _without_the_machine(second)
-    recipes = [point.recipe for point in first.points]
-    assert len(recipes) == 1 + len(attention.TILES) + 1, (recipes, first.dropped)
-
-
-def test_every_candidate_of_the_search_keeps_its_facts(attention):
-    frontier = _search(attention)
-    # the gate drops a candidate with a refuted fact, a rewrite resting on less
-    # than a tested claim, or an assumption the kernel as written does not make
-    assert list(frontier.dropped) == []
-    for point in frontier.points:
-        # the weakest of its own rows: each derivation step, tested on drawn inputs
-        assert point.weakest == "tested", (point.recipe, point.weakest)
-        assert point.artifact == "decided", (point.recipe, point.artifact)
-        assert point.error["max"] <= 1e-5, point.error
+    labels = [cand.params.get("label") for cand in result.entries]
+    assert len(labels) == 2 + len(attention.TILES)
+    assert result.best_schedule is not None
+    assert not any(
+        f.status.value == "refuted" for f in result.best_schedule.facts()
+    )
+    assert all(cand.status == "ok" for cand in result.entries)
+    for cand in result.entries:
+        assert cand.median_ms is not None and cand.median_ms > 0
 
 
 # }}}

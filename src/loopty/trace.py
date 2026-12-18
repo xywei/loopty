@@ -7360,15 +7360,24 @@ def lower_reductions(
                 clause=expr.guard,
             )
         else:
+            acc_dtype = getattr(expr, "acc_dtype", None)
+            exactness = reduction_exactness(body, tracer)
+            if acc_dtype is not None:
+                from loopty.contract import compiled_storage
+
+                target_dt = compiled_storage(acc_dtype)
+                if target_dt is not None and target_dt.kind in "fc":
+                    exactness = "approx"
             result = Reduction(
                 "sum",
                 tuple(inames),
                 domain,
                 body,
-                reduction_exactness(body, tracer),
+                exactness,
                 loop_domain=loop_domain,
                 unnarrowed=tuple((_shown(part), why) for part, why in unstated),
                 clause=expr.guard,
+                dtype=acc_dtype,
             )
         if (
             captured_lets is not None

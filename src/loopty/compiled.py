@@ -1675,6 +1675,7 @@ class Compiled:
         return_outputs: bool = True,
         _trace_spec: str = "",
         _trace_contract_override: Mapping[str, Any] | None = None,
+        _extra_sizes: Mapping[str, int] | None = None,
     ) -> Any:
         from loopty.contract import check_arguments, resolve_sizes
         from loopty.executor import _quiet_parameter_finder
@@ -1758,6 +1759,9 @@ class Compiled:
                         checks=contract_call,
                     )
             sizes = resolve_sizes(dict(term.params), supplied)
+            if _extra_sizes:
+                for sname, sval in _extra_sizes.items():
+                    sizes.setdefault(sname, sval)
             if key is not None:
                 self._checked = (
                     key,
@@ -1820,6 +1824,11 @@ class Compiled:
         call, flags = self._call(supplied, sized, run_q, launch_wait)
         base_executor = sized.get("executor") or self._executor
         base_kernel = sized.get("kernel") or self._kernel
+        if _extra_sizes and base_kernel is not None:
+            entry_args = base_kernel.default_entrypoint.arg_dict
+            for sname, sval in sizes.items():
+                if sname in entry_args and sname not in call:
+                    call[sname] = sval
         heap_key = frozenset(sized.get("heap", ()))
         executor = self._variant_executor(
             strided_ranks,

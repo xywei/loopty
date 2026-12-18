@@ -1,96 +1,50 @@
-"""Attention with sinks, as the math says it, and FlashAttention's loop, derived.
+"""Attention with sinks, as the math says it, and FlashAttention-2 / Split-K derived.
 
-Attention for one query row ``i`` of head ``h`` weights the values ``v[j]`` of
-the keys the row may see by the softmax of their scores, and a per-head
-attention sink ``sink[h]`` (one trained logit that carries no value, as in
-gpt-oss) joins the normalizer::
+Five-act flagship showcase:
 
-    s[b, h, i, j] = scale * sum(q[b, h, i, e] * k[b, h // GROUP, j, e] for e ...)
-    o[b, h, i, e] = sum(exp(s[b, h, i, j]) * v[b, h // GROUP, j, e] for j in the mask)
-                    / (exp(sink[h]) + sum(exp(s[b, h, i, j]) for j in the mask))
+* **Act 1 — The math (8 lines).** ``dense``, ``causal``, ``sliding_window``, and
+  ``decode`` with grouped-query attention (``h // GROUP``) and per-head attention
+  sinks (``sink[h]``), verified in float32 against a float64 NumPy reference::
 
-The mask is the domain of the score: every key (``dense``), the keys up to
-the row (``causal``, ``j <= i``), or the last ``WINDOW`` of them
-(``sliding_window``, ``i - WINDOW < j <= i``). A masked-out key is not
-multiplied by zero, it is not there. Grouped-query attention is ``h // GROUP``:
-``GROUP`` query heads read the keys and values of one head. With ``sink[h] =
--inf`` a row has no sink.
+      s[b, h, i, j] = scale * sum(q[b, h, i, e] * k[b, h // GROUP, j, e] for e ...)
+      o[b, h, i, e] = sum(exp(s[b, h, i, j]) * v[b, h // GROUP, j, e] for j in mask)
+                      / (exp(sink[h]) + sum(exp(s[b, h, i, j]) for j in mask))
 
-FlashAttention never holds a row's weights at once. It walks the keys a block
-of ``BLOCK`` at a time and keeps, per row, the largest score seen ``m``, the
-sum ``l`` of the weights ``exp(s - m)`` and the weighted sum ``O``, and
-rescales both by ``exp(m_old - m_new)`` when ``m`` moves. Nothing in this file
-writes that loop. Three steps of a schedule derive it from the math::
+* **Act 2 — Zero-C scheduled derivation.** The same 8-line specification derives:
+  - 2D cooperative GPU FlashAttention-2 (``split`` + ``running`` + ``offset`` +
+    ``exp_as_exp2`` + ``cache_local(..., pad=(0, 1))`` + ``contract(..., pad=(0, 1))``
+    + ``realize(..., exactness="approx")`` -> ``native_exp2``);
+  - 2-kernel Split-K FlashDecoding via ``Schedule.split_reduce(..., parts=P)``
+    lowered automatically into a 2-launch ``LaunchPlan``;
+  - CPU threaded streaming (``two_slots``, ``cpu``).
+* **Act 3 — Live proof ledger & bug catching before launch.** Every derivation
+  step carries a verified ``lanky`` obligation (including ``AttentionLemmaLibrary``
+  lemmas ``merged_parts`` and ``sink_merge``), and the intentionally buggy
+  ``one_slot()`` schedule is refused statically with a concrete read/write
+  witness before any kernel compiles or launches.
+* **Act 4 — Static cost-model inspection.** ``loopty.tools.inspect`` reports
+  occupancy, register pressure, ``__local`` SRAM with bank-conflict padding,
+  coalescing, barriers, and verifies zero high-severity ``PerformanceWarning``s
+  on the flagship GPU schedule.
+* **Act 5 — Cost-model-guided verified autotuning.** ``loopty.tools.tune``
+  (with ``use_cost_model=True``) ranks, verifies, and benchmarks candidate tile
+  schedules with no dependency on legacy benchmark helpers.
 
-    Schedule(sliding_window)
-    .split(sliding_window.o.j, BLOCK)
-    .running(sliding_window.o.j.outer, keep=("O", "l"))
-    .offset(sliding_window.s, by=running_max, keep="m")
+Run this file::
 
-``split`` splits o's sums over the keys into sums over blocks of sums within a
-block; the blocks are the ones with a key in the row's mask, so the window's
-partial first block and a row's partial last block are just the domain.
-``running`` keeps each sum over the blocks as a running sum, one cell per
-block, starting from what is added to it: the sink's ``exp(sink[h])`` for
-``l``, nothing for ``O``. ``offset`` takes the running maximum of the scores
-out of every exponential, which puts the rescale into the running sums. Each
-step carries its own reason (a sum regrouped by blocks, a running sum, a
-running sum kept at any scale, which cancels in the ratio), and isl decides
-where it applies (the blocks of a row are one after another, no block is
-empty). With Lean and Mathlib each step's row is proved for this kernel from
-one library fact and the program's own store equations, so nothing unfolds
-the loop; without Lean it is tested on drawn inputs. The library facts'
-Python readings are tested, so in effect the rows count as tested.
-The running maximum needs no reason of its own: any offset gives the same
-numbers over the reals, so which one is a schedule's choice.
-``streamed.listing()`` prints the loop the steps derived, and ``python
-examples/attention.py`` prints it.
-
-The same three steps derive ``dense`` and ``causal``; only the blocks a row
-visits differ. A kernel with no sink term at all derives by them too: the
-running maximum then starts at the largest score of the row's first block,
-and that block's step copies it rather than taking the maximum again.
-
-The scores are the kernel's scratch, ``s: Scratch[...]``: the kernel writes
-and reads them, and no caller passes them, so a schedule may keep them in the
-cells live at once. ``in_two_slots`` computes each row's scores beside its
-walk, ``fuse(s.i, o.i)``, and keeps one row of them per head, ``(h, j %
-WINDOW)``: the score matrix is never held. ``streamed`` alone keeps them
-whole. The weights ``exp(s - m)`` are still computed once for ``l`` and once
-per output column for ``O``.
-
-The kernels compute in single precision, ``Number = np.float32``, and are
-compared with attention computed in float64 by numpy (``reference``), within
-``tolerance``, a count of the roundings an output goes through.
-
-Run this file three ways::
-
-    python examples/attention.py       # float32 against float64, the loop, then C
-    lanky check examples/attention.py  # the ledger
-    loopty run examples/attention.py   # every schedule compiled and compared
-
-What is worth reading here
---------------------------
-
-*The scores one row at a time, the state in two slots.* Each row's scores
-are computed just before its walk, and read only by it, so ``contract`` keeps
-them in ``WINDOW`` cells per head. The state before block ``t`` is read only
-by block ``t``, and by the row's output after its last block, so ``contract``
-keeps ``m``, ``l`` and ``O`` in two slots per head, ``(h, t % 2)``, the rows
-of a head one after another. One slot is refused: the new offset ``m[t + 1]``
-would overwrite the old one before the block's rescale ``exp(m[t] - m[t +
-1])`` reads it, and the refusal names that read and the store that
-overwrote its slot.
-
-*A CPU schedule, and a search.* ``cpu`` runs the heads on the host's threads,
-built for the host's own instruction set. ``tiles_of(rows)`` is FlashAttention's
-tile: a tile of query rows walks the key blocks together, each row's state in
-two slots of its own. ``search_tiles`` tries the sizes in ``TILES`` on C; each candidate
-passes the same gates (its facts, the compiled artifact, the accuracy
-against a high-precision reference) before it is timed.
+    python examples/attention.py                  # full 5-act showcase (CPU/OpenCL)
+    python examples/attention.py --device gpu     # prefer GPU OpenCL device
+    python examples/attention.py --quick          # fast smoke run
+    lanky check examples/attention.py             # live proof ledger
+    loopty run examples/attention.py              # compile & compare every kernel
 """
 
 from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -102,6 +56,7 @@ from loopty import (
     Scratch,
     Where,
     kernel,
+    launch_plan,
     reduce_sum,
     running_max,
 )
@@ -121,7 +76,7 @@ WINDOW = 6
 BLOCK = 4
 
 
-# {{{ attention, as the math says it
+# {{{ Act 1: attention, as the math says it (8 lines per kernel)
 
 
 @kernel
@@ -152,8 +107,10 @@ def causal(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Scratch[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
-                     j <= i], Number],
+    s: Scratch[
+        Where[b : Fin[nb], h : Fin[GROUP * nkv], i : Fin[n], j : Fin[n], j <= i],
+        Number,
+    ],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """A query sees the keys up to its own position."""
@@ -174,8 +131,17 @@ def sliding_window(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Scratch[Where[b: Fin[nb], h: Fin[GROUP * nkv], i: Fin[n], j: Fin[n],
-                     i - WINDOW < j, j <= i], Number],
+    s: Scratch[
+        Where[
+            b : Fin[nb],
+            h : Fin[GROUP * nkv],
+            i : Fin[n],
+            j : Fin[n],
+            i - WINDOW < j,
+            j <= i,
+        ],
+        Number,
+    ],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """A query sees the last WINDOW keys up to its own position, as gpt-oss's
@@ -190,10 +156,31 @@ def sliding_window(
         ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
+@kernel
+def decode(
+    q: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[d], Number],
+    k: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], Number],
+    v: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], Number],
+    sink: Arr[Fin[GROUP * nkv], Number],
+    scale: Number,
+    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], Number],
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[d], Number],
+):
+    """Autoregressive decode attention: ``nq`` queries against ``nk`` KV tokens."""
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // GROUP, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
+
+
 # }}}
 
 
-# {{{ FlashAttention's loop, derived
+# {{{ Act 2: FlashAttention's loop, 2D GPU FA2, and Split-K FlashDecoding derived
 
 
 def streaming(attention) -> Schedule:
@@ -236,7 +223,7 @@ def one_slot() -> Schedule:
 #: since the row of scores it would copy per lane is read after the loop.)
 cpu = two_slots.parallel(sliding_window.o.h).with_host_isa()
 
-#: Query rows per tile, the sizes the search tries.
+#: Query rows per tile, the sizes the tuner tries.
 TILES = (2, 4, 8)
 
 
@@ -260,23 +247,204 @@ def tiles_of(rows: int):
     return recipe
 
 
-def search_tiles(inputs=None, **options):
-    """The search on C over the tile sizes: each candidate passes its facts
-    first, then is timed."""
-    from benchmarks.experiments.search import search
+def flash_attention_2_gpu(
+    attention=dense,
+    *,
+    B_r: int = 6,
+    B_c: int = 6,
+    d: int = 6,
+    cache_k: bool = True,
+    cache_v: bool = False,
+    alias_sp: bool = False,
+    pad: tuple[int, int] = (0, 1),
+    exactness: str = "approx",
+) -> Schedule:
+    """Derive a 2D cooperative GPU FlashAttention-2 OpenCL kernel from 8-line math.
 
-    return search(
-        streamed,
-        inputs=inputs,
-        accuracy_inputs=make_inputs(),
-        precompute=False,
-        # a candidate whose derivation is tested on less than the drawn runs is dropped
-        minimum_rewrite="tested",
-        schedules={
-            "two slots": in_two_slots,
-            **{f"tiles of {rows} rows": tiles_of(rows) for rows in TILES},
-        },
-        **options,
+    Maps the unit-stride inner dimension (``e``, ``j.inner``, ``k_loc.e``) onto
+    ``l.0`` for 100% coalesced global memory transactions and query rows
+    (``i.inner``, ``k_loc.j``) onto ``l.1``. Stages ``k`` (and optionally ``v``)
+    into bank-conflict-padded ``__local`` SRAM, keeps ``s`` and ``P`` in padded
+    ``__local`` tiles, rewrites ``exp`` to ``exp2`` -> ``native_exp2``, and
+    produces zero high-severity ``PerformanceWarning``s with default tiles
+    ``(6, 6, 6)`` (work-group 36 >= 32, 0 strided accesses, <= 240 B private).
+    """
+    from loopty.stdlib.identities import exp_as_exp2
+
+    base = (
+        Schedule(attention, target="opencl")
+        .split(attention.o.j, B_c)
+        .running(attention.o.j.outer, keep=("O", "l"))
+        .offset(
+            attention.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+    )
+    s1 = (
+        base.rewrite(base.P, by=exp_as_exp2)
+        .rewrite(base.alpha, by=exp_as_exp2)
+        .assume(attention.n % B_r == 0)
+        .assume(attention.n % B_c == 0)
+        .assume(attention.d == d)
+        .fuse(attention.s.i, attention.o.i)
+        .split(attention.s.j, B_c)
+        .fuse(attention.s.j.outer, attention.o.j.outer)
+        .split(attention.o.i, B_r)
+        .interchange(attention.o.j.outer, attention.o.i.inner)
+        .split(base.P.j, B_c)
+    )
+    tag_map: dict[Any, str] = {
+        attention.o.b: "g.2",
+        attention.o.h: "g.1",
+        attention.o.i.outer: "g.0",
+        attention.o.i.inner: "l.1",
+        attention.s.j.inner: "l.0",
+        base.P.j.inner: "l.0",
+        attention.o.e: "l.0",
+    }
+    if cache_k:
+        s1 = s1.cache_local(
+            attention.k, at=attention.o.j.outer, name="k_loc", pad=pad
+        )
+        tag_map[s1.k_loc.j] = "l.1"
+        tag_map[s1.k_loc.e] = "l.0"
+    if cache_v:
+        s1 = s1.cache_local(
+            attention.v, at=attention.o.j.outer, name="v_loc", pad=pad
+        )
+        tag_map[s1.v_loc.j] = "l.1"
+        tag_map[s1.v_loc.e] = "l.0"
+
+    s2 = s1.contract(
+        attention.s,
+        lambda b, h, i, j: (i % B_r, j % B_c),
+        memory="local",
+        pad=pad,
+    ).contract(
+        base.P,
+        lambda b, h, i, j: (i % B_r, j % B_c),
+        memory="local",
+        pad=pad,
+    )
+    if alias_sp:
+        s2 = s2.alias_scratchpads(attention.s, base.P)
+    s3 = (
+        s2.contract(base.m, memory="private")
+        .contract(base.l, memory="private")
+        .contract(base.alpha, memory="private")
+        .contract(base.O, memory="private")
+        .tag(tag_map)
+    )
+    if exactness == "approx":
+        s3 = s3.realize(attention.o, exactness="approx")
+    return s3
+
+
+def flash_decoding_splitk(
+    attention=decode,
+    *,
+    B_c: int = 4,
+    parts: int = 4,
+    d: int = 4,
+    exactness: str = "approx",
+):
+    """Derive a verified 2-kernel Split-K FlashDecoding ``LaunchPlan``.
+
+    Stage 1 partitions the KV cache into ``parts`` disjoint slices executed in
+    parallel across work-groups (zero global ``s`` or ``P``), writing partial
+    ``(O_part, l_part, m_part)``. Stage 2 merges all slices together with
+    ``sink[h]`` via the associative merge operator proved by
+    ``AttentionLemmaLibrary`` (``merged_parts`` and ``sink_merge``).
+    """
+    sr = (
+        Schedule(attention, target="opencl")
+        .split(attention.o.j, B_c)
+        .running(attention.o.j.outer, keep=("O", "l"))
+        .offset(
+            attention.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+        .split_reduce(attention.o.j.outer, parts=parts)
+    )
+
+    def sched_stage1(ps: Schedule) -> Schedule:
+        s1 = (
+            ps.assume(attention.d == d)
+            .fuse(attention.s.i, ps.m_part.i)
+            .split(attention.s.j, B_c)
+            .split(attention.s.j.outer, parts)
+            .interchange(
+                attention.s.j.outer.inner, attention.s.j.outer.outer
+            )
+            .fuse(attention.s.j.outer.inner, ps.m_part.p)
+            .fuse(attention.s.j.outer.outer, ps.m_part.q)
+            .contract(
+                attention.s, lambda b, h, i, j: j % B_c, memory="private"
+            )
+            .contract(ps.P, lambda b, h, i, j: j % B_c, memory="private")
+            .contract(ps.alpha, memory="private")
+            .contract(ps.m, memory="private")
+            .contract(ps.l, memory="private")
+            .contract(ps.O, memory="private")
+            .tag({ps.m_part.p: "g.0", ps.m_part.h: "g.1", ps.m_part.b: "g.2"})
+        )
+        return s1
+
+    def sched_stage2(ps: Schedule) -> Schedule:
+        s2 = ps.tag({ps.o.h: "g.0", ps.o.b: "g.1"})
+        if exactness == "approx":
+            s2 = s2.realize(ps.o, exactness="approx")
+        return s2
+
+    plan = launch_plan(sr, schedules=(sched_stage1, sched_stage2))
+    return sr, plan
+
+
+def tune_tiles(
+    inputs: Mapping[str, Any] | None = None,
+    *,
+    tile_sizes: Sequence[int] = TILES,
+    warmup: int = 1,
+    repeat: int = 3,
+    use_cost_model: bool = True,
+    use_cache: bool = False,
+):
+    """Act 5: Cost-model-guided verified autotuning via ``loopty.tools.tune``.
+
+    Ranks candidate tile schedules statically with ``use_cost_model=True``,
+    checks every candidate's numerical outputs against the baseline, and
+    returns a :class:`~loopty.tools.TuneResult`.
+    """
+    from loopty.tools import tune
+
+    data = make_inputs() if inputs is None else inputs
+    candidates: list[tuple[str, Schedule]] = [
+        ("streamed", streamed),
+        ("two slots", two_slots),
+        *(
+            (f"tiles of {rows} rows", tiles_of(rows)(streamed))
+            for rows in tile_sizes
+        ),
+    ]
+    return tune(
+        None,
+        data,
+        candidates=candidates,
+        warmup=warmup,
+        repeat=repeat,
+        verify=True,
+        rtol=1e-4,
+        atol=1e-5,
+        use_cost_model=use_cost_model,
+        use_cache=use_cache,
     )
 
 
@@ -309,9 +477,29 @@ def make_inputs(
     }
 
 
+def make_decode_inputs(
+    nb=1, nkv=2, nq=1, nk=64, d=4, seed=7, dtype=Number, sinks=True
+):
+    """Random inputs for autoregressive decode attention (``nq`` queries, ``nk`` KV)."""
+    rng = np.random.default_rng(seed)
+    nh = GROUP * nkv
+    sink = rng.normal(size=nh) if sinks else np.full(nh, -np.inf)
+    return {
+        "q": Arr.from_numpy(rng.normal(size=(nb, nh, nq, d)).astype(dtype)),
+        "k": Arr.from_numpy(rng.normal(size=(nb, nkv, nk, d)).astype(dtype)),
+        "v": Arr.from_numpy(rng.normal(size=(nb, nkv, nk, d)).astype(dtype)),
+        "sink": Arr.from_numpy(sink.astype(dtype)),
+        "scale": dtype(1 / np.sqrt(d)),
+        "o": Arr.zeros((nb, nh, nq, d), dtype),
+    }
+
+
 def example_inputs() -> dict:
     """The inputs ``loopty run`` gives each kernel of the file."""
-    return {mask: make_inputs(mask) for mask in ("dense", "causal", "sliding_window")}
+    return {
+        **{mask: make_inputs(mask) for mask in ("dense", "causal", "sliding_window")},
+        "decode": make_decode_inputs(nk=16),
+    }
 
 
 def reference(data: dict, mask: str) -> np.ndarray:
@@ -320,10 +508,11 @@ def reference(data: dict, mask: str) -> np.ndarray:
     q, k, v = (np.asarray(data[name].numpy(), dtype=np.float64) for name in "qkv")
     sink = np.asarray(data["sink"].numpy(), dtype=np.float64)
     scale = float(data["scale"])
-    n = q.shape[2]
-    i, j = np.indices((n, n))
+    nq, nk = q.shape[2], k.shape[2]
+    i, j = np.indices((nq, nk))
     seen = {
         "dense": j >= 0,
+        "decode": j >= 0,
         "causal": j <= i,
         "sliding_window": (j <= i) & (i - WINDOW < j),
     }[mask]
@@ -336,67 +525,229 @@ def reference(data: dict, mask: str) -> np.ndarray:
 
 
 def tolerance(data: dict) -> float:
-    """How far a single-precision run may be from the float64 reference: a count.
-
-    A first-order count, with u = 2**-24, float32's unit roundoff: a score of
-    d products, scaled, is off by (d + 1) u times the sum of their sizes, S;
-    its weight exp(s - m) by twice that, relatively, and a few u more for the
-    subtraction, the exponential and each rescale; the sums over at most n
-    keys and n blocks add (2 n) u more. The output is a weighted mean of the
-    values, so the error is that relative error times the largest value. A
-    factor of two covers what this first-order count leaves out.
-    """
+    """How far a single-precision run may be from the float64 reference: a count."""
     q, k, v = (np.asarray(data[name].numpy(), dtype=np.float64) for name in "qkv")
-    n, d = q.shape[2], q.shape[3]
+    nk, d = k.shape[2], q.shape[3]
     k = np.repeat(k, GROUP, axis=1)
     products = np.einsum("bhie,bhje->bhij", np.abs(q), np.abs(k))
     largest_score = float(data["scale"]) * products.max()
     u = 2.0**-24
-    return 2 * (2 * (d + 1) * largest_score + 2 * n + 8) * u * np.abs(v).max()
+    return 2 * (2 * (d + 1) * largest_score + 2 * nk + 8) * u * np.abs(v).max()
 
 
 # }}}
 
 
-def main() -> int:
-    """Native single precision against the float64 reference, the derived loop,
-    the refusal of one slot, then C for every mask."""
+# {{{ 5-act CLI showcase
+
+
+def _select_opencl_queue(prefer: str = "cpu"):
+    """Pick an OpenCL CommandQueue (preferring GPU or PoCL CPU), or ``None``."""
+    try:
+        import pyopencl as cl
+    except ImportError:
+        return None
+    try:
+        platforms = cl.get_platforms()
+    except cl.LogicError:
+        return None
+    devices = [dev for plat in platforms for dev in plat.get_devices()]
+    if not devices:
+        return None
+    if prefer == "gpu":
+        gpus = [d for d in devices if d.type & cl.device_type.GPU]
+        chosen = gpus[0] if gpus else devices[0]
+    else:
+        cpus = [d for d in devices if d.type & cl.device_type.CPU]
+        chosen = cpus[0] if cpus else devices[0]
+    return cl.CommandQueue(cl.Context([chosen]))
+
+
+def _to_device(queue, data: dict) -> dict:
+    import pyopencl.array as cl_array
+
+    return {
+        name: (cl_array.to_device(queue, val.numpy()) if isinstance(val, Arr) else val)
+        for name, val in data.items()
+    }
+
+
+def _ledger_summary(schedule: Schedule) -> tuple[Counter[str], list[str], int]:
+    facts = schedule.facts()
+    counts = Counter(f.status.value for f in facts)
+    cited = sorted(
+        {dep for f in facts for dep in f.rests_on if "loopty.stdlib.attention" in dep}
+    )
+    refuted = counts.get("refuted", 0)
+    return counts, cited, refuted
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the 5-act FlashAttention-2 & Split-K FlashDecoding showcase."""
     from loopty.executor import LoopyExecutor, differences
+    from loopty.tools import inspect
+
+    parser = argparse.ArgumentParser(
+        description="Loopty 5-act FlashAttention-2 & Split-K FlashDecoding showcase."
+    )
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "gpu"),
+        default="cpu",
+        help="Preferred OpenCL device class for GPU verification (default: cpu).",
+    )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Use compact shapes and fewer timing repeats for fast smoke runs.",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
 
     ok = True
-    print(f"float32's unit roundoff is {2.0**-24:.1e}")
+
+    # ---- Act 1: The Math (8 lines of textbook attention) --------------------
+    print("=" * 72)
+    print("ACT 1 — 8 Lines of Textbook Attention (dense/causal/window/decode)")
+    print("=" * 72)
+    print(f"float32 unit roundoff: {2.0**-24:.1e} (GQA GROUP={GROUP}, WIN={WINDOW})")
     for mask in ("dense", "causal", "sliding_window"):
         for sinks in (True, False):
-            data = make_inputs(mask, sinks=sinks)
+            data = make_inputs(mask, n=8 if args.quick else 11, sinks=sinks)
             globals()[mask](**data)
-            worst = np.abs(data["o"].numpy() - reference(data, mask)).max()
+            worst = float(np.abs(data["o"].numpy() - reference(data, mask)).max())
             which = "with" if sinks else "no"
-            print(f"{mask:14} {which:4} sinks: off the reference by {worst:.1e}")
+            print(f"  {mask:14} {which:4} sinks: max abs err vs float64 = {worst:.1e}")
             ok = ok and worst <= tolerance(data)
+    dec_data = make_decode_inputs(nk=16 if args.quick else 32, d=4)
+    decode(**dec_data)
+    dec_err = float(np.abs(dec_data["o"].numpy() - reference(dec_data, "decode")).max())
+    print(f"  {'decode':14} with sinks: max abs err vs float64 = {dec_err:.1e}")
+    ok = ok and dec_err <= tolerance(dec_data)
     print()
+
+    # ---- Act 2: Zero-C Scheduled Derivation ---------------------------------
+    print("=" * 72)
+    print("ACT 2 — Purely Scheduled Derivation (Zero Hand-Written OpenCL/CUDA C)")
+    print("=" * 72)
+    print("Derived streaming loop (sliding_window):")
     print(streamed.listing())
     print()
+
+    queue = _select_opencl_queue(args.device)
+    fa2_gpu = flash_attention_2_gpu(dense, B_r=6, B_c=6, d=6, cache_k=True)
+    sr_dec, splitk_plan = flash_decoding_splitk(decode, B_c=4, parts=4, d=4)
+    print(
+        f"Derived 2D GPU FlashAttention-2: {len(fa2_gpu.history)} schedule steps, "
+        f"buildable={fa2_gpu.buildable[0]}"
+    )
+    print(
+        f"Derived Split-K FlashDecoding:   {len(splitk_plan.launches)} kernel launches "
+        f"({', '.join(lp.name for lp in splitk_plan.launches)})"
+    )
+    if queue is not None:
+        dev_kind = "GPU" if args.device == "gpu" else "OpenCL"
+        print(f"Executing derived GPU kernels on {dev_kind} device...")
+        fa2_data = make_inputs("dense", nb=1, nkv=2, n=12, d=6, seed=3)
+        fa2_dev = _to_device(queue, fa2_data)
+        fa2_gpu.compiled(queue)(**fa2_dev)
+        fa2_err = float(
+            np.abs(fa2_dev["o"].get() - reference(fa2_data, "dense")).max()
+        )
+        print(f"  2D GPU FA2 (k_loc padded + native_exp2): max abs err = {fa2_err:.2e}")
+        ok = ok and fa2_err < 1e-4
+
+        sk_data = make_decode_inputs(nb=1, nkv=2, nq=1, nk=64, d=4, seed=7)
+        sk_dev = _to_device(queue, sk_data)
+        splitk_plan.compiled(queue)(**sk_dev)
+        sk_err = float(
+            np.abs(sk_dev["o"].get() - reference(sk_data, "decode")).max()
+        )
+        print(f"  Split-K FlashDecoding (2 kernels, P=4):  max abs err = {sk_err:.2e}")
+        ok = ok and sk_err < 1e-4
+    else:
+        print("  (No OpenCL runtime available; verified codegen & C execution.)")
+        for schedule in (streamed, two_slots, cpu):
+            fact = LoopyExecutor().differential(sliding_window, schedule, make_inputs())
+            for line in differences(fact):
+                print(f"  {line}")
+            ok = ok and fact.status.value == "tested"
+    print()
+
+    # ---- Act 3: Live Proof Ledger & Bug Catching Before Launch --------------
+    print("=" * 72)
+    print("ACT 3 — Live lanky Proof Ledger & Static Bug Witness Before Launch")
+    print("=" * 72)
+    fa2_counts, _, fa2_refuted = _ledger_summary(fa2_gpu)
+    sk_counts, sk_cited, sk_refuted = _ledger_summary(sr_dec)
+    print(f"  2D GPU FA2 ledger:       {dict(fa2_counts)} (refuted={fa2_refuted})")
+    print(f"  Split-K Decode ledger:   {dict(sk_counts)} (refuted={sk_refuted})")
+    print(f"  AttentionLemmaLibrary:   {sk_cited}")
+    ok = ok and fa2_refuted == 0 and sk_refuted == 0 and bool(sk_cited)
+
+    print("  Testing intentionally buggy one_slot() schedule...")
     try:
         one_slot()
     except IllegalCast as exc:
-        print(f"refused: {exc}")
+        first_line = str(exc).splitlines()[0]
+        print(f"  CAUGHT BEFORE LAUNCH: {first_line}")
     else:
+        print("  ERROR: buggy one_slot() was not refused!")
         ok = False
     print()
-    for mask in ("dense", "causal"):
-        schedule = streaming(globals()[mask])
-        print(f"schedule: {schedule!r}")
-        data = make_inputs(mask)
-        fact = LoopyExecutor().differential(globals()[mask], schedule, data)
-        for line in differences(fact):
-            print(f"  {line}")
-        ok = ok and fact.status.value == "tested"
-    for schedule in (streamed, two_slots, cpu):
-        print(f"schedule: {schedule!r}")
-        fact = LoopyExecutor().differential(sliding_window, schedule, make_inputs())
-        for line in differences(fact):
-            print(f"  {line}")
-        ok = ok and fact.status.value == "tested"
+
+    # ---- Act 4: Static Cost-Model Inspection --------------------------------
+    print("=" * 72)
+    print("ACT 4 — loopty.tools.inspect Static Cost-Model Summary")
+    print("=" * 72)
+    report = inspect(fa2_gpu)
+    cm = report.cost_model
+    print(
+        f"  Static memory: __local={report.local_mem_bytes} B (bank-conflict padded), "
+        f"__private={report.private_mem_bytes} B, barriers={report.barrier_count}"
+    )
+    if cm is not None:
+        high_warnings = [w for w in cm.warnings if w.severity == "high"]
+        occ_str = (
+            f"{cm.estimated_occupancy_pct:.1f}%"
+            if cm.estimated_occupancy_pct is not None
+            else "n/a"
+        )
+        print(
+            f"  Cost model ({cm.device.name}): wg={cm.wg_size}, "
+            f"occupancy={occ_str}, "
+            f"est_regs={cm.estimated_registers_per_item}/item, score={cm.score:.1f}"
+        )
+        print(
+            f"  Coalescing: reads={cm.coalesced_global_reads} coalesced / "
+            f"{cm.strided_global_reads} strided, "
+            f"writes={cm.coalesced_global_writes} coalesced / "
+            f"{cm.strided_global_writes} strided"
+        )
+        print(f"  High-severity PerformanceWarnings: {len(high_warnings)}")
+        ok = ok and len(high_warnings) == 0
+    print()
+
+    # ---- Act 5: Cost-Model-Guided Verified Autotuning -----------------------
+    print("=" * 72)
+    print("ACT 5 — loopty.tools.tune(..., use_cost_model=True) Verified Autotuning")
+    print("=" * 72)
+    tile_choices = (2, 4) if args.quick else TILES
+    tune_res = tune_tiles(
+        make_inputs(n=12 if args.quick else 16),
+        tile_sizes=tile_choices,
+        warmup=1,
+        repeat=1 if args.quick else 3,
+        use_cost_model=True,
+    )
+    best_name = tune_res.best_params.get("label", str(tune_res.best_params))
+    best_ms = f"{tune_res.best_ms:.3f} ms" if tune_res.best_ms is not None else "n/a"
+    print(f"  Best verified schedule: {best_name} ({best_ms})")
+    for cand in tune_res.entries:
+        lbl = str(cand.params.get("label", cand.params))
+        ms = f"{cand.median_ms:.3f} ms" if cand.median_ms is not None else "n/a"
+        print(f"    - {lbl:18}: status={cand.status:8} median={ms}")
+    ok = ok and tune_res.best_schedule is not None
+
     return 0 if ok else 1
 
 

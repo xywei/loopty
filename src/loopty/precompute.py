@@ -735,7 +735,14 @@ def _part_dtype(part: Any, term: Term, promotion: Any) -> Any:
 # {{{ the step
 
 
-def statement_of(term: Term, array: str, text: str, shown: str) -> Stmt:
+def statement_of(
+    term: Term,
+    array: str,
+    text: str,
+    shown: str,
+    *,
+    selector: Expression | None = None,
+) -> Stmt:
     """The one statement that stores ``array``, its zeros aside."""
     writers = [
         stmt
@@ -744,6 +751,21 @@ def statement_of(term: Term, array: str, text: str, shown: str) -> Stmt:
     ]
     if not writers:
         raise IllegalPrecompute(f"{text}: {term.name} stores nothing in {shown}")
+    if (
+        len(writers) > 1
+        and selector is not None
+        and getattr(selector, "reading", None) is not None
+    ):
+        from loopty.trace import accesses_in
+
+        read_name = selector.reading.name
+        filtered = [
+            stmt
+            for stmt in writers
+            if any(acc.array == read_name for acc in accesses_in(stmt.expr))
+        ]
+        if len(filtered) == 1:
+            return filtered[0]
     if len(writers) > 1:
         listed = ", ".join(stmt.text or stmt.id for stmt in writers)
         raise IllegalPrecompute(
@@ -778,7 +800,7 @@ def precompute_term(
     from loopty.rewriting import _binders, _fresh_name, _renumbered, _taken
     from loopty.term import Binder, Callsite
 
-    stmt = statement_of(term, array, text, shown)
+    stmt = statement_of(term, array, text, shown, selector=selector)
     target = None
     if selector is not None:
         from loopty.selection import SelectionError, resolve
