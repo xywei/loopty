@@ -68,7 +68,7 @@ KERNELS = ROOT / "tests" / "kernels"
 
 #: Driver/benchmark scripts in ``examples/`` that import kernels from other
 #: example modules rather than defining their own ``@kernel`` / ``@program``.
-_DRIVER_EXAMPLES = frozenset({"bench_attention.py"})
+_DRIVER_EXAMPLES = frozenset({"bench_attention.py", "bench_wasm_llm.py"})
 
 
 def _files(*directories: Path) -> list[Path]:

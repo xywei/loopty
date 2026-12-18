@@ -1,4 +1,4 @@
-"""Tests for Loopty's WebAssembly + SIMD128 backend and Edge-LLM showcase."""
+"""Tests for Loopty's WebAssembly + SIMD128 backend, workerd export, and Edge-LLM."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from loopty import (
     Arr,
     Dim,
     Fin,
+    Real,
     Schedule,
     Scratch,
     WasmCompiled,
@@ -50,6 +51,15 @@ def axpy(
 ):
     for i in out.dom:
         out[i] = a * x[i] + y[i]
+
+
+@kernel
+def exact_scale(
+    x: Arr[N, Real.exact],
+    out: Arr[N, Real.exact],
+):
+    for i in out.dom:
+        out[i] = x[i] * 2.0 + 1.0
 
 
 @kernel
@@ -121,7 +131,6 @@ def test_emit_wasm_c_and_emit_code_freestanding() -> None:
     assert "#pragma clang loop vectorize(enable)" in c1
     assert '__attribute__((export_name("axpy")))' in c1
     assert "__restrict__" in c1
-    # Selective math inclusion: axpy should not emit expf or sinf
     assert "static inline float expf(" not in c1
     assert "static inline float sinf(" not in c1
 
@@ -158,22 +167,27 @@ def test_with_host_isa_rejected_on_wasm() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Live .wasm compilation, SIMD128 bytecode inspection & numerical parity
+# 2. Live .wasm compilation, exactness-aware fast_math & SIMD128 bytecode checks
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(not HAS_TOOLCHAIN, reason="No wasm32 C toolchain installed")
-def test_compile_simd128_vs_scalar_opcode_counts() -> None:
+def test_compile_simd128_vs_scalar_and_exactness_fast_math() -> None:
     sched = Schedule(axpy, target="wasm").vectorize(axpy.out.i)
     m_simd = compile_wasm(sched, simd128=True)
     m_scalar = compile_wasm(sched, simd128=False)
+    m_exact = compile_wasm(Schedule(exact_scale, target="wasm"), simd128=True)
 
     assert isinstance(m_simd, WasmModule)
     assert m_simd.wasm_bytes[:4] == b"\x00asm"
     assert m_simd.simd128 is True
+    assert m_simd.fast_math is True
     assert m_simd.simd_opcode_count > 0
     assert "v128.load" in m_simd.simd_opcode_breakdown
     assert "f32x4.add" in m_simd.simd_opcode_breakdown
+
+    # Real.exact forbids fast_math when fast_math=None (default)
+    assert m_exact.fast_math is False
 
     assert m_scalar.simd128 is False
     assert m_scalar.simd_opcode_count == 0
@@ -285,27 +299,44 @@ def test_live_rmsnorm_swiglu_and_freestanding_math_parity() -> None:
     not (HAS_TOOLCHAIN and HAS_NODE),
     reason="Requires wasm32 toolchain and Node.js",
 )
-def test_save_mjs_and_worker_js_live_in_node(tmp_path: Path) -> None:
+def test_save_workerd_compiled_wasm_and_mjs_live_in_node(tmp_path: Path) -> None:
     sched = Schedule(axpy, target="wasm").vectorize(axpy.out.i)
     mod = compile_wasm(sched, simd128=True)
     files = mod.save(tmp_path, name="axpy_mod")
     assert files["wasm"].exists()
     assert files["mjs"].exists()
     assert files["worker"].exists()
+    assert files["wrangler"].exists()
 
+    # Verify Cloudflare workerd CompiledWasm static import & wrangler rule
+    worker_src = files["worker"].read_text()
+    assert 'import wasmModule from "./axpy_mod.wasm";' in worker_src
+    assert "createWorkerHandler(wasmModule)" in worker_src
+    wrangler_src = files["wrangler"].read_text()
+    assert 'type = "CompiledWasm"' in wrangler_src
+
+    # Test synchronous CompiledWasm WebAssembly.Module instantiation path in Node V8
     script = f"""
-import {{ loadFromUrl }} from {str(files["mjs"])!r};
-import worker from {str(files["worker"])!r};
+import {{ readFileSync }} from "node:fs";
+import {{
+  loadFromUrl,
+  instantiateSync,
+  createWorkerHandler,
+}} from {str(files["mjs"])!r};
 
 const eng = await loadFromUrl();
 const out = eng.run("axpy", {{
-  N: 4,
-  x: [1, 2, 3, 4],
-  y: [10, 20, 30, 40],
-  a: 2.0,
-  out: [0, 0, 0, 0],
+  N: 4, x: [1, 2, 3, 4], y: [10, 20, 30, 40], a: 2.0, out: [0, 0, 0, 0],
 }});
 
+// Simulate Cloudflare workerd CompiledWasm (precompiled WebAssembly.Module)
+const compiled = new WebAssembly.Module(readFileSync({str(files["wasm"])!r}));
+const syncEng = instantiateSync(compiled);
+const syncOut = syncEng.run("axpy", {{
+  N: 4, x: [1, 2, 3, 4], y: [10, 20, 30, 40], a: 2.0, out: [0, 0, 0, 0],
+}});
+
+const worker = createWorkerHandler(compiled);
 const hResp = await worker.fetch(new Request("http://edge.local/health"));
 const health = await hResp.json();
 const rResp = await worker.fetch(new Request("http://edge.local/run", {{
@@ -317,7 +348,12 @@ const rResp = await worker.fetch(new Request("http://edge.local/run", {{
   }}),
 }}));
 const runRes = await rResp.json();
-console.log(JSON.stringify({{ mjsOut: Array.from(out.out), health, runRes }}));
+console.log(JSON.stringify({{
+  mjsOut: Array.from(out.out),
+  syncOut: Array.from(syncOut.out),
+  health,
+  runRes,
+}}));
 """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script],
@@ -327,6 +363,7 @@ console.log(JSON.stringify({{ mjsOut: Array.from(out.out), health, runRes }}));
     )
     data = json.loads(proc.stdout.strip())
     assert data["mjsOut"] == [12, 24, 36, 48]
+    assert data["syncOut"] == [12, 24, 36, 48]
     assert data["health"]["status"] == "ok"
     assert data["health"]["simd128"] is True
     assert data["health"]["simdOpcodeCount"] > 0
@@ -334,7 +371,7 @@ console.log(JSON.stringify({{ mjsOut: Array.from(out.out), health, runRes }}));
 
 
 # ---------------------------------------------------------------------------
-# 3. End-to-end Edge-LLM Transformer showcase + Cloudflare Worker test
+# 3. End-to-end Gen-2 i32x4.dot_i16x8_s Edge-LLM + workerd + Showdown tests
 # ---------------------------------------------------------------------------
 
 
@@ -342,71 +379,99 @@ console.log(JSON.stringify({{ mjsOut: Array.from(out.out), health, runRes }}));
     not (HAS_TOOLCHAIN and HAS_NODE),
     reason="Requires wasm32 toolchain and Node.js",
 )
-def test_edge_llm_q4_q8_and_full_transformer_worker(tmp_path: Path) -> None:
+def test_edge_llm_gen2_i32x4_dot_and_full_transformer_worker(tmp_path: Path) -> None:
     from examples import wasm_edge_llm as llm
 
-    # 1. Zero REFUTED obligations across all 7 kernels & schedules
+    # 1. Zero REFUTED obligations across all 10 kernels & schedules
     v_counts = llm.verification_summary()
     assert v_counts.get("REFUTED", 0) == 0
     assert v_counts.get("DECIDED", 0) > 0
 
-    # 2. Single bundled .wasm binary < 20 KB with real SIMD128 v128 ops
-    mod = llm.compile_edge_llm_wasm(simd128=True, fast_math=True)
-    assert mod.size_bytes < 20_000
-    assert mod.simd_opcode_count > 100
-    assert set(mod.exports) == {
+    # 2. Gen-2 standalone .wasm binary < 15 KB with real i32x4.dot_i16x8_s ops!
+    mod_gen2 = llm.compile_edge_llm_wasm(
+        simd128=True, fast_math=True, include_gen1=False
+    )
+    assert mod_gen2.size_bytes < 15_000
+    assert mod_gen2.simd_opcode_count > 300
+    assert mod_gen2.simd_opcode_breakdown.get("i32x4.dot_i16x8_s", 0) >= 32
+    assert {
         "rmsnorm",
         "apply_rope",
-        "q8_gemv",
-        "q4_gemv",
+        "quantize_q8_vec",
+        "q8_q8_gemv",
+        "q4_q8_gemv",
         "swiglu_mul",
         "gqa_decode_attention",
         "residual_add",
-    }
+    } <= set(mod_gen2.exports)
 
-    # 3. Verify q4_gemv and q8_gemv individually against NumPy
+    # 3. Verify quantize_q8_vec, q4_q8_gemv, q8_q8_gemv individually vs NumPy
     rng = np.random.default_rng(9)
     w_fp = rng.standard_normal((64, 96)).astype(np.float32) * 0.2
     x = rng.standard_normal(96).astype(np.float32)
     x_blk = x.reshape(3, 32)
 
+    q_res = mod_gen2.run(
+        "quantize_q8_vec",
+        x=x_blk,
+        x_scale=np.zeros(3, dtype=np.float32),
+        x_q=np.zeros((3, 32), dtype=np.int8),
+    )
+    ref_xq, ref_xs = llm.quantize_vec_q8_0(x)
+    np.testing.assert_allclose(q_res["x_scale"], ref_xs, rtol=1e-6, atol=1e-6)
+    np.testing.assert_array_equal(q_res["x_q"], ref_xq)
+
     wq4, ws4 = llm.quantize_q4_0(w_fp)
-    out4 = mod.run(
-        "q4_gemv",
+    out4 = mod_gen2.run(
+        "q4_q8_gemv",
         w_q4=wq4,
         w_scale=ws4,
-        x=x_blk,
+        x_q=ref_xq,
+        x_scale=ref_xs,
         out=np.zeros(64, dtype=np.float32),
     )["out"]
-    ref4 = llm.dequantize_q4_0(wq4, ws4) @ x
+    ref4 = llm._np_qgemv(
+        {"w_q": wq4, "w_scale": ws4}, x, "q4", quantize_act=True
+    )
     np.testing.assert_allclose(out4, ref4, rtol=1e-4, atol=1e-4)
 
     wq8, ws8 = llm.quantize_q8_0(w_fp)
-    out8 = mod.run(
-        "q8_gemv",
+    out8 = mod_gen2.run(
+        "q8_q8_gemv",
         w_q=wq8,
         w_scale=ws8,
-        x=x_blk,
+        x_q=ref_xq,
+        x_scale=ref_xs,
         out=np.zeros(64, dtype=np.float32),
     )["out"]
-    ref8 = llm.dequantize_q8_0(wq8, ws8) @ x
+    ref8 = llm._np_qgemv(
+        {"w_q": wq8, "w_scale": ws8}, x, "q8", quantize_act=True
+    )
     np.testing.assert_allclose(out8, ref8, rtol=1e-4, atol=1e-4)
 
-    # 4. Full 2-layer Q4_0 Transformer decode in live V8 vs NumPy
+    # 4. Full 2-layer Gen-2 Q4_0xQ8_0 Transformer decode in live V8 vs NumPy
     model = llm.init_random_model(llm.LIVE_TEST_MODEL, seed=7)
     tokens = [3, 17, 42, 7]
-    ref_logits = llm.forward_numpy(model, tokens)
-    wasm_logits, _ms = llm.forward_wasm_v8(mod, model, tokens)
+    ref_logits = llm.forward_numpy(model, tokens, quantize_act=True)
+    wasm_logits, _ms = llm.forward_wasm_v8(mod_gen2, model, tokens, use_gen2=True)
     np.testing.assert_allclose(wasm_logits, ref_logits, rtol=1e-4, atol=1e-4)
     assert int(np.argmax(wasm_logits)) == int(np.argmax(ref_logits))
 
-    # 5. Exported Cloudflare Worker bundle runs live GET /health + POST /forward
-    bundle = llm.export_cloudflare_worker(tmp_path, mod, model=model)
-    assert bundle["wrangler"].exists()
-    assert bundle["worker"].exists()
+    # 5. Exported Cloudflare workerd CompiledWasm Worker bundle runs live in V8
+    bundle = llm.export_cloudflare_worker(tmp_path, mod_gen2, model=model)
+    assert 'import wasmModule from "./edge_llm.wasm";' in bundle["worker"].read_text()
+    assert 'type = "CompiledWasm"' in bundle["wrangler"].read_text()
+
     script = f"""
 import {{ readFileSync }} from "node:fs";
-import worker from {str(bundle["worker"])!r};
+import {{ createEdgeLLMWorker }} from {str(bundle["engine"])!r};
+const compiled = new WebAssembly.Module(readFileSync({str(bundle["wasm"])!r}));
+const worker = createEdgeLLMWorker(compiled, {{
+  wasmBytes: {mod_gen2.size_bytes},
+  simd128: true,
+  simdOpcodeCount: {mod_gen2.simd_opcode_count},
+  dotI16x8Count: {mod_gen2.simd_opcode_breakdown.get("i32x4.dot_i16x8_s", 0)},
+}});
 const h = await (await worker.fetch(new Request("http://edge.local/health"))).json();
 const env = {{
   WEIGHTS_BIN: readFileSync({str(bundle["weights"])!r}),
@@ -431,5 +496,28 @@ console.log(JSON.stringify({{ h, f }}));
     res = json.loads(proc.stdout.strip())
     assert res["h"]["status"] == "ok"
     assert res["h"]["simd128"] is True
+    assert res["h"]["dotI16x8Count"] >= 32
     assert res["f"]["tokensProcessed"] == len(tokens)
     assert res["f"]["nextToken"] == int(np.argmax(ref_logits))
+
+
+@pytest.mark.skipif(
+    not (HAS_TOOLCHAIN and HAS_NODE),
+    reason="Requires wasm32 toolchain and Node.js",
+)
+def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
+    """Showdown harness runs cleanly and skips missing npm competitors."""
+    from examples import bench_wasm_llm as bench
+
+    out_json = tmp_path / "showdown.json"
+    res = bench.run_showdown(deps_dir=tmp_path / "no_deps", quick=True)
+    out_json.write_text(json.dumps(res))
+    assert res["loopty_gen2_wasm_bytes"] < 15_000
+    assert res["loopty_gen2_dot_i16x8_opcodes"] >= 32
+    smol_rows = res["benchmarks"]["SmolLM2-135M (Q4_0)"]
+    by_engine = {r["engine"]: r for r in smol_rows}
+    gen2_tps = by_engine["Loopty Gen-2 SIMD128 (i32x4.dot_i16x8_s)"]["tok_per_sec"]
+    scal_tps = by_engine["Loopty Scalar Wasm (simd128=False)"]["tok_per_sec"]
+    js_tps = by_engine["Pure JS (TypedArray)"]["tok_per_sec"]
+    assert gen2_tps > scal_tps * 2.0
+    assert gen2_tps > js_tps * 3.0
