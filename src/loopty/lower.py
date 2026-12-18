@@ -5524,7 +5524,6 @@ def _statement_domains(
 
     out: list[isl.Set] = []
     start = 0
-    ragged_row_inames = {inames[row] for row in rows.values()}
     for end in ends:
         stretch = _outer_part(full, end + 1)
         # A row length whose row is not one of these loops at all is forgotten
@@ -5535,15 +5534,9 @@ def _statement_domains(
                 if rows.get(param, start) >= start or not _names_param(stretch, param)
             ],
         )
-        piece = _domain_over(stretch, inames[start : end + 1])
-        if out:
-            piece = _gist_against_outer(piece, out, ragged_row_inames)
-        out.append(piece)
+        out.append(_domain_over(stretch, inames[start : end + 1]))
         start = end + 1
-    tail = _domain_over(full, inames[start:])
-    if out:
-        tail = _gist_against_outer(tail, out, ragged_row_inames)
-    out.append(tail)
+    out.append(_domain_over(full, inames[start:]))
     return out
 
 
@@ -5555,15 +5548,18 @@ def _gist_against_outer(
     """Drop constraints from ``inner`` already implied by ``outer_domains``,
     and remove outer-loop parameters that ``inner`` no longer constrains.
 
-    When a loop nest is cut (e.g. two sibling inner loops inside a shared outer
-    prefix), an independent inner loop such as ``0 <= e < d`` no longer carries
-    redundant constraints on the outer loops, so Loopy places it as its own
-    root domain rather than branching the parent domain tree against sibling
-    reduction domains.
+    Used when an instruction references two sibling child domains under the
+    same ancestor (which would otherwise branch Loopy's domain tree): an
+    independent inner loop such as ``0 <= e < d`` no longer carries redundant
+    constraints on the outer loops, so Loopy places it as its own root domain.
     """
+    if inner.is_empty():
+        return inner
     outer_inames: list[str] = []
     context: isl.Set | None = None
     for dom in outer_domains:
+        if dom.is_empty():
+            return inner
         names = list(dom.get_var_names(isl.dim_type.set))
         outer_inames.extend(names)
         as_param = dom.move_dims(
@@ -5579,7 +5575,7 @@ def _gist_against_outer(
             context = context.align_params(as_param.get_space()).intersect(
                 as_param.align_params(context.get_space())
             )
-    if context is None:
+    if context is None or context.is_empty():
         return inner
     context = context.align_params(inner.get_space())
     gisted = inner.align_params(context.get_space()).gist_params(context)
@@ -5599,6 +5595,103 @@ def _gist_against_outer(
         if unused:
             gisted = _forget_params(gisted, unused)
     return gisted
+
+
+def _detach_branching_domains(
+    domains: list[isl.Set],
+    insns: Sequence[Any],
+    keep_params: Collection[str] = (),
+) -> list[isl.Set]:
+    """Detach independent inner domains only when an instruction branches the tree.
+
+    Loopy forbids an instruction whose ``within_inames`` reach two distinct
+    leaves of the same domain tree (``CannotBranchDomainTree``), e.g. an outer
+    nest with both a reduction domain ``j_3`` and an independent feature loop
+    ``0 <= e < d``.  Detaching *only* domains participating in such a branch
+    keeps ordinary nested inner loops (such as ``r -> j``) nested under their
+    parent domain.
+    """
+    if len(domains) < 2:
+        return domains
+    inames_list = [set(d.get_var_names(isl.dim_type.set)) for d in domains]
+    params_list = [set(d.get_var_names(isl.dim_type.param)) for d in domains]
+
+    # Mirror Loopy's exact parent-per-domain rule on the already-nested list.
+    parent: list[int | None] = [None] * len(domains)
+    for k in range(len(domains)):
+        p: int | None = None
+        for i in range(k - 1, -1, -1):
+            if inames_list[i] & params_list[k]:
+                p = i
+                break
+        parent[k] = p
+
+    def ancestors(k: int) -> list[int]:
+        path: list[int] = [k]
+        cur = parent[k]
+        while cur is not None and cur not in path:
+            path.append(cur)
+            cur = parent[cur]
+        return path
+
+    home: dict[str, int] = {}
+    for idx, names in enumerate(inames_list):
+        for name in names:
+            home.setdefault(name, idx)
+
+    branching: set[int] = set()
+    for insn in insns:
+        used_inames = set(insn.within_inames) | set(insn.reduction_inames())
+        dom_idxs = {home[name] for name in used_inames if name in home}
+        if len(dom_idxs) < 2:
+            continue
+        root_to_paths: dict[int, list[list[int]]] = {}
+        for idx in dom_idxs:
+            path = ancestors(idx)
+            root_to_paths.setdefault(path[-1], []).append(path)
+        for paths in root_to_paths.values():
+            if len(paths) < 2:
+                continue
+            for i, pi in enumerate(paths):
+                si = set(pi)
+                for pj in paths[i + 1 :]:
+                    sj = set(pj)
+                    if not (si <= sj or sj <= si):
+                        # Neither is an ancestor of the other: mark both
+                        # diverging branches up to their lowest common ancestor.
+                        for node in pi:
+                            if node in sj:
+                                break
+                            branching.add(node)
+                        for node in pj:
+                            if node in si:
+                                break
+                            branching.add(node)
+
+    if not branching:
+        return domains
+
+    ragged_params = set(keep_params)
+    updated = list(domains)
+    changed = False
+    for idx in sorted(branching):
+        if params_list[idx] & ragged_params:
+            continue
+        anc_idxs = ancestors(idx)[1:]
+        if not anc_idxs:
+            continue
+        outer = [domains[a] for a in reversed(anc_idxs)]
+        detached = _gist_against_outer(domains[idx], outer)
+        if detached is not domains[idx] and (
+            detached.get_var_names(isl.dim_type.param)
+            != domains[idx].get_var_names(isl.dim_type.param)
+            or not detached.align_params(domains[idx].get_space()).is_equal(
+                domains[idx].align_params(detached.get_space())
+            )
+        ):
+            updated[idx] = detached
+            changed = True
+    return _nest_domains(updated) if changed else domains
 
 
 def _refuse_redefined_inames(domains: Sequence[isl.Set], term: Term) -> None:
@@ -6388,6 +6481,7 @@ def lower_generic(
 
     insns = _hoist_lets(insns, term, builder, insn_ids, own_domains, sum_statements)
     merged = _nest_domains(_merge_domains(domains))
+    merged = _detach_branching_domains(merged, insns, set(ragged_bounds))
     _refuse_redefined_inames(merged, term)
     insns = _restore_narrower_domains(insns, own_domains, merged)
     called = _called_functions(term)
