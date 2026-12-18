@@ -66,9 +66,19 @@ ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
 KERNELS = ROOT / "tests" / "kernels"
 
+#: Driver/benchmark scripts in ``examples/`` that import kernels from other
+#: example modules rather than defining their own ``@kernel`` / ``@program``.
+_DRIVER_EXAMPLES = frozenset({"bench_attention.py"})
+
+
 def _files(*directories: Path) -> list[Path]:
-    """The ``.py`` files of ``directories``."""
-    return [path for where in directories for path in sorted(where.glob("*.py"))]
+    """The ``.py`` files of ``directories`` that define kernels or programs."""
+    return [
+        path
+        for where in directories
+        for path in sorted(where.glob("*.py"))
+        if not (where == EXAMPLES and path.name in _DRIVER_EXAMPLES)
+    ]
 
 
 @pytest.fixture

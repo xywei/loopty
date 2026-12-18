@@ -63,6 +63,7 @@ _EXPORTS = {
     "DType": "loopty.specialize",
     "Dim": "lanky.terms",
     "Distinct": "loopty.idx",
+    "DoubleBufferedStream": "loopty.launches",
     "Fin": "loopty.idx",
     "IllegalCast": "loopty.schedule",
     "IllegalRewrite": "loopty.rewriting",
@@ -110,6 +111,7 @@ _EXPORTS = {
     "running_max": "loopty.streaming",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
+    "stream_batches": "loopty.launches",
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
@@ -136,6 +138,7 @@ __all__ = [
     "DType",
     "Dim",
     "Distinct",
+    "DoubleBufferedStream",
     "Fin",
     "IllegalCast",
     "IllegalRewrite",
@@ -184,6 +187,7 @@ __all__ = [
     "running_max",
     "scope",
     "scratch",
+    "stream_batches",
     "table",
     "tested",
     "trace",
@@ -256,7 +260,12 @@ if TYPE_CHECKING:
     from loopty.domain import Sigma, Where, declare_domain, domain_product
     from loopty.handles import scope
     from loopty.kernel import Kernel, Program, kernel, program
-    from loopty.launches import LaunchPlan, launch_plan
+    from loopty.launches import (
+        DoubleBufferedStream,
+        LaunchPlan,
+        launch_plan,
+        stream_batches,
+    )
     from loopty.layout import layout
     from loopty.library import library
     from loopty.math import let
