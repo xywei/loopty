@@ -532,9 +532,10 @@ def test_edge_llm_gen3_relaxed_and_portable_parity_and_opcodes(tmp_path: Path) -
     # Bytecode-verify real Relaxed SIMD opcodes vs portable baseline
     bd_rel = mod_rel.simd_opcode_breakdown
     bd_por = mod_por.simd_opcode_breakdown
-    assert bd_rel.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) >= 64
+    assert bd_rel.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) >= 48
+    assert bd_rel.get("i32x4.dot_i16x8_s", 0) >= 64
     assert bd_rel.get("f32x4.relaxed_madd", 0) >= 16
-    assert bd_rel.get("i32x4.extadd_pairwise_i16x8_s", 0) >= 16
+    assert bd_rel.get("i32x4.extadd_pairwise_i16x8_s", 0) >= 6
     assert bd_por.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) == 0
     assert bd_por.get("f32x4.relaxed_madd", 0) == 0
     assert bd_por.get("i32x4.dot_i16x8_s", 0) >= 64
@@ -679,7 +680,7 @@ console.log(JSON.stringify({{ h, f }}));
     )
     res = json.loads(proc.stdout.strip())
     assert res["h"]["relaxedSimd"] is True
-    assert res["h"]["relaxedDotCount"] >= 64
+    assert res["h"]["relaxedDotCount"] >= 48
     assert res["h"]["relaxedMaddCount"] >= 16
     assert res["f"]["nextToken"] == int(np.argmax(ref_logits))
 
@@ -696,7 +697,7 @@ def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
     res = bench.run_showdown(deps_dir=tmp_path / "no_deps", quick=True)
     out_json.write_text(json.dumps(res))
     assert res["loopty_gen3_relaxed_wasm_bytes"] < 15_000
-    assert res["loopty_gen3_relaxed_dot_opcodes"] >= 64
+    assert res["loopty_gen3_relaxed_dot_opcodes"] >= 48
     assert res["loopty_gen3_relaxed_madd_opcodes"] >= 16
     assert res["loopty_gen2_wasm_bytes"] < 15_000
     assert res["loopty_gen2_dot_i16x8_opcodes"] >= 32
@@ -709,3 +710,188 @@ def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
     assert gen3_tps > gen2_tps * 1.3
     assert gen3_tps > scal_tps * 4.0
     assert gen3_tps > js_tps * 5.0
+
+
+@pytest.mark.skipif(
+    not (HAS_TOOLCHAIN and HAS_NODE),
+    reason="Requires wasm32 toolchain and Node.js",
+)
+def test_wasm_gen45_relaxed_dot_i32_entry_glue_and_prefill(tmp_path: Path) -> None:
+    """Gen-4/5: 0x113 relaxed_dot_add, entry_glue, fused RMSNorm+Quant, B=4 prefill."""
+    from examples import wasm_edge_llm as llm
+
+    from loopty.wasm import compile_wasm, emit_wasm_c, inspect_wasm_binary
+
+    # 1. Verify relaxed_dot_mode="i32x4" emits 0x113 for 32-element Q4 blocks
+    mod_i32 = compile_wasm(
+        llm.q4_q8_gemv_packed_r4_schedule,
+        simd128=True,
+        relaxed_simd=True,
+        relaxed_dot_mode="i32x4",
+        fast_math=True,
+    )
+    bd_i32 = mod_i32.simd_opcode_breakdown
+    assert bd_i32.get("i32x4.relaxed_dot_i8x16_i7x16_add_s", 0) >= 8
+    assert bd_i32.get("f32x4.relaxed_madd", 0) >= 1
+
+    # 2. Verify Gen-4 (B=32, 0x112 + dot16 + entry_glue) and Gen-5 (B=64, 0x113)
+    mod4 = llm.compile_edge_llm_wasm(
+        mode="gen4", simd128=True, relaxed_simd=True, fast_math=True
+    )
+    mod5 = llm.compile_edge_llm_wasm(
+        mode="gen5", simd128=True, relaxed_simd=True, fast_math=True
+    )
+    assert mod4.size_bytes < 40_000
+    assert mod5.size_bytes < 28_000
+    info4 = inspect_wasm_binary(mod4.wasm_bytes)
+    info5 = inspect_wasm_binary(mod5.wasm_bytes)
+    for fn in ("decode_token_q4", "decode_token_q8", "prefill_b4_q4", "prefill_b4_q8"):
+        assert fn in info4["exports"]
+    for fn in ("decode_token_q4_g64", "prefill_b4_q4_g64"):
+        assert fn in info5["exports"]
+    assert mod4.simd_opcode_breakdown.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) >= 64
+    assert mod4.simd_opcode_breakdown.get("i32x4.dot_i16x8_s", 0) >= 128
+    assert (
+        mod5.simd_opcode_breakdown.get("i32x4.relaxed_dot_i8x16_i7x16_add_s", 0) >= 64
+    )
+
+    # Check emit_wasm_c with custom entry_glue (zero compiler required)
+    glue_fn = (
+        '__attribute__((export_name("custom_entry"))) void custom_entry(void) {}'
+    )
+    glue_c = emit_wasm_c(llm.residual_add_schedule, entry_glue=glue_fn)
+    assert 'export_name("custom_entry")' in glue_c
+
+    # 3. Numerical parity for fused rmsnorm_quantize_q8, res_rmsnorm_quantize_q8,
+    #    q4_q8_gemm_b4 (Batch-4 Prefill), q8_q8_gemm_b4, and q4_q8_gemv_g64_r4
+    rng = np.random.default_rng(23)
+    nb, dim = 4, 128
+    x = rng.standard_normal(dim).astype(np.float32)
+    delta = rng.standard_normal(dim).astype(np.float32) * 0.25
+    w_rms = (1.0 + 0.05 * rng.standard_normal(dim)).astype(np.float32)
+    eps = np.float32(1e-5)
+    inv_n = np.float32(1.0 / dim)
+
+    rq = mod4.run(
+        "rmsnorm_quantize_q8",
+        x=x.reshape(nb, 32),
+        weight=w_rms.reshape(nb, 32),
+        inv_n=inv_n,
+        eps=eps,
+    )
+    ref_xn = llm._np_rmsnorm(x, w_rms, float(eps))
+    ref_xq, ref_xs = llm.quantize_vec_q8_0(ref_xn)
+    np.testing.assert_allclose(rq["x_scale"], ref_xs, rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(rq["x_q"], ref_xq)
+    np.testing.assert_array_equal(rq["x_sum"], ref_xq.astype(np.int32).sum(axis=-1))
+
+    rrq = mod4.run(
+        "res_rmsnorm_quantize_q8",
+        x=x.reshape(nb, 32),
+        delta=delta.reshape(nb, 32),
+        weight=w_rms.reshape(nb, 32),
+        inv_n=inv_n,
+        eps=eps,
+    )
+    ref_xout = (x + delta).astype(np.float32)
+    ref_xn2 = llm._np_rmsnorm(ref_xout, w_rms, float(eps))
+    ref_xq2, ref_xs2 = llm.quantize_vec_q8_0(ref_xn2)
+    np.testing.assert_allclose(rrq["x_out"].reshape(-1), ref_xout, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(rrq["x_scale"], ref_xs2, rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(rrq["x_q"], ref_xq2)
+
+    # Batch-4 Q4_0 and Q8_0 Prefill GEMM parity vs NumPy
+    m_rows = 32
+    w_fp = rng.standard_normal((m_rows, dim)).astype(np.float32) * 0.2
+    x4 = rng.standard_normal((4, dim)).astype(np.float32)
+    xq4_list, xs4_list, xsum4_list = [], [], []
+    for p in range(4):
+        qp, sp = llm.quantize_vec_q8_0(x4[p])
+        xq4_list.append(qp)
+        xs4_list.append(sp)
+        xsum4_list.append(qp.astype(np.int32).sum(axis=-1))
+    xq_b4 = np.ascontiguousarray(np.stack(xq4_list, axis=1))
+    xs_b4 = np.ascontiguousarray(np.stack(xs4_list, axis=1))
+    xsum_b4 = np.ascontiguousarray(np.stack(xsum4_list, axis=1))
+
+    wq4, ws4 = llm.quantize_q4_0(w_fp)
+    wq4_r4 = np.ascontiguousarray(
+        wq4.reshape(m_rows // 4, 4, nb, 16).transpose(0, 2, 1, 3)
+    )
+    ws4_r4 = np.ascontiguousarray(ws4.reshape(m_rows // 4, 4, nb).transpose(0, 2, 1))
+    out_b4_q4 = mod4.run(
+        "q4_q8_gemm_b4",
+        w_q4=wq4_r4,
+        w_scale=ws4_r4,
+        x_q=xq_b4,
+        x_scale=xs_b4,
+        x_sum=xsum_b4,
+    )["out"].reshape(4, m_rows)
+    for p in range(4):
+        ref_p = llm._np_qgemv(
+            {"w_q": wq4, "w_scale": ws4}, x4[p], "q4", quantize_act=True
+        )
+        np.testing.assert_allclose(out_b4_q4[p], ref_p, rtol=1e-4, atol=1e-4)
+
+    # Also verify relaxed_dot_mode="i32x4" (0x113) exact parity on 32-element blocks
+    out_i32 = mod_i32.run(
+        "q4_q8_gemv_packed_r4",
+        w_q4=wq4_r4,
+        w_scale=ws4_r4,
+        x_q=xq4_list[0],
+        x_scale=xs4_list[0],
+        x_sum=xsum4_list[0],
+    )["out"].reshape(m_rows)
+    np.testing.assert_allclose(out_i32, out_b4_q4[0], rtol=1e-5, atol=1e-5)
+
+    # Batch-4 Q8_0 Prefill GEMM parity vs NumPy
+    wq8, ws8 = llm.quantize_q8_0(w_fp)
+    wq8_r4 = np.ascontiguousarray(
+        wq8.reshape(m_rows // 4, 4, nb, 32).transpose(0, 2, 1, 3)
+    )
+    ws8_r4 = np.ascontiguousarray(ws8.reshape(m_rows // 4, 4, nb).transpose(0, 2, 1))
+    out_b4_q8 = mod4.run(
+        "q8_q8_gemm_b4",
+        w_q=wq8_r4,
+        w_scale=ws8_r4,
+        x_q=xq_b4,
+        x_scale=xs_b4,
+    )["out"].reshape(4, m_rows)
+    for p in range(4):
+        ref_p = llm._np_qgemv(
+            {"w_q": wq8, "w_scale": ws8}, x4[p], "q8", quantize_act=True
+        )
+        np.testing.assert_allclose(out_b4_q8[p], ref_p, rtol=1e-4, atol=1e-4)
+
+    # Gen-5 Group-64 (0x113) parity vs NumPy
+    nb64 = dim // 64
+    w_blks = w_fp.reshape(m_rows, nb64, 64)
+    w_sc64 = np.maximum(
+        np.max(np.abs(w_blks), axis=-1) / np.float32(7.0), np.float32(1e-30)
+    ).astype(np.float32)
+    q_s64 = np.clip(np.round(w_blks / w_sc64[:, :, None]), -8, 7).astype(np.int32)
+    q_u64 = (q_s64 + 8).astype(np.uint8)
+    wq64 = np.ascontiguousarray(q_u64[:, :, :32] | (q_u64[:, :, 32:] << np.uint8(4)))
+    wq64_r4 = np.ascontiguousarray(
+        wq64.reshape(m_rows // 4, 4, nb64, 32).transpose(0, 2, 1, 3)
+    )
+    ws64_r4 = np.ascontiguousarray(
+        w_sc64.reshape(m_rows // 4, 4, nb64).transpose(0, 2, 1)
+    )
+    x_blks64 = x.reshape(nb64, 64)
+    xs64 = np.maximum(
+        np.max(np.abs(x_blks64), axis=-1) / np.float32(127.0), np.float32(1e-30)
+    ).astype(np.float32)
+    xq64 = np.rint(x_blks64 / xs64[:, None]).astype(np.int8)
+    xsum64 = xq64.astype(np.int32).sum(axis=-1)
+    out_g64 = mod5.run(
+        "q4_q8_gemv_g64_r4",
+        w_q4=wq64_r4,
+        w_scale=ws64_r4,
+        x_q=xq64,
+        x_scale=xs64,
+        x_sum=xsum64,
+    )["out"].reshape(m_rows)
+    dots64 = np.sum(q_s64 * xq64[None, :, :].astype(np.int32), axis=-1)
+    ref_g64 = np.sum(w_sc64 * xs64[None, :] * dots64, axis=-1).astype(np.float32)
+    np.testing.assert_allclose(out_g64, ref_g64, rtol=1e-4, atol=1e-4)

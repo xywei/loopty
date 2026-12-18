@@ -54,6 +54,10 @@ from loopty.math import bit_and, exp, fmax, rint, rshift, sqrt, where
 QBLOCK = 32
 #: Packed bytes per Q4_0 block (two 4-bit weights per byte).
 Q4_BYTES = 16
+#: Elements per Gen-5 group-64 quantization block (0x113 Relaxed-SIMD dot).
+QBLOCK64 = 64
+#: Packed bytes per Q4_0 group-64 block.
+Q4_BYTES64 = 32
 #: Query heads per KV head (SmolLM2-135M: 9 query heads / 3 KV heads = 3).
 GQA_GROUP = 3
 
@@ -417,6 +421,612 @@ def residual_add(
         out[i] = x[i] + y[i]
 
 
+@kernel
+def rmsnorm_quantize_q8(
+    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    weight: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    inv_n: np.float32,
+    eps: np.float32,
+    rms_inv: Scratch[Fin[1], np.float32],
+    norm_blk: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
+    inv_s: Scratch[Fin[nb], np.float32],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_sum: Arr[Fin[nb], np.int32],
+):
+    """Gen-4 fused RMSNorm + Q8_0 activation quantization + per-block int32 sum."""
+    for k in rms_inv.dom:
+        rms_inv[k] = np.float32(1.0) / sqrt(
+            reduce_sum(x[b, j] * x[b, j] for b in x_scale.dom for j in x.dom[b])
+            * inv_n
+            + eps
+        )
+    for b, j in norm_blk.dom:
+        norm_blk[b, j] = x[b, j] * rms_inv[0] * weight[b, j]
+    for b in x_scale.dom:
+        x_scale[b] = fmax(
+            reduce_max(l_abs(norm_blk[b, j]) for j in norm_blk.dom[b])
+            / np.float32(127.0),
+            np.float32(1e-30),
+        )
+    for b in inv_s.dom:
+        inv_s[b] = np.float32(1.0) / x_scale[b]
+    for b, j in x_q.dom:
+        x_q[b, j] = np.int8(0) + rint(norm_blk[b, j] * inv_s[b])
+    for b in x_sum.dom:
+        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
+
+
+@kernel
+def res_rmsnorm_quantize_q8(
+    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    delta: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    weight: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    inv_n: np.float32,
+    eps: np.float32,
+    rms_inv: Scratch[Fin[1], np.float32],
+    norm_blk: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
+    inv_s: Scratch[Fin[nb], np.float32],
+    x_out: Arr[Fin[nb], Fin[QBLOCK], np.float32],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_sum: Arr[Fin[nb], np.int32],
+):
+    """Gen-4 fused Residual Add + RMSNorm + Q8_0 quantization + int32 block sum."""
+    for b, j in x_out.dom:
+        x_out[b, j] = x[b, j] + delta[b, j]
+    for k in rms_inv.dom:
+        rms_inv[k] = np.float32(1.0) / sqrt(
+            reduce_sum(
+                x_out[b, j] * x_out[b, j] for b in x_scale.dom for j in x_out.dom[b]
+            )
+            * inv_n
+            + eps
+        )
+    for b, j in norm_blk.dom:
+        norm_blk[b, j] = x_out[b, j] * rms_inv[0] * weight[b, j]
+    for b in x_scale.dom:
+        x_scale[b] = fmax(
+            reduce_max(l_abs(norm_blk[b, j]) for j in norm_blk.dom[b])
+            / np.float32(127.0),
+            np.float32(1e-30),
+        )
+    for b in inv_s.dom:
+        inv_s[b] = np.float32(1.0) / x_scale[b]
+    for b, j in x_q.dom:
+        x_q[b, j] = np.int8(0) + rint(norm_blk[b, j] * inv_s[b])
+    for b in x_sum.dom:
+        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
+
+
+@kernel
+def q4_q8_gemv_packed_r4(
+    w_q4: Arr[Fin[m4], Fin[nb], Fin[4], Fin[Q4_BYTES], np.uint8],
+    w_scale: Arr[Fin[m4], Fin[nb], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_sum: Arr[Fin[nb], np.int32],
+    out: Arr[Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 unified 4-row packed Q4_0 × Q8_0 GEMV (shared weights w/ prefill)."""
+    for t, r in out.dom:
+        out[t, r] = np.float32(0.0)
+    for t, b, r in w_scale.dom:
+        out[t, r] += (
+            w_scale[t, b, r]
+            * x_scale[b]
+            * (
+                reduce_sum(
+                    (np.int32(0) + bit_and(w_q4[t, b, r, j], np.uint8(15)))
+                    * (np.int32(0) + x_q[b, j])
+                    + (np.int32(0) + rshift(w_q4[t, b, r, j], np.uint8(4)))
+                    * (np.int32(0) + x_q[b, j + Q4_BYTES])
+                    for j in w_q4.dom[t, b, r]
+                )
+                - np.int32(8) * x_sum[b]
+            )
+        )
+
+
+@kernel
+def q4_q8_gate_up_swiglu_r4(
+    w_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], Fin[Q4_BYTES], np.uint8],
+    s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_sum: Arr[Fin[nb], np.int32],
+    acc: Scratch[Fin[m4], Fin[2], Fin[4], np.float32],
+    out: Arr[Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 fused 4-row Q4_0 Gate + Up projection + inline SwiGLU."""
+    for t, p, r in acc.dom:
+        acc[t, p, r] = np.float32(0.0)
+    for t, b, p, r in s_gu.dom:
+        acc[t, p, r] += (
+            s_gu[t, b, p, r]
+            * x_scale[b]
+            * (
+                reduce_sum(
+                    (np.int32(0) + bit_and(w_gu[t, b, p, r, j], np.uint8(15)))
+                    * (np.int32(0) + x_q[b, j])
+                    + (np.int32(0) + rshift(w_gu[t, b, p, r, j], np.uint8(4)))
+                    * (np.int32(0) + x_q[b, j + Q4_BYTES])
+                    for j in w_gu.dom[t, b, p, r]
+                )
+                - np.int32(8) * x_sum[b]
+            )
+        )
+    for t, r in out.dom:
+        out[t, r] = (
+            acc[t, 0, r] / (np.float32(1.0) + exp(-acc[t, 0, r]))
+        ) * acc[t, 1, r]
+
+
+@kernel
+def q8_q8_gemv_packed_r4(
+    w_q: Arr[Fin[m4], Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
+    w_scale: Arr[Fin[m4], Fin[nb], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    out: Arr[Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 4-row packed Q8_0 × Q8_0 GEMV (zero register spills on edge x86)."""
+    for t, r in out.dom:
+        out[t, r] = np.float32(0.0)
+    for t, b, r in w_scale.dom:
+        out[t, r] += (
+            w_scale[t, b, r]
+            * x_scale[b]
+            * reduce_sum(
+                (np.int32(0) + w_q[t, b, r, j]) * (np.int32(0) + x_q[b, j])
+                for j in w_q.dom[t, b, r]
+            )
+        )
+
+
+@kernel
+def q8_q8_gate_up_swiglu_r4(
+    w_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], Fin[QBLOCK], np.int8],
+    s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    acc: Scratch[Fin[m4], Fin[2], Fin[4], np.float32],
+    out: Arr[Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 fused 4-row Q8_0 Gate + Up projection + inline SwiGLU."""
+    for t, p, r in acc.dom:
+        acc[t, p, r] = np.float32(0.0)
+    for t, b, p, r in s_gu.dom:
+        acc[t, p, r] += (
+            s_gu[t, b, p, r]
+            * x_scale[b]
+            * reduce_sum(
+                (np.int32(0) + w_gu[t, b, p, r, j]) * (np.int32(0) + x_q[b, j])
+                for j in w_gu.dom[t, b, p, r]
+            )
+        )
+    for t, r in out.dom:
+        out[t, r] = (
+            acc[t, 0, r] / (np.float32(1.0) + exp(-acc[t, 0, r]))
+        ) * acc[t, 1, r]
+
+
+@kernel
+def q4_q8_gemm_b4(
+    w_q4: Arr[Fin[m4], Fin[nb], Fin[4], Fin[Q4_BYTES], np.uint8],
+    w_scale: Arr[Fin[m4], Fin[nb], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], Fin[4], np.float32],
+    x_sum: Arr[Fin[nb], Fin[4], np.int32],
+    out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 Batch-4 Prefill Q4_0 × Q8_0 GEMM (reuses each weight across 4 toks)."""
+    for t in w_scale.dom:
+        for p in out.dom:
+            for r in out.dom[p, t]:
+                out[p, t, r] = np.float32(0.0)
+    for t in w_scale.dom:
+        for b in w_scale.dom[t]:
+            for p in x_scale.dom[b]:
+                for r in w_scale.dom[t, b]:
+                    out[p, t, r] += (
+                        w_scale[t, b, r]
+                        * x_scale[b, p]
+                        * (
+                            reduce_sum(
+                                (np.int32(0) + bit_and(w_q4[t, b, r, j], np.uint8(15)))
+                                * (np.int32(0) + x_q[b, p, j])
+                                + (np.int32(0) + rshift(w_q4[t, b, r, j], np.uint8(4)))
+                                * (np.int32(0) + x_q[b, p, j + Q4_BYTES])
+                                for j in w_q4.dom[t, b, r]
+                            )
+                            - np.int32(8) * x_sum[b, p]
+                        )
+                    )
+
+
+@kernel
+def q4_q8_gate_up_swiglu_b4(
+    w_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], Fin[Q4_BYTES], np.uint8],
+    s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], Fin[4], np.float32],
+    x_sum: Arr[Fin[nb], Fin[4], np.int32],
+    acc: Scratch[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32],
+    out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 Batch-4 Prefill fused Q4_0 Gate + Up + SwiGLU."""
+    for t, k, p, r in acc.dom:
+        acc[t, k, p, r] = np.float32(0.0)
+    for t in s_gu.dom:
+        for b in s_gu.dom[t]:
+            for p in s_gu.dom[t, b]:
+                for k in x_scale.dom[b]:
+                    for r in s_gu.dom[t, b, p]:
+                        acc[t, k, p, r] += (
+                            s_gu[t, b, p, r]
+                            * x_scale[b, k]
+                            * (
+                                reduce_sum(
+                                    (
+                                        np.int32(0)
+                                        + bit_and(w_gu[t, b, p, r, j], np.uint8(15))
+                                    )
+                                    * (np.int32(0) + x_q[b, k, j])
+                                    + (
+                                        np.int32(0)
+                                        + rshift(w_gu[t, b, p, r, j], np.uint8(4))
+                                    )
+                                    * (np.int32(0) + x_q[b, k, j + Q4_BYTES])
+                                    for j in w_gu.dom[t, b, p, r]
+                                )
+                                - np.int32(8) * x_sum[b, k]
+                            )
+                        )
+    for t in s_gu.dom:
+        for k in out.dom:
+            for r in out.dom[k, t]:
+                out[k, t, r] = (
+                    acc[t, k, 0, r] / (np.float32(1.0) + exp(-acc[t, k, 0, r]))
+                ) * acc[t, k, 1, r]
+
+
+@kernel
+def q8_q8_gemm_b4(
+    w_q: Arr[Fin[m4], Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
+    w_scale: Arr[Fin[m4], Fin[nb], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], Fin[4], np.float32],
+    out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 Batch-4 Prefill Q8_0 × Q8_0 GEMM (reuses each weight across 4 toks)."""
+    for t in w_scale.dom:
+        for p in out.dom:
+            for r in out.dom[p, t]:
+                out[p, t, r] = np.float32(0.0)
+    for t in w_scale.dom:
+        for b in w_scale.dom[t]:
+            for p in x_scale.dom[b]:
+                for r in w_scale.dom[t, b]:
+                    out[p, t, r] += (
+                        w_scale[t, b, r]
+                        * x_scale[b, p]
+                        * reduce_sum(
+                            (np.int32(0) + w_q[t, b, r, j])
+                            * (np.int32(0) + x_q[b, p, j])
+                            for j in w_q.dom[t, b, r]
+                        )
+                    )
+
+
+@kernel
+def q8_q8_gate_up_swiglu_b4(
+    w_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], Fin[QBLOCK], np.int8],
+    s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
+    x_scale: Arr[Fin[nb], Fin[4], np.float32],
+    acc: Scratch[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32],
+    out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
+):
+    """Gen-4 Batch-4 Prefill fused Q8_0 Gate + Up + SwiGLU."""
+    for t, k, p, r in acc.dom:
+        acc[t, k, p, r] = np.float32(0.0)
+    for t in s_gu.dom:
+        for b in s_gu.dom[t]:
+            for p in s_gu.dom[t, b]:
+                for k in x_scale.dom[b]:
+                    for r in s_gu.dom[t, b, p]:
+                        acc[t, k, p, r] += (
+                            s_gu[t, b, p, r]
+                            * x_scale[b, k]
+                            * reduce_sum(
+                                (np.int32(0) + w_gu[t, b, p, r, j])
+                                * (np.int32(0) + x_q[b, k, j])
+                                for j in w_gu.dom[t, b, p, r]
+                            )
+                        )
+    for t in s_gu.dom:
+        for k in out.dom:
+            for r in out.dom[k, t]:
+                out[k, t, r] = (
+                    acc[t, k, 0, r] / (np.float32(1.0) + exp(-acc[t, k, 0, r]))
+                ) * acc[t, k, 1, r]
+
+
+@kernel
+def mha_decode_attention_zc(
+    q: Arr[Fin[nkv], Fin[d], np.float32],
+    k_cache: Arr[Fin[seq], Fin[nkv], Fin[d], np.float32],
+    v_cache: Arr[Fin[seq], Fin[nkv], Fin[d], np.float32],
+    inv_sqrt_d: np.float32,
+    s: Scratch[Fin[nkv], Fin[seq], np.float32],
+    m_buf: Scratch[Fin[nkv], np.float32],
+    p: Scratch[Fin[nkv], Fin[seq], np.float32],
+    l_buf: Scratch[Fin[nkv], np.float32],
+    out: Arr[Fin[nkv], Fin[d], np.float32],
+):
+    """Gen-4 zero-copy token-major ``[seq, nkv, d]`` MHA decode attention (1:1 KV)."""
+    for h, j in s.dom:
+        s[h, j] = inv_sqrt_d * reduce_sum(q[h, e] * k_cache[j, h, e] for e in q.dom[h])
+    for h in m_buf.dom:
+        if s.dom[h].size > 0:
+            m_buf[h] = reduce_max(s[h, j] for j in s.dom[h])
+    for h, j in p.dom:
+        p[h, j] = exp(s[h, j] - m_buf[h])
+    for h in l_buf.dom:
+        if p.dom[h].size > 0:
+            l_buf[h] = np.float32(1.0) / reduce_sum(p[h, j] for j in p.dom[h])
+    for h, e in out.dom:
+        out[h, e] = np.float32(0.0)
+    for h, j in p.dom:
+        for e in q.dom[h]:
+            if p.dom[h].size > 0:
+                out[h, e] += (p[h, j] * l_buf[h]) * v_cache[j, h, e]
+
+
+@kernel
+def quantize_q8_vec_sum_g64(
+    x: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
+    x_sum: Arr[Fin[nb], np.int32],
+    inv_s: Scratch[Fin[nb], np.float32],
+):
+    """Gen-5 Group-64 dynamic Q8_0 quantization + per-block int32 sum."""
+    for b in x_scale.dom:
+        x_scale[b] = fmax(
+            reduce_max(l_abs(x[b, j]) for j in x.dom[b]) / np.float32(127.0),
+            np.float32(1e-30),
+        )
+    for b in inv_s.dom:
+        inv_s[b] = np.float32(1.0) / x_scale[b]
+    for b, j in x_q.dom:
+        x_q[b, j] = np.int8(0) + rint(x[b, j] * inv_s[b])
+    for b in x_sum.dom:
+        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
+
+
+@kernel
+def rmsnorm_quantize_q8_g64(
+    x: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    weight: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    inv_n: np.float32,
+    eps: np.float32,
+    rms_inv: Scratch[Fin[1], np.float32],
+    norm_blk: Scratch[Fin[nb], Fin[QBLOCK64], np.float32],
+    inv_s: Scratch[Fin[nb], np.float32],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
+    x_sum: Arr[Fin[nb], np.int32],
+):
+    """Gen-5 Group-64 fused RMSNorm + Q8_0 activation quantization + int32 sum."""
+    for k in rms_inv.dom:
+        rms_inv[k] = np.float32(1.0) / sqrt(
+            reduce_sum(x[b, j] * x[b, j] for b in x_scale.dom for j in x.dom[b])
+            * inv_n
+            + eps
+        )
+    for b, j in norm_blk.dom:
+        norm_blk[b, j] = x[b, j] * rms_inv[0] * weight[b, j]
+    for b in x_scale.dom:
+        x_scale[b] = fmax(
+            reduce_max(l_abs(norm_blk[b, j]) for j in norm_blk.dom[b])
+            / np.float32(127.0),
+            np.float32(1e-30),
+        )
+    for b in inv_s.dom:
+        inv_s[b] = np.float32(1.0) / x_scale[b]
+    for b, j in x_q.dom:
+        x_q[b, j] = np.int8(0) + rint(norm_blk[b, j] * inv_s[b])
+    for b in x_sum.dom:
+        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
+
+
+@kernel
+def res_rmsnorm_quantize_q8_g64(
+    x: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    delta: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    weight: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    inv_n: np.float32,
+    eps: np.float32,
+    rms_inv: Scratch[Fin[1], np.float32],
+    norm_blk: Scratch[Fin[nb], Fin[QBLOCK64], np.float32],
+    inv_s: Scratch[Fin[nb], np.float32],
+    x_out: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
+    x_sum: Arr[Fin[nb], np.int32],
+):
+    """Gen-5 Group-64 fused Residual Add + RMSNorm + Q8_0 quantization + int32 sum."""
+    for b, j in x_out.dom:
+        x_out[b, j] = x[b, j] + delta[b, j]
+    for k in rms_inv.dom:
+        rms_inv[k] = np.float32(1.0) / sqrt(
+            reduce_sum(
+                x_out[b, j] * x_out[b, j] for b in x_scale.dom for j in x_out.dom[b]
+            )
+            * inv_n
+            + eps
+        )
+    for b, j in norm_blk.dom:
+        norm_blk[b, j] = x_out[b, j] * rms_inv[0] * weight[b, j]
+    for b in x_scale.dom:
+        x_scale[b] = fmax(
+            reduce_max(l_abs(norm_blk[b, j]) for j in norm_blk.dom[b])
+            / np.float32(127.0),
+            np.float32(1e-30),
+        )
+    for b in inv_s.dom:
+        inv_s[b] = np.float32(1.0) / x_scale[b]
+    for b, j in x_q.dom:
+        x_q[b, j] = np.int8(0) + rint(norm_blk[b, j] * inv_s[b])
+    for b in x_sum.dom:
+        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
+
+
+@kernel
+def q4_q8_gemv_g64_r4(
+    w_q4: Arr[Fin[m4], Fin[nb], Fin[4], Fin[Q4_BYTES64], np.uint8],
+    w_scale: Arr[Fin[m4], Fin[nb], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_sum: Arr[Fin[nb], np.int32],
+    out: Arr[Fin[m4], Fin[4], np.float32],
+):
+    """Gen-5 Group-64 4-row Q4_0 × Q8_0 GEMV (lowers to 0x113 relaxed_dot_add)."""
+    for t, r in out.dom:
+        out[t, r] = np.float32(0.0)
+    for t, b, r in w_scale.dom:
+        out[t, r] += (
+            w_scale[t, b, r]
+            * x_scale[b]
+            * (
+                reduce_sum(
+                    (np.int32(0) + bit_and(w_q4[t, b, r, j], np.uint8(15)))
+                    * (np.int32(0) + x_q[b, j])
+                    + (np.int32(0) + rshift(w_q4[t, b, r, j], np.uint8(4)))
+                    * (np.int32(0) + x_q[b, j + Q4_BYTES64])
+                    for j in w_q4.dom[t, b, r]
+                )
+                - np.int32(8) * x_sum[b]
+            )
+        )
+
+
+@kernel
+def q4_q8_gate_up_swiglu_g64_r4(
+    w_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], Fin[Q4_BYTES64], np.uint8],
+    s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
+    x_scale: Arr[Fin[nb], np.float32],
+    x_sum: Arr[Fin[nb], np.int32],
+    acc: Scratch[Fin[m4], Fin[2], Fin[4], np.float32],
+    out: Arr[Fin[m4], Fin[4], np.float32],
+):
+    """Gen-5 Group-64 fused 4-row Q4_0 Gate + Up + SwiGLU (0x113 relaxed_dot_add)."""
+    for t, p, r in acc.dom:
+        acc[t, p, r] = np.float32(0.0)
+    for t, b, p, r in s_gu.dom:
+        acc[t, p, r] += (
+            s_gu[t, b, p, r]
+            * x_scale[b]
+            * (
+                reduce_sum(
+                    (np.int32(0) + bit_and(w_gu[t, b, p, r, j], np.uint8(15)))
+                    * (np.int32(0) + x_q[b, j])
+                    + (np.int32(0) + rshift(w_gu[t, b, p, r, j], np.uint8(4)))
+                    * (np.int32(0) + x_q[b, j + Q4_BYTES64])
+                    for j in w_gu.dom[t, b, p, r]
+                )
+                - np.int32(8) * x_sum[b]
+            )
+        )
+    for t, r in out.dom:
+        out[t, r] = (
+            acc[t, 0, r] / (np.float32(1.0) + exp(-acc[t, 0, r]))
+        ) * acc[t, 1, r]
+
+
+@kernel
+def q4_q8_gemm_b4_g64(
+    w_q4: Arr[Fin[m4], Fin[nb], Fin[4], Fin[Q4_BYTES64], np.uint8],
+    w_scale: Arr[Fin[m4], Fin[nb], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK64], np.int8],
+    x_scale: Arr[Fin[nb], Fin[4], np.float32],
+    x_sum: Arr[Fin[nb], Fin[4], np.int32],
+    out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
+):
+    """Gen-5 Group-64 Batch-4 Prefill Q4_0 × Q8_0 GEMM (0x113 relaxed_dot_add)."""
+    for t in w_scale.dom:
+        for p in out.dom:
+            for r in out.dom[p, t]:
+                out[p, t, r] = np.float32(0.0)
+    for t in w_scale.dom:
+        for b in w_scale.dom[t]:
+            for p in x_scale.dom[b]:
+                for r in w_scale.dom[t, b]:
+                    out[p, t, r] += (
+                        w_scale[t, b, r]
+                        * x_scale[b, p]
+                        * (
+                            reduce_sum(
+                                (np.int32(0) + bit_and(w_q4[t, b, r, j], np.uint8(15)))
+                                * (np.int32(0) + x_q[b, p, j])
+                                + (np.int32(0) + rshift(w_q4[t, b, r, j], np.uint8(4)))
+                                * (np.int32(0) + x_q[b, p, j + Q4_BYTES64])
+                                for j in w_q4.dom[t, b, r]
+                            )
+                            - np.int32(8) * x_sum[b, p]
+                        )
+                    )
+
+
+@kernel
+def q4_q8_gate_up_swiglu_b4_g64(
+    w_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], Fin[Q4_BYTES64], np.uint8],
+    s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
+    x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK64], np.int8],
+    x_scale: Arr[Fin[nb], Fin[4], np.float32],
+    x_sum: Arr[Fin[nb], Fin[4], np.int32],
+    acc: Scratch[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32],
+    out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
+):
+    """Gen-5 Group-64 Batch-4 Prefill fused Q4_0 Gate + Up + SwiGLU."""
+    for t, k, p, r in acc.dom:
+        acc[t, k, p, r] = np.float32(0.0)
+    for t in s_gu.dom:
+        for b in s_gu.dom[t]:
+            for p in s_gu.dom[t, b]:
+                for k in x_scale.dom[b]:
+                    for r in s_gu.dom[t, b, p]:
+                        acc[t, k, p, r] += (
+                            s_gu[t, b, p, r]
+                            * x_scale[b, k]
+                            * (
+                                reduce_sum(
+                                    (
+                                        np.int32(0)
+                                        + bit_and(w_gu[t, b, p, r, j], np.uint8(15))
+                                    )
+                                    * (np.int32(0) + x_q[b, k, j])
+                                    + (
+                                        np.int32(0)
+                                        + rshift(w_gu[t, b, p, r, j], np.uint8(4))
+                                    )
+                                    * (np.int32(0) + x_q[b, k, j + Q4_BYTES64])
+                                    for j in w_gu.dom[t, b, p, r]
+                                )
+                                - np.int32(8) * x_sum[b, k]
+                            )
+                        )
+    for t in s_gu.dom:
+        for k in out.dom:
+            for r in out.dom[k, t]:
+                out[k, t, r] = (
+                    acc[t, k, 0, r] / (np.float32(1.0) + exp(-acc[t, k, 0, r]))
+                ) * acc[t, k, 1, r]
+
+
 # }}}
 
 
@@ -513,6 +1123,179 @@ def build_schedules() -> list[Schedule]:
         .vectorize(kzc.e[2])
     )
     s_res = Schedule(residual_add, target="wasm").vectorize(residual_add.out.i)
+    # Gen-4 schedules: fused RMSNorm+Quant, Residual+RMSNorm+Quant, 4-row packed,
+    # Batch-4 Prefill GEMMs, and MHA decode attention
+    krq = rmsnorm_quantize_q8
+    s_rq = (
+        Schedule(krq, target="wasm")
+        .fuse(krq.b[1], krq.b[2], krq.b[3], krq.b[4], krq.b[5])
+        .contract(krq.norm_blk, lambda b, j: j)
+        .contract(krq.inv_s, lambda b: 0)
+        .vectorize(krq.norm_blk.j)
+        .vectorize(krq.x_q.j)
+    )
+    krrq = res_rmsnorm_quantize_q8
+    s_rrq = (
+        Schedule(krrq, target="wasm")
+        .fuse(krrq.b[2], krrq.b[3], krrq.b[4], krrq.b[5], krrq.b[6])
+        .contract(krrq.norm_blk, lambda b, j: j)
+        .contract(krrq.inv_s, lambda b: 0)
+        .vectorize(krrq.x_out.j)
+        .vectorize(krrq.norm_blk.j)
+        .vectorize(krrq.x_q.j)
+    )
+    s_q4_r4 = (
+        Schedule(q4_q8_gemv_packed_r4, target="wasm")
+        .fuse(q4_q8_gemv_packed_r4.t[0], q4_q8_gemv_packed_r4.t[1])
+        .unroll(q4_q8_gemv_packed_r4.r[0])
+        .unroll(q4_q8_gemv_packed_r4.r[1])
+    )
+    kg4r4 = q4_q8_gate_up_swiglu_r4
+    s_gu_q4_r4 = (
+        Schedule(kg4r4, target="wasm")
+        .fuse(kg4r4.t[0], kg4r4.t[1], kg4r4.t[2])
+        .unroll(kg4r4.p[0])
+        .unroll(kg4r4.r[0])
+        .unroll(kg4r4.p[1])
+        .unroll(kg4r4.r[1])
+        .unroll(kg4r4.r[2])
+    )
+    s_q8_r4 = (
+        Schedule(q8_q8_gemv_packed_r4, target="wasm")
+        .fuse(q8_q8_gemv_packed_r4.t[0], q8_q8_gemv_packed_r4.t[1])
+        .unroll(q8_q8_gemv_packed_r4.r[0])
+        .unroll(q8_q8_gemv_packed_r4.r[1])
+    )
+    kg8r4 = q8_q8_gate_up_swiglu_r4
+    s_gu_q8_r4 = (
+        Schedule(kg8r4, target="wasm")
+        .fuse(kg8r4.t[0], kg8r4.t[1], kg8r4.t[2])
+        .unroll(kg8r4.p[0])
+        .unroll(kg8r4.r[0])
+        .unroll(kg8r4.p[1])
+        .unroll(kg8r4.r[1])
+        .unroll(kg8r4.r[2])
+    )
+    kb4q4 = q4_q8_gemm_b4
+    s_b4_q4 = (
+        Schedule(kb4q4, target="wasm")
+        .fuse(kb4q4.t[0], kb4q4.t[1])
+        .unroll(kb4q4.p[0])
+        .unroll(kb4q4.r[0])
+        .unroll(kb4q4.p[1])
+        .unroll(kb4q4.r[1])
+    )
+    kgu4b4 = q4_q8_gate_up_swiglu_b4
+    s_gu_b4_q4 = (
+        Schedule(kgu4b4, target="wasm")
+        .fuse(kgu4b4.t[0], kgu4b4.t[1], kgu4b4.t[2])
+        .unroll(kgu4b4.k[0])
+        .unroll(kgu4b4.p[0])
+        .unroll(kgu4b4.r[0])
+        .unroll(kgu4b4.p[1])
+        .unroll(kgu4b4.k[1])
+        .unroll(kgu4b4.r[1])
+        .unroll(kgu4b4.k[2])
+        .unroll(kgu4b4.r[2])
+    )
+    kb4q8 = q8_q8_gemm_b4
+    s_b4_q8 = (
+        Schedule(kb4q8, target="wasm")
+        .fuse(kb4q8.t[0], kb4q8.t[1])
+        .unroll(kb4q8.p[0])
+        .unroll(kb4q8.r[0])
+        .unroll(kb4q8.p[1])
+        .unroll(kb4q8.r[1])
+    )
+    kgu8b4 = q8_q8_gate_up_swiglu_b4
+    s_gu_b4_q8 = (
+        Schedule(kgu8b4, target="wasm")
+        .fuse(kgu8b4.t[0], kgu8b4.t[1], kgu8b4.t[2])
+        .unroll(kgu8b4.k[0])
+        .unroll(kgu8b4.p[0])
+        .unroll(kgu8b4.r[0])
+        .unroll(kgu8b4.p[1])
+        .unroll(kgu8b4.k[1])
+        .unroll(kgu8b4.r[1])
+        .unroll(kgu8b4.k[2])
+        .unroll(kgu8b4.r[2])
+    )
+    kmha = mha_decode_attention_zc
+    s_mha_zc = (
+        Schedule(kmha, target="wasm")
+        .fuse(kmha.h[0], kmha.h[1], kmha.h[2], kmha.h[3], kmha.h[4], kmha.h[5])
+        .contract(kmha.s, lambda h, j: j)
+        .contract(kmha.m_buf, lambda h: 0)
+        .contract(kmha.p, lambda h, j: j)
+        .contract(kmha.l_buf, lambda h: 0)
+        .vectorize(kmha.p.j)
+        .vectorize(kmha.e[2])
+    )
+    # Gen-5 schedules: Group-64 Q4_0 lowered to 0x113 relaxed_dot_i8x16_i7x16_add_s
+    kq64 = quantize_q8_vec_sum_g64
+    s_quant_sum_g64 = (
+        Schedule(kq64, target="wasm")
+        .fuse(kq64.b[0], kq64.b[1], kq64.b[2], kq64.b[3])
+        .contract(kq64.inv_s, lambda b: 0)
+        .vectorize(kq64.x_q.j)
+    )
+    krq64 = rmsnorm_quantize_q8_g64
+    s_rq_g64 = (
+        Schedule(krq64, target="wasm")
+        .fuse(krq64.b[1], krq64.b[2], krq64.b[3], krq64.b[4], krq64.b[5])
+        .contract(krq64.norm_blk, lambda b, j: j)
+        .contract(krq64.inv_s, lambda b: 0)
+        .vectorize(krq64.norm_blk.j)
+        .vectorize(krq64.x_q.j)
+    )
+    krrq64 = res_rmsnorm_quantize_q8_g64
+    s_rrq_g64 = (
+        Schedule(krrq64, target="wasm")
+        .fuse(krrq64.b[2], krrq64.b[3], krrq64.b[4], krrq64.b[5], krrq64.b[6])
+        .contract(krrq64.norm_blk, lambda b, j: j)
+        .contract(krrq64.inv_s, lambda b: 0)
+        .vectorize(krrq64.x_out.j)
+        .vectorize(krrq64.norm_blk.j)
+        .vectorize(krrq64.x_q.j)
+    )
+    s_q4_g64_r4 = (
+        Schedule(q4_q8_gemv_g64_r4, target="wasm")
+        .fuse(q4_q8_gemv_g64_r4.t[0], q4_q8_gemv_g64_r4.t[1])
+        .unroll(q4_q8_gemv_g64_r4.r[0])
+        .unroll(q4_q8_gemv_g64_r4.r[1])
+    )
+    kg464 = q4_q8_gate_up_swiglu_g64_r4
+    s_gu_q4_g64_r4 = (
+        Schedule(kg464, target="wasm")
+        .fuse(kg464.t[0], kg464.t[1], kg464.t[2])
+        .unroll(kg464.p[0])
+        .unroll(kg464.r[0])
+        .unroll(kg464.p[1])
+        .unroll(kg464.r[1])
+        .unroll(kg464.r[2])
+    )
+    kb4g64 = q4_q8_gemm_b4_g64
+    s_b4_g64 = (
+        Schedule(kb4g64, target="wasm")
+        .fuse(kb4g64.t[0], kb4g64.t[1])
+        .unroll(kb4g64.p[0])
+        .unroll(kb4g64.r[0])
+        .unroll(kb4g64.p[1])
+        .unroll(kb4g64.r[1])
+    )
+    kgub4g64 = q4_q8_gate_up_swiglu_b4_g64
+    s_gu_b4_g64 = (
+        Schedule(kgub4g64, target="wasm")
+        .fuse(kgub4g64.t[0], kgub4g64.t[1], kgub4g64.t[2])
+        .unroll(kgub4g64.k[0])
+        .unroll(kgub4g64.p[0])
+        .unroll(kgub4g64.r[0])
+        .unroll(kgub4g64.p[1])
+        .unroll(kgub4g64.k[1])
+        .unroll(kgub4g64.r[1])
+        .unroll(kgub4g64.k[2])
+        .unroll(kgub4g64.r[2])
+    )
     return [
         s_rms,
         s_rope,
@@ -530,6 +1313,24 @@ def build_schedules() -> list[Schedule]:
         s_attn,
         s_attn_zc,
         s_res,
+        s_rq,
+        s_rrq,
+        s_q4_r4,
+        s_gu_q4_r4,
+        s_q8_r4,
+        s_gu_q8_r4,
+        s_b4_q4,
+        s_gu_b4_q4,
+        s_b4_q8,
+        s_gu_b4_q8,
+        s_mha_zc,
+        s_quant_sum_g64,
+        s_rq_g64,
+        s_rrq_g64,
+        s_q4_g64_r4,
+        s_gu_q4_g64_r4,
+        s_b4_g64,
+        s_gu_b4_g64,
     ]
 
 
@@ -551,6 +1352,24 @@ def build_schedules() -> list[Schedule]:
     gqa_decode_attention_schedule,
     gqa_decode_attention_zc_schedule,
     residual_add_schedule,
+    rmsnorm_quantize_q8_schedule,
+    res_rmsnorm_quantize_q8_schedule,
+    q4_q8_gemv_packed_r4_schedule,
+    q4_q8_gate_up_swiglu_r4_schedule,
+    q8_q8_gemv_packed_r4_schedule,
+    q8_q8_gate_up_swiglu_r4_schedule,
+    q4_q8_gemm_b4_schedule,
+    q4_q8_gate_up_swiglu_b4_schedule,
+    q8_q8_gemm_b4_schedule,
+    q8_q8_gate_up_swiglu_b4_schedule,
+    mha_decode_attention_zc_schedule,
+    quantize_q8_vec_sum_g64_schedule,
+    rmsnorm_quantize_q8_g64_schedule,
+    res_rmsnorm_quantize_q8_g64_schedule,
+    q4_q8_gemv_g64_r4_schedule,
+    q4_q8_gate_up_swiglu_g64_r4_schedule,
+    q4_q8_gemm_b4_g64_schedule,
+    q4_q8_gate_up_swiglu_b4_g64_schedule,
 ) = build_schedules()
 
 ALL_KERNELS = (
@@ -570,6 +1389,24 @@ ALL_KERNELS = (
     gqa_decode_attention,
     gqa_decode_attention_zc,
     residual_add,
+    rmsnorm_quantize_q8,
+    res_rmsnorm_quantize_q8,
+    q4_q8_gemv_packed_r4,
+    q4_q8_gate_up_swiglu_r4,
+    q8_q8_gemv_packed_r4,
+    q8_q8_gate_up_swiglu_r4,
+    q4_q8_gemm_b4,
+    q4_q8_gate_up_swiglu_b4,
+    q8_q8_gemm_b4,
+    q8_q8_gate_up_swiglu_b4,
+    mha_decode_attention_zc,
+    quantize_q8_vec_sum_g64,
+    rmsnorm_quantize_q8_g64,
+    res_rmsnorm_quantize_q8_g64,
+    q4_q8_gemv_g64_r4,
+    q4_q8_gate_up_swiglu_g64_r4,
+    q4_q8_gemm_b4_g64,
+    q4_q8_gate_up_swiglu_b4_g64,
 )
 ALL_SCHEDULES = (
     rmsnorm_schedule,
@@ -588,6 +1425,24 @@ ALL_SCHEDULES = (
     gqa_decode_attention_schedule,
     gqa_decode_attention_zc_schedule,
     residual_add_schedule,
+    rmsnorm_quantize_q8_schedule,
+    res_rmsnorm_quantize_q8_schedule,
+    q4_q8_gemv_packed_r4_schedule,
+    q4_q8_gate_up_swiglu_r4_schedule,
+    q8_q8_gemv_packed_r4_schedule,
+    q8_q8_gate_up_swiglu_r4_schedule,
+    q4_q8_gemm_b4_schedule,
+    q4_q8_gate_up_swiglu_b4_schedule,
+    q8_q8_gemm_b4_schedule,
+    q8_q8_gate_up_swiglu_b4_schedule,
+    mha_decode_attention_zc_schedule,
+    quantize_q8_vec_sum_g64_schedule,
+    rmsnorm_quantize_q8_g64_schedule,
+    res_rmsnorm_quantize_q8_g64_schedule,
+    q4_q8_gemv_g64_r4_schedule,
+    q4_q8_gate_up_swiglu_g64_r4_schedule,
+    q4_q8_gemm_b4_g64_schedule,
+    q4_q8_gate_up_swiglu_b4_g64_schedule,
 )
 
 GEN2_SCHEDULES = (
@@ -613,6 +1468,671 @@ GEN3_SCHEDULES = (
     residual_add_schedule,
 )
 
+GEN4_SCHEDULES = (
+    apply_rope_schedule := rope_schedule,
+    quantize_q8_vec_sum_schedule,
+    rmsnorm_quantize_q8_schedule,
+    res_rmsnorm_quantize_q8_schedule,
+    q4_q8_gemv_packed_r4_schedule,
+    q4_q8_gate_up_swiglu_r4_schedule,
+    q8_q8_gemv_packed_r4_schedule,
+    q8_q8_gate_up_swiglu_r4_schedule,
+    q4_q8_gemm_b4_schedule,
+    q4_q8_gate_up_swiglu_b4_schedule,
+    q8_q8_gemm_b4_schedule,
+    q8_q8_gate_up_swiglu_b4_schedule,
+    gqa_decode_attention_zc_schedule,
+    mha_decode_attention_zc_schedule,
+    residual_add_schedule,
+)
+
+GEN5_SCHEDULES = (
+    rope_schedule,
+    quantize_q8_vec_sum_g64_schedule,
+    rmsnorm_quantize_q8_g64_schedule,
+    res_rmsnorm_quantize_q8_g64_schedule,
+    q4_q8_gemv_g64_r4_schedule,
+    q4_q8_gate_up_swiglu_g64_r4_schedule,
+    q4_q8_gemm_b4_g64_schedule,
+    q4_q8_gate_up_swiglu_b4_g64_schedule,
+    gqa_decode_attention_zc_schedule,
+    mha_decode_attention_zc_schedule,
+    residual_add_schedule,
+)
+
+
+GEN4_ENTRY_GLUE = r"""
+static inline void loopty_scatter_q8_b4(
+    int32_t nb, int32_t p,
+    int8_t const *__restrict__ src_q,
+    float const *__restrict__ src_s,
+    int32_t const *__restrict__ src_sum,
+    int8_t *__restrict__ dst_q,
+    float *__restrict__ dst_s,
+    int32_t *__restrict__ dst_sum) {
+  for (int32_t b = 0; b < nb; ++b) {
+    __builtin_memcpy(dst_q + (b * 4 + p) * 32, src_q + b * 32, 32);
+    dst_s[b * 4 + p] = src_s[b];
+    dst_sum[b * 4 + p] = src_sum[b];
+  }
+}
+
+static inline int32_t loopty_argmax_f32(float const *__restrict__ v, int32_t n) {
+  int32_t best = 0;
+  float best_v = v[0];
+  for (int32_t i = 1; i < n; ++i) {
+    if (v[i] > best_v) {
+      best_v = v[i];
+      best = i;
+    }
+  }
+  return best;
+}
+
+static inline void loopty_attn_dispatch(
+    int32_t is_gqa3, int32_t hd, int32_t nkv, int32_t seq,
+    float const *q, float const *kc, float const *vc,
+    float inv_sqrt_d, float *out) {
+  if (is_gqa3) {
+    gqa_decode_attention_zc(hd, nkv, seq, q, kc, vc, inv_sqrt_d, out);
+  } else {
+    mha_decode_attention_zc(hd, nkv, seq, q, kc, vc, inv_sqrt_d, out);
+  }
+}
+
+__attribute__((export_name("decode_token_q4")))
+int32_t decode_token_q4(
+    int32_t token_id, int32_t pos, int32_t n_layers_run, int32_t run_lm_head,
+    int32_t const *__restrict__ cfg, float eps,
+    int32_t const *__restrict__ ws, int32_t const *__restrict__ layers) {
+  int32_t dim = cfg[1], hidden = cfg[2], nh = cfg[3], nkv = cfg[4];
+  int32_t hd = cfg[5], vocab = cfg[6], is_gqa3 = cfg[7];
+  int32_t kv_dim = nkv * hd, hd2 = hd >> 1, seq = pos + 1;
+  int32_t nb_d = dim >> 5, nb_h = hidden >> 5;
+  int32_t m4_d = dim >> 2, m4_h = hidden >> 2, m4_qkv = (dim + 2 * kv_dim) >> 2;
+  float inv_d = 1.0f / (float)dim;
+  float inv_sd = 1.0f / sqrtf((float)hd);
+
+  float const *tok_emb = (float const *)(uintptr_t)ws[0];
+  float const *final_norm = (float const *)(uintptr_t)ws[1];
+  uint8_t const *lm_q = (uint8_t const *)(uintptr_t)ws[2];
+  float const *lm_s = (float const *)(uintptr_t)ws[3];
+  float const *cos_row = (float const *)(uintptr_t)ws[4] + (size_t)pos * hd2;
+  float const *sin_row = (float const *)(uintptr_t)ws[5] + (size_t)pos * hd2;
+  float *x_a = (float *)(uintptr_t)ws[6];
+  float *x_b = (float *)(uintptr_t)ws[7];
+  int8_t *xq = (int8_t *)(uintptr_t)ws[8];
+  float *xs = (float *)(uintptr_t)ws[9];
+  int32_t *xsum = (int32_t *)(uintptr_t)ws[10];
+  float *qkv = (float *)(uintptr_t)ws[11];
+  float *q_rot = (float *)(uintptr_t)ws[12];
+  float *attn_out = (float *)(uintptr_t)ws[13];
+  float *proj_out = (float *)(uintptr_t)ws[14];
+  float *gu_acc = (float *)(uintptr_t)ws[15];
+  float *ffn = (float *)(uintptr_t)ws[16];
+  float *logits = (float *)(uintptr_t)ws[17];
+  float *rms_inv = (float *)(uintptr_t)ws[18];
+
+  __builtin_memcpy(x_a, tok_emb + (size_t)token_id * dim, (size_t)dim * 4);
+  if (n_layers_run > 0) {
+    rmsnorm_quantize_q8(
+        nb_d, x_a, (float const *)(uintptr_t)layers[0],
+        inv_d, eps, xs, xq, xsum, rms_inv);
+  }
+  for (int32_t li = 0; li < n_layers_run; ++li) {
+    int32_t const *L = layers + li * 12;
+    q4_q8_gemv_packed_r4(
+        m4_qkv, nb_d, (uint8_t const *)(uintptr_t)L[2],
+        (float const *)(uintptr_t)L[3], xq, xs, xsum, qkv);
+    float *kc = (float *)(uintptr_t)L[10];
+    float *vc = (float *)(uintptr_t)L[11];
+    apply_rope(hd2, nh, qkv, cos_row, sin_row, q_rot);
+    apply_rope(hd2, nkv, qkv + dim, cos_row, sin_row, kc + (size_t)pos * kv_dim);
+    __builtin_memcpy(vc + (size_t)pos * kv_dim, qkv + dim + kv_dim, (size_t)kv_dim * 4);
+    loopty_attn_dispatch(is_gqa3, hd, nkv, seq, q_rot, kc, vc, inv_sd, attn_out);
+    quantize_q8_vec_sum(nb_d, attn_out, xs, xq, xsum);
+    q4_q8_gemv_packed_r4(
+        m4_d, nb_d, (uint8_t const *)(uintptr_t)L[4],
+        (float const *)(uintptr_t)L[5], xq, xs, xsum, proj_out);
+    res_rmsnorm_quantize_q8(
+        nb_d, x_a, proj_out, (float const *)(uintptr_t)L[1],
+        inv_d, eps, x_b, xs, xq, xsum, rms_inv);
+    q4_q8_gate_up_swiglu_r4(
+        m4_h, nb_d, (uint8_t const *)(uintptr_t)L[6],
+        (float const *)(uintptr_t)L[7], xq, xs, xsum, ffn, gu_acc);
+    quantize_q8_vec_sum(nb_h, ffn, xs, xq, xsum);
+    q4_q8_gemv_packed_r4(
+        m4_d, nb_h, (uint8_t const *)(uintptr_t)L[8],
+        (float const *)(uintptr_t)L[9], xq, xs, xsum, proj_out);
+    float const *next_w = (li + 1 < n_layers_run)
+        ? (float const *)(uintptr_t)layers[(li + 1) * 12]
+        : final_norm;
+    res_rmsnorm_quantize_q8(
+        nb_d, x_b, proj_out, next_w, inv_d, eps, x_a, xs, xq, xsum, rms_inv);
+  }
+  if (!run_lm_head) return 0;
+  if (n_layers_run == 0) {
+    rmsnorm_quantize_q8(nb_d, x_a, final_norm, inv_d, eps, xs, xq, xsum, rms_inv);
+  }
+  q4_q8_gemv_packed_r4(vocab >> 2, nb_d, lm_q, lm_s, xq, xs, xsum, logits);
+  return loopty_argmax_f32(logits, vocab);
+}
+
+__attribute__((export_name("decode_token_q8")))
+int32_t decode_token_q8(
+    int32_t token_id, int32_t pos, int32_t n_layers_run, int32_t run_lm_head,
+    int32_t const *__restrict__ cfg, float eps,
+    int32_t const *__restrict__ ws, int32_t const *__restrict__ layers) {
+  int32_t dim = cfg[1], hidden = cfg[2], nh = cfg[3], nkv = cfg[4];
+  int32_t hd = cfg[5], vocab = cfg[6], is_gqa3 = cfg[7];
+  int32_t kv_dim = nkv * hd, hd2 = hd >> 1, seq = pos + 1;
+  int32_t nb_d = dim >> 5, nb_h = hidden >> 5;
+  int32_t m4_d = dim >> 2, m4_h = hidden >> 2, m4_qkv = (dim + 2 * kv_dim) >> 2;
+  float inv_d = 1.0f / (float)dim;
+  float inv_sd = 1.0f / sqrtf((float)hd);
+
+  float const *tok_emb = (float const *)(uintptr_t)ws[0];
+  float const *final_norm = (float const *)(uintptr_t)ws[1];
+  int8_t const *lm_q = (int8_t const *)(uintptr_t)ws[2];
+  float const *lm_s = (float const *)(uintptr_t)ws[3];
+  float const *cos_row = (float const *)(uintptr_t)ws[4] + (size_t)pos * hd2;
+  float const *sin_row = (float const *)(uintptr_t)ws[5] + (size_t)pos * hd2;
+  float *x_a = (float *)(uintptr_t)ws[6];
+  float *x_b = (float *)(uintptr_t)ws[7];
+  int8_t *xq = (int8_t *)(uintptr_t)ws[8];
+  float *xs = (float *)(uintptr_t)ws[9];
+  int32_t *xsum = (int32_t *)(uintptr_t)ws[10];
+  float *qkv = (float *)(uintptr_t)ws[11];
+  float *q_rot = (float *)(uintptr_t)ws[12];
+  float *attn_out = (float *)(uintptr_t)ws[13];
+  float *proj_out = (float *)(uintptr_t)ws[14];
+  float *gu_acc = (float *)(uintptr_t)ws[15];
+  float *ffn = (float *)(uintptr_t)ws[16];
+  float *logits = (float *)(uintptr_t)ws[17];
+  float *rms_inv = (float *)(uintptr_t)ws[18];
+
+  __builtin_memcpy(x_a, tok_emb + (size_t)token_id * dim, (size_t)dim * 4);
+  if (n_layers_run > 0) {
+    rmsnorm_quantize_q8(
+        nb_d, x_a, (float const *)(uintptr_t)layers[0],
+        inv_d, eps, xs, xq, xsum, rms_inv);
+  }
+  for (int32_t li = 0; li < n_layers_run; ++li) {
+    int32_t const *L = layers + li * 12;
+    q8_q8_gemv_packed_r4(
+        m4_qkv, nb_d, (int8_t const *)(uintptr_t)L[2],
+        (float const *)(uintptr_t)L[3], xq, xs, qkv);
+    float *kc = (float *)(uintptr_t)L[10];
+    float *vc = (float *)(uintptr_t)L[11];
+    apply_rope(hd2, nh, qkv, cos_row, sin_row, q_rot);
+    apply_rope(hd2, nkv, qkv + dim, cos_row, sin_row, kc + (size_t)pos * kv_dim);
+    __builtin_memcpy(vc + (size_t)pos * kv_dim, qkv + dim + kv_dim, (size_t)kv_dim * 4);
+    loopty_attn_dispatch(is_gqa3, hd, nkv, seq, q_rot, kc, vc, inv_sd, attn_out);
+    quantize_q8_vec_sum(nb_d, attn_out, xs, xq, xsum);
+    q8_q8_gemv_packed_r4(
+        m4_d, nb_d, (int8_t const *)(uintptr_t)L[4],
+        (float const *)(uintptr_t)L[5], xq, xs, proj_out);
+    res_rmsnorm_quantize_q8(
+        nb_d, x_a, proj_out, (float const *)(uintptr_t)L[1],
+        inv_d, eps, x_b, xs, xq, xsum, rms_inv);
+    q8_q8_gate_up_swiglu_r4(
+        m4_h, nb_d, (int8_t const *)(uintptr_t)L[6],
+        (float const *)(uintptr_t)L[7], xq, xs, ffn, gu_acc);
+    quantize_q8_vec_sum(nb_h, ffn, xs, xq, xsum);
+    q8_q8_gemv_packed_r4(
+        m4_d, nb_h, (int8_t const *)(uintptr_t)L[8],
+        (float const *)(uintptr_t)L[9], xq, xs, proj_out);
+    float const *next_w = (li + 1 < n_layers_run)
+        ? (float const *)(uintptr_t)layers[(li + 1) * 12]
+        : final_norm;
+    res_rmsnorm_quantize_q8(
+        nb_d, x_b, proj_out, next_w, inv_d, eps, x_a, xs, xq, xsum, rms_inv);
+  }
+  if (!run_lm_head) return 0;
+  if (n_layers_run == 0) {
+    rmsnorm_quantize_q8(nb_d, x_a, final_norm, inv_d, eps, xs, xq, xsum, rms_inv);
+  }
+  q8_q8_gemv_packed_r4(vocab >> 2, nb_d, lm_q, lm_s, xq, xs, logits);
+  return loopty_argmax_f32(logits, vocab);
+}
+
+__attribute__((export_name("prefill_b4_q4")))
+int32_t prefill_b4_q4(
+    int32_t t0, int32_t t1, int32_t t2, int32_t t3,
+    int32_t pos0, int32_t n_layers_run, int32_t run_lm_head,
+    int32_t const *__restrict__ cfg, float eps,
+    int32_t const *__restrict__ ws, int32_t const *__restrict__ layers) {
+  int32_t toks[4] = {t0, t1, t2, t3};
+  int32_t dim = cfg[1], hidden = cfg[2], nh = cfg[3], nkv = cfg[4];
+  int32_t hd = cfg[5], vocab = cfg[6], is_gqa3 = cfg[7];
+  int32_t kv_dim = nkv * hd, hd2 = hd >> 1, qkv_dim = dim + 2 * kv_dim;
+  int32_t nb_d = dim >> 5, nb_h = hidden >> 5;
+  int32_t m4_d = dim >> 2, m4_h = hidden >> 2, m4_qkv = qkv_dim >> 2;
+  float inv_d = 1.0f / (float)dim;
+  float inv_sd = 1.0f / sqrtf((float)hd);
+
+  float const *tok_emb = (float const *)(uintptr_t)ws[0];
+  float const *final_norm = (float const *)(uintptr_t)ws[1];
+  uint8_t const *lm_q = (uint8_t const *)(uintptr_t)ws[2];
+  float const *lm_s = (float const *)(uintptr_t)ws[3];
+  float const *cos_tab = (float const *)(uintptr_t)ws[4];
+  float const *sin_tab = (float const *)(uintptr_t)ws[5];
+  float *x_a = (float *)(uintptr_t)ws[6];
+  float *x_b = (float *)(uintptr_t)ws[7];
+  int8_t *xq = (int8_t *)(uintptr_t)ws[8];
+  float *xs = (float *)(uintptr_t)ws[9];
+  int32_t *xsum = (int32_t *)(uintptr_t)ws[10];
+  float *qkv = (float *)(uintptr_t)ws[11];
+  float *q_rot = (float *)(uintptr_t)ws[12];
+  float *attn_out = (float *)(uintptr_t)ws[13];
+  float *proj_out = (float *)(uintptr_t)ws[14];
+  float *gu_acc = (float *)(uintptr_t)ws[15];
+  float *ffn = (float *)(uintptr_t)ws[16];
+  float *logits = (float *)(uintptr_t)ws[17];
+  float *rms_inv = (float *)(uintptr_t)ws[18];
+  int8_t *tq = (int8_t *)(uintptr_t)ws[19];
+  float *ts = (float *)(uintptr_t)ws[20];
+  int32_t *tsum = (int32_t *)(uintptr_t)ws[21];
+
+  for (int32_t p = 0; p < 4; ++p) {
+    __builtin_memcpy(
+        x_a + (size_t)p * dim, tok_emb + (size_t)toks[p] * dim, (size_t)dim * 4);
+    if (n_layers_run > 0) {
+      rmsnorm_quantize_q8(
+          nb_d, x_a + (size_t)p * dim, (float const *)(uintptr_t)layers[0],
+          inv_d, eps, ts, tq, tsum, rms_inv);
+      loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+  }
+  for (int32_t li = 0; li < n_layers_run; ++li) {
+    int32_t const *L = layers + li * 12;
+    q4_q8_gemm_b4(
+        m4_qkv, nb_d, (uint8_t const *)(uintptr_t)L[2],
+        (float const *)(uintptr_t)L[3], xq, xs, xsum, qkv);
+    float *kc = (float *)(uintptr_t)L[10];
+    float *vc = (float *)(uintptr_t)L[11];
+    for (int32_t p = 0; p < 4; ++p) {
+      int32_t pos = pos0 + p;
+      float const *qkv_p = qkv + (size_t)p * qkv_dim;
+      float const *c_row = cos_tab + (size_t)pos * hd2;
+      float const *s_row = sin_tab + (size_t)pos * hd2;
+      apply_rope(hd2, nh, qkv_p, c_row, s_row, q_rot);
+      apply_rope(hd2, nkv, qkv_p + dim, c_row, s_row, kc + (size_t)pos * kv_dim);
+      __builtin_memcpy(
+          vc + (size_t)pos * kv_dim, qkv_p + dim + kv_dim, (size_t)kv_dim * 4);
+      loopty_attn_dispatch(
+          is_gqa3, hd, nkv, pos + 1, q_rot, kc, vc, inv_sd, attn_out + (size_t)p * dim);
+      quantize_q8_vec_sum(nb_d, attn_out + (size_t)p * dim, ts, tq, tsum);
+      loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q4_q8_gemm_b4(
+        m4_d, nb_d, (uint8_t const *)(uintptr_t)L[4],
+        (float const *)(uintptr_t)L[5], xq, xs, xsum, proj_out);
+    for (int32_t p = 0; p < 4; ++p) {
+      res_rmsnorm_quantize_q8(
+          nb_d, x_a + (size_t)p * dim, proj_out + (size_t)p * dim,
+          (float const *)(uintptr_t)L[1], inv_d, eps,
+          x_b + (size_t)p * dim, ts, tq, tsum, rms_inv);
+      loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q4_q8_gate_up_swiglu_b4(
+        m4_h, nb_d, (uint8_t const *)(uintptr_t)L[6],
+        (float const *)(uintptr_t)L[7], xq, xs, xsum, ffn, gu_acc);
+    for (int32_t p = 0; p < 4; ++p) {
+      quantize_q8_vec_sum(nb_h, ffn + (size_t)p * hidden, ts, tq, tsum);
+      loopty_scatter_q8_b4(nb_h, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q4_q8_gemm_b4(
+        m4_d, nb_h, (uint8_t const *)(uintptr_t)L[8],
+        (float const *)(uintptr_t)L[9], xq, xs, xsum, proj_out);
+    float const *next_w = (li + 1 < n_layers_run)
+        ? (float const *)(uintptr_t)layers[(li + 1) * 12]
+        : final_norm;
+    for (int32_t p = 0; p < 4; ++p) {
+      res_rmsnorm_quantize_q8(
+          nb_d, x_b + (size_t)p * dim, proj_out + (size_t)p * dim,
+          next_w, inv_d, eps, x_a + (size_t)p * dim, ts, tq, tsum, rms_inv);
+      if (li + 1 < n_layers_run) {
+        loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+      }
+    }
+  }
+  if (!run_lm_head) return 0;
+  q4_q8_gemv_packed_r4(vocab >> 2, nb_d, lm_q, lm_s, tq, ts, tsum, logits);
+  return loopty_argmax_f32(logits, vocab);
+}
+
+__attribute__((export_name("prefill_b4_q8")))
+int32_t prefill_b4_q8(
+    int32_t t0, int32_t t1, int32_t t2, int32_t t3,
+    int32_t pos0, int32_t n_layers_run, int32_t run_lm_head,
+    int32_t const *__restrict__ cfg, float eps,
+    int32_t const *__restrict__ ws, int32_t const *__restrict__ layers) {
+  int32_t toks[4] = {t0, t1, t2, t3};
+  int32_t dim = cfg[1], hidden = cfg[2], nh = cfg[3], nkv = cfg[4];
+  int32_t hd = cfg[5], vocab = cfg[6], is_gqa3 = cfg[7];
+  int32_t kv_dim = nkv * hd, hd2 = hd >> 1, qkv_dim = dim + 2 * kv_dim;
+  int32_t nb_d = dim >> 5, nb_h = hidden >> 5;
+  int32_t m4_d = dim >> 2, m4_h = hidden >> 2, m4_qkv = qkv_dim >> 2;
+  float inv_d = 1.0f / (float)dim;
+  float inv_sd = 1.0f / sqrtf((float)hd);
+
+  float const *tok_emb = (float const *)(uintptr_t)ws[0];
+  float const *final_norm = (float const *)(uintptr_t)ws[1];
+  int8_t const *lm_q = (int8_t const *)(uintptr_t)ws[2];
+  float const *lm_s = (float const *)(uintptr_t)ws[3];
+  float const *cos_tab = (float const *)(uintptr_t)ws[4];
+  float const *sin_tab = (float const *)(uintptr_t)ws[5];
+  float *x_a = (float *)(uintptr_t)ws[6];
+  float *x_b = (float *)(uintptr_t)ws[7];
+  int8_t *xq = (int8_t *)(uintptr_t)ws[8];
+  float *xs = (float *)(uintptr_t)ws[9];
+  int32_t *xsum = (int32_t *)(uintptr_t)ws[10];
+  float *qkv = (float *)(uintptr_t)ws[11];
+  float *q_rot = (float *)(uintptr_t)ws[12];
+  float *attn_out = (float *)(uintptr_t)ws[13];
+  float *proj_out = (float *)(uintptr_t)ws[14];
+  float *gu_acc = (float *)(uintptr_t)ws[15];
+  float *ffn = (float *)(uintptr_t)ws[16];
+  float *logits = (float *)(uintptr_t)ws[17];
+  float *rms_inv = (float *)(uintptr_t)ws[18];
+  int8_t *tq = (int8_t *)(uintptr_t)ws[19];
+  float *ts = (float *)(uintptr_t)ws[20];
+  int32_t *tsum = (int32_t *)(uintptr_t)ws[21];
+
+  for (int32_t p = 0; p < 4; ++p) {
+    __builtin_memcpy(
+        x_a + (size_t)p * dim, tok_emb + (size_t)toks[p] * dim, (size_t)dim * 4);
+    if (n_layers_run > 0) {
+      rmsnorm_quantize_q8(
+          nb_d, x_a + (size_t)p * dim, (float const *)(uintptr_t)layers[0],
+          inv_d, eps, ts, tq, tsum, rms_inv);
+      loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+  }
+  for (int32_t li = 0; li < n_layers_run; ++li) {
+    int32_t const *L = layers + li * 12;
+    q8_q8_gemm_b4(
+        m4_qkv, nb_d, (int8_t const *)(uintptr_t)L[2],
+        (float const *)(uintptr_t)L[3], xq, xs, qkv);
+    float *kc = (float *)(uintptr_t)L[10];
+    float *vc = (float *)(uintptr_t)L[11];
+    for (int32_t p = 0; p < 4; ++p) {
+      int32_t pos = pos0 + p;
+      float const *qkv_p = qkv + (size_t)p * qkv_dim;
+      float const *c_row = cos_tab + (size_t)pos * hd2;
+      float const *s_row = sin_tab + (size_t)pos * hd2;
+      apply_rope(hd2, nh, qkv_p, c_row, s_row, q_rot);
+      apply_rope(hd2, nkv, qkv_p + dim, c_row, s_row, kc + (size_t)pos * kv_dim);
+      __builtin_memcpy(
+          vc + (size_t)pos * kv_dim, qkv_p + dim + kv_dim, (size_t)kv_dim * 4);
+      loopty_attn_dispatch(
+          is_gqa3, hd, nkv, pos + 1, q_rot, kc, vc, inv_sd, attn_out + (size_t)p * dim);
+      quantize_q8_vec_sum(nb_d, attn_out + (size_t)p * dim, ts, tq, tsum);
+      loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q8_q8_gemm_b4(
+        m4_d, nb_d, (int8_t const *)(uintptr_t)L[4],
+        (float const *)(uintptr_t)L[5], xq, xs, proj_out);
+    for (int32_t p = 0; p < 4; ++p) {
+      res_rmsnorm_quantize_q8(
+          nb_d, x_a + (size_t)p * dim, proj_out + (size_t)p * dim,
+          (float const *)(uintptr_t)L[1], inv_d, eps,
+          x_b + (size_t)p * dim, ts, tq, tsum, rms_inv);
+      loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q8_q8_gate_up_swiglu_b4(
+        m4_h, nb_d, (int8_t const *)(uintptr_t)L[6],
+        (float const *)(uintptr_t)L[7], xq, xs, ffn, gu_acc);
+    for (int32_t p = 0; p < 4; ++p) {
+      quantize_q8_vec_sum(nb_h, ffn + (size_t)p * hidden, ts, tq, tsum);
+      loopty_scatter_q8_b4(nb_h, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q8_q8_gemm_b4(
+        m4_d, nb_h, (int8_t const *)(uintptr_t)L[8],
+        (float const *)(uintptr_t)L[9], xq, xs, proj_out);
+    float const *next_w = (li + 1 < n_layers_run)
+        ? (float const *)(uintptr_t)layers[(li + 1) * 12]
+        : final_norm;
+    for (int32_t p = 0; p < 4; ++p) {
+      res_rmsnorm_quantize_q8(
+          nb_d, x_b + (size_t)p * dim, proj_out + (size_t)p * dim,
+          next_w, inv_d, eps, x_a + (size_t)p * dim, ts, tq, tsum, rms_inv);
+      if (li + 1 < n_layers_run) {
+        loopty_scatter_q8_b4(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+      }
+    }
+  }
+  if (!run_lm_head) return 0;
+  q8_q8_gemv_packed_r4(vocab >> 2, nb_d, lm_q, lm_s, tq, ts, logits);
+  return loopty_argmax_f32(logits, vocab);
+}
+"""
+
+GEN5_ENTRY_GLUE = r"""
+static inline void loopty_scatter_q8_b4_g64(
+    int32_t nb, int32_t p,
+    int8_t const *__restrict__ src_q,
+    float const *__restrict__ src_s,
+    int32_t const *__restrict__ src_sum,
+    int8_t *__restrict__ dst_q,
+    float *__restrict__ dst_s,
+    int32_t *__restrict__ dst_sum) {
+  for (int32_t b = 0; b < nb; ++b) {
+    __builtin_memcpy(dst_q + (b * 4 + p) * 64, src_q + b * 64, 64);
+    dst_s[b * 4 + p] = src_s[b];
+    dst_sum[b * 4 + p] = src_sum[b];
+  }
+}
+
+static inline int32_t loopty_argmax_f32_g64(float const *__restrict__ v, int32_t n) {
+  int32_t best = 0;
+  float best_v = v[0];
+  for (int32_t i = 1; i < n; ++i) {
+    if (v[i] > best_v) {
+      best_v = v[i];
+      best = i;
+    }
+  }
+  return best;
+}
+
+static inline void loopty_attn_dispatch_g64(
+    int32_t is_gqa3, int32_t hd, int32_t nkv, int32_t seq,
+    float const *q, float const *kc, float const *vc,
+    float inv_sqrt_d, float *out) {
+  if (is_gqa3) {
+    gqa_decode_attention_zc(hd, nkv, seq, q, kc, vc, inv_sqrt_d, out);
+  } else {
+    mha_decode_attention_zc(hd, nkv, seq, q, kc, vc, inv_sqrt_d, out);
+  }
+}
+
+__attribute__((export_name("decode_token_q4_g64")))
+int32_t decode_token_q4_g64(
+    int32_t token_id, int32_t pos, int32_t n_layers_run, int32_t run_lm_head,
+    int32_t const *__restrict__ cfg, float eps,
+    int32_t const *__restrict__ ws, int32_t const *__restrict__ layers) {
+  int32_t dim = cfg[1], hidden = cfg[2], nh = cfg[3], nkv = cfg[4];
+  int32_t hd = cfg[5], vocab = cfg[6], is_gqa3 = cfg[7];
+  int32_t kv_dim = nkv * hd, hd2 = hd >> 1, seq = pos + 1;
+  int32_t nb_d = dim >> 6, nb_h = hidden >> 6;
+  int32_t m4_d = dim >> 2, m4_h = hidden >> 2, m4_qkv = (dim + 2 * kv_dim) >> 2;
+  float inv_d = 1.0f / (float)dim;
+  float inv_sd = 1.0f / sqrtf((float)hd);
+
+  float const *tok_emb = (float const *)(uintptr_t)ws[0];
+  float const *final_norm = (float const *)(uintptr_t)ws[1];
+  uint8_t const *lm_q = (uint8_t const *)(uintptr_t)ws[2];
+  float const *lm_s = (float const *)(uintptr_t)ws[3];
+  float const *cos_row = (float const *)(uintptr_t)ws[4] + (size_t)pos * hd2;
+  float const *sin_row = (float const *)(uintptr_t)ws[5] + (size_t)pos * hd2;
+  float *x_a = (float *)(uintptr_t)ws[6];
+  float *x_b = (float *)(uintptr_t)ws[7];
+  int8_t *xq = (int8_t *)(uintptr_t)ws[8];
+  float *xs = (float *)(uintptr_t)ws[9];
+  int32_t *xsum = (int32_t *)(uintptr_t)ws[10];
+  float *qkv = (float *)(uintptr_t)ws[11];
+  float *q_rot = (float *)(uintptr_t)ws[12];
+  float *attn_out = (float *)(uintptr_t)ws[13];
+  float *proj_out = (float *)(uintptr_t)ws[14];
+  float *gu_acc = (float *)(uintptr_t)ws[15];
+  float *ffn = (float *)(uintptr_t)ws[16];
+  float *logits = (float *)(uintptr_t)ws[17];
+  float *rms_inv = (float *)(uintptr_t)ws[18];
+
+  __builtin_memcpy(x_a, tok_emb + (size_t)token_id * dim, (size_t)dim * 4);
+  if (n_layers_run > 0) {
+    rmsnorm_quantize_q8_g64(
+        nb_d, x_a, (float const *)(uintptr_t)layers[0],
+        inv_d, eps, xs, xq, xsum, rms_inv);
+  }
+  for (int32_t li = 0; li < n_layers_run; ++li) {
+    int32_t const *L = layers + li * 12;
+    q4_q8_gemv_g64_r4(
+        m4_qkv, nb_d, (uint8_t const *)(uintptr_t)L[2],
+        (float const *)(uintptr_t)L[3], xq, xs, xsum, qkv);
+    float *kc = (float *)(uintptr_t)L[10];
+    float *vc = (float *)(uintptr_t)L[11];
+    apply_rope(hd2, nh, qkv, cos_row, sin_row, q_rot);
+    apply_rope(hd2, nkv, qkv + dim, cos_row, sin_row, kc + (size_t)pos * kv_dim);
+    __builtin_memcpy(vc + (size_t)pos * kv_dim, qkv + dim + kv_dim, (size_t)kv_dim * 4);
+    loopty_attn_dispatch_g64(is_gqa3, hd, nkv, seq, q_rot, kc, vc, inv_sd, attn_out);
+    quantize_q8_vec_sum_g64(nb_d, attn_out, xs, xq, xsum);
+    q4_q8_gemv_g64_r4(
+        m4_d, nb_d, (uint8_t const *)(uintptr_t)L[4],
+        (float const *)(uintptr_t)L[5], xq, xs, xsum, proj_out);
+    res_rmsnorm_quantize_q8_g64(
+        nb_d, x_a, proj_out, (float const *)(uintptr_t)L[1],
+        inv_d, eps, x_b, xs, xq, xsum, rms_inv);
+    q4_q8_gate_up_swiglu_g64_r4(
+        m4_h, nb_d, (uint8_t const *)(uintptr_t)L[6],
+        (float const *)(uintptr_t)L[7], xq, xs, xsum, ffn, gu_acc);
+    quantize_q8_vec_sum_g64(nb_h, ffn, xs, xq, xsum);
+    q4_q8_gemv_g64_r4(
+        m4_d, nb_h, (uint8_t const *)(uintptr_t)L[8],
+        (float const *)(uintptr_t)L[9], xq, xs, xsum, proj_out);
+    float const *next_w = (li + 1 < n_layers_run)
+        ? (float const *)(uintptr_t)layers[(li + 1) * 12]
+        : final_norm;
+    res_rmsnorm_quantize_q8_g64(
+        nb_d, x_b, proj_out, next_w, inv_d, eps, x_a, xs, xq, xsum, rms_inv);
+  }
+  if (!run_lm_head) return 0;
+  if (n_layers_run == 0) {
+    rmsnorm_quantize_q8_g64(nb_d, x_a, final_norm, inv_d, eps, xs, xq, xsum, rms_inv);
+  }
+  q4_q8_gemv_g64_r4(vocab >> 2, nb_d, lm_q, lm_s, xq, xs, xsum, logits);
+  return loopty_argmax_f32_g64(logits, vocab);
+}
+
+__attribute__((export_name("prefill_b4_q4_g64")))
+int32_t prefill_b4_q4_g64(
+    int32_t t0, int32_t t1, int32_t t2, int32_t t3,
+    int32_t pos0, int32_t n_layers_run, int32_t run_lm_head,
+    int32_t const *__restrict__ cfg, float eps,
+    int32_t const *__restrict__ ws, int32_t const *__restrict__ layers) {
+  int32_t toks[4] = {t0, t1, t2, t3};
+  int32_t dim = cfg[1], hidden = cfg[2], nh = cfg[3], nkv = cfg[4];
+  int32_t hd = cfg[5], vocab = cfg[6], is_gqa3 = cfg[7];
+  int32_t kv_dim = nkv * hd, hd2 = hd >> 1, qkv_dim = dim + 2 * kv_dim;
+  int32_t nb_d = dim >> 6, nb_h = hidden >> 6;
+  int32_t m4_d = dim >> 2, m4_h = hidden >> 2, m4_qkv = qkv_dim >> 2;
+  float inv_d = 1.0f / (float)dim;
+  float inv_sd = 1.0f / sqrtf((float)hd);
+
+  float const *tok_emb = (float const *)(uintptr_t)ws[0];
+  float const *final_norm = (float const *)(uintptr_t)ws[1];
+  uint8_t const *lm_q = (uint8_t const *)(uintptr_t)ws[2];
+  float const *lm_s = (float const *)(uintptr_t)ws[3];
+  float const *cos_tab = (float const *)(uintptr_t)ws[4];
+  float const *sin_tab = (float const *)(uintptr_t)ws[5];
+  float *x_a = (float *)(uintptr_t)ws[6];
+  float *x_b = (float *)(uintptr_t)ws[7];
+  int8_t *xq = (int8_t *)(uintptr_t)ws[8];
+  float *xs = (float *)(uintptr_t)ws[9];
+  int32_t *xsum = (int32_t *)(uintptr_t)ws[10];
+  float *qkv = (float *)(uintptr_t)ws[11];
+  float *q_rot = (float *)(uintptr_t)ws[12];
+  float *attn_out = (float *)(uintptr_t)ws[13];
+  float *proj_out = (float *)(uintptr_t)ws[14];
+  float *gu_acc = (float *)(uintptr_t)ws[15];
+  float *ffn = (float *)(uintptr_t)ws[16];
+  float *logits = (float *)(uintptr_t)ws[17];
+  float *rms_inv = (float *)(uintptr_t)ws[18];
+  int8_t *tq = (int8_t *)(uintptr_t)ws[19];
+  float *ts = (float *)(uintptr_t)ws[20];
+  int32_t *tsum = (int32_t *)(uintptr_t)ws[21];
+
+  for (int32_t p = 0; p < 4; ++p) {
+    __builtin_memcpy(
+        x_a + (size_t)p * dim, tok_emb + (size_t)toks[p] * dim, (size_t)dim * 4);
+    if (n_layers_run > 0) {
+      rmsnorm_quantize_q8_g64(
+          nb_d, x_a + (size_t)p * dim, (float const *)(uintptr_t)layers[0],
+          inv_d, eps, ts, tq, tsum, rms_inv);
+      loopty_scatter_q8_b4_g64(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+  }
+  for (int32_t li = 0; li < n_layers_run; ++li) {
+    int32_t const *L = layers + li * 12;
+    q4_q8_gemm_b4_g64(
+        m4_qkv, nb_d, (uint8_t const *)(uintptr_t)L[2],
+        (float const *)(uintptr_t)L[3], xq, xs, xsum, qkv);
+    float *kc = (float *)(uintptr_t)L[10];
+    float *vc = (float *)(uintptr_t)L[11];
+    for (int32_t p = 0; p < 4; ++p) {
+      int32_t pos = pos0 + p;
+      float const *qkv_p = qkv + (size_t)p * qkv_dim;
+      float const *c_row = cos_tab + (size_t)pos * hd2;
+      float const *s_row = sin_tab + (size_t)pos * hd2;
+      apply_rope(hd2, nh, qkv_p, c_row, s_row, q_rot);
+      apply_rope(hd2, nkv, qkv_p + dim, c_row, s_row, kc + (size_t)pos * kv_dim);
+      __builtin_memcpy(
+          vc + (size_t)pos * kv_dim, qkv_p + dim + kv_dim, (size_t)kv_dim * 4);
+      loopty_attn_dispatch_g64(
+          is_gqa3, hd, nkv, pos + 1, q_rot, kc, vc, inv_sd, attn_out + (size_t)p * dim);
+      quantize_q8_vec_sum_g64(nb_d, attn_out + (size_t)p * dim, ts, tq, tsum);
+      loopty_scatter_q8_b4_g64(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q4_q8_gemm_b4_g64(
+        m4_d, nb_d, (uint8_t const *)(uintptr_t)L[4],
+        (float const *)(uintptr_t)L[5], xq, xs, xsum, proj_out);
+    for (int32_t p = 0; p < 4; ++p) {
+      res_rmsnorm_quantize_q8_g64(
+          nb_d, x_a + (size_t)p * dim, proj_out + (size_t)p * dim,
+          (float const *)(uintptr_t)L[1], inv_d, eps,
+          x_b + (size_t)p * dim, ts, tq, tsum, rms_inv);
+      loopty_scatter_q8_b4_g64(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q4_q8_gate_up_swiglu_b4_g64(
+        m4_h, nb_d, (uint8_t const *)(uintptr_t)L[6],
+        (float const *)(uintptr_t)L[7], xq, xs, xsum, ffn, gu_acc);
+    for (int32_t p = 0; p < 4; ++p) {
+      quantize_q8_vec_sum_g64(nb_h, ffn + (size_t)p * hidden, ts, tq, tsum);
+      loopty_scatter_q8_b4_g64(nb_h, p, tq, ts, tsum, xq, xs, xsum);
+    }
+    q4_q8_gemm_b4_g64(
+        m4_d, nb_h, (uint8_t const *)(uintptr_t)L[8],
+        (float const *)(uintptr_t)L[9], xq, xs, xsum, proj_out);
+    float const *next_w = (li + 1 < n_layers_run)
+        ? (float const *)(uintptr_t)layers[(li + 1) * 12]
+        : final_norm;
+    for (int32_t p = 0; p < 4; ++p) {
+      res_rmsnorm_quantize_q8_g64(
+          nb_d, x_b + (size_t)p * dim, proj_out + (size_t)p * dim,
+          next_w, inv_d, eps, x_a + (size_t)p * dim, ts, tq, tsum, rms_inv);
+      if (li + 1 < n_layers_run) {
+        loopty_scatter_q8_b4_g64(nb_d, p, tq, ts, tsum, xq, xs, xsum);
+      }
+    }
+  }
+  if (!run_lm_head) return 0;
+  q4_q8_gemv_g64_r4(vocab >> 2, nb_d, lm_q, lm_s, tq, ts, tsum, logits);
+  return loopty_argmax_f32_g64(logits, vocab);
+}
+"""
+
 
 def compile_edge_llm_wasm(
     *,
@@ -624,12 +2144,24 @@ def compile_edge_llm_wasm(
 ) -> WasmModule:
     """Compile verified Transformer kernels into ONE standalone ``.wasm`` binary.
 
-    ``mode`` selects ``"gen3"`` (9 packed/fused roofline kernels), ``"gen2"``
-    (8 Gen-2 kernels), or ``"all"`` (all 16 kernels). When ``mode`` is omitted,
-    ``include_gen1`` selects ``"all"`` (``True``) vs ``"gen2"`` (``False``).
+    ``mode`` selects:
+    - ``"gen5"``: Group-64 Q4_0_64 (``0x113`` ``i32x4.relaxed_dot_i8x16_i7x16_add_s``)
+      + single-call in-Wasm decode & Batch-4 prefill
+    - ``"gen4"``: Unified 4-row Q4_0 + Q8_0 + fused Residual+RMSNorm+Quant +
+      single-call in-Wasm decode & Batch-4 prefill
+    - ``"gen3"``: 9 packed/fused roofline kernels
+    - ``"gen2"``: 8 Gen-2 kernels
+    - ``"all"``: all verified kernels
     """
+    glue: str | None = None
     if mode is None:
         scheds = ALL_SCHEDULES if include_gen1 else GEN2_SCHEDULES
+    elif mode == "gen5":
+        scheds = GEN5_SCHEDULES
+        glue = GEN5_ENTRY_GLUE
+    elif mode == "gen4":
+        scheds = GEN4_SCHEDULES
+        glue = GEN4_ENTRY_GLUE
     elif mode == "gen3":
         scheds = GEN3_SCHEDULES
     elif mode == "gen2":
@@ -637,12 +2169,15 @@ def compile_edge_llm_wasm(
     elif mode == "all":
         scheds = ALL_SCHEDULES
     else:
-        raise ValueError(f"unknown mode {mode!r}; expected 'gen3', 'gen2', or 'all'")
+        raise ValueError(
+            f"unknown mode {mode!r}; expected 'gen5', 'gen4', 'gen3', 'gen2', or 'all'"
+        )
     return compile_wasm_module(
         scheds,
         simd128=simd128,
         relaxed_simd=relaxed_simd if simd128 else False,
         fast_math=fast_math,
+        entry_glue=glue,
     )
 
 
