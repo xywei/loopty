@@ -973,11 +973,11 @@ def test_a_fusion_that_runs_a_dependence_backwards_is_refused_with_the_pair() ->
     ) in message
     # The refusal names the least shift that is accepted, which it checked,
     # by the handles of the loops it fuses.
-    assert message.endswith(
+    assert message.splitlines()[0].endswith(
         "fuse(burgers.flux.j, burgers.divergence.i, shift=1) runs every "
         "dependence between them forward"
     )
-    assert caught.value.fact.provenance["reason"] == message
+    assert caught.value.fact.provenance["reason"] == caught.value.summary
 
 
 def test_the_fused_loop_is_one_loop_and_agrees_with_the_native_run() -> None:
@@ -1055,7 +1055,7 @@ def test_two_loops_fuse_with_a_shift_each() -> None:
         schedule.fuse(squares.square2.j, squares.down.q)
     # Both fusions the refusal names were checked: the two loops one row
     # apart, and the rows alone, one apart, each by the loops it goes down to.
-    assert str(caught.value).endswith(
+    assert str(caught.value).splitlines()[0].endswith(
         "fuse(squares.square2.j, squares.down.q, shift=(1, 0)) runs every "
         "dependence between them forward, and so does "
         "fuse(squares.square2.i, squares.down.p, shift=1)"
@@ -1194,7 +1194,7 @@ def test_a_fusion_past_a_checked_point_is_refused_for_its_flag() -> None:
         ) in message
         assert check not in message and flag not in message
         # and the fusion that does run the check in the producer's loop
-        assert message.endswith(
+        assert message.splitlines()[0].endswith(
             "; fuse(reversed_gather.reverse_quiet.i, "
             "reversed_gather.gather.checks.idx) runs the check in "
             "reversed_gather.reverse_quiet.i, each cell as it is written"
@@ -1351,7 +1351,7 @@ def test_two_passes_fuse_on_the_element_loop_and_no_deeper() -> None:
     later = two_passes.term.stmt("along@2.S0").inames
     assert source_at[element] == sink_at[later[0]]
     assert source_at[row] > sink_at[later[1]]
-    assert str(caught.value).endswith(
+    assert str(caught.value).splitlines()[0].endswith(
         "fuse(two_passes.along[0].e, two_passes.along[1].e) runs every dependence "
         "between them forward"
     )
@@ -1502,7 +1502,7 @@ def test_a_read_isl_cannot_list_refuses_the_substitution_undecided() -> None:
     assert (fact.kind, fact.status) == ("definedness", Status.ASSUMED)
     assert fact.decided_by is None
     assert "whose index is not affine" in fact.provenance["reason"]
-    assert str(caught.value) == fact.provenance["reason"]
+    assert caught.value.summary == fact.provenance["reason"]
 
 
 def test_a_read_before_the_producer_stores_the_cell_is_refused() -> None:

@@ -632,7 +632,7 @@ def test_a_refusal_names_loops_by_their_paths_and_no_loopy_names() -> None:
         Schedule(three, sizes={"n": 16}).fuse(three.flux.j, three.divergence.i)
     message = str(caught.value)
     assert message.startswith("fuse(three.flux.j, three.divergence.i) illegal: ")
-    assert message.endswith(
+    assert message.splitlines()[0].endswith(
         "fuse(three.flux.j, three.divergence.i, shift=1) runs every dependence "
         "between them forward"
     )

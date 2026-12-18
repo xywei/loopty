@@ -113,7 +113,7 @@ def test_a_stencil_step_on_two_work_items_is_refused(plain_opencl, axis) -> None
     assert "writes u[" in message and ", read by the same statement at t=" in message
     assert "on another work item (at nt=16, nx=16, as hinted)" in message
     assert f"the loop jacobi.i on {axis} runs them on work items" in message
-    assert message.endswith(
+    assert message.splitlines()[0].endswith(
         "nothing in a kernel orders two work items through global memory"
     )
     (source_id, source), (sink_id, sink), params = caught.value.witness
@@ -123,7 +123,7 @@ def test_a_stencil_step_on_two_work_items_is_refused(plain_opencl, axis) -> None
     assert params == {"nt": 16, "nx": 16}
     fact = caught.value.fact
     assert (fact.kind, fact.status.value) == ("monotone", "refuted")
-    assert fact.provenance["reason"] == message
+    assert fact.provenance["reason"] == caught.value.summary
     assert fact.provenance["detail"] == (
         f"a raw dependence on u joins two work items of {axis}"
     )
@@ -683,7 +683,7 @@ def test_a_sum_over_the_cell_its_statement_writes_is_refused(plain_opencl):
     assert said.startswith("MissingBarrierError") and GLOBAL_BARRIER in said, said
     with pytest.raises(IllegalCast) as caught:
         schedule.tag(total_into_its_own_array.k, "l.0")
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "tag(total_into_its_own_array.k, 'l.0') illegal: a[7] = "
         "reduce_sum(a[k] for k in a.dom) "
         f"({where(total_into_its_own_array, 'a[7] =')}) reads a[7], overwritten "

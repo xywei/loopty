@@ -78,7 +78,9 @@ def test_tagging_a_dependence_carrying_iname_parallel_is_refuted_with_a_witness(
     # a term written by hand has no source text: its instances are by id
     assert message.startswith("tag(jacobi.t, 'g.0') illegal: S0[")
     assert "writes u[" in message and ", read by S0[" in message
-    assert message.endswith("scheduled earlier (at nt=8, nx=8, as hinted)")
+    assert message.splitlines()[0].endswith(
+        "scheduled earlier (at nt=8, nx=8, as hinted)"
+    )
 
     # The refusal is a refusal: nothing was committed to the schedule it was
     # asked of, which is what lets a caller try a different transformation.

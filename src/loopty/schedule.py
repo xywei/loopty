@@ -644,17 +644,118 @@ def _replaying(
 # }}}
 
 
+def _illegal_cast_fix_hint(message: str, fact: Any) -> str:
+    """Actionable one-line fix suggestion for an :class:`IllegalCast`."""
+    kind = getattr(fact, "kind", "") if fact is not None else ""
+    if kind == "exactness" or "reassociates an exact" in message:
+        return (
+            "Declare the output with Real (which defaults to 'reassoc') or "
+            "allow reassociation if floating-point reordering is acceptable."
+        )
+    if kind == "disjoint-writes" or "same cell" in message or "atomic" in message:
+        return (
+            "Serialize the conflicting loop, mark the target array with "
+            "schedule.atomic(...), or prove distinctness with Distinct[Fin[n]]."
+        )
+    if kind == "bijective" or "not a bijection" in message:
+        return (
+            "Supply a one-to-one (bijective) affine map covering every "
+            "iteration point of the statement domain."
+        )
+    if "window" in message or "contract(" in message:
+        return (
+            "Widen the contracted window (more slots) or apply contract(...) "
+            "after the loop transformation."
+        )
+    if (
+        "work item" in message
+        or "tag(" in message
+        or "on_groups(" in message
+        or "on_items(" in message
+    ):
+        return (
+            "Parallelize an independent loop (or skew/synchronize across the "
+            "dependence) instead of mapping a loop-carried dependence onto "
+            "parallel workers."
+        )
+    return (
+        "Preserve the dependence direction (for example, skew before tiling "
+        "or keep the dependent loop sequential)."
+    )
+
+
+def _format_illegal_cast(
+    message: str,
+    witness: Any,
+    fact: Any,
+    instances: tuple[str, ...],
+    fix: str | None = None,
+) -> str:
+    """Format an :class:`IllegalCast` with crisp Error / Where / Witness / Fix lines."""
+    kind = getattr(fact, "kind", "") if fact is not None else ""
+    step = message.split(" illegal:", 1)[0] if " illegal:" in message else ""
+    where_parts: list[str] = []
+    if step:
+        where_parts.append(step)
+    fact_where = getattr(fact, "where", "") if fact is not None else ""
+    if fact_where:
+        where_parts.append(str(fact_where))
+    lines = [
+        message,
+        f"Error: IllegalCast ({kind})" if kind else "Error: IllegalCast",
+    ]
+    if where_parts:
+        lines.append(f"Where: {' at '.join(where_parts)}")
+    if instances:
+        lines.append(f"Witness: {' -> '.join(instances)}")
+    elif witness is not None:
+        lines.append(f"Witness: {witness!r}")
+    lines.append(f"Fix: {fix or _illegal_cast_fix_hint(message, fact)}")
+    return "\n".join(lines)
+
+
+def _unbuildable_fix_hint(reason: str, target: str, step: str | None) -> str:
+    """Actionable one-line fix suggestion for an :class:`UnbuildableSchedule`."""
+    low = reason.lower()
+    if "ragged fiber" in low or "data-dependent" in low:
+        return (
+            "Keep the ragged loop sequential or use Schedule.parallel_reduce(...) "
+            "on a reduction binder instead of tagging the ragged axis directly."
+        )
+    if "finite constant bound" in low or "scratch array" in low:
+        return (
+            "Bound the scratch extent with a Const[...] or finite size, add "
+            "schedule.assume(...), or move it to global memory via "
+            "set_memory(..., 'global')."
+        )
+    if "omp_simd" in low:
+        return (
+            "Split the loop by a constant width >= 2 with full SIMD lanes on "
+            "target='c' before tagging 'omp_simd'."
+        )
+    if "not one basic set" in low or "ordered outside" in low:
+        return (
+            "Keep dependent inner loops inside their parent loop, or adjust "
+            "the tiling/order so the domain stays a single basic set."
+        )
+    if step:
+        return f"Inspect schedule.history and adjust or remove step {step}."
+    return f"Adjust the schedule steps for the {target} target."
+
+
 class IllegalCast(TypeError):
     """A transformation that would change the meaning of the program.
 
     ``witness`` is a ``(source_instance, sink_instance)`` pair from the isl
     oracle, and ``str()`` renders the explanation: which dependence, which two
-    instances, and which way round the new order would run them. ``fact`` is the
-    ``REFUTED`` ledger entry, carried on the exception because the schedule that
-    would have held it was never built; its ``reason`` is this message, and its
-    ``witness`` this witness when isl gave one. A substitution refused on a
-    question isl could not answer carries it ``ASSUMED`` instead (see
-    :meth:`Schedule.substitute`).
+    instances, and which way round the new order would run them, followed by
+    structured ``Error / Where / Witness / Fix`` lines. ``summary`` holds the
+    concise single-line explanation (matching ``fact.provenance['reason']``).
+    ``fact`` is the ``REFUTED`` ledger entry, carried on the exception because
+    the schedule that would have held it was never built; its ``reason`` is
+    this summary, and its ``witness`` this witness when isl gave one. A
+    substitution refused on a question isl could not answer carries it
+    ``ASSUMED`` instead (see :meth:`Schedule.substitute`).
 
     The witness names each statement by its id, as a map per statement and a
     fact's provenance do: ``(('S0', {'t': 0, 'i': 8}), ('S0', {'t': 1, 'i':
@@ -670,11 +771,15 @@ class IllegalCast(TypeError):
         witness: Any = None,
         fact: Any = None,
         instances: Sequence[str] = (),
+        fix: str | None = None,
     ) -> None:
-        super().__init__(message)
+        self.summary = message
         self.witness = witness
         self.fact = fact
         self.instances = tuple(instances)
+        super().__init__(
+            _format_illegal_cast(message, witness, fact, self.instances, fix=fix)
+        )
 
 
 class UnbuildableSchedule(TypeError):
@@ -683,15 +788,23 @@ class UnbuildableSchedule(TypeError):
     This is not an :class:`IllegalCast`: nothing about the meaning of the
     program is wrong, and the cast facts stay ``DECIDED``. What is wrong is the
     combination of the schedule and the target, so the exception carries
-    ``reason`` in the words of the limit it hits, and ``fact``, the ``REFUTED``
-    ``buildable`` entry the schedule has been carrying since the step that
-    caused it, whose ``reason`` is the same words.
+    ``reason`` in the words of the limit it hits, ``step`` naming the exact
+    schedule step that flipped ``buildable`` to ``False``, and ``fact``, the
+    ``REFUTED`` ``buildable`` entry the schedule has been carrying since the
+    step that caused it, whose ``reason`` is the same words.
     """
 
-    def __init__(self, message: str, reason: str = "", fact: Any = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        reason: str = "",
+        fact: Any = None,
+        step: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
         self.fact = fact
+        self.step = step
 
 
 # {{{ the uniform instance space
@@ -4047,8 +4160,10 @@ def _resolve_parallel_reduce_width(
             return 1
         if low == "gpu":
             return 64
+        if low == "auto":
+            return 1 if target in _C_TARGETS else 64
         raise ValueError(
-            f"{text}: device string must be 'cpu' or 'gpu', got {device!r}"
+            f"{text}: device string must be 'auto', 'cpu', or 'gpu', got {device!r}"
         )
     if device is None:
         return 1 if target in _C_TARGETS else 64
@@ -4530,6 +4645,7 @@ class Schedule:
         self._steps_at: tuple[str, ...] = ()
         self._facts: tuple[Any, ...] = ()
         self._unbuildable: str | None = None
+        self._unbuildable_step: str | None = None
         self._examples: dict[str, Any] | None = None
 
         params = set()
@@ -4620,6 +4736,10 @@ class Schedule:
             self._unbuildable = _scoped_opencl_reason(
                 self._code or self._kernel, self._term
             )
+            if self._unbuildable is not None:
+                self._unbuildable_step = (
+                    f"Schedule({self._term.name}, target={self._target!r})"
+                )
 
     # {{{ plumbing
 
@@ -5043,7 +5163,7 @@ class Schedule:
           returns :class:`~loopty.compiled.AdaptiveCompiled` and
           :meth:`launch` selects and caches portable tiles per runtime extents.
 
-        ``device`` may be ``None``, ``"auto"``, ``"cpu"``, or a
+        ``device`` may be ``None``, ``"auto"``, ``"cpu"``, ``"gpu"``, or a
         ``pyopencl.Device``, ``CommandQueue``, or ``Context``.
         ``fallback`` may be ``"shrink"`` (default) or ``"error"``.
         """
@@ -5051,10 +5171,13 @@ class Schedule:
             raise ValueError(
                 f"fallback must be 'shrink' or 'error', got {fallback!r}"
             )
-        if isinstance(device, str) and device not in ("auto", "cpu"):
-            raise ValueError(
-                f"device string must be 'auto' or 'cpu', got {device!r}"
-            )
+        if isinstance(device, str):
+            low = device.lower()
+            if low not in ("auto", "cpu", "gpu"):
+                raise ValueError(
+                    f"device string must be 'auto', 'cpu', or 'gpu', got {device!r}"
+                )
+            device = low
         if isinstance(loops, Sequence) and not isinstance(loops, str | bytes | Handle):
             loop_tuple = tuple(loops)
             if len(loop_tuple) == 0:
@@ -5113,6 +5236,8 @@ class Schedule:
 
             if ls_1d is not None:
                 wg = ls_1d
+            elif device == "gpu":
+                wg = 64
             elif is_cpu or resolved_device is None:
                 wg = 1
             else:
@@ -5227,7 +5352,7 @@ class Schedule:
             Local work-item axis number ``l.<axis>`` (default ``0``).
         device:
             Optional ``pyopencl.Device``, ``CommandQueue``, ``Context``, or
-            ``"cpu"`` / ``"gpu"`` selector used when ``width`` is ``None``.
+            ``"auto"`` / ``"cpu"`` / ``"gpu"`` selector used when ``width`` is ``None``.
         """
         from loopty.backend import ParallelReduceRequest, lower_parallel_reduce
 
@@ -5460,22 +5585,38 @@ class Schedule:
         """
         return (self._unbuildable is None, self._unbuildable or "")
 
+    @property
+    def unbuildable_step(self) -> str | None:
+        """The exact step in :attr:`history` that flipped ``buildable`` to ``False``."""
+        return self._unbuildable_step
+
     def require_buildable(self) -> None:
         """Raise :class:`UnbuildableSchedule` unless code can be generated.
 
         Called by everything that is about to ask loopy for code, so that the
-        refusal names the schedule and the limit rather than arriving as a
+        refusal names the schedule, the exact step that made it unbuildable,
+        the target limit, and a suggested fix rather than arriving as a
         ``LoopyError`` from inside code generation.
         """
         if self._unbuildable is None:
             return
-        raise UnbuildableSchedule(
-            f"{self!r} cannot be built for the {self._target} target: "
+        step = self._unbuildable_step
+        lines = [
+            f"Error: {self!r} cannot be built for the {self._target} target: "
             f"{self._unbuildable}",
+        ]
+        if step:
+            lines.append(f"Where: {step}")
+        lines.append(
+            f"Fix: {_unbuildable_fix_hint(self._unbuildable, self._target, step)}"
+        )
+        raise UnbuildableSchedule(
+            "\n".join(lines),
             reason=self._unbuildable,
             fact=next(
                 (fact for fact in self._facts if fact.kind == "buildable"), None
             ),
+            step=step,
         )
 
     def retarget(self, target: str) -> Schedule:
@@ -8230,11 +8371,15 @@ class Schedule:
                 )
             if checked is not None:
                 fixes.append(checked)
-            message = f"{exc}; " + "; ".join(fixes)
+            message = f"{exc.summary}; " + "; ".join(fixes)
             provenance = {**exc.fact.provenance, "reason": message}
             fact = dataclasses.replace(exc.fact, provenance=provenance)
             raise IllegalCast(
-                message, witness=exc.witness, fact=fact, instances=exc.instances
+                message,
+                witness=exc.witness,
+                fact=fact,
+                instances=exc.instances,
+                fix="; ".join(fixes),
             ) from None
 
     def _fused_check(self, handles: Sequence[Any], witness: Any) -> str | None:
@@ -12471,9 +12616,11 @@ class Schedule:
             and "scratch array" in self._unbuildable
         ):
             self._unbuildable = None
+            self._unbuildable_step = None
             self._facts = tuple(f for f in self._facts if f.kind != "buildable")
         elif reason is not None and reason != self._unbuildable:
             self._unbuildable = reason
+            self._unbuildable_step = text
             self._facts = (
                 *(f for f in self._facts if f.kind != "buildable"),
                 self._fact(
@@ -13177,6 +13324,12 @@ class Schedule:
                     reason = f"{tag} needs all {width} lanes in each active split block"
 
         other._unbuildable = reason
+        if reason is None:
+            other._unbuildable_step = None
+        elif reason != self._unbuildable or self._unbuildable_step is None:
+            other._unbuildable_step = text
+        else:
+            other._unbuildable_step = self._unbuildable_step
         earlier = self._facts
         if reason != self._unbuildable:
             earlier = tuple(fact for fact in earlier if fact.kind != "buildable")

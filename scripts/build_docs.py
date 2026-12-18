@@ -26,6 +26,7 @@ REPO = "https://github.com/xywei/loopty"
 GROUPS = {
     "Start": {
         "index": "Pythonic HPC",
+        "idioms": "Canonical recipes",
         "gpu": "CUDA & OpenCL reference",
         "first": "Your first computation",
         "causality": "Try parallel execution",

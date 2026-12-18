@@ -56,8 +56,9 @@ _IMPORTED_NS = time.time_ns()
 _EXPORTS = {
     "Access": "loopty.term",
     "Arr": "loopty.arr",
-    "Scratch": "loopty.arr",
     "ArrType": "loopty.term",
+    "Bool": "lanky.prelude",
+    "Complex": "lanky.prelude",
     "Const": "loopty.specialize",
     "DType": "loopty.specialize",
     "Dim": "lanky.terms",
@@ -66,14 +67,19 @@ _EXPORTS = {
     "IllegalCast": "loopty.schedule",
     "IllegalRewrite": "loopty.rewriting",
     "IllegalStreaming": "loopty.streaming",
+    "Int": "lanky.prelude",
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
+    "LaunchPlan": "loopty.launches",
+    "Nat": "lanky.prelude",
     "Program": "loopty.kernel",
     "Ragged": "loopty.arr",
+    "Real": "lanky.prelude",
     "Reduction": "loopty.term",
     "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
     "ScopedTemp": "loopty.term",
+    "Scratch": "loopty.arr",
     "Sigma": "loopty.domain",
     "Stmt": "loopty.term",
     "Table": "loopty.table",
@@ -92,6 +98,7 @@ _EXPORTS = {
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
+    "launch_plan": "loopty.launches",
     "layout": "loopty.layout",
     "let": "loopty.math",
     "library": "loopty.library",
@@ -122,6 +129,8 @@ __all__ = [
     "Access",
     "Arr",
     "ArrType",
+    "Bool",
+    "Complex",
     "Const",
     "DType",
     "Dim",
@@ -130,10 +139,14 @@ __all__ = [
     "IllegalCast",
     "IllegalRewrite",
     "IllegalStreaming",
+    "Int",
     "IslOracle",
     "Kernel",
+    "LaunchPlan",
+    "Nat",
     "Program",
     "Ragged",
+    "Real",
     "Reduction",
     "Rows",
     "Schedule",
@@ -158,6 +171,7 @@ __all__ = [
     "facts_for",
     "invalidate_checked",
     "kernel",
+    "launch_plan",
     "layout",
     "let",
     "library",
@@ -224,6 +238,7 @@ sys.modules[__name__].__class__ = _Package
 if TYPE_CHECKING:
     from typing import Annotated, TypeVar
 
+    from lanky.prelude import Bool, Complex, Int, Nat, Real
     from lanky.terms import Dim, dims
 
     from loopty.arr import (
@@ -238,6 +253,7 @@ if TYPE_CHECKING:
     from loopty.domain import Sigma, Where, declare_domain, domain_product
     from loopty.handles import scope
     from loopty.kernel import Kernel, Program, kernel, program
+    from loopty.launches import LaunchPlan, launch_plan
     from loopty.layout import layout
     from loopty.library import library
     from loopty.math import let

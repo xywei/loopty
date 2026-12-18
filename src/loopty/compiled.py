@@ -57,6 +57,7 @@ import numpy as np
 __all__ = [
     "AdaptiveCompiled",
     "Compiled",
+    "PerformanceWarning",
     "PolymorphicCompiled",
     "Prepared",
     "Rows",
@@ -64,6 +65,16 @@ __all__ = [
     "compiled_only",
     "on_a_device",
 ]
+
+
+class PerformanceWarning(UserWarning):
+    """Issued once when an OpenCL buffer triggers repeated uncached contract checks.
+
+    Pass ``checking_once=(...)`` to :meth:`~loopty.schedule.Schedule.launch` or
+    :meth:`~loopty.compiled.Compiled.launch` (or call
+    :meth:`~loopty.compiled.Compiled.checking_once`) for static index/CSR
+    buffers, or set ``LOOPTY_NO_PERF_WARNINGS=1`` to silence this warning.
+    """
 
 
 class SlowCall(UserWarning):
@@ -280,7 +291,11 @@ def _resolve_opencl_binding(ctx_or_queue: Any) -> tuple[Any, Any, Any]:
 
 
 #: Integer widths accepted for ``Fin[...]`` / ``Distinct[Fin[...]]`` index arrays.
-_FLEX_INDEX_DTYPES = (np.dtype(np.int32), np.dtype(np.int64))
+_FLEX_INDEX_DTYPES = (
+    np.dtype(np.int32),
+    np.dtype(np.int64),
+    np.dtype(np.uint32),
+)
 
 
 def _value_deps(expr: Any, promoted: set[str]) -> set[str]:
@@ -533,6 +548,7 @@ def _choose_wg_tile(
     *,
     prefer_inner: bool = True,
     target_wg: int | None = None,
+    force_gpu: bool = False,
 ) -> tuple[int, int]:
     """Choose a portable ``(in_wg, out_wg)`` work-group tile for ``device``.
 
@@ -540,19 +556,24 @@ def _choose_wg_tile(
     ``l.0`` when ``prefer_inner=True``) and ``out_wg`` tiles the ``outer`` loop
     (on ``l.1`` when ``in_wg > 1``, or ``l.0`` when ``in_wg == 1``).
 
-    * On CPU devices (``CL_DEVICE_TYPE_CPU``) or ``device is None``, returns
-      ``(1, 1)`` (``on_groups(outer)``, keeping ``inner`` sequential for CPU
-      cache locality and LLVM/PoCL SIMD).
-    * On GPU devices, packs ``inner`` first (when ``prefer_inner=True``) for
-      coalesced memory access and fills remaining warp/wavefront lanes with
-      ``outer`` without exceeding ``max_work_group_size`` or
-      ``max_work_item_sizes[0..1]``.
+    * On CPU devices (``CL_DEVICE_TYPE_CPU``) or ``device is None`` (unless
+      ``force_gpu=True``), returns ``(1, 1)`` (``on_groups(outer)``, keeping
+      ``inner`` sequential for CPU cache locality and LLVM/PoCL SIMD).
+    * On GPU devices (or when ``force_gpu=True``), packs ``inner`` first (when
+      ``prefer_inner=True``) for coalesced memory access and fills remaining
+      warp/wavefront lanes with ``outer`` without exceeding
+      ``max_work_group_size`` or ``max_work_item_sizes[0..1]``.
     """
-    if device is None:
+    if device is None and not force_gpu:
         return (1, 1)
-    dev_type = getattr(device, "type", 0)
+    dev_type = getattr(device, "type", 0) if device is not None else 0
     # OpenCL CL_DEVICE_TYPE_CPU == 2, CL_DEVICE_TYPE_GPU == 4
-    if isinstance(dev_type, int) and bool(dev_type & 2) and not bool(dev_type & 4):
+    if (
+        not force_gpu
+        and isinstance(dev_type, int)
+        and bool(dev_type & 2)
+        and not bool(dev_type & 4)
+    ):
         return (1, 1)
 
     max_wg_raw = getattr(device, "max_work_group_size", None)
@@ -1590,10 +1611,16 @@ class Compiled:
         queue: Any,
         *args: Any,
         wait_for: Any = None,
+        checking_once: Any = (),
         auto_events: bool = True,
         **kwargs: Any,
     ) -> Any:
         """Enqueue the kernel on ``queue`` and return the ``cl.Event`` directly.
+
+        When ``checking_once`` is given (``True``, a parameter name, or an
+        iterable of parameter names), behaves like
+        ``self.checking_once(...).launch(...)`` while reusing a cached
+        contract view.
 
         When ``auto_events=True`` (the default), pending ``cla.Array.events``
         are collected from all device-array arguments (including inside
@@ -1601,6 +1628,26 @@ class Compiled:
         the returned ``cl.Event`` is attached via ``arr.add_event(evt)`` onto
         every output device array without allocating an output ``dict``.
         """
+        once_key = _normalize_checking_once(checking_once)
+        if once_key != ():
+            with self._lock:
+                by_once = self.__dict__.get("_launch_once_cache")
+                if by_once is None:
+                    by_once = {}
+                    self._launch_once_cache = by_once
+                target = by_once.get(once_key)
+                if target is None:
+                    target = (
+                        self.checking_once()
+                        if once_key is True
+                        else self.checking_once(*once_key)
+                    )
+                    by_once[once_key] = target
+            event = target.launch(
+                queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+            )
+            self.last_event = target.last_event
+            return event
         arguments = _bind_positional_args(
             self._plan.names, args, kwargs, self._term.name
         )
@@ -1719,6 +1766,53 @@ class Compiled:
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)
             self._refuse_on_values(supplied, sized=sized, sizes=sizes)
+        if sized.get("empty_launch"):
+            effective_wait = _dedup_events(launch_wait)
+            if self._context is not None:
+                import pyopencl as cl
+
+                event = cl.enqueue_marker(run_q, wait_for=effective_wait)
+                if run_q is not q and q is not None and event is not None:
+                    cl.enqueue_marker(q, wait_for=[event])
+                self.last_event = event
+            else:
+                event = None
+                self.last_event = None
+            if auto_events and self._context is not None and event is not None:
+                _attach_output_event(supplied, lowering.results, event)
+            if tracer is not None:
+                t_end_ns = time.perf_counter_ns()
+                if _trace_contract_override is not None:
+                    contract_check_ms = float(
+                        _trace_contract_override.get(
+                            "contract_check_ms", contract_check_ms
+                        )
+                    )
+                    checked_args = tuple(
+                        _trace_contract_override.get("checked_args", checked_args)
+                    )
+                    unchecked_args = tuple(
+                        _trace_contract_override.get("unchecked_args", unchecked_args)
+                    )
+                tracer.on_launch(
+                    kernel_name=term.name,
+                    source=self._source,
+                    trace_spec=_trace_spec,
+                    supplied=supplied,
+                    base_kernel=sized.get("kernel") or self._kernel,
+                    sizes=sizes,
+                    call={},
+                    is_device=self._context is not None,
+                    host_start_ns=t_start_ns,
+                    host_end_ns=t_end_ns,
+                    contract_check_ms=contract_check_ms,
+                    checked_args=checked_args,
+                    unchecked_args=unchecked_args,
+                    event=event,
+                )
+            if return_outputs:
+                return {name: supplied[name] for name in lowering.results}
+            return event
         call, flags = self._call(supplied, sized, run_q, launch_wait)
         base_executor = sized.get("executor") or self._executor
         base_kernel = sized.get("kernel") or self._kernel
@@ -1956,7 +2050,7 @@ class Compiled:
 
     def _is_flexible_index_array(self, name: str, typ: Any) -> bool:
         """Whether ``name`` is a ``Fin[...]`` / ``Distinct[Fin[...]]`` index array
-        eligible for lazy ``int32 | int64`` variant dispatch."""
+        eligible for lazy ``int32 | int64 | uint32`` variant dispatch."""
         from loopty.contract import _index_sort
         from loopty.term import ArrType
 
@@ -2304,8 +2398,12 @@ class Compiled:
             raise refused
         layouts = _declared_layouts(term, lowering, supplied)
         fixed, values = self._plan.sized(layouts, sizes, aside)
+        empty_launch = _all_domains_empty(term, sizes)
         made: dict[str, Any] = {
-            "layouts": layouts, "values": values, "refusal": refused,
+            "layouts": layouts,
+            "values": values,
+            "refusal": refused,
+            "empty_launch": empty_launch,
         }
         if refused is _NEEDS_VALUES:
             made["replayed_for"] = replayed_for
@@ -2722,6 +2820,58 @@ class PolymorphicCompiled:
     def target(self) -> str:
         return self._target
 
+    def _representative_compiled(self) -> Compiled | AdaptiveCompiled | None:
+        """Return a representative concrete compiled variant if available.
+
+        Prefers the most recently used cached specialization; otherwise falls
+        back to compiling with declared ``DType`` / ``Const`` defaults when
+        every unbound parameter has a default.
+        """
+        import inspect
+
+        with self._lock:
+            if self._cache:
+                return next(reversed(self._cache.values()))
+        type_bindings: dict[Any, Any] = {}
+        for dt in self._source.unbound_type_params:
+            if dt.default is None:
+                return None
+            type_bindings[dt] = dt.default
+        const_vals: dict[str, Any] = {}
+        for cname, (_spec, default) in self._source.unbound_const_params.items():
+            if default is inspect.Parameter.empty:
+                return None
+            const_vals[cname] = default
+        return self._get_compiled(type_bindings, const_vals)
+
+    def _require_representative(self, attr: str) -> Compiled | AdaptiveCompiled:
+        rep = self._representative_compiled()
+        if rep is None:
+            raise TypeError(
+                f"{self!r} has unbound DType/Const parameters with no default; "
+                f"call .specialize(...) or run it once before accessing {attr}"
+            )
+        return rep
+
+    @property
+    def dtypes(self) -> dict[str, np.dtype]:
+        """Array parameter dtypes of the active/default specialization."""
+        return self._require_representative(".dtypes").dtypes
+
+    @property
+    def offsets_dtypes(self) -> dict[str, np.dtype]:
+        """Ragged offsets dtypes of the active/default specialization."""
+        return self._require_representative(".offsets_dtypes").offsets_dtypes
+
+    @property
+    def contract(self) -> tuple[str, ...]:
+        """Argument contract lines of the active/default specialization."""
+        return self._require_representative(".contract").contract
+
+    def facts(self) -> list[Any]:
+        """Argument contract ledger facts of the active/default specialization."""
+        return self._require_representative(".facts()").facts()
+
     def __repr__(self) -> str:
         if self._device is not None:
             where = f"on {self._device.name.strip()}"
@@ -2873,10 +3023,31 @@ class PolymorphicCompiled:
         queue: Any,
         *args: Any,
         wait_for: Any = None,
+        checking_once: Any = (),
         auto_events: bool = True,
         **kwargs: Any,
     ) -> Any:
         """Dispatch to the matching specialization and return its ``cl.Event``."""
+        once_key = _normalize_checking_once(checking_once)
+        if once_key != ():
+            with self._lock:
+                by_once = self.__dict__.get("_launch_once_cache")
+                if by_once is None:
+                    by_once = {}
+                    self._launch_once_cache = by_once
+                target = by_once.get(once_key)
+                if target is None:
+                    target = (
+                        self.checking_once()
+                        if once_key is True
+                        else self.checking_once(*once_key)
+                    )
+                    by_once[once_key] = target
+            event = target.launch(
+                queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+            )
+            self.last_event = target.last_event
+            return event
         arguments = _bind_positional_args(
             self._pos_names, args, kwargs, self._source.qualname
         )
@@ -2891,6 +3062,29 @@ class PolymorphicCompiled:
         )
         self.last_event = event
         return event
+
+
+def _all_domains_empty(term: Any, sizes: Mapping[str, int]) -> bool:
+    """Return True when every statement's iteration domain is empty at ``sizes``."""
+    import islpy as isl
+
+    if not term.stmts:
+        return True
+    for stmt in term.stmts:
+        dom = stmt.domain
+        ctx = dom.get_ctx()
+        nparam = dom.dim(isl.dim_type.param)
+        for p_idx in range(nparam):
+            pname = dom.get_dim_name(isl.dim_type.param, p_idx)
+            if pname in sizes:
+                dom = dom.fix_val(
+                    isl.dim_type.param,
+                    p_idx,
+                    isl.Val.int_from_si(ctx, int(sizes[pname])),
+                )
+        if not dom.is_empty():
+            return False
+    return True
 
 
 def _extract_loop_extent(
@@ -3302,6 +3496,7 @@ class AdaptiveCompiled:
             inner_ext,
             prefer_inner=self._prefer_inner,
             target_wg=self._target_wg,
+            force_gpu=(self._workgroup_plan.device == "gpu"),
         )
         with self._lock:
             cur_tile = self._fallback_map.get(original_tile, original_tile)
@@ -3347,10 +3542,31 @@ class AdaptiveCompiled:
         queue: Any,
         *args: Any,
         wait_for: Any = None,
+        checking_once: Any = (),
         auto_events: bool = True,
         **kwargs: Any,
     ) -> Any:
         """Select/compile the best tile, enqueue on ``queue``, return ``cl.Event``."""
+        once_key = _normalize_checking_once(checking_once)
+        if once_key != ():
+            with self._lock:
+                by_once = self.__dict__.get("_launch_once_cache")
+                if by_once is None:
+                    by_once = {}
+                    self._launch_once_cache = by_once
+                target = by_once.get(once_key)
+                if target is None:
+                    target = (
+                        self.checking_once()
+                        if once_key is True
+                        else self.checking_once(*once_key)
+                    )
+                    by_once[once_key] = target
+            event = target.launch(
+                queue, *args, wait_for=wait_for, auto_events=auto_events, **kwargs
+            )
+            self.last_event = target.last_event
+            return event
         arguments = _bind_positional_args(
             self._plan.names, args, kwargs, self._term.name
         )

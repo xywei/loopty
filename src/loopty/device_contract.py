@@ -54,7 +54,9 @@ something loopty compiled.
 from __future__ import annotations
 
 import itertools
+import os
 import threading
+import warnings
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -69,7 +71,7 @@ from loopty.arr import (
     offsets_end_message,
     offsets_start_message,
 )
-from loopty.compiled import Rows, on_a_device
+from loopty.compiled import PerformanceWarning, Rows, on_a_device
 from loopty.contract import (
     INDEX_RANGE,
     _base_sort,
@@ -99,10 +101,20 @@ from loopty.term import ArrType
 
 __all__ = [
     "CallContract",
+    "PerformanceWarning",
     "integral_dtype_message",
     "invalidate_checked",
     "offsets_shared_message",
 ]
+
+
+#: Number of full device contract checks on the same live buffer before warning.
+_REPEATED_CHECK_THRESHOLD = 3
+
+
+def _perf_warnings_disabled() -> bool:
+    val = os.environ.get("LOOPTY_NO_PERF_WARNINGS", "").strip().lower()
+    return val in ("1", "true", "yes", "on")
 
 
 def integral_dtype_message(name: str, dtype: Any, sort: Any) -> str:
@@ -175,6 +187,14 @@ _BUFFER_PROOF_CACHE: weakref.WeakKeyDictionary[_BufferToken, set[tuple[Any, ...]
 #: Weak set of live device buffer tokens, used only by ``invalidate_checked``
 #: so invalidating a parent buffer also invalidates derived sub-buffers.
 _LIVE_DEVICE_TOKENS: weakref.WeakSet[_BufferToken] = weakref.WeakSet()
+
+#: Weakly-evicted uncached device check counts and one-time warning flags.
+_DEVICE_CHECK_COUNTS: weakref.WeakKeyDictionary[_BufferToken, dict[str, int]] = (
+    weakref.WeakKeyDictionary()
+)
+_DEVICE_CHECK_WARNED: weakref.WeakKeyDictionary[_BufferToken, set[str]] = (
+    weakref.WeakKeyDictionary()
+)
 
 #: Weakly-evicted token table for NumPy arrays (weakrefable, unhashable).
 _HOST_BUFFER_TOKENS: dict[int, tuple[weakref.ref[Any], _BufferToken]] = {}
@@ -459,7 +479,10 @@ class CallContract:
         )
         is_32bit_index = (
             _index_sort(sort)
-            and dtype.itemsize * 8 > 32
+            and (
+                dtype.itemsize * 8 > 32
+                or (dtype.kind == "u" and dtype.itemsize * 8 >= 32)
+            )
             and name not in self.wide_indices
             if is_integral
             else False
@@ -598,12 +621,58 @@ class CallContract:
                 assumed, sizes, extents,
                 wide_indices=self.wide_indices,
             )
+        repeated_warnings: list[tuple[str, int]] = []
         with _CHECK_CACHE_LOCK:
             checked_valued: list[str] = []
             for name in checked:
                 if self.properties(name):
                     self.runs[name] += 1
                     checked_valued.append(name)
+            if device and checked_valued and not _perf_warnings_disabled():
+                for name in checked_valued:
+                    if name in self.once:
+                        continue
+                    val = supplied.get(name)
+                    if isinstance(val, Rows):
+                        arr = (
+                            val.values
+                            if getattr(val.values, "base_data", None) is not None
+                            else val.offsets
+                        )
+                    else:
+                        arr = val
+                    if not on_a_device(arr):
+                        continue
+                    tok = _token_for_owner(_owner_of(arr), create=True)
+                    if tok is None:
+                        continue
+                    counts = _DEVICE_CHECK_COUNTS.get(tok)
+                    if counts is None:
+                        counts = {}
+                        _DEVICE_CHECK_COUNTS[tok] = counts
+                    count = counts.get(name, 0) + 1
+                    counts[name] = count
+                    if count > _REPEATED_CHECK_THRESHOLD:
+                        warned = _DEVICE_CHECK_WARNED.get(tok)
+                        if warned is None:
+                            warned = set()
+                            _DEVICE_CHECK_WARNED[tok] = warned
+                        if name not in warned:
+                            warned.add(name)
+                            repeated_warnings.append((name, count))
+        for name, count in repeated_warnings:
+            warnings.warn(
+                PerformanceWarning(
+                    f"OpenCL argument {name!r} (same device buffer checked {count} "
+                    "times without checking_once) is running a full device contract "
+                    "check and blocking host readback on every launch. Pass "
+                    f"checking_once=({name!r},) to launch(...) or call "
+                    f"compiled.checking_once({name!r}) if this buffer is static "
+                    "between launches (call loopty.invalidate_checked(buf) after "
+                    "in-place mutations). Set LOOPTY_NO_PERF_WARNINGS=1 to silence."
+                ),
+                stacklevel=4,
+            )
         from loopty.hooks import CONTRACT_SINK
 
         sink = CONTRACT_SINK.get()
@@ -812,9 +881,10 @@ class _Kernels:
         from pyopencl.tools import dtype_to_ctype
 
         def make() -> Any:
+            elem = "(long) x[i]" if dtype.kind == "u" and dtype.itemsize < 8 else "x[i]"
             return ReductionKernel(
                 self.context, np.int64, neutral="0", reduce_expr="a+b",
-                map_expr="((x[i] < lo) || (has_hi && x[i] >= hi)) ? 1 : 0",
+                map_expr=f"(({elem} < lo) || (has_hi && {elem} >= hi)) ? 1 : 0",
                 arguments=(
                     f"__global const {dtype_to_ctype(dtype)} *x, long lo, long hi, "
                     "int has_hi"
@@ -829,10 +899,12 @@ class _Kernels:
         from pyopencl.tools import dtype_to_ctype
 
         def make() -> Any:
+            elem = "(long) x[i]" if dtype.kind == "u" and dtype.itemsize < 8 else "x[i]"
             return ReductionKernel(
                 self.context, np.int64, neutral="LONG_MAX", reduce_expr="min(a, b)",
                 map_expr=(
-                    "((x[i] < lo) || (has_hi && x[i] >= hi)) ? (long) i : LONG_MAX"
+                    f"(({elem} < lo) || (has_hi && {elem} >= hi))"
+                    " ? (long) i : LONG_MAX"
                 ),
                 arguments=(
                     f"__global const {dtype_to_ctype(dtype)} *x, long lo, long hi, "
@@ -876,11 +948,12 @@ class _Kernels:
         from pyopencl.tools import dtype_to_ctype
 
         def make() -> Any:
+            elem = "(long) x[i]" if dtype.kind == "u" and dtype.itemsize < 8 else "x[i]"
             return ElementwiseKernel(
                 self.context,
                 f"__global const {dtype_to_ctype(dtype)} *x, "
                 "__global int *hits, long m",
-                "if (x[i] >= 0 && x[i] < m) atomic_inc(&hits[x[i]])",
+                f"if ({elem} >= 0 && {elem} < m) atomic_inc(&hits[x[i]])",
                 name="loopty_distinct_hits",
             )
 
@@ -1244,22 +1317,28 @@ def _check_elements(
     limits = element_bound(typ, sizes, extents)
     if limits is not None:
         low, high = limits
-        bounds = (low, 0 if high is None else high, int(high is not None))
+        range_bounds = (low, 0 if high is None else high, int(high is not None))
         result = pending.reduce(
-            kernels.outside(dtype), flat, *bounds, wait_for=local_wait
+            kernels.outside(dtype), flat, *range_bounds, wait_for=local_wait
         )
 
-        def judge_range(count: Any) -> None:
+        def judge_range(
+            count: Any,
+            *,
+            _bounds: tuple[int, int, int] = range_bounds,
+            _low: int = low,
+            _high: int | None = high,
+        ) -> None:
             if not int(count):
                 return
             first = pending.reduce(
-                kernels.first_outside(dtype), flat, *bounds, wait_for=local_wait
+                kernels.first_outside(dtype), flat, *_bounds, wait_for=local_wait
             )
             position = int(first.get()[()])
             raise ValueError(
                 outside_message(
                     _cell(pending, name, value, position),
-                    _element(flat, position), sort, name, low, high,
+                    _element(flat, position), sort, name, _low, _high,
                 )
             )
 
@@ -1268,20 +1347,27 @@ def _check_elements(
         _check_distinct(pending, name, sort, flat, limits, wait_for=local_wait)
     if (
         _index_sort(sort)
-        and dtype.itemsize * 8 > 32
+        and (
+            dtype.itemsize * 8 > 32
+            or (dtype.kind == "u" and dtype.itemsize * 8 >= 32)
+        )
         and name not in wide_indices
     ):
-        low, high = INDEX_RANGE
-        bounds = (low, high, 1)
+        idx_low, idx_high = INDEX_RANGE
+        width_bounds = (idx_low, idx_high, 1)
         result = pending.reduce(
-            kernels.outside(dtype), flat, *bounds, wait_for=local_wait
+            kernels.outside(dtype), flat, *width_bounds, wait_for=local_wait
         )
 
-        def judge_width(count: Any) -> None:
+        def judge_width(
+            count: Any,
+            *,
+            _bounds: tuple[int, int, int] = width_bounds,
+        ) -> None:
             if not int(count):
                 return
             first = pending.reduce(
-                kernels.first_outside(dtype), flat, *bounds, wait_for=local_wait
+                kernels.first_outside(dtype), flat, *_bounds, wait_for=local_wait
             )
             position = int(first.get()[()])
             raise ValueError(

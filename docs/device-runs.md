@@ -97,18 +97,30 @@ p2p_on_device(
 )
 ```
 
-- Arguments are passed by name. The outputs are written into the arrays
-  passed, and the call returns them by name.
-- Nothing is converted. Each array has the dtype the kernel reads it as
-  (`p2p_on_device.dtypes`; a ragged argument's offsets,
-  `p2p_on_device.offsets_dtypes`), starts its buffer, is contiguous, and is
-  in the queue's context. Anything else is refused, by name.
-- A ragged argument is a `Rows` of device arrays. Arguments of one counts
-  family may share one offsets array. The offsets the lowering adds are
-  32-bit, and declared ones follow their sort (`Nat`, 64-bit).
-- The call returns once the kernel is enqueued. `wait_for=` takes events,
-  and `last_event` is the launch. Read an output after waiting for it, or
-  with `.get()`, which waits.
+- Arguments are passed by name (or positionally via `launch()`). The outputs
+  are written into the arrays passed, and `__call__` returns them by name.
+- Dense OpenCL arrays accept **zero-copy non-zero buffer offsets and strided
+  views** (element-aligned positive or negative strides) via lazy variant
+  specialization, without copying. Arrays are not implicitly converted across
+  unrelated dtypes (`p2p_on_device.dtypes`), except that `Fin[m]` /
+  `Distinct[Fin[m]]` index arrays natively accept **`int32`, `int64`, and
+  `uint32`** via lazy variant dispatch (eliminating GPU `.astype(int32)`
+  copies). Anything else or an array from another context is refused by name.
+- A ragged argument is a `Rows` of device arrays (or count-free
+  `Ragged("fam")` in modern kernels; see [Canonical recipes](idioms.md)).
+  Arguments of one family may share one offsets array. Synthetic CSR offsets
+  accept both **`int32` and `int64`** via lazy variant dispatch; declared
+  offsets follow their sort (`Nat`, 64-bit).
+- Zero-size launches (`size == 0` along any launch domain) are handled natively
+  by enqueuing a no-op OpenCL marker waiting on `wait_for`, attaching it to
+  output arrays when `auto_events=True`, and returning the `cl.Event`.
+- For day-to-day device calls, prefer
+  `schedule.launch(queue, ..., checking_once=("lst",), auto_events=True)`:
+  it caches compilation weakly per OpenCL context, collects pending
+  `cla.Array.events`, attaches the returned `cl.Event` onto every output
+  array, and returns the `cl.Event` directly. Calling `compiled(...)` returns
+  once the kernel is enqueued, with `wait_for=` and `last_event`. Read an
+  output after waiting for the event, or with `.get()`, which waits.
 - `LoopyExecutor(queue=queue).run(...)` runs numpy arrays on that queue.
   Without a queue, the runs of a process share one context, made the first
   time it is needed. A child process made by `fork` makes its own on first
@@ -134,10 +146,15 @@ message names.
 
 The checks are plain pyopencl reductions and elementwise kernels. They wait
 for the data, so a checked call waits for the queue before it launches.
-`p2p_on_device.checking_once("lst", "cnt")` checks those arguments the first
-time a call passes a buffer for them and assumes them unchanged afterwards.
-A new array, a new companion array or new sizes is checked again. The
-contract rows say which: `p2p_on_device.contract` lists
+`p2p_on_device.checking_once("lst", "cnt")` (or
+`schedule.launch(queue, ..., checking_once=("lst", "cnt"))`) checks those
+arguments the first time a call passes a buffer for them and assumes them
+unchanged afterwards (if you mutate a buffer in place, call
+`loopty.invalidate_checked(buf)`). Repeatedly launching the exact same OpenCL
+index/CSR buffer (>3 times) without `checking_once` emits a one-time
+`PerformanceWarning` (opt out with `checking_once=...` or
+`LOOPTY_NO_PERF_WARNINGS=1`). A new array, a new companion array or new sizes
+is checked again. The contract rows say which: `p2p_on_device.contract` lists
 `lst: rows laid out by its offsets, rows as long as cnt says, in bounds,
 checked on first use of this buffer, assumed unchanged since (assumed)`,
 where an argument checked at every call reads `(tested)`.
@@ -237,6 +254,13 @@ witness: (('S0', {'t': 6, 'i': 8}), ('S0', {'t': 7, 'i': 7}), {'nt': 16, 'nx': 1
 ```
 
 ## The one failure: the design note's spmv device schedule
+
+> **v0.9+ update:** Parallel work-group reductions over ragged CSR rows are
+> now supported natively via
+> `Schedule(spmv, target="opencl").on_groups(spmv.r).parallel_reduce(spmv.j, device="auto")`,
+> which lowers the ragged reduction into a static-width strided partial sum and
+> `__local` halving tree. The historical note below records why manually
+> tagging `spmv.j.inner` directly on `l.0` is refused by Loopy.
 
 The design note specifies
 
