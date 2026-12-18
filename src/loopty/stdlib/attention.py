@@ -37,8 +37,10 @@ Importing the other standard library modules leaves these claims unloaded.
 
 from __future__ import annotations
 
+from typing import Any
+
 from lanky import by, claim, condition, exp, sum
-from lanky.prelude import Fin, Fn, Nat, Real
+from lanky.prelude import Fin, Fn, Int, Nat, Real
 
 try:
     from lanky.known import one_more_block
@@ -48,7 +50,16 @@ except ImportError as error:
         "which lanky 0.6.0 lacks. Install a newer lanky."
     ) from error
 
-__all__ = ["online_loop", "online_softmax"]
+__all__ = [
+    "merge_is_associative",
+    "merge_is_commutative",
+    "merge_with_nothing",
+    "merged_parts",
+    "merged_state",
+    "online_loop",
+    "online_softmax",
+    "sink_merge",
+]
 
 
 def softmax_with_sink_after(s, v, a, n, z):
@@ -278,3 +289,167 @@ with online_loop as (
             exp(z - m[T]) + weights_after(s, first, seen[T], m[T])
         ), by(every_key_seen.conclusion[T])
         return by(sink_any_offset)
+
+
+# {{{ split-K online-softmax merge claims
+
+
+def _merged(x: Any, y: Any, m: Any) -> tuple[Any, Any, Any]:
+    """Two partial states ``(peak, mass, numerator)`` merged at the peak ``m``."""
+    m1, l1, O1 = x
+    m2, l2, O2 = y
+    return (
+        m,
+        exp(m1 - m) * l1 + exp(m2 - m) * l2,
+        exp(m1 - m) * O1 + exp(m2 - m) * O2,
+    )
+
+
+def _same_state(x: Any, y: Any) -> Any:
+    """Two states are one: the same peak, mass and numerator."""
+    return (x[0] == y[0]) & (x[1] == y[1]) & (x[2] == y[2])
+
+
+@claim
+def merged_state(
+    n: Nat,
+    s: Fn[Int, Real],
+    v: Fn[Int, Real],
+    start: Int,
+    middle: Int,
+    end: Int,
+    m1: Real,
+    l1: Real,
+    O1: Real,
+    m2: Real,
+    l2: Real,
+    O2: Real,
+    m: Real,
+    ordered: (start <= middle) & (middle <= end),
+    first_mass: l1
+    == sum(exp(s[j] - m1) for j in Fin[n] if (start <= j) & (j < middle)),
+    first_numerator: O1
+    == sum(exp(s[j] - m1) * v[j] for j in Fin[n] if (start <= j) & (j < middle)),
+    second_mass: l2
+    == sum(exp(s[j] - m2) for j in Fin[n] if (middle <= j) & (j < end)),
+    second_numerator: O2
+    == sum(exp(s[j] - m2) * v[j] for j in Fin[n] if (middle <= j) & (j < end)),
+) -> (
+    exp(m1 - m) * l1 + exp(m2 - m) * l2
+    == sum(exp(s[j] - m) for j in Fin[n] if (start <= j) & (j < end))
+) & (
+    exp(m1 - m) * O1 + exp(m2 - m) * O2
+    == sum(exp(s[j] - m) * v[j] for j in Fin[n] if (start <= j) & (j < end))
+):
+    """Two partial states of a softmax, merged: each a peak m, a mass l and a weighted
+    numerator O over its keys, the keys from start to middle and from middle to end;
+    rescale each by exp(its peak - m) and add, and the merge is the state of all the
+    keys at the peak m, any m (Mathlib: Finset.sum_union, Real.exp_add).
+
+    Split-K decode merges the parts of a long key axis this way. A part's keys past
+    n are not there, so a part may end in a masked tail; a part of no keys is the
+    state (any peak, 0, 0), merge_with_nothing.
+    """
+
+
+@claim
+def merge_is_associative(
+    m1: Real,
+    l1: Real,
+    O1: Real,
+    m2: Real,
+    l2: Real,
+    O2: Real,
+    m3: Real,
+    l3: Real,
+    O3: Real,
+    m12: Real,
+    m23: Real,
+    m: Real,
+) -> _same_state(
+    _merged(_merged((m1, l1, O1), (m2, l2, O2), m12), (m3, l3, O3), m),
+    _merged((m1, l1, O1), _merged((m2, l2, O2), (m3, l3, O3), m23), m),
+):
+    """Three partial states merged in either grouping, at any peaks in between, are one
+    state (Mathlib: Real.exp_add, ring): the parts of split-K merge in a tree."""
+
+
+@claim
+def merge_is_commutative(
+    m1: Real, l1: Real, O1: Real, m2: Real, l2: Real, O2: Real, m: Real
+) -> _same_state(
+    _merged((m1, l1, O1), (m2, l2, O2), m),
+    _merged((m2, l2, O2), (m1, l1, O1), m),
+):
+    """Two partial states merged in either order are one state (Mathlib: add_comm)."""
+
+
+@claim
+def merge_with_nothing(m1: Real, l1: Real, O1: Real, m0: Real) -> _same_state(
+    _merged((m1, l1, O1), (m0, 0, 0), m1), (m1, l1, O1)
+):
+    """A state of no keys, mass and numerator 0 at any peak m0, changes nothing it is
+    merged with (Mathlib: Real.exp_zero): the empty start of a merge."""
+
+
+@claim
+def merged_parts(
+    K: Nat,
+    top: Real,
+    peak: Fn[Int, Real],
+    kept: Fn[Int, Real],
+    total: Fn[Int, Real],
+    scaled: all(kept[k] == exp(-peak[k]) * total[k] for k in Fin[K]),
+) -> sum(exp(peak[k] - top) * kept[k] for k in Fin[K]) == exp(-top) * sum(
+    total[k] for k in Fin[K]
+):
+    """K parts, each kept at its own peak, merged at any top: rescale each by
+    exp(peak - top) and add, and the merge is the total kept at the top
+    (Mathlib: Finset.mul_sum, Real.exp_add). merged_state over any number of parts."""
+
+
+@claim
+def sink_merge(
+    n: Nat,
+    s: Fn[Int, Real],
+    v: Fn[Int, Real],
+    z: Real,
+    start: Int,
+    middle: Int,
+    end: Int,
+    m1: Real,
+    l1: Real,
+    O1: Real,
+    m2: Real,
+    l2: Real,
+    O2: Real,
+    m: Real,
+    ordered: (start <= middle) & (middle <= end),
+    first_mass: l1
+    == exp(z - m1)
+    + sum(exp(s[j] - m1) for j in Fin[n] if (start <= j) & (j < middle)),
+    first_numerator: O1
+    == sum(exp(s[j] - m1) * v[j] for j in Fin[n] if (start <= j) & (j < middle)),
+    second_mass: l2
+    == sum(exp(s[j] - m2) for j in Fin[n] if (middle <= j) & (j < end)),
+    second_numerator: O2
+    == sum(exp(s[j] - m2) * v[j] for j in Fin[n] if (middle <= j) & (j < end)),
+) -> (
+    exp(m1 - m) * l1 + exp(m2 - m) * l2
+    == exp(z - m) + sum(exp(s[j] - m) for j in Fin[n] if (start <= j) & (j < end))
+) & (
+    exp(m1 - m) * O1 + exp(m2 - m) * O2
+    == sum(exp(s[j] - m) * v[j] for j in Fin[n] if (start <= j) & (j < end))
+):
+    """A partial softmax state carrying an attention sink z, merged with a second
+    partial state over the following keys: exp(z - m1) is rescaled into exp(z - m)
+    alongside the first part's keys and never added a second time
+    (Mathlib: Finset.sum_union, Real.exp_add).
+
+    Split-K decode with attention sinks places the sink in the first split only;
+    merging it with the remaining splits leaves the sink counted once at the
+    merged peak m.
+    """
+
+
+# }}}
