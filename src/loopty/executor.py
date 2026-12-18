@@ -1553,7 +1553,7 @@ def emit_code(obj: Any, target: str | None = None) -> str:
     from loopty.refusal import naming_the_fix
 
     term, kernel, lowering, target = _resolve(obj, target, running=False)
-    if target != "opencl":
+    if target not in ("opencl", "cuda"):
         kernel, _heap = _off_the_stack(kernel, term)
     with naming_the_fix(lowering):
         code = lp.generate_code_v2(kernel).device_code()

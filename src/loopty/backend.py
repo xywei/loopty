@@ -109,22 +109,23 @@ def lower_window(request: WindowRequest) -> StorageResult:
     """
     entry = request.kernel.default_entrypoint
     name = win.window_name(request.array, set(entry.all_variable_names()))
+    is_gpu = request.target in ("opencl", "cuda")
     space = (
         lp.AddressSpace.GLOBAL
-        if request.target == "opencl" and not request.private
+        if is_gpu and not request.private
         else lp.AddressSpace.PRIVATE
     )
     if request.scratchpad:
-        if request.target != "opencl" or request.private or request.registers:
+        if not is_gpu or request.private or request.registers:
             raise ValueError("invalid scratchpad address space or owner")
         space = lp.AddressSpace.LOCAL
     shape = request.extents
-    if request.target == "opencl" and (request.private or request.scratchpad):
+    if is_gpu and (request.private or request.scratchpad):
         shape = _bounded_shape(request)
         if shape is None:
             return StorageResult(
                 None,
-                f"{request.description}: OpenCL "
+                f"{request.description}: {request.target.upper()} "
                 f"{'local' if request.scratchpad else 'private'} storage needs a "
                 "finite constant bound per symbolic extent; "
                 "use a checked size assumption",
@@ -137,7 +138,7 @@ def lower_window(request: WindowRequest) -> StorageResult:
     register = None
     if request.registers or (
         request.registers is None
-        and request.target == "opencl"
+        and is_gpu
         and not request.scratchpad
         and not any(request.pad)
     ):
@@ -198,6 +199,7 @@ class ParallelReduceRequest:
     axis: int
     reuse_tid: str | None = None
     row_length_inits: Mapping[str, str] = field(default_factory=dict)
+    warp_shuffle: bool = False
 
 
 @dataclass(frozen=True)
@@ -486,58 +488,164 @@ def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResul
         base_predicates = target_insn.predicates
 
     all_within = target_insn.within_inames | frozenset({tid})
-
-    p1_id = fresh_id(f"{target_insn.id}_pr_part")
-    p1 = lp.Assignment(
-        id=p1_id,
-        assignee=partial_at_tid,
-        expression=LoopyReduction(
-            target_red.operation,
-            new_red_inames,
-            new_body,
-            allow_simultaneous=target_red.allow_simultaneous,
-        ),
-        within_inames=all_within,
-        depends_on=target_insn.depends_on,
-        predicates=base_predicates,
-        within_inames_is_final=True,
-        depends_on_is_final=True,
-    )
-
+    temps = dict(entry.temporary_variables)
     stage_insns: list[Any] = []
-    prev_id = p1_id
-    stride = request.width // 2
-    stage = 0
-    while stride >= 1:
-        st_id = fresh_id(f"{target_insn.id}_pr_s{stage}")
-        partner = p.Subscript(
-            partial_var,
-            (*enclosing_indices, p.Sum((tid_var, stride))),
-        )
-        stage_insns.append(
-            lp.Assignment(
-                id=st_id,
-                assignee=partial_at_tid,
-                expression=p.Sum((partial_at_tid, partner)),
-                within_inames=all_within,
-                depends_on=frozenset({prev_id}),
-                predicates=base_predicates
-                | frozenset({p.Comparison(tid_var, "<", stride)}),
-                within_inames_is_final=True,
-                depends_on_is_final=True,
-            )
-        )
-        prev_id = st_id
-        stride //= 2
-        stage += 1
+    use_shfl = request.warp_shuffle and request.axis == 0
 
-    wb_expr = _replace_reduction(target_insn.expression, target_red, partial_at_zero)
-    wb = target_insn.copy(
-        expression=wb_expr,
-        within_inames=all_within,
-        depends_on=target_insn.depends_on | frozenset({prev_id}),
-        predicates=base_predicates | frozenset({lane_zero_pred}),
-    )
+    if use_shfl:
+        val_name = fresh_var(f"_pr_shfl_{request.iname}")
+        val_var = p.Variable(val_name)
+        temps[val_name] = lp.TemporaryVariable(
+            val_name,
+            dtype=None,
+            shape=(),
+            address_space=lp.AddressSpace.PRIVATE,
+        )
+        p1_id = fresh_id(f"{target_insn.id}_pr_part")
+        p1 = lp.Assignment(
+            id=p1_id,
+            assignee=val_var,
+            expression=LoopyReduction(
+                target_red.operation,
+                new_red_inames,
+                new_body,
+                allow_simultaneous=target_red.allow_simultaneous,
+            ),
+            within_inames=all_within,
+            depends_on=target_insn.depends_on,
+            predicates=base_predicates,
+            within_inames_is_final=True,
+            depends_on_is_final=True,
+        )
+        prev_id = p1_id
+        shfl_width = min(request.width, 32)
+        offset = shfl_width // 2
+        stage = 0
+        while offset >= 1:
+            st_id = fresh_id(f"{target_insn.id}_pr_shfl{stage}")
+            shfl_call = p.Call(p.Variable("_loopty_shfl_xor"), (val_var, offset))
+            stage_insns.append(
+                lp.Assignment(
+                    id=st_id,
+                    assignee=val_var,
+                    expression=p.Sum((val_var, shfl_call)),
+                    within_inames=all_within,
+                    depends_on=frozenset({prev_id}),
+                    predicates=base_predicates,
+                    within_inames_is_final=True,
+                    depends_on_is_final=True,
+                )
+            )
+            prev_id = st_id
+            offset //= 2
+            stage += 1
+
+        if request.width <= 32:
+            final_val_expr: Any = val_var
+            emitted_partial_name = ""
+        else:
+            n_warps = request.width // 32
+            warp_shape = (*enclosing_shape, n_warps)
+            temps[partial_name] = lp.TemporaryVariable(
+                partial_name,
+                dtype=None,
+                shape=warp_shape,
+                address_space=lp.AddressSpace.LOCAL,
+            )
+            warp_idx = p.FloorDiv(tid_var, 32)
+            lane_in_warp = p.Remainder(tid_var, 32)
+            ws_id = fresh_id(f"{target_insn.id}_pr_wstore")
+            stage_insns.append(
+                lp.Assignment(
+                    id=ws_id,
+                    assignee=p.Subscript(partial_var, (*enclosing_indices, warp_idx)),
+                    expression=val_var,
+                    within_inames=all_within,
+                    depends_on=frozenset({prev_id}),
+                    predicates=base_predicates
+                    | frozenset({p.Comparison(lane_in_warp, "==", 0)}),
+                    within_inames_is_final=True,
+                    depends_on_is_final=True,
+                )
+            )
+            prev_id = ws_id
+            final_val_expr = p.Sum(
+                tuple(
+                    p.Subscript(partial_var, (*enclosing_indices, w))
+                    for w in range(n_warps)
+                )
+            )
+            emitted_partial_name = partial_name
+
+        wb_expr = _replace_reduction(
+            target_insn.expression, target_red, final_val_expr
+        )
+        wb = target_insn.copy(
+            expression=wb_expr,
+            within_inames=all_within,
+            depends_on=target_insn.depends_on | frozenset({prev_id}),
+            predicates=base_predicates | frozenset({lane_zero_pred}),
+        )
+    else:
+        p1_id = fresh_id(f"{target_insn.id}_pr_part")
+        p1 = lp.Assignment(
+            id=p1_id,
+            assignee=partial_at_tid,
+            expression=LoopyReduction(
+                target_red.operation,
+                new_red_inames,
+                new_body,
+                allow_simultaneous=target_red.allow_simultaneous,
+            ),
+            within_inames=all_within,
+            depends_on=target_insn.depends_on,
+            predicates=base_predicates,
+            within_inames_is_final=True,
+            depends_on_is_final=True,
+        )
+
+        prev_id = p1_id
+        stride = request.width // 2
+        stage = 0
+        while stride >= 1:
+            st_id = fresh_id(f"{target_insn.id}_pr_s{stage}")
+            partner = p.Subscript(
+                partial_var,
+                (*enclosing_indices, p.Sum((tid_var, stride))),
+            )
+            stage_insns.append(
+                lp.Assignment(
+                    id=st_id,
+                    assignee=partial_at_tid,
+                    expression=p.Sum((partial_at_tid, partner)),
+                    within_inames=all_within,
+                    depends_on=frozenset({prev_id}),
+                    predicates=base_predicates
+                    | frozenset({p.Comparison(tid_var, "<", stride)}),
+                    within_inames_is_final=True,
+                    depends_on_is_final=True,
+                )
+            )
+            prev_id = st_id
+            stride //= 2
+            stage += 1
+
+        wb_expr = _replace_reduction(
+            target_insn.expression, target_red, partial_at_zero
+        )
+        wb = target_insn.copy(
+            expression=wb_expr,
+            within_inames=all_within,
+            depends_on=target_insn.depends_on | frozenset({prev_id}),
+            predicates=base_predicates | frozenset({lane_zero_pred}),
+        )
+        temps[partial_name] = lp.TemporaryVariable(
+            partial_name,
+            dtype=None,
+            shape=partial_shape,
+            address_space=lp.AddressSpace.LOCAL,
+        )
+        emitted_partial_name = partial_name
 
     new_insns: list[Any] = []
     for insn in entry.instructions:
@@ -548,20 +656,25 @@ def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResul
         else:
             new_insns.append(insn)
 
-    temps = dict(entry.temporary_variables)
-    temps[partial_name] = lp.TemporaryVariable(
-        partial_name,
-        dtype=None,
-        shape=partial_shape,
-        address_space=lp.AddressSpace.LOCAL,
-    )
-
     new_prios = frozenset(
         tuple(bk if name == request.iname else name for name in prio)
         for prio in entry.loop_priority
     )
     silenced = entry.silenced_warnings | frozenset({f"write_race({wb.id})"})
 
+    preambles = list(entry.preambles)
+    if use_shfl and not any(tag == "02_loopty_cuda_shfl_xor" for tag, _ in preambles):
+        preambles.append(
+            (
+                "02_loopty_cuda_shfl_xor",
+                "__device__ __forceinline__ float "
+                "_loopty_shfl_xor(float v, int offset)\n"
+                "{ return __shfl_xor_sync(0xffffffffu, v, offset); }\n"
+                "__device__ __forceinline__ double "
+                "_loopty_shfl_xor(double v, int offset)\n"
+                "{ return __shfl_xor_sync(0xffffffffu, v, offset); }",
+            )
+        )
     new_entry = with_domains(
         entry,
         new_domains,
@@ -569,8 +682,15 @@ def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResul
         temporary_variables=temps,
         loop_priority=new_prios,
         silenced_warnings=silenced,
+        preambles=tuple(preambles),
     )
     new_knl = request.kernel.with_kernel(new_entry)
+    if use_shfl:
+        from loopty.cuda.target import _ShflXorCallable
+
+        new_knl = lp.register_callable(
+            new_knl, "_loopty_shfl_xor", _ShflXorCallable("_loopty_shfl_xor")
+        )
     if request.reuse_tid is None:
         new_knl = lp.tag_inames(new_knl, {tid: f"l.{request.axis}"})
 
@@ -583,7 +703,7 @@ def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResul
         kernel=new_knl,
         tid_iname=tid,
         counter_iname=bk,
-        partial_name=partial_name,
+        partial_name=emitted_partial_name,
         stmt_insn_id=wb.id,
     )
 
@@ -613,13 +733,16 @@ def privatize_parallel_reduce_temps(
 
 
 def lower_native_exp2(
-    kernel: Any, insn_ids: Collection[str] | None = None
+    kernel: Any,
+    insn_ids: Collection[str] | None = None,
+    *,
+    target: str = "opencl",
 ) -> Any:
-    """Rewrite single-precision ``exp2(...)`` calls to OpenCL ``native_exp2(...)``.
+    """Rewrite single-precision ``exp2``/``exp2f`` calls to GPU SFU intrinsics.
 
+    On OpenCL emits ``native_exp2(...)``; on CUDA emits ``__exp2f(...)``.
     Only single-precision (``float32``) calls in the selected instructions are
-    rewritten; ``float64`` calls remain ``exp2`` because OpenCL ``native_exp2``
-    is defined for ``float`` only.
+    rewritten; ``float64`` calls remain ``exp2``.
     """
     import numpy as np
     from loopy.symbolic import IdentityMapper, ResolvedFunction
@@ -627,10 +750,12 @@ def lower_native_exp2(
     from pytools import UniqueNameGenerator
 
     from loopty.isl_reading import declining
-    from loopty.lower import _NativeExp2
+    from loopty.lower import _CudaFastExp2, _NativeExp2
 
     if kernel is None:
         return kernel
+    intrinsic = "__exp2f" if target == "cuda" else "native_exp2"
+    callable_cls = _CudaFastExp2 if target == "cuda" else _NativeExp2
     entry = kernel.default_entrypoint
     selected = None if insn_ids is None else set(insn_ids)
     with declining():
@@ -652,17 +777,22 @@ def lower_native_exp2(
                 if isinstance(fn, p.Variable | ResolvedFunction)
                 else None
             )
-            if fn_name == "exp2" and len(params) == 1:
-                try:
-                    arg_dtype = type_infer(expr.parameters[0]).numpy_dtype
-                except Exception:  # noqa: BLE001 - fall back conservatively
-                    arg_dtype = None
-                if arg_dtype == np.float32:
+            if fn_name in ("exp2", "exp2f") and len(params) == 1:
+                if fn_name == "exp2f":
+                    is_f32 = True
+                else:
+                    try:
+                        is_f32 = (
+                            type_infer(expr.parameters[0]).numpy_dtype == np.float32
+                        )
+                    except Exception:  # noqa: BLE001 - fall back conservatively
+                        is_f32 = False
+                if is_f32:
                     changed = True
                     new_fn: Any = (
-                        ResolvedFunction(p.Variable("native_exp2"))
+                        ResolvedFunction(p.Variable(intrinsic))
                         if isinstance(fn, ResolvedFunction)
-                        else p.Variable("native_exp2")
+                        else p.Variable(intrinsic)
                     )
                     return p.Call(new_fn, params)
             return type(expr)(self.rec(expr.function, *args, **kwargs), params)
@@ -677,6 +807,6 @@ def lower_native_exp2(
     if not changed:
         return kernel
     out = kernel.with_kernel(entry.copy(instructions=new_insns))
-    if "native_exp2" not in out.callables_table:
-        out = lp.register_callable(out, "native_exp2", _NativeExp2("native_exp2"))
+    if intrinsic not in out.callables_table:
+        out = lp.register_callable(out, intrinsic, callable_cls(intrinsic))
     return out

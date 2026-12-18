@@ -22,6 +22,8 @@ _NAMES = {
     "group_index": "loopty.cuda.collectives",
     "CudaKernel": "loopty.cuda.executor",
     "compiled": "loopty.cuda.executor",
+    "WMMATileSpec": "loopty.cuda.wmma",
+    "wmma_helper_preamble": "loopty.cuda.wmma",
 }
 
 __all__ = list(_NAMES)

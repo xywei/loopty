@@ -28,7 +28,47 @@ from typing import Any
 
 import loopy as lp
 import numpy as np
+from constantdict import constantdict
+from loopy.kernel.function_interface import ScalarCallable
 from loopy.target.cuda import CUDACASTBuilder
+from loopy.types import NumpyType
+
+
+class _ShflXorCallable(ScalarCallable):
+    """Loopy scalar callable for ``_loopty_shfl_xor(val, offset)``."""
+
+    def with_types(
+        self, arg_id_to_dtype: Any, clbl_inf_ctx: Any
+    ) -> tuple[Any, Any]:
+        val_dtype = arg_id_to_dtype.get(0)
+        if val_dtype is None:
+            return self, clbl_inf_ctx
+        new_dtypes = dict(arg_id_to_dtype)
+        new_dtypes[1] = NumpyType(np.int32)
+        new_dtypes[-1] = val_dtype
+        return (
+            self.copy(
+                name_in_target="_loopty_shfl_xor",
+                arg_id_to_dtype=constantdict(new_dtypes),
+            ),
+            clbl_inf_ctx,
+        )
+
+
+def _shfl_xor_preamble(preamble_info: Any) -> Any:
+    """Emit warp-shuffle butterfly helpers when ``_loopty_shfl_xor`` is called."""
+    seen = {
+        getattr(f, "name", "")
+        for f in getattr(preamble_info, "seen_functions", ())
+    }
+    if "_loopty_shfl_xor" in seen:
+        yield (
+            "02_loopty_cuda_shfl_xor",
+            "__device__ __forceinline__ float _loopty_shfl_xor(float v, int offset)\n"
+            "{ return __shfl_xor_sync(0xffffffffu, v, offset); }\n"
+            "__device__ __forceinline__ double _loopty_shfl_xor(double v, int offset)\n"
+            "{ return __shfl_xor_sync(0xffffffffu, v, offset); }",
+        )
 
 
 def _half_type_headers(preamble_info: Any) -> Any:
@@ -44,10 +84,10 @@ def _half_type_headers(preamble_info: Any) -> Any:
 
 
 class _CudaCode(CUDACASTBuilder):
-    """loopy's CUDA kernel code, with the half types' headers."""
+    """loopy's CUDA kernel code, with half headers and warp-shuffle helpers."""
 
     def preamble_generators(self) -> Any:
-        return [*super().preamble_generators(), _half_type_headers]
+        return [*super().preamble_generators(), _half_type_headers, _shfl_xor_preamble]
 
 
 class CudaTarget(lp.CudaTarget):

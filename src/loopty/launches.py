@@ -355,6 +355,96 @@ def _phase_terms(
     return tuple(phase_terms), tuple(promoted)
 
 
+class _CudaMultiPhaseCompiled:
+    """Compiled multi-phase CUDA runner with pooled inter-phase device buffers."""
+
+    def __init__(self, plan: LaunchPlan, device: Any = 0) -> None:
+        schedule = plan._checked_schedule()
+        if schedule.target != "cuda":
+            raise TypeError(
+                "CUDA multi-phase compilation requires a target='cuda' LaunchPlan"
+            )
+        device_ord = device if isinstance(device, int) else 0
+        assert plan._phase_schedules is not None
+        self._plan_obj = plan
+        self._schedule = schedule
+        self._term = schedule.term
+        self._target = "cuda"
+        self._device = device_ord
+        self._promoted = plan._promoted_temps
+        self._phases = tuple(
+            ps.compiled(device_ord) for ps in plan._phase_schedules
+        )
+        self._pool: dict[tuple[str, tuple[int, ...], str], Any] = {}
+
+    def _alloc_device(
+        self, sample: Any, shape: tuple[int, ...], dtype: np.dtype
+    ) -> Any:
+        mod = type(sample).__module__.split(".", 1)[0]
+        if mod == "torch":
+            import torch
+
+            t_dtype = getattr(torch, np.dtype(dtype).name)
+            return torch.empty(shape, dtype=t_dtype, device=sample.device)
+        import cupy as cp
+
+        return cp.empty(shape, dtype=dtype)
+
+    def __call__(self, *args: Any, stream: Any = None, **kwargs: Any) -> Any:
+        if args:
+            raise TypeError(
+                "CUDA multi-phase LaunchPlan calls require keyword arguments"
+            )
+        # Resolve sizes from passed array shapes using the first phase's solver.
+        from loopty.cuda.executor import _solve
+
+        sizes: dict[str, int] = {}
+        sample_arr = None
+        for phase in self._phases:
+            for arg in phase.arguments:
+                if not arg.array or arg.name not in kwargs:
+                    continue
+                val = kwargs[arg.name]
+                if sample_arr is None:
+                    sample_arr = val
+                val_shape = tuple(int(s) for s in val.shape)
+                for expr, ext in zip(arg.shape, val_shape, strict=False):
+                    solved = _solve(expr, ext)
+                    if solved is not None and solved[1] >= 0:
+                        sizes.setdefault(solved[0], solved[1])
+        for k, v in kwargs.items():
+            if isinstance(v, int | np.integer):
+                sizes[k] = int(v)
+
+        call_env = dict(kwargs)
+        for ptemp in self._promoted:
+            from lanky.terms import evaluate
+
+            shape = tuple(int(evaluate(ax, sizes)) for ax in ptemp.shape_terms)
+            key = (ptemp.name, shape, str(ptemp.dtype))
+            buf = self._pool.get(key)
+            if buf is None:
+                if sample_arr is None:
+                    raise RuntimeError(
+                        "cannot allocate CUDA inter-phase buffer without a device array"
+                    )
+                buf = self._alloc_device(sample_arr, shape, ptemp.dtype)
+                self._pool[key] = buf
+            call_env[ptemp.name] = buf
+
+        for phase in self._phases:
+            phase_kwargs = {
+                arg.name: call_env[arg.name]
+                for arg in phase.arguments
+                if arg.name in call_env
+            }
+            if stream is not None:
+                phase(**phase_kwargs, stream=stream)
+            else:
+                phase(**phase_kwargs)
+        return None
+
+
 class _MultiPhaseCompiled:
     """Compiled multi-phase OpenCL runner with pooled buffers and event chaining."""
 
@@ -1120,9 +1210,13 @@ class LaunchPlan:
         """Bind the contract to this plan and compile for ``queue`` or ``context``."""
         self._checked_schedule()
         if self._phase_schedules is not None:
+            if self.schedule.target == "cuda":
+                return _CudaMultiPhaseCompiled(self, queue)
             if getattr(self.schedule._source, "is_generic", False):
                 return _PolymorphicMultiPhaseCompiled(self, queue)
             return _MultiPhaseCompiled(self, queue)
+        if self.schedule.target == "cuda":
+            return self.schedule.compiled(queue)
         from loopty.compiled import Compiled
 
         return Compiled(self, queue)
@@ -1185,8 +1279,10 @@ def _has_loop_transforms(s: Schedule) -> bool:
 
 
 def _partition(s, unit, cuts):
-    if s.target != "opencl" or _has_loop_transforms(s):
-        raise ValueError("cut an original OpenCL schedule before loop transforms")
+    if s.target not in ("opencl", "cuda") or _has_loop_transforms(s):
+        raise ValueError(
+            "cut an original OpenCL or CUDA schedule before loop transforms"
+        )
     entry = unit.default_entrypoint
     names = s.lowering.insn_ids
     active = [
@@ -1328,8 +1424,10 @@ def _build_scheduled_plan(
     from loopty.executor import _resolve
     from loopty.refusal import naming_the_fix
 
-    if schedule.target != "opencl" or _has_loop_transforms(schedule):
-        raise ValueError("cut an original OpenCL schedule before loop transforms")
+    if schedule.target not in ("opencl", "cuda") or _has_loop_transforms(schedule):
+        raise ValueError(
+            "cut an original OpenCL or CUDA schedule before loop transforms"
+        )
     _term, original, _lowering, _target = _resolve(schedule, running=False)
     # Validate cuts with _partition first
     unit, _expected = _partition(schedule, original, cuts)
@@ -1345,7 +1443,7 @@ def _build_scheduled_plan(
     for p_term, fn in zip(p_terms, phase_fns, strict=True):
         ps = Schedule(
             p_term,
-            target=schedule.target,
+            target=schedule.__dict__.get("_raw_target", schedule.target),
             sizes=dict(schedule._sizes),
             _parent_source=schedule._source,
         )
@@ -1407,7 +1505,11 @@ def launch_plan(
     if not isinstance(schedule, Schedule):
         raise TypeError("launch_plan expects a Schedule")
     cuts = after if isinstance(after, tuple) else (after,)
-    if not cuts and schedule.target == "opencl" and not _has_loop_transforms(schedule):
+    if (
+        not cuts
+        and schedule.target in ("opencl", "cuda")
+        and not _has_loop_transforms(schedule)
+    ):
         split_red = schedule.__dict__.get("_split_reduce")
         if split_red is not None:
             cuts = (getattr(schedule, split_red.stage1_cut_array),)

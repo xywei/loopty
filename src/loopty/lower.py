@@ -83,6 +83,7 @@ from loopy.target.c.codegen.expression import (
     CExpressionToCodeMapper,
     ExpressionToCExpressionMapper,
 )
+from loopy.target.cuda import ExpressionToCudaCExpressionMapper
 from loopy.target.pyopencl import (
     ExpressionToPyOpenCLCExpressionMapper,
     PyOpenCLCASTBuilder,
@@ -94,6 +95,8 @@ from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
 from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.contract import CONVERSIONS, array_storage, compiled_storage
+from loopty.cuda.target import CudaTarget as _BaseCudaTarget
+from loopty.cuda.target import _CudaCode as _BaseCudaCode
 from loopty.domain import STORAGES, Union
 from loopty.flow import (
     DirectBound,
@@ -486,6 +489,40 @@ class _NativeExp2(_RealExp2):
     """OpenCL ``native_exp2``: single-precision SFU base-2 exponential."""
 
     model = "exp"
+
+
+class _CudaFastExp2(_RealExp2):
+    """CUDA ``__exp2f``: single-precision SFU base-2 exponential (MUFU.EX2)."""
+
+    model = "exp"
+
+
+_GPU_TARGETS: tuple[str, ...] = ("opencl", "cuda")
+
+
+def is_cuda_target(target: str | None) -> bool:
+    """Return True for ``'cuda'`` or ``'cuda:sm_XX'`` target specs."""
+    return isinstance(target, str) and (
+        target == "cuda" or target.startswith("cuda:")
+    )
+
+
+def normalize_target_name(target: str | None) -> str:
+    """Return canonical target name (``'cuda:sm_90a' -> 'cuda'``)."""
+    if target is None:
+        return "c"
+    if is_cuda_target(target):
+        return "cuda"
+    return target
+
+
+def cuda_arch_of(target: str | None) -> str:
+    """Resolve the CUDA SM architecture from ``target`` or ``LOOPTY_CUDA_ARCH``."""
+    import os
+
+    if isinstance(target, str) and target.startswith("cuda:"):
+        return target.split(":", 1)[1].strip()
+    return os.environ.get("LOOPTY_CUDA_ARCH", "").strip() or "sm_80"
 
 
 @tag_dataclass
@@ -1188,8 +1225,12 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
     _in_half_lhs = False
 
     def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
+        is_promoted_temp = isinstance(
+            array, lp.TemporaryVariable
+        ) and array.address_space in (lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE)
         if (
             not self._in_half_lhs
+            and not is_promoted_temp
             and isinstance(array.dtype, NumpyType)
             and array.dtype.numpy_dtype == np.float16
         ):
@@ -1402,11 +1443,14 @@ class _OpenCLCode(PyOpenCLCASTBuilder):
 
     def get_temporary_var_declarator(self, codegen_state: Any, tv: Any) -> Any:
         if (
-            tv.address_space == lp.AddressSpace.PRIVATE
+            tv.address_space in (lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE)
             and isinstance(tv.dtype, NumpyType)
             and tv.dtype.numpy_dtype == np.float16
-            and not tv.shape
         ):
+            # Core OpenCL 1.2+/3.0 without cl_khr_fp16 forbids __local/__private
+            # half arrays and scalars (only global half* with vload_half /
+            # vstore_half_rte is core). Promote local/private staging buffers
+            # and accumulators to float32, matching standard FP16->FP32 compute.
             tv = tv.copy(dtype=NumpyType(np.float32))
         return super().get_temporary_var_declarator(codegen_state, tv)
 
@@ -1427,11 +1471,9 @@ class _OpenCLCode(PyOpenCLCASTBuilder):
 
         ecm = codegen_state.expression_to_code_mapper
         f32 = NumpyType(np.float32)
-        if (
-            isinstance(lhs_var, lp.TemporaryVariable)
-            and lhs_var.address_space == lp.AddressSpace.PRIVATE
-            and not lhs_var.shape
-        ):
+        if isinstance(
+            lhs_var, lp.TemporaryVariable
+        ) and lhs_var.address_space in (lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE):
             lhs_code = ecm(insn.assignee, prec=PREC_NONE, type_context=None)
             rhs_code = ecm(
                 insn.expression, prec=PREC_NONE, type_context="f", needed_dtype=f32
@@ -1582,6 +1624,112 @@ def require_pyopencl(kernel: Any) -> None:
         )
 
 
+class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
+    """CUDA C expression mapper with NumPy arithmetic and FP16 conversion."""
+
+    _in_half_lhs = False
+
+    def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
+        is_promoted_temp = isinstance(
+            array, lp.TemporaryVariable
+        ) and array.address_space in (lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE)
+        sub = super().make_subscript(array, base_expr, subscript)
+        if (
+            not self._in_half_lhs
+            and not is_promoted_temp
+            and isinstance(array.dtype, NumpyType)
+            and array.dtype.numpy_dtype == np.float16
+        ):
+            return prim.Variable("__half2float")(sub)
+        return sub
+
+    def wrap_in_typecast(
+        self, actual_type: Any, needed_type: Any, s: Any
+    ) -> Any:
+        if isinstance(needed_type, NumpyType) and needed_type.numpy_dtype == np.float16:
+            return super().wrap_in_typecast(actual_type, NumpyType(np.float32), s)
+        return super().wrap_in_typecast(actual_type, needed_type, s)
+
+    def map_constant(self, expr: Any, type_context: Any) -> Any:
+        if isinstance(expr, np.float16):
+            return super().map_constant(np.float32(expr), type_context)
+        return super().map_constant(expr, type_context)
+
+
+class _LooptyCudaCode(_BaseCudaCode):
+    """CUDA AST builder with NumPy arithmetic, warp-shuffle, and FP16 conversion."""
+
+    def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
+        return _CudaExpressions(codegen_state)
+
+    def get_c_expression_to_code_mapper(self) -> Any:
+        return _CText()
+
+    def get_temporary_var_declarator(self, codegen_state: Any, tv: Any) -> Any:
+        if (
+            tv.address_space in (lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE)
+            and isinstance(tv.dtype, NumpyType)
+            and tv.dtype.numpy_dtype == np.float16
+        ):
+            tv = tv.copy(dtype=NumpyType(np.float32))
+        return super().get_temporary_var_declarator(codegen_state, tv)
+
+    def emit_assignment(self, codegen_state: Any, insn: Any) -> Any:
+        from cgen import Assign
+        from pymbolic.mapper.stringifier import PREC_NONE
+
+        (assignee_var_name,) = insn.assignee_var_names()
+        lhs_var = codegen_state.kernel.get_var_descriptor(assignee_var_name)
+        lhs_dtype = lhs_var.dtype
+        is_half = (
+            isinstance(lhs_dtype, NumpyType)
+            and lhs_dtype.numpy_dtype == np.float16
+            and not insn.atomicity
+        )
+        if not is_half:
+            return super().emit_assignment(codegen_state, insn)
+
+        ecm = codegen_state.expression_to_code_mapper
+        f32 = NumpyType(np.float32)
+        if isinstance(
+            lhs_var, lp.TemporaryVariable
+        ) and lhs_var.address_space in (
+            lp.AddressSpace.LOCAL,
+            lp.AddressSpace.PRIVATE,
+        ):
+            lhs_code = ecm(insn.assignee, prec=PREC_NONE, type_context=None)
+            rhs_code = ecm(
+                insn.expression, prec=PREC_NONE, type_context="f", needed_dtype=f32
+            )
+            return Assign(lhs_code, rhs_code)
+
+        prev_flag = ecm._in_half_lhs
+        ecm._in_half_lhs = True
+        try:
+            lhs_code = ecm(insn.assignee, prec=PREC_NONE, type_context=None)
+        finally:
+            ecm._in_half_lhs = prev_flag
+        rhs_code = ecm(
+            insn.expression, prec=PREC_NONE, type_context="f", needed_dtype=f32
+        )
+        return Assign(lhs_code, f"__float2half_rn({rhs_code})")
+
+
+class InKernelCudaTarget(_ReadDeclining, _BaseCudaTarget):
+    """Module-level CUDA target integrated with loopty's declining arithmetic."""
+
+    hash_fields = (*_BaseCudaTarget.hash_fields, "arithmetic")
+    arithmetic = CODE_DIGEST
+
+    def get_device_ast_builder(self) -> Any:
+        return _LooptyCudaCode(self)
+
+
+def _make_cuda_target(arch: str) -> Any:
+    """Build an :class:`InKernelCudaTarget` for ``arch``."""
+    return InKernelCudaTarget(arch)
+
+
 def target_for(target: str = "c") -> Any:
     """The loopy target named by ``target``.
 
@@ -1594,9 +1742,9 @@ def target_for(target: str = "c") -> Any:
     here and nowhere else, inside the branch, so that importing loopty on a
     machine without a device costs nothing and can never fail; where
     pyopencl is not installed, it is :class:`CheckedOpenCLTarget`, whose
-    schedules are checked and whose code is printed, and not run. All of
-    them write ``//``, ``%``,
-    ``<<`` and ``>>`` as numpy computes them (:mod:`loopty.operations`).
+    schedules are checked and whose code is printed, and not run.
+    ``"cuda"`` (or ``"cuda:sm_90a"``) builds a :class:`~loopty.cuda.CudaTarget`
+    with NumPy arithmetic, warp-shuffle helpers, and FP16/BF16 support.
     """
     if target in ("c", None):
         return InProcessCTarget()
@@ -1606,8 +1754,10 @@ def target_for(target: str = "c") -> Any:
         if not pyopencl_installed():
             return CheckedOpenCLTarget()
         return InKernelOpenCLTarget()
+    if is_cuda_target(target):
+        return _make_cuda_target(cuda_arch_of(target))
     raise LoweringError(
-        f"unknown target {target!r}; expected 'c', 'opencl', or 'wasm'"
+        f"unknown target {target!r}; expected 'c', 'opencl', 'cuda', or 'wasm'"
     )
 
 
@@ -3100,8 +3250,15 @@ class ExpressionLowerer(Mapper):
         ):
             name = "native_exp2"
         elif (
+            name == "exp2"
+            and is_cuda_target(self.lowering.target)
+            and target == np.float32
+            and self.lowering.fast_math
+        ):
+            name = "__exp2f"
+        elif (
             name in ("log2", "exp2")
-            and self.lowering.target == "c"
+            and (self.lowering.target == "c" or is_cuda_target(self.lowering.target))
             and target == np.float32
         ):
             name = f"{name}f"
@@ -6738,6 +6895,8 @@ def lower_generic(
                 kernel = lp.register_callable(kernel, name, callable_type(name))
     if effective_fast_math and target == "opencl" and "exp2" in called:
         kernel = lp.register_callable(kernel, "native_exp2", _NativeExp2("native_exp2"))
+    if fast_math and is_cuda_target(target) and "exp2" in called:
+        kernel = lp.register_callable(kernel, "__exp2f", _CudaFastExp2("__exp2f"))
     kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:
@@ -7643,13 +7802,13 @@ def _temporary(
         )
     scoped = term.scoped_temp(name)
     if scoped is not None:
-        if target == "opencl":
+        if target in _GPU_TARGETS or is_cuda_target(target):
             space = (
                 lp.AddressSpace.LOCAL
                 if scoped.memory == "local"
                 else lp.AddressSpace.PRIVATE
             )
-            # OpenCL C forbids zero-sized private/local arrays.
+            # GPU C dialects forbid zero-sized private/local arrays.
             shape = tuple(
                 max(1, int(size)) if isinstance(size, int) else size
                 for size in shape
@@ -7658,7 +7817,9 @@ def _temporary(
             space = lp.AddressSpace.PRIVATE
     else:
         space = (
-            lp.AddressSpace.GLOBAL if target == "opencl" else lp.AddressSpace.PRIVATE
+            lp.AddressSpace.GLOBAL
+            if (target in _GPU_TARGETS or is_cuda_target(target))
+            else lp.AddressSpace.PRIVATE
         )
     return lp.TemporaryVariable(
         name, array_dtype(term, name, typ.dtype), shape=shape, address_space=space

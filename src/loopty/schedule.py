@@ -2627,7 +2627,9 @@ def _scoped_opencl_reason(kernel: Any, term: Term) -> str | None:
     return None
 
 
-def _unbuildable_reason(draft: _Draft) -> str | None:
+def _unbuildable_reason(
+    draft: _Draft, *, code_kernel: Any = None
+) -> str | None:
     """Why loopy could not generate code for this draft, or ``None``.
 
     Limits of loopy 2025.2, all measured rather than guessed, in the order
@@ -2716,10 +2718,14 @@ def _unbuildable_reason(draft: _Draft) -> str | None:
         _privatized_reason,
         _vectorize_stride_reason,
         _sum_place_reason,
-        _nest_reason,
-        _atomic_reason,
-        _target_reason,
     ):
+        reason = check(draft)
+        if reason is not None:
+            return reason
+    reason = _nest_reason(draft, code_kernel=code_kernel)
+    if reason is not None:
+        return reason
+    for check in (_atomic_reason, _target_reason):
         reason = check(draft)
         if reason is not None:
             return reason
@@ -3244,7 +3250,7 @@ def _detach_independent_params(kernel: Any, order: Sequence[str]) -> Any:
     return kernel.with_kernel(with_domains(entry, new_domains))
 
 
-def _nest_reason(draft: _Draft) -> str | None:
+def _nest_reason(draft: _Draft, *, code_kernel: Any = None) -> str | None:
     """A loop ordered outside a loop loopy nests it inside, or ``None``.
 
     loopy keeps a nesting of its own (see :func:`_enclosing_loops`): a ragged
@@ -3268,7 +3274,9 @@ def _nest_reason(draft: _Draft) -> str | None:
     if draft.kernel is None:
         return None
     show = draft.show
-    around = _enclosing_loops(draft.kernel, show)
+    around = _enclosing_loops(
+        code_kernel if code_kernel is not None else draft.kernel, show
+    )
     layout = _Layout(stmt_ids=tuple(draft.coords), coords=dict(draft.coords))
     for nest in (*_codegen_nests(layout, draft).values(), *_sum_priorities(draft)):
         for position, loop in enumerate(nest):
@@ -3906,7 +3914,7 @@ def _privatized_reason(draft: _Draft) -> str | None:
                 f"along it. Leave {draft.show(vectorized[0])} sequential, or "
                 "unroll it (unr) instead"
             )
-        if vectorized and draft.target == "opencl" and insn.reduction_inames():
+        if vectorized and draft.target in _GPU_TARGETS and insn.reduction_inames():
             from loopy.symbolic import Reduction as LoopyReduction
             from loopy.symbolic import get_dependencies
 
@@ -3964,7 +3972,7 @@ def _linear_coeff(expr: Any, var: str) -> int | None:
 
 def _vectorize_stride_reason(draft: _Draft) -> str | None:
     """An OpenCL ``vec`` loop without unit-stride access on a vectorized array."""
-    if draft.target != "opencl" or draft.kernel is None:
+    if draft.target not in _GPU_TARGETS or draft.kernel is None:
         return None
     from loopy.kernel.array import FixedStrideArrayDimTag, VectorArrayDimTag
     from loopy.kernel.data import VectorizeTag
@@ -4040,6 +4048,9 @@ def _vectorize_stride_reason(draft: _Draft) -> str | None:
 
 #: The targets whose code runs in one thread, with no hardware axes.
 _C_TARGETS = ("c", "c-source", "wasm")
+
+#: The GPU targets supporting work-group ``g.*`` / ``l.*`` axes and shared memory.
+_GPU_TARGETS = ("opencl", "cuda")
 
 
 #: The element types loopy's OpenCL target makes an update atomic for: its
@@ -4936,7 +4947,10 @@ class Schedule:
                 for identifier in ids
             )
         )
-        self._target = target
+        from loopty.lower import normalize_target_name
+
+        self._raw_target = target
+        self._target = normalize_target_name(target)
         self._sizes = dict(sizes or {})
         #: The layout of each array over a domain that is not boxed; only
         #: :meth:`pack` sets it, so that the steps say how every array is kept.
@@ -5149,7 +5163,7 @@ class Schedule:
         self._scoped_memory: dict[str, str] = {}
         self._iname_origin: dict[str, str] = {}
         self._drop_unseen_zeros()
-        if self._target == "opencl" and self._term.scoped_temporaries:
+        if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             self._kernel = _materialize_scoped_temps(
                 self._kernel, self._term, self._scoped_memory
             )
@@ -5342,7 +5356,7 @@ class Schedule:
         has_exchange = bool(self._records and self._records[-1].exchange)
         has_pr_barriers = bool(
             self._parallel_reduce_temps
-            and self._target == "opencl"
+            and self._target in _GPU_TARGETS
             and self.buildable[0]
         )
         if has_exchange or has_pr_barriers:
@@ -5389,6 +5403,14 @@ class Schedule:
         """
         from loopty.compiled import AdaptiveCompiled, Compiled, PolymorphicCompiled
 
+        if self._target == "cuda":
+            from loopty.cuda import compiled as cuda_compiled
+            from loopty.executor import _resolve
+
+            self.require_buildable()
+            device_ord = queue if isinstance(queue, int) else 0
+            _, unit, _, _ = _resolve(self, running=False)
+            return cuda_compiled(unit, device=device_ord)
         if getattr(self._source, "is_generic", False):
             return PolymorphicCompiled(self, queue)
         if self._workgroup_plan is not None and self._target == "opencl":
@@ -5898,6 +5920,7 @@ class Schedule:
                         axis=axis_num,
                         reuse_tid=reuse_tid,
                         row_length_inits=self._lowering.row_length_inits,
+                        warp_shuffle=(self._target == "cuda" and axis_num == 0),
                     )
                 )
             except ValueError as exc:
@@ -5905,7 +5928,8 @@ class Schedule:
             tid = result.tid_iname
             bk = result.counter_iname
             draft.kernel = result.kernel
-            draft.parallel_reduce_temps.append(result.partial_name)
+            if result.partial_name:
+                draft.parallel_reduce_temps.append(result.partial_name)
         else:
             tid = reuse_tid or f"{iname}_tid"
             bk = f"{iname}_k"
@@ -5928,6 +5952,398 @@ class Schedule:
         draft.parallel_reduce_axes.setdefault(stmt_id, set()).add(f"l.{axis_num}")
         draft.parallel_reduce_lanes[(stmt_id, axis_num)] = (tid, resolved_width)
         return self._commit(draft, text, recipe, leading=(exact_fact,), cast=False)
+
+    def mma_tile(
+        self,
+        handle: Any,
+        *,
+        m: int = 16,
+        n: int = 16,
+        k: int = 16,
+        dtype: str = "float16",
+        trans_b: bool = False,
+    ) -> Schedule:
+        """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores (WMMA).
+
+        Verifies statically that:
+
+        1. The schedule targets CUDA (``target="cuda"`` or ``"cuda:sm_XX"``)
+           with an architecture supporting ``dtype`` (``sm_70+`` for
+           ``float16``, ``sm_80+`` for ``bfloat16``).
+        2. The accumulator output is ``float32`` and permits reassociation
+           (exact float reductions are refused with :class:`IllegalCast`).
+        3. The M, N, and K contraction extents are divisible by ``(m, n, k)``
+           under the schedule's ISL assumptions (refused with
+           :class:`IllegalCast` if not).
+
+        Emits self-contained ``<mma.h>`` ``nvcuda::wmma::mma_sync`` device code
+        with a ``DECIDED`` ``wmma-contract`` fact in :meth:`facts`.
+        """
+        from loopty.cuda.wmma import (
+            WMMATileSpec,
+            check_wmma_contract,
+            wmma_function_name,
+            wmma_helper_preamble,
+        )
+        from loopty.lower import cuda_arch_of
+        from loopty.named import as_isl_set
+        from loopty.storage import UnsupportedStoragePlan
+        from loopty.term import Reduction
+
+        recipe = (
+            "mma_tile",
+            (handle,),
+            {"m": m, "n": n, "k": k, "dtype": dtype, "trans_b": trans_b},
+        )
+        text = _call_text(recipe)
+        if self._target != "cuda":
+            raise UnsupportedStoragePlan(
+                f"{text}: Tensor-Core mma_tile requires target='cuda'"
+            )
+        arch = cuda_arch_of(self.__dict__.get("_raw_target", "cuda"))
+
+        # Resolve target contraction statement and output array.
+        if isinstance(handle, Statement):
+            self._own(handle, text)
+            stmt = self._term.stmt(handle.id)
+        else:
+            array = self._array(handle, text)
+            cands = [
+                s
+                for s in self._term.stmts
+                if s.assignee.array == array and s.id not in self._gone
+            ]
+            if len(cands) != 1:
+                raise ValueError(
+                    f"{text}: expected one statement writing {handle!r}, "
+                    f"found {len(cands)}"
+                )
+            stmt = cands[0]
+
+        # Locate top-level sum reduction inside stmt.expr.
+        red_node: Reduction | None = None
+        if isinstance(stmt.expr, Reduction) and stmt.expr.op == "sum":
+            red_node = stmt.expr
+        elif isinstance(stmt.expr, prim.Product):
+            for ch in stmt.expr.children:
+                if isinstance(ch, Reduction) and ch.op == "sum":
+                    red_node = ch
+                    break
+        if red_node is None or len(red_node.inames) != 1:
+            raise ValueError(
+                f"{text}: {self._stmt_shown(stmt.id)} is not a 1-binder "
+                "reduce_sum contraction"
+            )
+        if len(stmt.inames) < 2:
+            raise ValueError(
+                f"{text}: {self._stmt_shown(stmt.id)} needs at least 2 spatial "
+                "loops (M, N) for a 2D WMMA tile"
+            )
+
+        out_array = stmt.assignee.array
+        out_arr_type = self._term.array_types.get(out_array)
+        acc_dtype = None
+        if self._kernel is not None:
+            e0 = self._kernel.default_entrypoint
+            if out_array in e0.arg_dict:
+                acc_dtype = e0.arg_dict[out_array].dtype.numpy_dtype
+            elif out_array in e0.temporary_variables:
+                acc_dtype = e0.temporary_variables[out_array].dtype.numpy_dtype
+        if acc_dtype is None and out_arr_type is not None:
+            acc_dtype = getattr(out_arr_type.dtype, "numpy_dtype", None)
+
+        check_wmma_contract(
+            m=m, n=n, k=k, dtype=dtype, arch=arch, acc_dtype=acc_dtype
+        )
+
+        # Exactness gate: Tensor-Core accumulation reassociates floating sums.
+        red_key = f"{stmt.id}:0"
+        if (
+            red_key not in self._term.integer_accumulations
+            and red_node.exactness == "exact"
+        ):
+            shown = self._shown_array(out_array)
+            message = (
+                f"{text} illegal: Tensor-Core WMMA into {shown} reassociates "
+                "an exact floating-point reduction"
+            )
+            raise IllegalCast(
+                message,
+                witness=None,
+                fact=self._fact(
+                    "exactness",
+                    f"the accumulation into {shown} may be reassociated by WMMA",
+                    status="refuted",
+                    witness=None,
+                    detail=f"exactness of {out_array} is exact",
+                    step=recipe,
+                    reason=message,
+                    about=out_array,
+                ),
+            )
+
+        # Verify divisibility of M, N, K loop extents under current assumptions.
+        m_iname, n_iname = stmt.inames[-2], stmt.inames[-1]
+        k_iname = red_node.inames[0]
+        check_assumptions = (
+            as_isl_set(self._kernel.default_entrypoint.assumptions)
+            if self._kernel is not None
+            else isl.Set("{ : }")
+        )
+        m_ext_expr: Any = None
+        n_ext_expr: Any = None
+        k_ext_expr: Any = None
+        for dim_label, dom_src, iname, tile_sz in (
+            ("M", stmt.domain, m_iname, m),
+            ("N", stmt.domain, n_iname, n),
+            ("K", red_node.domain, k_iname, k),
+        ):
+            dset = as_isl_set(dom_src)
+            pos = dset.find_dim_by_name(isl.dim_type.set, iname)
+            if pos < 0:
+                raise ValueError(f"{text}: cannot resolve {dim_label} loop {iname!r}")
+            dset, assm = isl.align_two(dset, check_assumptions)
+            dset = dset.intersect_params(assm).coalesce()
+            # Check that every max+1 (extent) satisfies extent % tile_sz == 0
+            # by checking the upper bound expression of iname in dset.
+            hi_pw = dset.dim_max(pos)
+            lo_pw = dset.dim_min(pos)
+            size_pw = hi_pw.sub(lo_pw).add_constant_val(1)
+            size_div = size_pw.mod_val(isl.Val.int_from_si(dset.get_ctx(), tile_sz))
+            zero_ok = True
+            def _check_zero(_s: Any, aff: Any) -> None:
+                nonlocal zero_ok
+                if not aff.is_cst() or int(aff.get_constant_val().to_python()) != 0:
+                    zero_ok = False
+            size_div.foreach_piece(_check_zero)
+            if not zero_ok:
+                message = (
+                    f"{text} illegal: {dim_label} extent of {iname} is not proved "
+                    f"divisible by {tile_sz}; add assume(... % {tile_sz} == 0)"
+                )
+                raise IllegalCast(
+                    message,
+                    witness=None,
+                    fact=self._fact(
+                        "wmma-contract",
+                        f"{dim_label} extent of {self._shown_array(out_array)} "
+                        f"is divisible by {tile_sz}",
+                        status="refuted",
+                        witness=None,
+                        detail=f"extent of {iname} mod {tile_sz} != 0",
+                        step=recipe,
+                        reason=message,
+                        about=out_array,
+                    ),
+                )
+            # Extract simple size expression (variable or int) for codegen.
+            ext_val: Any = None
+            if size_pw.n_piece() == 1:
+                from loopy.symbolic import pw_aff_to_expr
+
+                ext_val = pw_aff_to_expr(size_pw)
+            if dim_label == "M":
+                m_ext_expr = ext_val
+            elif dim_label == "N":
+                n_ext_expr = ext_val
+            else:
+                k_ext_expr = ext_val
+
+        # Attach WMMA preamble and lower standalone 2D GEMM directly to WMMA CInsn.
+        draft = self._draft()
+        draft.reassoc.add(out_array)
+        spec = WMMATileSpec(
+            stmt_id=stmt.id,
+            array=out_array,
+            m=m,
+            n=n,
+            k=k,
+            dtype=dtype,
+            arch=arch,
+            trans_b=trans_b,
+        )
+        preamble = wmma_helper_preamble(dtype, trans_b=trans_b)
+        if draft.kernel is not None:
+            entry = draft.kernel.default_entrypoint
+            existing_pre = list(entry.preambles)
+            if not any(tag == preamble[0] for tag, _ in existing_pre):
+                existing_pre.append(preamble)
+            # If this is a clean standalone 2D contraction C[i, j] = sum_r A * B,
+            # replace its scalar loop with a direct warp-level WMMA call!
+            lowered_direct = False
+            if (
+                len(self._term.stmts) == 1
+                and len(stmt.inames) == 2
+                and isinstance(red_node.body, prim.Product)
+                and len(red_node.body.children) == 2
+                and m_ext_expr is not None
+                and n_ext_expr is not None
+                and k_ext_expr is not None
+            ):
+                lhs_a, lhs_b = red_node.body.children
+                if (
+                    isinstance(lhs_a, prim.Subscript)
+                    and isinstance(lhs_b, prim.Subscript)
+                    and isinstance(lhs_a.aggregate, prim.Variable)
+                    and isinstance(lhs_b.aggregate, prim.Variable)
+                ):
+                    a_name = lhs_a.aggregate.name
+                    b_name = lhs_b.aggregate.name
+                    if a_name in entry.arg_dict and b_name in entry.arg_dict:
+                        a_dt = entry.arg_dict[a_name].dtype.numpy_dtype
+                        b_dt = entry.arg_dict[b_name].dtype.numpy_dtype
+                        fn_name = wmma_function_name(dtype, trans_b=trans_b)
+                        needs_cast = (
+                            a_dt == np.float32 or b_dt == np.float32
+                        )
+                        m_str = str(m_ext_expr)
+                        n_str = str(n_ext_expr)
+                        k_str = str(k_ext_expr)
+                        b_ptr = (
+                            f"{b_name} + (wmma_bn * {n}) * {k_str} + (wmma_bk * {k})"
+                            if trans_b
+                            else (
+                                f"{b_name} + (wmma_bk * {k}) * {n_str} "
+                                f"+ (wmma_bn * {n})"
+                            )
+                        )
+                        ldb = k_str if trans_b else n_str
+                        c_ptr = (
+                            f"{out_array} + (wmma_bm * {m}) * {n_str} "
+                            f"+ (wmma_bn * {n})"
+                        )
+                        a_ptr = (
+                            f"{a_name} + (wmma_bm * {m}) * {k_str} "
+                            f"+ (wmma_bk * {k})"
+                        )
+                        new_temps = dict(entry.temporary_variables)
+                        read_vars = frozenset({a_name, b_name, out_array})
+                        if needs_cast:
+                            elem_np = (
+                                np.float16 if dtype == "float16" else a_dt
+                            )
+                            new_temps["_wmma_a"] = lp.TemporaryVariable(
+                                "_wmma_a",
+                                dtype=elem_np,
+                                shape=(256,),
+                                address_space=lp.AddressSpace.LOCAL,
+                            )
+                            new_temps["_wmma_b"] = lp.TemporaryVariable(
+                                "_wmma_b",
+                                dtype=elem_np,
+                                shape=(256,),
+                                address_space=lp.AddressSpace.LOCAL,
+                            )
+                            c_code = (
+                                f"{fn_name}_f32cast("
+                                f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, {b_ptr}, {ldb}, "
+                                "_wmma_a, _wmma_b, wmma_lane, wmma_bk > 0);"
+                            )
+                            read_vars = read_vars | frozenset({"_wmma_a", "_wmma_b"})
+                        else:
+                            c_code = (
+                                f"{fn_name}("
+                                f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, "
+                                f"{b_ptr}, {ldb}, wmma_bk > 0);"
+                            )
+                        params_decl = ", ".join(
+                            sorted(
+                                {
+                                    v.name
+                                    for expr_p in (m_ext_expr, n_ext_expr, k_ext_expr)
+                                    for v in [expr_p]
+                                    if isinstance(v, prim.Variable)
+                                }
+                            )
+                        )
+                        p_prefix = f"[{params_decl}] -> " if params_decl else ""
+                        dom_outer = isl.BasicSet(
+                            f"{p_prefix}{{ [wmma_bm, wmma_bn, wmma_lane] : "
+                            f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
+                            f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
+                            "0 <= wmma_lane < 32 }"
+                        )
+                        dom_k = isl.BasicSet(
+                            f"{p_prefix}{{ [wmma_bk] : "
+                            f"0 <= wmma_bk and {k}*wmma_bk < {k_str} }}"
+                        )
+                        wmma_insn = lp.CInstruction(
+                            iname_exprs=(
+                                ("wmma_bm", prim.Variable("wmma_bm")),
+                                ("wmma_bn", prim.Variable("wmma_bn")),
+                                ("wmma_lane", prim.Variable("wmma_lane")),
+                                ("wmma_bk", prim.Variable("wmma_bk")),
+                            ),
+                            code=c_code,
+                            read_variables=read_vars,
+                            assignees=(prim.Variable(out_array),),
+                            id=f"{stmt.id}_wmma",
+                            within_inames=frozenset(
+                                {"wmma_bm", "wmma_bn", "wmma_lane", "wmma_bk"}
+                            ),
+                            within_inames_is_final=True,
+                            depends_on=frozenset(),
+                            depends_on_is_final=True,
+                        )
+                        new_entry = with_domains(
+                            entry,
+                            [dom_outer, dom_k],
+                            instructions=[wmma_insn],
+                            temporary_variables=new_temps,
+                            preambles=tuple(existing_pre),
+                            loop_priority=frozenset(),
+                            silenced_warnings=entry.silenced_warnings
+                            | frozenset({f"write_race({wmma_insn.id})"}),
+                        )
+                        draft.kernel = lp.tag_inames(
+                            draft.kernel.with_kernel(new_entry),
+                            {
+                                "wmma_bm": "g.1",
+                                "wmma_bn": "g.0",
+                                "wmma_lane": "l.0",
+                            },
+                        )
+                        lowered_direct = True
+            if not lowered_direct:
+                draft.kernel = draft.kernel.with_kernel(
+                    entry.copy(preambles=tuple(existing_pre))
+                )
+
+        wmma_fact = self._fact(
+            "wmma-contract",
+            f"{self._shown_array(out_array)} satisfies CUDA WMMA "
+            f"{m}x{n}x{k} ({dtype}->float32 on {arch})",
+            status="decided",
+            witness=None,
+            detail=(
+                f"M%{m}==0, N%{n}==0, K%{k}==0 verified on {arch} "
+                f"(trans_b={trans_b})"
+            ),
+            step=recipe,
+            oracle="isl",
+            rests_on=self._assumption_ids,
+            about=out_array,
+        )
+        other = self._clone()
+        other._kernel = draft.kernel
+        other._code = draft.kernel
+        other._reassoc = frozenset(draft.reassoc)
+        other._wmma_specs = (*self.__dict__.get("_wmma_specs", ()), spec)
+        other._history = (*self._history, text)
+        other._steps = (*self._steps, recipe)
+        other._steps_at = (*self._steps_at, _called_at())
+        exact_fact = self._fact(
+            "exactness",
+            f"the accumulation into {self._shown_array(out_array)} is "
+            f"reassociated by {text}, so its result is compared at 'reassoc'",
+            status="decided",
+            witness=None,
+            detail=f"exactness of {out_array} lowered to reassoc for WMMA",
+            step=recipe,
+            about=out_array,
+        )
+        other._facts = (*self._facts, wmma_fact, exact_fact)
+        return other
 
     @property
     def cached(self) -> bool:
@@ -6766,7 +7182,7 @@ class Schedule:
                 )
             draft.reassoc.add(accumulated)
         draft.tags.update(inames)
-        if draft.target == "opencl" and self._term.scoped_temporaries:
+        if draft.target in _GPU_TARGETS and self._term.scoped_temporaries:
             self._check_local_scoped_tags(
                 draft.tags, self._iname_origin, text, recipe=recipe
             )
@@ -8084,7 +8500,7 @@ class Schedule:
 
     def _has_device_zeros(self) -> bool:
         return (
-            self._target == "opencl"
+            self._target in _GPU_TARGETS
             and self._kernel is not None
             and bool(set(_zeros_ids(self._term)) - self._gone)
         )
@@ -8424,12 +8840,14 @@ class Schedule:
                 "fuse_stages() memory must be 'auto', 'local', or 'private'"
             )
         resolved_memory = (
-            ("local" if self._target == "opencl" else "private")
+            ("local" if self._target in _GPU_TARGETS else "private")
             if memory == "auto"
             else memory
         )
-        if resolved_memory == "local" and self._target != "opencl":
-            raise UnsupportedStoragePlan("work-group local storage requires OpenCL")
+        if resolved_memory == "local" and self._target not in _GPU_TARGETS:
+            raise UnsupportedStoragePlan(
+                "work-group local storage requires OpenCL or CUDA"
+            )
         if group_axis is not None:
             if isinstance(group_axis, bool) or not isinstance(group_axis, int):
                 raise TypeError("group_axis must be a non-negative integer or None")
@@ -8447,8 +8865,8 @@ class Schedule:
                 )
             if local_size < 1:
                 raise ValueError("local_size must be positive")
-            if self._target != "opencl":
-                raise UnsupportedStoragePlan("local_size requires OpenCL")
+            if self._target not in _GPU_TARGETS:
+                raise UnsupportedStoragePlan("local_size requires OpenCL or CUDA")
         if not isinstance(alias_shared, bool):
             raise TypeError("alias_shared must be a bool")
 
@@ -8458,12 +8876,12 @@ class Schedule:
             for arr_handle in shared_handles:
                 sched = sched.contract(arr_handle, memory=resolved_memory)
             if group_axis is not None:
-                if self._target == "opencl":
+                if self._target in _GPU_TARGETS:
                     sched = sched.on_groups(stage_loops[0], axis=group_axis)
                 else:
                     sched = sched.parallel(stage_loops[0])
 
-            if self._target == "opencl" and not skip_local and (
+            if self._target in _GPU_TARGETS and not skip_local and (
                 local_size is not None or resolved_memory == "local"
             ):
                 fused_iname = sched._loop(stage_loops[0], "fuse_stages")
@@ -8525,7 +8943,7 @@ class Schedule:
 
             if (
                 alias_shared
-                and self._target == "opencl"
+                and self._target in _GPU_TARGETS
                 and resolved_memory == "local"
                 and len(shared_handles) >= 2
             ):
@@ -8535,18 +8953,20 @@ class Schedule:
             _REPLAYED_AT.reset(token)
 
     def alias_scratchpads(self, *handles: Any) -> Schedule:
-        """Alias strictly non-overlapping OpenCL ``__local`` scratchpads.
+        """Alias strictly non-overlapping GPU ``__local``/``__shared__`` scratchpads.
 
         Scratchpad windows whose live statement intervals in the current
         schedule order are strictly disjoint (no statement reads one while
         writing or reading another) and that share the same element dtype are
-        grouped onto shared ``__local`` storage via ``loopy.alias_temporaries``
+        grouped onto shared work-group storage via ``loopy.alias_temporaries``
         and re-verified by the cooperative barrier checker.
         """
         from loopty.storage import UnsupportedStoragePlan
 
-        if self._target != "opencl":
-            raise UnsupportedStoragePlan("alias_scratchpads requires OpenCL")
+        if self._target not in _GPU_TARGETS:
+            raise UnsupportedStoragePlan(
+                "alias_scratchpads requires OpenCL or CUDA"
+            )
         if len(handles) < 2:
             return self
         recipe = ("alias_scratchpads", tuple(handles), {})
@@ -10094,8 +10514,10 @@ class Schedule:
         if scratchpad:
             from loopty.storage import UnsupportedStoragePlan
 
-            if self.target != "opencl":
-                raise UnsupportedStoragePlan("work-group local storage requires OpenCL")
+            if self.target not in _GPU_TARGETS:
+                raise UnsupportedStoragePlan(
+                    "work-group local storage requires OpenCL or CUDA"
+                )
             if registers:
                 raise UnsupportedStoragePlan(
                     "a scratchpad cannot use private shift registers"
@@ -10859,7 +11281,7 @@ class Schedule:
             ],
         )
         other._code, other._strides = _stepped(other._kernel, draft.order, draft.tags)
-        if self._target == "opencl":
+        if self._target in _GPU_TARGETS:
             other._code = _prepare_opencl_local(other._code)
         earlier = self._buildable_into(other, draft, text, recipe, facts)
         other._history = (*self._history, text)
@@ -11593,7 +12015,7 @@ class Schedule:
         """
         out = Schedule(
             self._source,
-            target=self._target,
+            target=self.__dict__.get("_raw_target", self._target),
             sizes=dict(self._sizes),
             _layouts=dict(self._layouts),
             _term=after,
@@ -12677,8 +13099,10 @@ class Schedule:
         method = "cache_local" if memory == "local" else "cache_private"
         text = f"{method}({handle!r})"
         if memory == "local":
-            if self._target != "opencl":
-                raise UnsupportedStoragePlan("work-group local storage requires OpenCL")
+            if self._target not in _GPU_TARGETS:
+                raise UnsupportedStoragePlan(
+                    "work-group local storage requires OpenCL or CUDA"
+                )
             if any(
                 (_grid_axis(tag, lname) or "").startswith("l.")
                 for lname, tag in self._tags.items()
@@ -13734,7 +14158,7 @@ class Schedule:
         other._code, other._strides = _stepped(
             other._kernel, draft.order, draft.tags
         )
-        if self._target == "opencl":
+        if self._target in _GPU_TARGETS:
             other._code = _prepare_opencl_local(other._code)
         storage_fact = self._fact(
             "storage",
@@ -14208,7 +14632,7 @@ class Schedule:
         )
         other._kernel = _transformed(self._kernel, lp.assume, text)
         other._code = _transformed(self._code, lp.assume, text)
-        if self._target == "opencl" and self._term.scoped_temporaries:
+        if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             other._kernel = _materialize_scoped_temps(
                 other._kernel, self._term, other._scoped_memory
             )
@@ -14240,7 +14664,7 @@ class Schedule:
         other._steps = (*self._steps, recipe)
         other._steps_at = (*self._steps_at, _called_at())
         other._history = (*self._history, f"assume({shown})")
-        if self._target == "opencl" and self._term.scoped_temporaries:
+        if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             other._refresh_scoped_buildability(f"assume({shown})", recipe)
         other._bind_exchange(unchanged_order_from=self)
         return other
@@ -14269,7 +14693,7 @@ class Schedule:
         recipe = ("set_memory", (array, memory), {})
         other = self._clone()
         other._scoped_memory = {**self._scoped_memory, name: memory}
-        if self._target == "opencl":
+        if self._target in _GPU_TARGETS:
             if memory == "local":
                 other._check_local_scoped_tags(
                     other._tags, other._iname_origin, text, recipe=None
@@ -14283,7 +14707,7 @@ class Schedule:
         other._steps = (*self._steps, recipe)
         other._steps_at = (*self._steps_at, _called_at())
         other._history = (*self._history, text)
-        if self._target == "opencl":
+        if self._target in _GPU_TARGETS:
             other._refresh_scoped_buildability(text, recipe)
         other._bind_exchange(unchanged_order_from=self)
         return other
@@ -14494,7 +14918,7 @@ class Schedule:
                     about=var,
                 )
             )
-            if self._target == "opencl" and draft.kernel is not None:
+            if self._target in _GPU_TARGETS and draft.kernel is not None:
                 from loopty.backend import lower_native_exp2
 
                 ids = self._lowering.insn_ids
@@ -14515,7 +14939,9 @@ class Schedule:
                 selected_insns = {
                     ids[sid] for sid in target_stmts if sid in ids
                 }
-                draft.kernel = lower_native_exp2(draft.kernel, selected_insns)
+                draft.kernel = lower_native_exp2(
+                    draft.kernel, selected_insns, target=self._target
+                )
         return self._commit(draft, text, recipe, cast=False, leading=tuple(leading))
 
     def atomic(self, handle: Any) -> Schedule:
@@ -14745,7 +15171,7 @@ class Schedule:
             other._code, other._strides = _stepped(
                 other._kernel, draft.order, draft.tags
             )
-            if self._target == "opencl":
+            if self._target in _GPU_TARGETS:
                 other._code = _prepare_opencl_local(other._code)
             other._reassoc = frozenset(draft.reassoc)
             other._atomic = frozenset(draft.atomic)
@@ -15023,7 +15449,7 @@ class Schedule:
         other._code, other._strides = _stepped(
             other._kernel, draft.order, draft.tags
         )
-        if self._target == "opencl":
+        if self._target in _GPU_TARGETS:
             other._code = _prepare_opencl_local(other._code)
         other._reassoc = frozenset(draft.reassoc)
         other._atomic = frozenset(draft.atomic)
@@ -15117,7 +15543,7 @@ class Schedule:
         pr_temps = (
             self._parallel_reduce_temps
             if (
-                self._target == "opencl"
+                self._target in _GPU_TARGETS
                 and self._code is not None
                 and self.buildable[0]
             )
@@ -15196,8 +15622,13 @@ class Schedule:
         if draft.kernel is None:
             reason = draft.unbuildable or self._unbuildable
         else:
-            reason = _unbuildable_reason(draft)
-            if reason is None and draft.target == "opencl":
+            reason = _unbuildable_reason(
+                draft,
+                code_kernel=(
+                    other._code if self._target in _GPU_TARGETS else None
+                ),
+            )
+            if reason is None and draft.target in _GPU_TARGETS:
                 reason = _scoped_opencl_reason(
                     other._code or other._kernel, self._term
                 )
@@ -18461,6 +18892,27 @@ def _prepare_opencl_local(kernel: Any) -> Any:
             bnds = _const_local_bounds(lname)
             if bnds is not None:
                 wg_bounds[lname] = bnds
+        # Also include constant-extent inner sequential loops (e.g. a register
+        # tile loop `i_inner_inner` of extent R_r) that loop_priority orders
+        # inside a sequential outer loop (`j_outer`) whose domain mentions them
+        # (such as banded sliding-window / causal masks).
+        red_inames_pre: set[str] = set()
+        for insn in entry.instructions:
+            red_inames_pre |= set(insn.reduction_inames())
+        reordered_inner: set[str] = set()
+        for prio in entry.loop_priority:
+            for idx_p, name_p in enumerate(prio):
+                if name_p not in hw_inames and name_p not in red_inames_pre:
+                    reordered_inner.update(prio[idx_p + 1 :])
+        for sname in reordered_inner:
+            if (
+                sname not in wg_bounds
+                and sname not in hw_inames
+                and sname not in red_inames_pre
+            ):
+                bnds = _const_local_bounds(sname)
+                if bnds is not None:
+                    wg_bounds[sname] = bnds
         if wg_bounds:
             assumptions = as_isl_set(entry.assumptions)
             domains = [as_isl(d) for d in entry.domains]
@@ -18703,6 +19155,20 @@ def _prepare_opencl_local(kernel: Any) -> Any:
         kernel = lp.tag_inames(
             kernel, {rname: f"l.{ax}" for ax, rname in rep_inames.items()}
         )
+
+    # Detach any independent sibling domains whose shared ancestor would
+    # otherwise branch Loopy's domain tree after split/tag/local-prep.
+    from loopty.lower import _detach_branching_domains
+
+    entry = kernel.default_entrypoint
+    raw_doms = [as_isl_set(d) for d in entry.domains]
+    detached = _detach_branching_domains(raw_doms, entry.instructions)
+    if detached is not raw_doms:
+        bdoms = [
+            d.get_basic_sets()[0] if d.n_basic_set() == 1 else d.simple_hull()
+            for d in detached
+        ]
+        kernel = kernel.with_kernel(with_domains(entry, bdoms))
 
     return _collapse_private_hw_axes(_shrink_private_local_axes(kernel))
 

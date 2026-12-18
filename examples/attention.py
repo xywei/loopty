@@ -247,10 +247,29 @@ def tiles_of(rows: int):
     return recipe
 
 
+def _has_row_dependent_j(attention) -> bool:
+    """Return True if ``attention``'s score domain couples ``j`` bounds to ``i``."""
+    try:
+        term = attention.term
+        for stmt in term.statements:
+            if stmt.name == "s":
+                dom = str(stmt.domain)
+                # Banded/causal masks mention both i and j in a single constraint.
+                for part in dom.split(" and "):
+                    if "i" in part and "j" in part:
+                        return True
+    except Exception:  # noqa: BLE001
+        return True
+    return False
+
+
 def cpu_fast_schedule(
     attention=dense,
     *,
+    B_r: int = 4,
     B_c: int = 32,
+    unroll_r: bool = True,
+    parallel_rows: bool = True,
     exactness: str = "reassoc",
 ) -> Schedule:
     """Derive a fused L1-contracted, OpenMP + SIMD CPU attention schedule.
@@ -258,10 +277,17 @@ def cpu_fast_schedule(
     Works uniformly for both ``dense`` and ``sliding_window`` (``gpt-oss``):
     expands the ``P * v`` reduction over ``e`` so ``j`` is outer and ``e`` is
     unit-stride SIMD, fuses ``s.j.outer`` with ``o.j.outer`` so ``s`` and ``P``
-    stay inside L1 cache, parallelizes heads across OpenMP threads, and emits
-    ``#pragma omp simd`` (plus ``reduction(+:...)``) on all four inner ``e``
-    loops with native host ISA flags.
+    stay inside L1 cache, and emits ``#pragma omp simd`` (plus
+    ``reduction(+:...)``) on all four inner ``e`` loops with native host ISA
+    flags.
+
+    For rectangular (dense) attention with ``B_r > 1``, applies multi-row
+    blocking (``split(o.i, B_r)`` + ``interchange(o.j.outer, o.i.inner)``) so
+    streamed ``K``/``V`` tiles are reused ``B_r`` times across query rows;
+    when ``parallel_rows=True`` it parallelizes across ``o.i.outer`` with
+    thread-private scratchpads so high-core CPUs scale beyond ``n_heads``.
     """
+    use_br = B_r > 1 and not _has_row_dependent_j(attention)
     st = (
         Schedule(attention, target="c")
         .split(attention.o.j, B_c)
@@ -281,19 +307,68 @@ def cpu_fast_schedule(
         .split(attention.s.j, B_c)
         .fuse(attention.s.j.outer, attention.o.j.outer)
         .split(st.P.j, B_c)
-        .contract(attention.s, lambda b, h, i, j: (h, j % B_c))
-        .contract(st.P, lambda b, h, i, j: (h, j % B_c))
-        .contract(st.alpha, lambda b, h, i, t: h)
-        .contract(st.m, lambda b, h, i, t: (h, t % 2))
-        .contract(st.l, lambda b, h, i, t: (h, t % 2))
-        .contract(st.O, lambda b, h, i, t, e: (h, t % 2, e))
-        .parallel(attention.o.h)
-        .simd(attention.s.e)
+    )
+    if use_br:
+        st = st.split(attention.o.i, B_r).interchange(
+            attention.o.j.outer, attention.o.i.inner
+        )
+        if parallel_rows:
+            st = (
+                st.contract(
+                    attention.s,
+                    lambda b, h, i, j: (i % B_r, j % B_c),
+                    memory="private",
+                )
+                .contract(
+                    st.P,
+                    lambda b, h, i, j: (i % B_r, j % B_c),
+                    memory="private",
+                )
+                .contract(st.alpha, lambda b, h, i, t: i % B_r, memory="private")
+                .contract(
+                    st.m, lambda b, h, i, t: (i % B_r, t % 2), memory="private"
+                )
+                .contract(
+                    st.l, lambda b, h, i, t: (i % B_r, t % 2), memory="private"
+                )
+                .contract(
+                    st.O,
+                    lambda b, h, i, t, e: (i % B_r, t % 2, e),
+                    memory="private",
+                )
+                .parallel(attention.o.i.outer)
+            )
+        else:
+            st = (
+                st.contract(
+                    attention.s, lambda b, h, i, j: (h, i % B_r, j % B_c)
+                )
+                .contract(st.P, lambda b, h, i, j: (h, i % B_r, j % B_c))
+                .contract(st.alpha, lambda b, h, i, t: (h, i % B_r))
+                .contract(st.m, lambda b, h, i, t: (h, i % B_r, t % 2))
+                .contract(st.l, lambda b, h, i, t: (h, i % B_r, t % 2))
+                .contract(st.O, lambda b, h, i, t, e: (h, i % B_r, t % 2, e))
+                .parallel(attention.o.h)
+            )
+    else:
+        st = (
+            st.contract(attention.s, lambda b, h, i, j: (h, j % B_c))
+            .contract(st.P, lambda b, h, i, j: (h, j % B_c))
+            .contract(st.alpha, lambda b, h, i, t: h)
+            .contract(st.m, lambda b, h, i, t: (h, t % 2))
+            .contract(st.l, lambda b, h, i, t: (h, t % 2))
+            .contract(st.O, lambda b, h, i, t, e: (h, t % 2, e))
+            .parallel(attention.o.h)
+        )
+    st = (
+        st.simd(attention.s.e)
         .simd(st.loops.e_acc)
         .simd(st.loops.e_zero)
         .simd(attention.o.e)
         .with_host_isa()
     )
+    if use_br and unroll_r and B_r <= 8:
+        st = st.tag({attention.o.i.inner: "unr"})
     if exactness == "approx":
         st = st.realize(attention.o, exactness="approx")
     return st
@@ -312,18 +387,20 @@ def flash_attention_2_gpu(
     cache_v: bool = False,
     alias_sp: bool = False,
     pad: tuple[int, int] = (0, 1),
+    target: str = "opencl",
     exactness: str = "approx",
 ) -> Schedule:
-    """Derive a 2D cooperative GPU FlashAttention-2 OpenCL kernel from 8-line math.
+    """Derive a 2D cooperative GPU FlashAttention-2 OpenCL/CUDA kernel from 8-line math.
 
     Maps the unit-stride inner dimension (``e``, ``j.inner``, ``k_loc.e``) onto
     ``l.0`` for 100% coalesced global memory transactions and query rows
     (``i.inner``, ``k_loc.j``) onto ``l.1``. Supports 2D per-thread register
     tiling via ``(R_r, R_d)`` (keeping ``e.inner`` on ``l.0`` and ``e.outer``
-    unrolled for 100% warp coalescing and automatic private-memory shrinking),
-    optional inner-loop unrolling (``unroll=True``), bank-conflict-padded
-    ``__local`` SRAM for ``k``/``v``/``s``/``P``, and ``exp_as_exp2`` ->
-    ``native_exp2``.
+    unrolled for 100% warp coalescing and automatic private-memory shrinking)
+    on both dense and banded ``sliding_window`` (``gpt-oss``) masks, optional
+    inner-loop unrolling (``unroll=True``), bank-conflict-padded
+    ``__local``/``__shared__`` SRAM for ``k``/``v``/``s``/``P``, and
+    ``exp_as_exp2`` -> ``native_exp2``/``__exp2f``.
     """
     from loopty.stdlib.identities import exp_as_exp2
 
@@ -335,7 +412,7 @@ def flash_attention_2_gpu(
     wg_y = B_r // R_r
 
     base = (
-        Schedule(attention, target="opencl")
+        Schedule(attention, target=target)
         .split(attention.o.j, B_c)
         .running(attention.o.j.outer, keep=("O", "l"))
         .offset(
@@ -457,24 +534,42 @@ def flash_decoding_splitk(
     parts: int = 4,
     d: int = 4,
     warp_coalesced: bool = True,
+    gqa_share: bool = True,
+    par_j: bool = True,
+    group: int = GROUP,
+    max_wg: int = 512,
+    target: str = "opencl",
     exactness: str = "approx",
 ):
     """Derive a verified 2-kernel Split-K FlashDecoding ``LaunchPlan``.
 
     Stage 1 partitions the KV cache into ``parts`` disjoint slices executed in
-    parallel across work-groups (zero global ``s`` or ``P``), writing partial
-    ``(O_part, l_part, m_part)``. When ``warp_coalesced=True`` and ``d`` is a
-    power of two, Stage 1 maps ``e`` onto ``l.0`` with cooperative
-    ``parallel_reduce(s.e, axis=0, width=d)`` (stride-1 coalesced ``K``/``V``
-    reads and per-lane register ``O`` accumulators) and Stage 2 maps ``o.e``
-    onto ``l.0`` with private ``m_merge``/``l_merge`` (100% coalesced
-    ``O_part`` reads and ``o`` writes). Stage 2 merges all slices together with
-    ``sink[h]`` via the associative merge operator proved by
-    ``AttentionLemmaLibrary`` (``merged_parts`` and ``sink_merge``).
+    parallel across work-groups/blocks (zero global ``s`` or ``P``), writing
+    partial ``(O_part, l_part, m_part)``.
+
+    When ``warp_coalesced=True`` and ``d`` is a power of two:
+    - Stage 1 maps ``e`` onto ``l.0`` with cooperative
+      ``parallel_reduce(s.e, axis=0, width=d)`` (lowering to native CUDA
+      ``__shfl_xor_sync`` on ``target="cuda"`` and ``__local`` tree reduction
+      on OpenCL) for stride-1 coalesced ``K``/``V`` reads and register ``O``
+      accumulators.
+    - When ``gqa_share=True`` and ``d * group <= max_wg``, maps all ``group``
+      query heads sharing a KV head onto ``l.1`` so ``K``/``V`` are loaded from
+      HBM once per KV head group instead of ``group`` times redundantly.
+    - When ``par_j=True`` and ``B_c >= 2`` fits within ``max_wg``, maps
+      ``s.j.inner`` onto ``l.2`` (or ``l.1`` without GQA sharing) so all
+      ``B_c`` tokens in a tile reduce concurrently with one barrier set per
+      tile instead of per token.
+    - Stage 2 maps ``o.e`` onto ``l.0`` with private ``m_merge`` (100%
+      coalesced ``O_part`` reads and ``o`` writes, zero barriers) and merges
+      all slices with ``sink[h]`` via ``AttentionLemmaLibrary``.
     """
     use_warp = warp_coalesced and d >= 2 and (d & (d - 1)) == 0
+    use_gqa = use_warp and gqa_share and group >= 2 and (d * group <= max_wg)
+    gqa_mult = group if use_gqa else 1
+    use_par_j = use_warp and par_j and B_c >= 2 and (d * gqa_mult * B_c <= max_wg)
     sr = (
-        Schedule(attention, target="opencl")
+        Schedule(attention, target=target)
         .split(attention.o.j, B_c)
         .running(attention.o.j.outer, keep=("O", "l"))
         .offset(
@@ -499,26 +594,42 @@ def flash_decoding_splitk(
             )
             .fuse(attention.s.j.outer.inner, ps.m_part.p)
             .fuse(attention.s.j.outer.outer, ps.m_part.q)
-            .contract(
+        )
+        if use_gqa:
+            s1 = s1.split(ps.m_part.h, group).contract(
+                attention.s,
+                lambda b, h, i, j: (h % group, j % B_c),
+                memory="local",
+            )
+        else:
+            s1 = s1.contract(
                 attention.s,
                 lambda b, h, i, j: j % B_c,
                 memory="local" if use_warp else "private",
             )
-            .contract(ps.P, lambda b, h, i, j: j % B_c, memory="private")
+        s1 = (
+            s1.contract(ps.P, lambda b, h, i, j: j % B_c, memory="private")
             .contract(ps.alpha, memory="private")
             .contract(ps.m, memory="private")
             .contract(ps.l, memory="private")
             .contract(ps.O, memory="private")
         )
         if use_warp:
-            s1 = s1.parallel_reduce(attention.s.e, axis=0, width=d).tag(
-                {
-                    ps.m_part.p: "g.0",
-                    ps.m_part.h: "g.1",
-                    ps.m_part.b: "g.2",
-                    ps.O_part.e: "l.0",
-                }
-            )
+            tags: dict[Any, str] = {
+                ps.m_part.p: "g.0",
+                ps.m_part.b: "g.2",
+                ps.O_part.e: "l.0",
+            }
+            if use_gqa:
+                tags[ps.m_part.h.outer] = "g.1"
+                tags[ps.m_part.h.inner] = "l.1"
+                if use_par_j:
+                    tags[attention.s.j.inner] = "l.2"
+            else:
+                tags[ps.m_part.h] = "g.1"
+                if use_par_j:
+                    tags[attention.s.j.inner] = "l.1"
+            s1 = s1.parallel_reduce(attention.s.e, axis=0, width=d).tag(tags)
         else:
             s1 = s1.tag(
                 {ps.m_part.p: "g.0", ps.m_part.h: "g.1", ps.m_part.b: "g.2"}
