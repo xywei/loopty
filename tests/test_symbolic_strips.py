@@ -31,7 +31,7 @@ def test_large_grid_does_not_enumerate(monkeypatch):
     def fail(*args):
         pytest.fail("explicit cell enumeration")
 
-    monkeypatch.setattr(placement, "_points_at", fail)
+    monkeypatch.setattr(placement, "points_at", fail)
     a, b, c = large().work
     assert [sum(m.count for m in w.copies) for w in (a, b, c)] == [
         1_000_000,

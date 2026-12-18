@@ -42,13 +42,13 @@ def test_shared_validation_and_native_order(monkeypatch):
     second = Schedule(add).compiled().prepare(x=tmp, y=increment, z=x)
     after_prepare = x.copy()
     checks = []
-    check = compiled_module._check_buffers
+    check = compiled_module.check_buffers
 
     def count(buffers):
         checks.append([id(b[0]) for b in buffers])
         check(buffers)
 
-    monkeypatch.setattr(compiled_module, "_check_buffers", count)
+    monkeypatch.setattr(compiled_module, "check_buffers", count)
     run = sequence(first, second)
     np.testing.assert_array_equal(x, after_prepare)
     del first, second
