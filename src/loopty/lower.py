@@ -3566,6 +3566,7 @@ class Lowering:
     row_length_inits: dict[str, str] = field(default_factory=dict)
     temporary_sizes: dict[str, str] = field(default_factory=dict)
     sum_statements: dict[str, str] = field(default_factory=dict)
+    math_policy: Any = None
 
     @property
     def name(self) -> str:
@@ -6151,6 +6152,7 @@ def lower_generic(
     layouts: Mapping[str, str | Layout] | None = None,
     *,
     fast_math: bool = False,
+    math_policy: Any = None,
 ) -> Lowering:
     """Lower ``term``, keeping the map from term statements to instructions.
 
@@ -6185,7 +6187,35 @@ def lower_generic(
                     f"array reads. {fact.statement} is {answer.status.value}. "
                     "Guard the index before reading it"
                 )
-    builder = _Builder(term, target, layouts, fast_math=fast_math)
+    from loopty.fast_math import (
+        MathPolicy,
+        c_compiler_flags,
+        fp_contract_pragma,
+        math_policy_for,
+    )
+
+    base_contraction = allows_contraction(term)
+    base_policy = math_policy_for(term, target=target or "c")
+    explicit_policy: MathPolicy | None = None
+    if math_policy is not None or fast_math:
+        if math_policy is not None:
+            if not isinstance(math_policy, MathPolicy):
+                raise TypeError(
+                    "math_policy must be a MathPolicy or None, "
+                    f"got {type(math_policy).__name__}"
+                )
+            # Exact outputs never enable unsafe FMA or fast-math lowering.
+            if base_policy.exactness == "exact":
+                explicit_policy = base_policy
+            else:
+                explicit_policy = math_policy_for(math_policy, target=target or "c")
+        else:
+            explicit_policy = base_policy
+    effective_fast_math = (
+        explicit_policy.fast_transcendentals if explicit_policy is not None else False
+    )
+
+    builder = _Builder(term, target, layouts, fast_math=effective_fast_math)
     _refuse_packed_without_interval_rows(term, builder)
     _refuse_bounds_over_reduction_binders(term, builder)
     builder.plan_reductions()
@@ -6667,8 +6697,16 @@ def lower_generic(
         term, builder, domains, count_ids, insns
     )
 
-    contraction = allows_contraction(term)
-    preambles = () if contraction else _no_contraction_preambles(target)
+    contraction = (
+        base_contraction and explicit_policy.allow_fma
+        if explicit_policy is not None
+        else base_contraction
+    )
+    if explicit_policy is not None:
+        pragma = fp_contract_pragma(explicit_policy)
+        preambles = () if pragma is None else ((_NO_CONTRACTION_TAG, pragma),)
+    else:
+        preambles = () if contraction else _no_contraction_preambles(target)
     kernel = lp.make_kernel(
         [_backend_domain(domain) for domain in merged],
         _distinguish_scalars(insns),
@@ -6689,13 +6727,16 @@ def lower_generic(
             entry.name, _TableKernel(entry)
         ))
     if target in ("c", None):
-        flags = [*C_FLAGS] if contraction else [*C_FLAGS, NO_CONTRACTION_FLAG]
+        if explicit_policy is not None:
+            flags = [*C_FLAGS, *c_compiler_flags(explicit_policy)]
+        else:
+            flags = [*C_FLAGS] if contraction else [*C_FLAGS, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
     for function, callable_type in (("log2", _RealLog2), ("exp2", _RealExp2)):
         if function in called:
             for name in (function, f"{function}f"):
                 kernel = lp.register_callable(kernel, name, callable_type(name))
-    if fast_math and target == "opencl" and "exp2" in called:
+    if effective_fast_math and target == "opencl" and "exp2" in called:
         kernel = lp.register_callable(kernel, "native_exp2", _NativeExp2("native_exp2"))
     kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
@@ -6732,6 +6773,7 @@ def lower_generic(
         checks=dict(term.checks),
         row_length_inits=count_ids,
         sum_statements=sum_statements,
+        math_policy=explicit_policy or base_policy,
     )
 
 
@@ -7775,9 +7817,16 @@ def lower(
     layouts: Mapping[str, str | Layout] | None = None,
     *,
     fast_math: bool = False,
+    math_policy: Any = None,
 ) -> Any:
     """Build the loopy kernel for ``term`` on ``target``."""
-    return lower_generic(term, target, layouts, fast_math=fast_math).kernel
+    return lower_generic(
+        term,
+        target,
+        layouts,
+        fast_math=fast_math,
+        math_policy=math_policy,
+    ).kernel
 
 
 def _register_term_lowering() -> None:

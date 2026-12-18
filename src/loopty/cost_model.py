@@ -94,6 +94,12 @@ class DeviceProfile:
     peak_fp32_gflops: float = 40000.0
     private_spill_threshold_bytes: int = 256
     register_spill_threshold: int = 128
+    v128_regs: int = 0
+    simd_width_bits: int = 0
+    default_memory_budget_mb: float | None = None
+    relaxed_simd: bool = False
+    has_relaxed_fma: bool = False
+    has_i8x16_dot: bool = False
 
     @classmethod
     def preset(cls, name: str) -> DeviceProfile:
@@ -216,6 +222,52 @@ _DEVICE_PRESETS: dict[str, DeviceProfile] = {
         peak_fp64_gflops=500.0,
         peak_fp32_gflops=1000.0,
     ),
+    "wasm_simd128": DeviceProfile(
+        name="wasm_simd128",
+        kind="wasm",
+        local_mem_bytes=0,
+        registers_per_sm=0,
+        max_registers_per_item=16,
+        max_threads_per_sm=1,
+        max_wgs_per_sm=1,
+        max_wg_size=1,
+        warp_size=4,
+        compute_units=1,
+        bandwidth_gb_s=30.0,
+        peak_fp64_gflops=12.0,
+        peak_fp32_gflops=24.0,
+        private_spill_threshold_bytes=256,
+        register_spill_threshold=16,
+        v128_regs=16,
+        simd_width_bits=128,
+        default_memory_budget_mb=128.0,
+        relaxed_simd=False,
+        has_relaxed_fma=False,
+        has_i8x16_dot=False,
+    ),
+    "wasm_relaxed_simd": DeviceProfile(
+        name="wasm_relaxed_simd",
+        kind="wasm",
+        local_mem_bytes=0,
+        registers_per_sm=0,
+        max_registers_per_item=16,
+        max_threads_per_sm=1,
+        max_wgs_per_sm=1,
+        max_wg_size=1,
+        warp_size=4,
+        compute_units=1,
+        bandwidth_gb_s=30.0,
+        peak_fp64_gflops=24.0,
+        peak_fp32_gflops=48.0,
+        private_spill_threshold_bytes=256,
+        register_spill_threshold=16,
+        v128_regs=16,
+        simd_width_bits=128,
+        default_memory_budget_mb=128.0,
+        relaxed_simd=True,
+        has_relaxed_fma=True,
+        has_i8x16_dot=True,
+    ),
 }
 
 
@@ -230,6 +282,8 @@ def resolve_device_profile(
     if isinstance(device, str):
         return DeviceProfile.preset(device)
     if device is None:
+        if target == "wasm":
+            return _DEVICE_PRESETS["wasm_simd128"]
         if target == "c":
             return _DEVICE_PRESETS["generic_cpu"]
         return _DEVICE_PRESETS["generic_gpu"]
@@ -284,6 +338,10 @@ class CostModelReport:
     warnings: tuple[PerfDiagnostic, ...]
     buildable: bool = True
     error: str | None = None
+    estimated_v128_regs: int | None = None
+    estimated_memory_mb: float | None = None
+    vectorized_loops: int = 0
+    unvectorized_reductions: int = 0
 
     @property
     def high_warnings(self) -> tuple[PerfDiagnostic, ...]:
@@ -294,6 +352,10 @@ class CostModelReport:
         """Tuple of diagnostic codes present in :attr:`warnings`."""
         return tuple(w.code for w in self.warnings)
 
+    def summary(self) -> str:
+        """Compact one-line summary (Wasm-native when targeting Wasm)."""
+        return self.summary_line()
+
     def summary_line(self) -> str:
         """Compact one-line summary suitable for logs and inspect reports."""
         if not self.buildable:
@@ -301,17 +363,34 @@ class CostModelReport:
                 f"{self.kernel_name} ({self.device.name}): UNBUILDABLE "
                 f"({self.error or 'refuted'})"
             )
+        warn_s = (
+            f", warnings=[{', '.join(w.code for w in self.warnings)}]"
+            if self.warnings
+            else ""
+        )
+        if self.device.kind == "wasm":
+            v128_cap = self.device.v128_regs or 16
+            v128_s = (
+                f"{self.estimated_v128_regs}/{v128_cap}"
+                if self.estimated_v128_regs is not None
+                else f"n/a/{v128_cap}"
+            )
+            mem_s = (
+                f"{self.estimated_memory_mb:.2f} MB"
+                if self.estimated_memory_mb is not None
+                else "n/a MB"
+            )
+            return (
+                f"{self.kernel_name} ({self.device.name}): "
+                f"v128_regs={v128_s}, est_mem={mem_s}, "
+                f"vec_loops={self.vectorized_loops}, score={self.score:.1f}{warn_s}"
+            )
         occ_s = (
             f"{self.estimated_occupancy_pct:.1f}%"
             if self.estimated_occupancy_pct is not None
             else "n/a"
         )
         wg_s = str(self.wg_size) if self.wg_size is not None else "sym"
-        warn_s = (
-            f", warnings=[{', '.join(w.code for w in self.warnings)}]"
-            if self.warnings
-            else ""
-        )
         return (
             f"{self.kernel_name} ({self.device.name}): wg={wg_s}, occ={occ_s}, "
             f"local={self.local_mem_bytes}B, private={self.private_mem_bytes}B, "
@@ -328,6 +407,44 @@ class CostModelReport:
             ]
             for w in self.warnings:
                 lines.append(f"  - {w}")
+            return "\n".join(lines)
+
+        if self.device.kind == "wasm":
+            v128_cap = self.device.v128_regs or 16
+            v128_s = (
+                f"{self.estimated_v128_regs}/{v128_cap}"
+                if self.estimated_v128_regs is not None
+                else f"n/a/{v128_cap}"
+            )
+            mem_s = (
+                f"{self.estimated_memory_mb:.2f} MB"
+                if self.estimated_memory_mb is not None
+                else "n/a"
+            )
+            budget_s = (
+                f" / {self.device.default_memory_budget_mb:.0f} MB"
+                if self.device.default_memory_budget_mb is not None
+                else ""
+            )
+            relaxed_s = (
+                "relaxed-fma+i8x16-dot"
+                if self.device.relaxed_simd
+                else "portable-simd128"
+            )
+            lines = [
+                f"CostModelReport({self.kernel_name}, target={self.target}, "
+                f"device={self.device.name})",
+                f"  Wasm SIMD: {self.device.simd_width_bits}-bit ({relaxed_s}) | "
+                f"v128_regs={v128_s} | vec_loops={self.vectorized_loops} | "
+                f"Score: {self.score:.1f}",
+                f"  Linear memory: est_mem={mem_s}{budget_s}, "
+                f"private_scratch={self.private_mem_bytes} B, "
+                f"unvec_reductions={self.unvectorized_reductions}",
+            ]
+            if self.warnings:
+                lines.append(f"  Diagnostics ({len(self.warnings)}):")
+                for w in self.warnings:
+                    lines.append(f"    - {w}")
             return "\n".join(lines)
 
         occ_s = (
@@ -904,16 +1021,21 @@ def _count_expr_flops(
 
 def _count_reduction_nodes(expr: Any) -> int:
     """Count Loopy Reduction nodes inside ``expr``."""
+    return len(_collect_reduction_nodes(expr))
+
+
+def _collect_reduction_nodes(expr: Any) -> list[Any]:
+    """Collect all Loopy Reduction nodes inside ``expr``."""
     import pymbolic.primitives as prim
 
-    count = 0
+    found: list[Any] = []
     stack = [expr]
     while stack:
         cur = stack.pop()
         if cur is None:
             continue
         if hasattr(cur, "inames") and hasattr(cur, "expr"):
-            count += 1
+            found.append(cur)
             stack.append(cur.expr)
             continue
         if isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
@@ -931,7 +1053,548 @@ def _count_reduction_nodes(expr: Any) -> int:
             stack.append(cur.else_)
         elif hasattr(cur, "child"):
             stack.append(cur.child)
-    return count
+    return found
+
+
+def _collect_transcendental_calls(expr: Any) -> list[str]:
+    """Collect transcendental math function names called inside ``expr``."""
+    import pymbolic.primitives as prim
+
+    found: list[str] = []
+    stack = [expr]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        if isinstance(cur, prim.Call):
+            raw_name = getattr(cur.function, "name", "")
+            base_name = (
+                raw_name[:-1]
+                if raw_name.endswith("f") and raw_name[:-1] in _TRANSCENDENTAL_FUNCS
+                else raw_name
+            )
+            if base_name in _TRANSCENDENTAL_FUNCS and base_name not in found:
+                found.append(base_name)
+            stack.extend(cur.parameters)
+            continue
+        if hasattr(cur, "inames") and hasattr(cur, "expr"):
+            stack.append(cur.expr)
+            continue
+        if isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
+            stack.extend(cur.children)
+        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+            stack.append(cur.numerator)
+            stack.append(cur.denominator)
+        elif isinstance(cur, prim.Power):
+            stack.append(cur.base)
+            stack.append(cur.exponent)
+        elif isinstance(cur, prim.If):
+            stack.append(cur.condition)
+            stack.append(cur.then)
+            stack.append(cur.else_)
+        elif hasattr(cur, "child"):
+            stack.append(cur.child)
+    return found
+
+
+def _expr_is_dot_or_mac(expr: Any) -> bool:
+    """True when ``expr`` contains a multiply-accumulate / dot-product pattern."""
+    import pymbolic.primitives as prim
+
+    sub_arrays: set[str] = set()
+    stack = [expr]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        if isinstance(cur, prim.Product):
+            return True
+        if isinstance(cur, prim.Subscript):
+            if isinstance(cur.aggregate, prim.Variable):
+                sub_arrays.add(cur.aggregate.name)
+            continue
+        if isinstance(cur, prim.Sum | prim.Min | prim.Max):
+            stack.extend(cur.children)
+        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+            stack.append(cur.numerator)
+            stack.append(cur.denominator)
+        elif isinstance(cur, prim.Call):
+            fn_name = getattr(cur.function, "name", "")
+            if fn_name in ("fma", "mad"):
+                return True
+            stack.extend(cur.parameters)
+        elif isinstance(cur, prim.If):
+            stack.append(cur.then)
+            stack.append(cur.else_)
+        elif hasattr(cur, "child"):
+            stack.append(cur.child)
+    return len(sub_arrays) >= 2
+
+
+def _check_unit_stride_along(
+    sub_node: Any,
+    arrays: Mapping[str, Any],
+    var_name: str,
+) -> tuple[bool, bool, str | None]:
+    """Check if ``sub_node`` accesses contiguous unit-stride memory along ``var_name``.
+
+    Returns ``(depends_on_var, is_unit_stride, detail)``.
+    """
+    import pymbolic.primitives as prim
+
+    if not isinstance(sub_node.aggregate, prim.Variable):
+        return False, True, None
+    arr_name = sub_node.aggregate.name
+    arg = arrays.get(arr_name)
+    if arg is None:
+        return False, True, None
+
+    raw_idx = sub_node.index
+    idx_tuple = raw_idx if isinstance(raw_idx, tuple) else (raw_idx,)
+    ndim = len(idx_tuple)
+    unit_axis = _unit_stride_axis(arg, ndim)
+
+    used_axes = [
+        ax
+        for ax, axis_expr in enumerate(idx_tuple)
+        if var_name in _expr_vars(axis_expr)
+    ]
+    if not used_axes:
+        return False, True, None
+
+    # Ignore unavoidable indirect gathers (e.g. x[col[k]])
+    for ax in used_axes:
+        if _contains_subscript_with_vars(idx_tuple[ax], {var_name}):
+            return True, True, None
+
+    non_unit_axes = [ax for ax in used_axes if ax != unit_axis]
+    if non_unit_axes:
+        return (
+            True,
+            False,
+            f"{arr_name}[...] indexes non-innermost axis {non_unit_axes[0]} with "
+            f"{var_name} (unit-stride axis is {unit_axis})",
+        )
+
+    ok, coeff = _affine_stride(idx_tuple[unit_axis], var_name)
+    if ok and coeff is not None and abs(coeff) == 1:
+        return True, True, None
+    stride_desc = (
+        f"stride {abs(coeff)}" if (ok and coeff is not None) else "non-unit stride"
+    )
+    return (
+        True,
+        False,
+        f"{arr_name}[...] has {stride_desc} along {var_name} on axis {unit_axis}",
+    )
+
+
+def _infer_tunit_exactness(t_unit: Any, explicit: str | None) -> str:
+    """Resolve kernel exactness for Wasm transcendental diagnostics."""
+    if explicit is not None:
+        return explicit
+    entry = getattr(t_unit, "default_entrypoint", None)
+    if entry is None:
+        return "approx"
+    opts = tuple(getattr(getattr(entry, "options", None), "build_options", ()) or ())
+    preambles = tuple(getattr(entry, "preambles", ()) or ())
+    preamble_text = "\n".join(
+        str(p[1]) for p in preambles if isinstance(p, tuple) and len(p) >= 2
+    )
+    if (
+        "-ffp-contract=off" in opts
+        or "-fno-fast-math" in opts
+        or "FP_CONTRACT OFF" in preamble_text
+    ):
+        return "exact"
+    if "-ffast-math" in opts:
+        return "approx"
+    if "-ffp-contract=fast" in opts or "FP_CONTRACT ON" in preamble_text:
+        return "reassoc"
+    return "approx"
+
+
+def _analyze_wasm_subkernels(
+    t_unit: Any,
+    subs: list[Any],
+    *,
+    profile: DeviceProfile,
+    hints: Mapping[str, int],
+    exactness: str | None,
+    max_memory_mb: float | None,
+) -> tuple[int, float | None, int, int, int, list[PerfDiagnostic]]:
+    """Run Wasm SIMD128 / Relaxed-SIMD static analysis across ``subs``.
+
+    Returns:
+        ``(est_v128_regs, est_memory_mb, vec_loops, unvec_reductions,
+        scalar_transcendentals, diagnostics)``
+    """
+    import loopy as lp
+    import pymbolic.primitives as prim
+    from loopy.kernel.data import IlpBaseTag, UnrollTag, VectorizeTag
+
+    from loopty.lower import HostLanes
+
+    eff_exactness = _infer_tunit_exactness(t_unit, exactness)
+    mem_budget_mb = (
+        float(max_memory_mb)
+        if max_memory_mb is not None
+        else (
+            float(profile.default_memory_budget_mb)
+            if profile.default_memory_budget_mb is not None
+            else 128.0
+        )
+    )
+
+    est_v128 = 0
+    v128_private_peak = 0
+    v128_body_peak = 0
+    vec_loops = 0
+    unvec_red_count = 0
+    unvec_red_high = False
+    unvec_red_details: list[str] = []
+    scalar_trans_ops: list[str] = []
+    scalar_trans_count = 0
+
+    seen_arg_footprints: dict[str, int] = {}
+    temp_footprints: list[tuple[str, int]] = []
+    resolved_any_array = False
+
+    for sub in subs:
+        iname_extents = _extract_iname_extents(sub, hints)
+
+        # Build array dictionary & compute static/hinted linear-memory footprint
+        arrays: dict[str, Any] = {}
+        for arg in sub.args:
+            if isinstance(arg, lp.ArrayArg):
+                arrays[arg.name] = arg
+                if arg.name not in seen_arg_footprints:
+                    shape = getattr(arg, "shape", None)
+                    itemsize = _dtype_itemsize(getattr(arg, "dtype", None))
+                    if isinstance(shape, tuple) and itemsize is not None:
+                        dims = [_eval_int_expr(d, hints) for d in shape]
+                        if dims and all(d is not None and d >= 0 for d in dims):
+                            elem_cnt = math.prod(d for d in dims if d is not None)
+                            seen_arg_footprints[arg.name] = elem_cnt * itemsize
+                            resolved_any_array = True
+
+        sub_private_v128 = 0
+        for tv_name, tv in sub.temporary_variables.items():
+            arrays[tv_name] = tv
+            shape = getattr(tv, "shape", ())
+            itemsize = _dtype_itemsize(getattr(tv, "dtype", None))
+            if shape is None or shape == () or shape is lp.auto:
+                n_elems: int | None = 1
+            elif isinstance(shape, tuple):
+                dims = [_eval_int_expr(d, hints) for d in shape]
+                if all(d is not None and d >= 0 for d in dims):
+                    n_elems = math.prod(d for d in dims if d is not None) if dims else 1
+                else:
+                    n_elems = None
+            else:
+                n_elems = None
+
+            if n_elems is not None and itemsize is not None:
+                nbytes = n_elems * itemsize
+                temp_footprints.append((tv_name, nbytes))
+                if n_elems > 1:
+                    resolved_any_array = True
+                addr = getattr(tv, "address_space", None)
+                if addr in (lp.AddressSpace.PRIVATE, lp.auto):
+                    if n_elems == 1:
+                        sub_private_v128 += 1
+                    else:
+                        sub_private_v128 += max(1, math.ceil(nbytes / 16))
+
+        # Classify inames: vectorized, unrolled/ILP
+        vec_inames: set[str] = set()
+        unr_extents: dict[str, int] = {}
+        explicit_vec_widths: dict[str, int] = {}
+        for name, iname in sub.inames.items():
+            tags = iname.tags
+            is_vec = any(isinstance(t, VectorizeTag | HostLanes) for t in tags)
+            if is_vec:
+                vec_inames.add(name)
+            if any(isinstance(t, VectorizeTag) for t in tags):
+                ext = iname_extents.get(name)
+                if ext is not None and ext > 0:
+                    explicit_vec_widths[name] = ext
+            if any(isinstance(t, UnrollTag | IlpBaseTag) for t in tags):
+                ext = iname_extents.get(name, 2)
+                unr_extents[name] = max(1, ext)
+
+        vec_loops += len(vec_inames)
+
+        sub_max_body_v128 = 0
+        for insn in sub.instructions:
+            if not isinstance(insn, lp.Assignment):
+                continue
+
+            red_nodes = _collect_reduction_nodes(insn.expression)
+            all_red_inames: set[str] = set()
+            for rnode in red_nodes:
+                all_red_inames.update(rnode.inames)
+
+            # Detect loop-carried accumulation when no explicit Reduction node exists
+            assignee_subs = _collect_subscripts(insn.assignee)
+            expr_subs = _collect_subscripts(insn.expression)
+            loop_carried_red_inames: tuple[str, ...] = ()
+            if not red_nodes and assignee_subs:
+                target_arr = getattr(insn, "assignee_name", None)
+                assignee_idx_vars: set[str] = set()
+                for asub in assignee_subs:
+                    assignee_idx_vars.update(_expr_vars(asub.index))
+                reads_same_target = any(
+                    isinstance(esub.aggregate, prim.Variable)
+                    and esub.aggregate.name == target_arr
+                    for esub in expr_subs
+                )
+                if reads_same_target:
+                    extra = [
+                        ln
+                        for ln in sorted(insn.within_inames)
+                        if ln not in assignee_idx_vars
+                        and iname_extents.get(ln, 8) >= 4
+                    ]
+                    if extra:
+                        loop_carried_red_inames = tuple(extra)
+
+            active_inames = set(insn.within_inames) | all_red_inames
+            has_vec = bool(active_inames & vec_inames)
+
+            # v128 live register estimate for this assignment
+            unr_prod = 1
+            for ln in active_inames:
+                if ln in unr_extents:
+                    unr_prod *= unr_extents[ln]
+                if ln in explicit_vec_widths:
+                    # Explicit Loopy VectorizeTag packs full extent into SIMD regs
+                    vwidth = explicit_vec_widths[ln]
+                    arr_obj = arrays.get(getattr(insn, "assignee_name", ""))
+                    elem_sz = _dtype_itemsize(getattr(arr_obj, "dtype", None)) or 4
+                    lanes = max(1, 16 // elem_sz)
+                    if vwidth > lanes:
+                        unr_prod *= math.ceil(vwidth / lanes)
+
+            distinct_read_arrays = {
+                snode.aggregate.name
+                for snode in expr_subs
+                if isinstance(snode.aggregate, prim.Variable)
+                and snode.aggregate.name in arrays
+            }
+            n_red = len(red_nodes) + (1 if loop_carried_red_inames else 0)
+            vec_extra = 1 if has_vec else 0
+            if n_red > 0:
+                body_v128 = (n_red * unr_prod) + len(distinct_read_arrays) + vec_extra
+            elif unr_prod > 1:
+                body_v128 = unr_prod + len(distinct_read_arrays) + vec_extra
+            else:
+                body_v128 = max(2, len(distinct_read_arrays) + vec_extra)
+            if body_v128 > sub_max_body_v128:
+                sub_max_body_v128 = body_v128
+
+            # Check reduction vectorization & contiguous unit-stride access
+            reduction_checks: list[tuple[tuple[str, ...], Any]] = [
+                (tuple(rn.inames), rn.expr) for rn in red_nodes
+            ]
+            if loop_carried_red_inames:
+                reduction_checks.append((loop_carried_red_inames, insn.expression))
+
+            for r_inames, r_expr in reduction_checks:
+                # Skip tiny reductions with known trip count < 4 (< 1 f32x4 lane)
+                known_trips = [
+                    iname_extents[ln] for ln in r_inames if ln in iname_extents
+                ]
+                if len(known_trips) == len(r_inames) and math.prod(known_trips) < 4:
+                    continue
+
+                r_subs = _collect_subscripts(r_expr)
+                vec_r_inames = [ln for ln in r_inames if ln in vec_inames]
+                is_dot = _expr_is_dot_or_mac(r_expr)
+
+                if vec_r_inames:
+                    # Verify contiguous unit-stride access on vectorized reduction axis
+                    strided_msgs: list[str] = []
+                    for vname in vec_r_inames:
+                        for snode in r_subs:
+                            dep, unit_ok, detail = _check_unit_stride_along(
+                                snode, arrays, vname
+                            )
+                            if dep and not unit_ok and detail:
+                                strided_msgs.append(detail)
+                    if strided_msgs:
+                        unvec_red_count += 1
+                        unvec_red_high = True
+                        if len(unvec_red_details) < 4:
+                            r_names = ", ".join(r_inames)
+                            unvec_red_details.append(
+                                f"reduction over {r_names} has non-contiguous access: "
+                                f"{strided_msgs[0]}"
+                            )
+                else:
+                    # No reduction iname is vectorized; check if an enclosing vectorized
+                    # loop gives contiguous unit-stride access across the reduction body
+                    # (e.g. outer-product GEMM vectorized along output column p).
+                    outer_vec = [ln for ln in insn.within_inames if ln in vec_inames]
+                    outer_clean = False
+                    for ov in outer_vec:
+                        any_dep = False
+                        all_unit = True
+                        for snode in (*r_subs, *assignee_subs):
+                            dep, unit_ok, _detail = _check_unit_stride_along(
+                                snode, arrays, ov
+                            )
+                            if dep:
+                                any_dep = True
+                                if not unit_ok:
+                                    all_unit = False
+                                    break
+                        if any_dep and all_unit:
+                            outer_clean = True
+                            break
+                    if not outer_clean:
+                        unvec_red_count += 1
+                        if is_dot or bool(outer_vec):
+                            unvec_red_high = True
+                        if len(unvec_red_details) < 4:
+                            kind_str = "dot/MAC" if is_dot else "scalar"
+                            unvec_red_details.append(
+                                f"{kind_str} reduction over ({', '.join(r_inames)}) "
+                                f"in {insn.id} lacks .vectorize()/.simd()"
+                            )
+
+            # Check scalar transcendentals under "exact" mode in vectorized hot loops
+            if has_vec and eff_exactness == "exact":
+                t_calls = _collect_transcendental_calls(insn.expression)
+                if t_calls:
+                    scalar_trans_count += len(t_calls)
+                    for fn_name in t_calls:
+                        if fn_name not in scalar_trans_ops:
+                            scalar_trans_ops.append(fn_name)
+
+        sub_v128 = sub_private_v128 + sub_max_body_v128
+        if sub_v128 > est_v128:
+            est_v128 = sub_v128
+            v128_private_peak = sub_private_v128
+            v128_body_peak = sub_max_body_v128
+
+    # Compute total estimated linear-memory footprint in MB
+    total_footprint_bytes = sum(seen_arg_footprints.values()) + sum(
+        nb for _, nb in temp_footprints
+    )
+    est_mem_mb: float | None = (
+        total_footprint_bytes / (1024.0 * 1024.0) if resolved_any_array else None
+    )
+
+    diags: list[PerfDiagnostic] = []
+
+    if unvec_red_count > 0:
+        sev = "high" if unvec_red_high else "medium"
+        detail_str = "; ".join(unvec_red_details[:3])
+        diags.append(
+            PerfDiagnostic(
+                code="UNVECTORIZED_INNER_REDUCTION",
+                severity=sev,
+                summary=(
+                    f"{unvec_red_count} inner reduction/dot loop(s) not vectorized "
+                    f"with contiguous SIMD128 access"
+                ),
+                detail=(
+                    f"{detail_str}. Unvectorized inner reductions fail to lower to "
+                    f"Wasm v128 dot/FMA lanes and can run 3x+ slower."
+                ),
+                suggestion=(
+                    "Vectorize the contiguous innermost reduction axis with "
+                    ".vectorize(loop, 4) or .simd(loop) (or pack/transpose weights so "
+                    "the reduction axis is unit-stride)."
+                ),
+            )
+        )
+
+    v128_limit = profile.v128_regs or 16
+    if est_v128 > v128_limit:
+        diags.append(
+            PerfDiagnostic(
+                code="V128_REGISTER_SPILL",
+                severity="high",
+                summary=(
+                    f"Estimated {est_v128} live v128 registers exceeds "
+                    f"{v128_limit}-register Wasm/V8 xmm file"
+                ),
+                detail=(
+                    f"Estimated {est_v128} live v128 vectors "
+                    f"(private_scratch={v128_private_peak}, "
+                    f"unroll/tile_body={v128_body_peak}) exceeds the "
+                    f"{v128_limit} architectural xmm/v128 registers on V8 x86-64, "
+                    f"causing stack spills in hot loops."
+                ),
+                suggestion=(
+                    "Reduce unroll factor (e.g. <= 4 rows), shrink private accumulator "
+                    "scratch arrays, or narrow inner tile widths so live v128 vectors "
+                    f"stay <= {v128_limit}."
+                ),
+            )
+        )
+
+    if est_mem_mb is not None and est_mem_mb > mem_budget_mb:
+        top_items = sorted(
+            [*seen_arg_footprints.items(), *temp_footprints],
+            key=lambda kv: kv[1],
+            reverse=True,
+        )[:4]
+        breakdown = ", ".join(
+            f"{name}={nb / (1024.0 * 1024.0):.1f} MB" for name, nb in top_items
+        )
+        diags.append(
+            PerfDiagnostic(
+                code="WASM_LINEAR_MEM_EXCEEDED",
+                severity="high",
+                summary=(
+                    f"Estimated Wasm linear memory ({est_mem_mb:.1f} MB) exceeds "
+                    f"{mem_budget_mb:.1f} MB budget"
+                ),
+                detail=(
+                    f"Static argument + scratch working set is {est_mem_mb:.2f} MB "
+                    f"({breakdown}), exceeding the {mem_budget_mb:.1f} MB isolate "
+                    f"limit on {profile.name}."
+                ),
+                suggestion=(
+                    "Tile or stream large tensors in smaller slabs, quantize weights "
+                    "(e.g. int8/fp16), or shrink scratch buffers to fit within "
+                    f"{mem_budget_mb:.0f} MB."
+                ),
+            )
+        )
+
+    if scalar_trans_count > 0:
+        ops_s = ", ".join(scalar_trans_ops)
+        diags.append(
+            PerfDiagnostic(
+                code="SCALAR_TRANSCENDENTAL_IN_HOT_LOOP",
+                severity="medium",
+                summary=(
+                    f"Scalar transcendental ({ops_s}) under exactness='exact' "
+                    f"inside a vectorized inner loop"
+                ),
+                detail=(
+                    f"Found {ops_s} in a vectorized loop under strict IEEE 'exact' "
+                    f"mode, preventing branchless f32x4 minimax SIMD lowering."
+                ),
+                suggestion=(
+                    "Use exactness='approx' (e.g. Real/float32 or fast-math lowering) "
+                    "to enable vectorizable branchless minimax f32x4 transcendentals."
+                ),
+            )
+        )
+
+    return (
+        est_v128,
+        est_mem_mb,
+        vec_loops,
+        unvec_red_count,
+        scalar_trans_count,
+        diags,
+    )
 
 
 def _analyze_barriers(
@@ -1137,6 +1800,8 @@ def analyze_tunit(
     device: DeviceProfile | str | Any | None = None,
     shape_hints: Mapping[str, int] | None = None,
     barrier_count_override: int | None = None,
+    exactness: str | None = None,
+    max_memory_mb: float | None = None,
 ) -> CostModelReport:
     """Statically analyze a Loopy ``TranslationUnit`` into a CostModelReport."""
     import loopy as lp
@@ -1568,8 +2233,8 @@ def analyze_tunit(
                 )
             )
 
-    # REGISTER_SPILL_RISK (high on GPU, medium on CPU)
-    if (
+    # REGISTER_SPILL_RISK (high on GPU, medium on CPU; Wasm uses V128_REGISTER_SPILL)
+    if profile.kind != "wasm" and (
         private_mem_bytes > profile.private_spill_threshold_bytes
         or est_regs > profile.register_spill_threshold
     ):
@@ -1594,6 +2259,29 @@ def analyze_tunit(
                 ),
             )
         )
+
+    est_v128_regs: int | None = None
+    est_memory_mb: float | None = None
+    vec_loops = 0
+    unvec_reductions = 0
+    scalar_transcendentals = 0
+    if profile.kind == "wasm":
+        (
+            est_v128_regs,
+            est_memory_mb,
+            vec_loops,
+            unvec_reductions,
+            scalar_transcendentals,
+            wasm_diags,
+        ) = _analyze_wasm_subkernels(
+            t_unit,
+            subs,
+            profile=profile,
+            hints=hints,
+            exactness=exactness,
+            max_memory_mb=max_memory_mb,
+        )
+        diags.extend(wasm_diags)
 
     # EXCESSIVE_BARRIERS
     excessive_loop_barriers = barriers_in_loop >= 2 or (
@@ -1647,6 +2335,12 @@ def analyze_tunit(
         barrier_count=barrier_count,
         barriers_in_loop=barriers_in_loop,
         arithmetic_intensity=ai,
+        est_v128_regs=est_v128_regs,
+        est_memory_mb=est_memory_mb,
+        max_memory_mb=max_memory_mb,
+        vec_loops=vec_loops,
+        unvec_reductions=unvec_reductions,
+        scalar_transcendentals=scalar_transcendentals,
     )
 
     return CostModelReport(
@@ -1671,6 +2365,10 @@ def analyze_tunit(
         warnings=tuple(diags),
         buildable=True,
         error=None,
+        estimated_v128_regs=est_v128_regs,
+        estimated_memory_mb=est_memory_mb,
+        vectorized_loops=vec_loops,
+        unvectorized_reductions=unvec_reductions,
     )
 
 
@@ -1689,8 +2387,49 @@ def _compute_score(
     barrier_count: int,
     barriers_in_loop: int,
     arithmetic_intensity: float | None,
+    est_v128_regs: int | None = None,
+    est_memory_mb: float | None = None,
+    max_memory_mb: float | None = None,
+    vec_loops: int = 0,
+    unvec_reductions: int = 0,
+    scalar_transcendentals: int = 0,
 ) -> float:
     """Combine occupancy, coalescing, register pressure, barriers, and roofline."""
+    if profile.kind == "wasm":
+        vec_bonus = (
+            1.45 if profile.relaxed_simd else 1.25
+        ) if vec_loops > 0 else 1.0
+        red_factor = 1.0 / (1.0 + 2.0 * unvec_reductions)
+        v128_limit = profile.v128_regs or 16
+        if est_v128_regs is not None and est_v128_regs > v128_limit:
+            v128_factor = 1.0 / (1.0 + 0.5 * (est_v128_regs - v128_limit))
+        else:
+            v128_factor = 1.0
+        budget_mb = (
+            max_memory_mb
+            if max_memory_mb is not None
+            else (profile.default_memory_budget_mb or 128.0)
+        )
+        mem_factor = (
+            0.1
+            if (est_memory_mb is not None and est_memory_mb > budget_mb)
+            else 1.0
+        )
+        trans_factor = 1.0 / (1.0 + 0.4 * scalar_transcendentals)
+        roof_bonus = (
+            1.0 + 0.5 * math.log1p(arithmetic_intensity)
+            if (arithmetic_intensity is not None and arithmetic_intensity > 0.0)
+            else 1.0
+        )
+        return float(
+            100.0
+            * vec_bonus
+            * red_factor
+            * v128_factor
+            * mem_factor
+            * trans_factor
+            * roof_bonus
+        )
     total_global = coal_reads + strided_reads + coal_writes + strided_writes
     total_strided = strided_reads + strided_writes
     if total_global > 0:
@@ -1847,6 +2586,17 @@ def _aggregate_phase_reports(
                 seen_codes.add(key)
                 merged_warnings.append(w)
 
+    v128_vals = [
+        r.estimated_v128_regs
+        for r in reports
+        if r.estimated_v128_regs is not None
+    ]
+    mem_vals = [
+        r.estimated_memory_mb
+        for r in reports
+        if r.estimated_memory_mb is not None
+    ]
+
     return CostModelReport(
         kernel_name=kernel_name,
         target=target,
@@ -1871,6 +2621,10 @@ def _aggregate_phase_reports(
         warnings=tuple(merged_warnings),
         buildable=True,
         error=None,
+        estimated_v128_regs=max(v128_vals) if v128_vals else None,
+        estimated_memory_mb=max(mem_vals) if mem_vals else None,
+        vectorized_loops=sum(r.vectorized_loops for r in reports),
+        unvectorized_reductions=sum(r.unvectorized_reductions for r in reports),
     )
 
 
@@ -1879,6 +2633,7 @@ def analyze_schedule(
     *,
     device: DeviceProfile | str | Any | None = None,
     shape_hints: Mapping[str, int] | None = None,
+    max_memory_mb: float | None = None,
 ) -> CostModelReport:
     """Statically analyze a Loopty schedule or compiled kernel in < 1 ms.
 
@@ -1890,13 +2645,19 @@ def analyze_schedule(
         :class:`~loopty.launches.LaunchPlan`, or Loopy ``TranslationUnit``.
     device:
         Optional :class:`DeviceProfile`, preset name (``"generic_gpu"``,
-        ``"hopper_gpu"``, ``"generic_cpu"``), or OpenCL Device/Queue/Context.
+        ``"hopper_gpu"``, ``"generic_cpu"``, ``"wasm_simd128"``,
+        ``"wasm_relaxed_simd"``), or OpenCL Device/Queue/Context.
         Defaults to the compiled object's device when available, or
-        ``"generic_gpu"`` for GPU targets / ``"generic_cpu"`` for C targets.
+        ``"generic_gpu"`` for GPU targets / ``"generic_cpu"`` for C targets /
+        ``"wasm_simd128"`` for Wasm targets.
     shape_hints:
         Optional mapping of symbolic dimension/parameter names to concrete
         integer sizes (e.g. ``{"n": 4096, "m": 64}``) used to resolve symbolic
-        bounds, work-group sizes, and per-WG roofline estimates.
+        bounds, work-group sizes, Wasm memory footprints, and per-WG roofline
+        estimates.
+    max_memory_mb:
+        Optional override for the Wasm linear-memory budget in MB (defaults to
+        ``device.default_memory_budget_mb``, i.e. 128 MB for Cloudflare Workers).
     """
     from loopty.compiled import (
         AdaptiveCompiled,
@@ -1904,6 +2665,7 @@ def analyze_schedule(
         PolymorphicCompiled,
         _choose_wg_tile,
     )
+    from loopty.fast_math import math_policy_for
     from loopty.launches import LaunchPlan, _MultiPhaseCompiled
     from loopty.schedule import Schedule
 
@@ -1918,12 +2680,17 @@ def analyze_schedule(
 
     if isinstance(schedule_or_compiled, Compiled):
         dev = device if device is not None else schedule_or_compiled._device
+        exactness = math_policy_for(
+            schedule_or_compiled._term, target=schedule_or_compiled._target
+        ).exactness
         return analyze_tunit(
             schedule_or_compiled._kernel,
             kernel_name=schedule_or_compiled._term.name,
             target=schedule_or_compiled._target,
             device=dev,
             shape_hints=shape_hints,
+            exactness=exactness,
+            max_memory_mb=max_memory_mb,
         )
 
     if isinstance(schedule_or_compiled, AdaptiveCompiled):
@@ -1936,7 +2703,12 @@ def analyze_schedule(
             target_wg=schedule_or_compiled._target_wg,
         )
         variant = schedule_or_compiled._get_variant(tile)
-        return analyze_schedule(variant, device=dev, shape_hints=shape_hints)
+        return analyze_schedule(
+            variant,
+            device=dev,
+            shape_hints=shape_hints,
+            max_memory_mb=max_memory_mb,
+        )
 
     if isinstance(schedule_or_compiled, _MultiPhaseCompiled):
         dev_in = device if device is not None else getattr(
@@ -1944,7 +2716,12 @@ def analyze_schedule(
         )
         profile = resolve_device_profile(dev_in, target=schedule_or_compiled._target)
         phase_reports = [
-            analyze_schedule(p, device=profile, shape_hints=shape_hints)
+            analyze_schedule(
+                p,
+                device=profile,
+                shape_hints=shape_hints,
+                max_memory_mb=max_memory_mb,
+            )
             for p in schedule_or_compiled._phases
         ]
         return _aggregate_phase_reports(
@@ -1957,12 +2734,15 @@ def analyze_schedule(
     if isinstance(schedule_or_compiled, LaunchPlan):
         sched = schedule_or_compiled._checked_schedule()
         profile = resolve_device_profile(device, target=sched.target)
+        exactness = math_policy_for(sched).exactness
         return analyze_tunit(
             schedule_or_compiled._unit,
             kernel_name=sched.term.name,
             target=sched.target,
             device=profile,
             shape_hints=shape_hints,
+            exactness=exactness,
+            max_memory_mb=max_memory_mb,
         )
 
     if isinstance(schedule_or_compiled, Schedule):
@@ -1981,12 +2761,15 @@ def analyze_schedule(
                 device=profile,
                 reason=reason or "unbuildable schedule",
             )
+        exactness = math_policy_for(schedule_or_compiled).exactness
         return analyze_tunit(
             schedule_or_compiled.kernel,
             kernel_name=schedule_or_compiled.term.name,
             target=target,
             device=profile,
             shape_hints=shape_hints,
+            exactness=exactness,
+            max_memory_mb=max_memory_mb,
         )
 
     # Duck-type a raw Loopy TranslationUnit
@@ -1998,6 +2781,7 @@ def analyze_schedule(
             target="opencl",
             device=device,
             shape_hints=shape_hints,
+            max_memory_mb=max_memory_mb,
         )
 
     raise TypeError(
@@ -2011,6 +2795,7 @@ def rank_schedules(
     *,
     device: DeviceProfile | str | Any | None = None,
     shape_hints: Mapping[str, int] | None = None,
+    max_memory_mb: float | None = None,
 ) -> list[tuple[str, CostModelReport]]:
     """Rank candidate schedules by predicted throughput (highest score first).
 
@@ -2036,7 +2821,10 @@ def rank_schedules(
     for label, cand in pairs:
         try:
             report = analyze_schedule(
-                cand, device=device, shape_hints=shape_hints
+                cand,
+                device=device,
+                shape_hints=shape_hints,
+                max_memory_mb=max_memory_mb,
             )
         except Exception as exc:  # noqa: BLE001
             target = getattr(cand, "target", "opencl")
@@ -2066,6 +2854,8 @@ def assert_perf_budget(
     max_strided_reads: int | None = None,
     max_strided_writes: int | None = None,
     max_barriers: int | None = None,
+    max_v128_regs: int | None = None,
+    max_memory_mb: float | None = None,
     allow_warnings: bool = True,
     device: DeviceProfile | str | Any | None = None,
     shape_hints: Mapping[str, int] | None = None,
@@ -2079,7 +2869,10 @@ def assert_perf_budget(
         report_or_sched
         if isinstance(report_or_sched, CostModelReport)
         else analyze_schedule(
-            report_or_sched, device=device, shape_hints=shape_hints
+            report_or_sched,
+            device=device,
+            shape_hints=shape_hints,
+            max_memory_mb=max_memory_mb,
         )
     )
 
@@ -2130,6 +2923,29 @@ def assert_perf_budget(
         failures.append(
             f"barrier count {report.barrier_count} exceeds budget {max_barriers}"
         )
+    if max_v128_regs is not None:
+        if report.estimated_v128_regs is None:
+            failures.append(
+                f"estimated v128 registers is unknown (budget <= {max_v128_regs}); "
+                "pass a Wasm DeviceProfile (e.g. device='wasm_simd128')"
+            )
+        elif report.estimated_v128_regs > max_v128_regs:
+            failures.append(
+                f"estimated v128 registers {report.estimated_v128_regs} exceeds "
+                f"budget {max_v128_regs}"
+            )
+    if max_memory_mb is not None:
+        if report.estimated_memory_mb is None:
+            failures.append(
+                "estimated linear memory is unknown "
+                f"(budget <= {max_memory_mb:.2f} MB); "
+                "pass shape_hints to resolve symbolic array shapes"
+            )
+        elif report.estimated_memory_mb > max_memory_mb:
+            failures.append(
+                f"estimated linear memory {report.estimated_memory_mb:.2f} MB "
+                f"exceeds budget {max_memory_mb:.2f} MB"
+            )
     if not allow_warnings and report.warnings:
         codes = ", ".join(w.code for w in report.warnings)
         failures.append(
