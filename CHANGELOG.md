@@ -6,6 +6,41 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-18
+
+- **Strict package-layer restoration (`loopty.tools`) & core slimming** (#608, #611):
+  - Moved benchmarking, autotuning, inspection, and launch tracing into `loopty.tools`
+    wired through `ContextVar` hooks (`hooks.py`), removing `Schedule.{tune,inspect,check_against_native}`.
+  - Evicted raw OpenCL C `algorithms.py` and DMK-shaped `stdlib/einsum.py`, trimmed
+    top-level `__init__.py` exports (79 → 55), enforced `docs/layers.md` via
+    `tests/test_package_boundary.py`, and replaced raw `device.int_ptr` cache keys.
+- **DevEx quick wins & structured diagnostics** (#609, #614):
+  - Accepted `np.uint32` in `Fin[n]` / `Distinct[Fin[n]]` and native zero-size OpenCL
+    no-op launches (with wrapped-guard soundness preserved).
+  - Re-exported `Real`, `Nat`, `Int`, `Bool`, `Complex`, `LaunchPlan`, and `launch_plan`
+    from top-level `loopty`; unified `device="gpu"|"auto"` across `parallel_for` and
+    `parallel_reduce`; added generator syntax to `argmin`/`argmax` and `checking_once=`
+    on `Compiled.launch`.
+  - Added `Schedule.unbuildable_step`, structured `Error / Where / Witness / Fix`
+    refusal blocks on `IllegalCast`, and a concise `docs/idioms.md` reference.
+- **Static analytical cost model, automatic `PerformanceWarning`s & model-guided tuning** (#610):
+  - Added pure-core `loopty.cost_model` (register/occupancy/coalescing/bank-conflict
+    estimates), automatic compile-time `PerformanceWarning`s (opt-out via
+    `LOOPTY_NO_PERF_WARNINGS=1`), `loopty.tools.rank_schedules`, `assert_perf_budget`
+    CI gates, `inspect().cost_model`, and `tune(..., use_cost_model=True, top_k=...)`.
+- **General SRAM, streaming & Split-K parallel reduction primitives + FlashAttention-2 / FlashDecoding** (#612, #613, #615, #616):
+  - Registered `AttentionLemmaLibrary` via `lanky>=0.10.0`'s `lanky.lemma_libraries`
+    entry-point plugin with Lean+Mathlib proofs for Split-K online-softmax merge
+    (`merged_parts`, `sink_merge`).
+  - Added materialized `offset(..., weights=..., rescale=..., dtype=...)`,
+    `running(..., dtype=...)`, `reduce_sum(..., dtype=...)`, OpenCL `cl_khr_fp16`
+    support, `native_exp2` under `realize(..., exactness="approx")` (with fast commit),
+    sibling-loop `Schedule.fuse`, bank-conflict `pad=`, post-`split` `cache_local`,
+    uniform barrier widening for masked GPU loops, and general `Schedule.split_reduce`
+    lowering to a 2-kernel `LaunchPlan`.
+  - Upgraded `examples/attention.py` to a 5-act GPU FA2 + Split-K FlashDecoding
+    showcase and added `examples/evolve_attention.py` and `examples/bench_attention.py`.
+
 ## [0.10.0] - 2026-12-17
 
 - **`loopty.store`, constant-`Fin` `reduce_min`/`reduce_max`, and bitwise/special math intrinsics** (#600):
