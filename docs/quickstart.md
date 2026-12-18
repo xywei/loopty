@@ -493,6 +493,10 @@ native, the 16 by 16 array (first six levels around the spike):
 
 Schedule(jacobi).tile(jacobi.t, jacobi.i, 8, 8) ->
   IllegalCast: tile(jacobi.t, jacobi.i, 8, 8) illegal: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 writes u[1, 8], read by the same statement at t=1, i=7, scheduled earlier (at nt=16, nx=16, as hinted)
+Error: IllegalCast (monotone)
+Where: tile(jacobi.t, jacobi.i, 8, 8) at stencil_skew.py:105
+Witness: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 -> the same statement at t=1, i=7
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
   witness: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 runs before the same statement at t=1, i=7, where nt=16, nx=16
 
 accepted: Schedule(jacobi, target='c').skew(jacobi.i, by=jacobi.t).tile(jacobi.t, jacobi.i, 8, 8)

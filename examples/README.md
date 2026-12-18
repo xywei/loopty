@@ -242,6 +242,10 @@ native, the 16 by 16 array (first six levels around the spike):
 
 Schedule(jacobi).tile(jacobi.t, jacobi.i, 8, 8) ->
   IllegalCast: tile(jacobi.t, jacobi.i, 8, 8) illegal: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 writes u[1, 8], read by the same statement at t=1, i=7, scheduled earlier (at nt=16, nx=16, as hinted)
+Error: IllegalCast (monotone)
+Where: tile(jacobi.t, jacobi.i, 8, 8) at stencil_skew.py:105
+Witness: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 -> the same statement at t=1, i=7
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
   witness: u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61) at t=0, i=8 runs before the same statement at t=1, i=7, where nt=16, nx=16
 
 accepted: Schedule(jacobi, target='c').skew(jacobi.i, by=jacobi.t).tile(jacobi.t, jacobi.i, 8, 8)
@@ -373,6 +377,10 @@ the statements, as a map per statement names them:
 
 Schedule(acoustic).tile(acoustic.t, acoustic.i, 4, 8) ->
   IllegalCast: tile(acoustic.t, acoustic.i, 4, 8) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 writes pressure[1, 8], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7, scheduled earlier (at nt=16, nx=32, as hinted)
+Error: IllegalCast (monotone)
+Where: tile(acoustic.t, acoustic.i, 4, 8) at wavefront_acoustic.py:154
+Witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 -> velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
   witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=8 runs before velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=7, where nt=16, nx=32
 
 accepted: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(acoustic.t, acoustic.i, 4, 8)
@@ -388,6 +396,10 @@ accepted: Schedule(acoustic, target='c').skew(acoustic.i, by=acoustic.t).tile(ac
 
 Schedule(acoustic).affine('{ [t, i] -> [a, b] : a = i + t and b = i - t }') ->
   IllegalCast: affine({ [t, i] -> [a = t + i, b = -t + i] }) illegal: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=2 writes pressure[1, 2], read by velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=1, scheduled earlier (at nt=16, nx=32, as hinted)
+Error: IllegalCast (monotone)
+Where: affine({ [t, i] -> [a = t + i, b = -t + i] }) at wavefront_acoustic.py:182
+Witness: pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=0, i=2 -> velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=1, i=1
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
 
 accepted: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] })
   loop nest: acoustic.loops.a acoustic.loops.b
@@ -400,6 +412,10 @@ accepted: Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - 
 
 Schedule(acoustic, target='c').affine({ [t, i] -> [a = t + i, b = t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4) ->
   IllegalCast: tile(acoustic.loops.a, acoustic.loops.b, 4, 4) illegal: velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=7, i=15 writes velocity[8, 15], read by pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=7, i=16, scheduled earlier (at nt=16, nx=32, as hinted)
+Error: IllegalCast (monotone)
+Where: tile(acoustic.loops.a, acoustic.loops.b, 4, 4) at wavefront_acoustic.py:199
+Witness: velocity[t + 1, i] = ... (wavefront_acoustic.py:110) at t=7, i=15 -> pressure[t + 1, i] = ... (wavefront_acoustic.py:113) at t=7, i=16
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
 
 accepted: Schedule(acoustic, target='c').affine({ S0[t, i] -> [a = t + i, b = t - i]; S1[t, i] -> [a = t + i, b = 1 + t - i] }).tile(acoustic.loops.a, acoustic.loops.b, 4, 4)
   loop nest: acoustic.loops.a.outer acoustic.loops.b.outer acoustic.loops.a.inner acoustic.loops.b.inner
@@ -943,8 +959,16 @@ $ uv run python examples/fusion.py
 native: the program agrees with the numpy slices: True
 
 refused: fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i) illegal: f[j] = 0.5 * u[j] * u[j] (fusion.py:93) at j=2 writes f[2], read by rhs[i] = -(f[i + 1] - f[i - 1]) / 2 (fusion.py:101) at i=1, scheduled earlier (at n=16, as hinted); fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1) runs every dependence between them forward
+Error: IllegalCast (monotone)
+Where: fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i) at fusion.py:160
+Witness: f[j] = 0.5 * u[j] * u[j] (fusion.py:93) at j=2 -> rhs[i] = -(f[i + 1] - f[i - 1]) / 2 (fusion.py:101) at i=1
+Fix: fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1) runs every dependence between them forward
 
 refused: contract(burgers_rhs.f, lambda j: j % 2) illegal: rhs[i] = -(f[i + 1] - f[i - 1]) / 2 (fusion.py:101) at i=14 reads f[13], which f[j] = 0.5 * u[j] * u[j] (fusion.py:93) at j=13 stored in slot 1, after the same statement at j=15 stored f[15] there (at n=16, as hinted); contract(burgers_rhs.f) finds the smallest window that keeps every read, lambda j: j % 3
+Error: IllegalCast (no-clobber)
+Where: contract(burgers_rhs.f, lambda j: j % 2) at fusion.py:167
+Witness: rhs[i] = -(f[i + 1] - f[i - 1]) / 2 (fusion.py:101) at i=14 -> f[j] = 0.5 * u[j] * u[j] (fusion.py:93) at j=13 -> the same statement at j=15
+Fix: Widen the contracted window (more slots) or apply contract(...) after the loop transformation.
 
 accepted: Schedule(burgers_rhs, target='c').fuse(burgers_rhs.flux.j, burgers_rhs.divergence.i, shift=1)
   decided  isl  every cell of burgers_rhs.f that burgers_rhs reads, burgers_rhs.flux has stored by the time it is read, so burgers_rhs runs without the zeros burgers_rhs.f is made with
@@ -1502,6 +1526,10 @@ $ uv run python examples/sum_factorization.py
 native: each element is kron(D, M) applied to it: True
 
 refused: fuse(weak_derivative.along_r.b, weak_derivative.along_s.b) illegal: v[e, a, b] = reduce_sum(...) (sum_factorization.py:81) at e=0, a=1, b=1 writes v[0, 1, 1], read by w[e, a, b] = reduce_sum(...) (sum_factorization.py:92) at e=0, a=1, b=0, scheduled earlier (at n=2, ne=1, isl's choice); fuse(weak_derivative.along_r.a, weak_derivative.along_s.a) runs every dependence between them forward
+Error: IllegalCast (monotone)
+Where: fuse(weak_derivative.along_r.b, weak_derivative.along_s.b) at sum_factorization.py:176
+Witness: v[e, a, b] = reduce_sum(...) (sum_factorization.py:81) at e=0, a=1, b=1 -> w[e, a, b] = reduce_sum(...) (sum_factorization.py:92) at e=0, a=1, b=0
+Fix: fuse(weak_derivative.along_r.a, weak_derivative.along_s.a) runs every dependence between them forward
 
 accepted: Schedule(weak_derivative, target='c').fuse(weak_derivative.along_r.a, weak_derivative.along_s.a)
   the passes' loops, outermost first: weak_derivative.along_r.e, weak_derivative.along_r.a, weak_derivative.along_r.b, weak_derivative.along_s.b
@@ -1788,6 +1816,10 @@ the divergence, derived the same way: Schedule(weak_div, target='c').rewrite(wea
   div: difference at roundoff within 1e-06 of each value (approx) -> tested
 
 refused: fuse(passes.along_r.i, passes.along_s.i) illegal: v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:239) at q=8, e=0, k=1, j=1, i=1 writes v[8, 0, 1, 1, 1], read by vs[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:252) at q=8, e=0, k=1, j=0, i=1, scheduled earlier (at n=2, ne=1, isl's choice); fuse(passes.along_r.k, passes.along_s.k) runs every dependence between them forward
+Error: IllegalCast (monotone)
+Where: fuse(passes.along_r.i, passes.along_s.i) at hexahedra.py:743
+Witness: v[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:239) at q=8, e=0, k=1, j=1, i=1 -> vs[q, e, k, j, i] = reduce_sum(...) (hexahedra.py:252) at q=8, e=0, k=1, j=0, i=1
+Fix: fuse(passes.along_r.k, passes.along_s.k) runs every dependence between them forward
 
 accepted, by hand: Schedule(passes, target='c').fuse(passes.metric.j, passes.along_r.j).fuse(passes.along_r.k, passes.along_s.k).contract(passes.w, lambda q, e, k, j, i: i).contract(passes.v, lambda q, e, k, j, i: (j, i))
   w kept in lambda q, e, k, j, i: i
@@ -2329,6 +2361,10 @@ derived: Schedule(weak_rhs, target='c').rewrite(weak_rhs.rhs, by=(inverse_mass_i
   the compiled derived rhs is volume and lift's, from the same fluxes, to 1e-13 of the largest value: True
 
 refused: fuse(advection_rhs.upwind.b, advection_rhs.volume.i) illegal: flux[e, f, a, b] = upwind_flux(...) (advection.py:332) at e=0, f=1, a=0, b=0 writes flux[0, 1, 0, 0], read by rhs[e, k, j, i] = ... (advection.py:384) at e=0, k=0, j=0, i=0, scheduled earlier (at n=4, ne=8, as hinted); fuse(advection_rhs.upwind.f, advection_rhs.volume.k, shift=(0, 5)) runs every dependence between them forward
+Error: IllegalCast (monotone)
+Where: fuse(advection_rhs.upwind.b, advection_rhs.volume.i) at advection.py:1147
+Witness: flux[e, f, a, b] = upwind_flux(...) (advection.py:332) at e=0, f=1, a=0, b=0 -> rhs[e, k, j, i] = ... (advection.py:384) at e=0, k=0, j=0, i=0
+Fix: fuse(advection_rhs.upwind.f, advection_rhs.volume.k, shift=(0, 5)) runs every dependence between them forward
 
 accepted: Schedule(advection_rhs, target='c').substitute(advection_rhs.V).substitute(advection_rhs.vn).fuse(advection_rhs.volume.i, advection_rhs.lift.i).fuse(advection_rhs.upwind.e, advection_rhs.volume.e).contract(advection_rhs.flux, lambda e, f, a, b: (f, a, b))
   flux kept in lambda e, f, a, b: (f, a, b)
@@ -2336,6 +2372,10 @@ accepted: Schedule(advection_rhs, target='c').substitute(advection_rhs.V).substi
 
 libParanumal's lift onto the face nodes, a face's nodes on the work items:
   refused: tag({lift_on_faces.e: 'g.0', lift_on_faces.a: 'l.1', lift_on_faces.b: 'l.0'}) illegal: rhs[e, last, a, b] -= ... (advection.py:412) at e=0, a=1, b=0 and rhs[e, a, b, 0] -= ... (advection.py:414) at e=0, a=3, b=1 both update rhs[0, 3, 1, 0] (at n=4, ne=8, as hinted), and the loop lift_on_faces.b on l.0 runs them on two work items, so one can overwrite what the other added; make the updates atomic, with atomic(lift_on_faces.rhs) before this step
+Error: IllegalCast (disjoint-writes)
+Where: tag({lift_on_faces.e: 'g.0', lift_on_faces.a: 'l.1', lift_on_faces.b: 'l.0'}) at advection.py:686
+Witness: rhs[e, last, a, b] -= ... (advection.py:412) at e=0, a=1, b=0 -> rhs[e, a, b, 0] -= ... (advection.py:414) at e=0, a=3, b=1
+Fix: Serialize the conflicting loop, mark the target array with schedule.atomic(...), or prove distinctness with Distinct[Fin[n]].
   accepted: atomic(lift_on_faces.rhs).tag({lift_on_faces.e: 'g.0', lift_on_faces.a: 'l.1', lift_on_faces.b: 'l.0'}): 3 facts, all decided
 
 on a device, each split's launches, every node on a work item:
@@ -3064,6 +3104,10 @@ mass_ffc's postcondition, its matrix |J| (1 + delta_jk) / 24 to the approx toler
 
 Schedule(mass_action).split(mass_action.c, 32).tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'}) ->
   IllegalCast: tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'}) illegal: y[cell[c, a]] += reduce_sum(...) (assembly.py:282) at c=0, a=2 and at c=1, a=1 both update y[3] on example_inputs() (nc=2, nv=4), where cell[0, 2] = 3 and cell[1, 1] = 3, and the loop mass_action.c.inner on l.0 runs them on two work items, so one can overwrite what the other added; make the updates atomic, with atomic(mass_action.y) before this step
+Error: IllegalCast (disjoint-writes)
+Where: tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'}) at assembly.py:377
+Witness: y[cell[c, a]] += reduce_sum(...) (assembly.py:282) at c=0, a=2 -> the same statement at c=1, a=1
+Fix: Serialize the conflicting loop, mark the target array with schedule.atomic(...), or prove distinctness with Distinct[Fin[n]].
 
 accepted: Schedule(mass_action, target='c').assume(mass_action.nc >= 1).atomic(mass_action.y).split(mass_action.c, 32).tag({mass_action.c.outer: 'g.0', mass_action.c.inner: 'l.0'})
   assumed  -    mass_action.nc >= 1, which mass_action is scheduled assuming
@@ -3370,8 +3414,16 @@ order 10: 16 boxes, 97 targets, 21 coefficients stored per box, 66 on its triang
 largest error against the charges' potential: 4.1e-13
 
 refused: interchange(reconstruct.b, reconstruct.a) illegal: R[box, a, b] = C[box, a, b] (l2p.py:283) at box=0, a=1, b=9 writes R[0, 1, 9], read by R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=3, b=7, scheduled earlier (at nb=1, isl's choice)
+Error: IllegalCast (monotone)
+Where: interchange(reconstruct.b, reconstruct.a) at l2p.py:359
+Witness: R[box, a, b] = C[box, a, b] (l2p.py:283) at box=0, a=1, b=9 -> R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=3, b=7
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
 
 refused: contract(l2p.R, lambda box, a, b: b) illegal: R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=9, b=0 reads R[0, 7, 2], which the same statement at box=0, a=7, b=2 stored in slot 2, after the same statement at box=0, a=8, b=2 stored R[0, 8, 2] there (at nb=1, isl's choice); contract(l2p.R) finds the smallest window that keeps every read, lambda box, a, b: (a, b)
+Error: IllegalCast (no-clobber)
+Where: contract(l2p.R, lambda box, a, b: b) at l2p.py:364
+Witness: R[box, a, b] = -R[box, a - 2, b + 2] (l2p.py:285) at box=0, a=9, b=0 -> the same statement at box=0, a=7, b=2 -> the same statement at box=0, a=8, b=2
+Fix: Widen the contracted window (more slots) or apply contract(...) after the loop transformation.
 
 schedule: Schedule(l2p, target='c').fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box).contract(l2p.R, lambda box, a, b: (a, b)).contract(l2p.C, lambda box, a, b: (a, b))
   decided  isl  every cell of l2p.C that l2p reads, l2p.unpack has stored by the time it is read, so l2p runs without the zeros l2p.C is made with
@@ -3621,6 +3673,10 @@ schedule: Schedule(reconstruct, target='c').split(reconstruct.a, 2)
   decided  isl  split(reconstruct.a, 2) renames the instances of reconstruct one for one
   decided  isl  the order after split(reconstruct.a, 2) runs every dependence of reconstruct forward
 interchange(b, a) -> IllegalCast: interchange(reconstruct.b, reconstruct.a) illegal: R[a, b] = c[a, b] (taylor_reconstruction.py:135) at a=1, b=2 writes R[1, 2], read by R[a, b] = -R[a - 2, b + 2] (taylor_reconstruction.py:137) at a=3, b=0, scheduled earlier (at p=3, isl's choice)
+Error: IllegalCast (monotone)
+Where: interchange(reconstruct.b, reconstruct.a) at taylor_reconstruction.py:191
+Witness: R[a, b] = c[a, b] (taylor_reconstruction.py:135) at a=1, b=2 -> R[a, b] = -R[a - 2, b + 2] (taylor_reconstruction.py:137) at a=3, b=0
+Fix: Preserve the dependence direction (for example, skew before tiling or keep the dependent loop sequential).
 
   R: difference 0 within 1e-06 of each value (approx) -> tested
 ```

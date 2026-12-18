@@ -3069,13 +3069,27 @@ class PolymorphicCompiled:
 
 
 def _all_domains_empty(term: Any, sizes: Mapping[str, int]) -> bool:
-    """Return True when every statement's iteration domain is empty at ``sizes``."""
+    """Return True when every statement's compiled domain is empty at ``sizes``.
+
+    Uses ``stmt.loop_domain`` whenever :func:`loopty.lower.guarded_on_its_loops`
+    keeps the traced loop limits and evaluates the guard as a runtime predicate
+    (so a scalar guard whose arithmetic wraps natively — where ISL's exact
+    integer count is empty — is still executed by the compiled kernel).
+    """
     import islpy as isl
+
+    from loopty.lower import guarded_on_its_loops
+    from loopty.term import ArrType
 
     if not term.stmts:
         return True
+    scalars = [name for name, typ in term.params if not isinstance(typ, ArrType)]
     for stmt in term.stmts:
-        dom = stmt.domain
+        dom = (
+            stmt.loop_domain
+            if stmt.loop_domain is not None and guarded_on_its_loops(stmt, scalars)
+            else stmt.domain
+        )
         ctx = dom.get_ctx()
         nparam = dom.dim(isl.dim_type.param)
         for p_idx in range(nparam):
@@ -3084,7 +3098,7 @@ def _all_domains_empty(term: Any, sizes: Mapping[str, int]) -> bool:
                 dom = dom.fix_val(
                     isl.dim_type.param,
                     p_idx,
-                    isl.Val.int_from_si(ctx, int(sizes[pname])),
+                    isl.Val.read_from_str(ctx, str(int(sizes[pname]))),
                 )
         if not dom.is_empty():
             return False

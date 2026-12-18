@@ -147,7 +147,7 @@ def test_a_window_of_an_array_over_a_domain_keeps_one_row_of_it() -> None:
         fused.contract(K.declared.f, lambda i, j: 0)
     rowsum = where(K.rowsum, "e[p] = reduce_sum(")
     fill = where(K.fill, "f[i, j] = x[i] * x[j]")
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "contract(declared.f, lambda i, j: 0) illegal: e[p] = reduce_sum(f[p, q] "
         "for q "
         f"in f.dom[p]) ({rowsum}) at p=2 reads f[2, 0], which f[i, j] = x[i] * "

@@ -1721,7 +1721,7 @@ def test_a_callees_updates_race_with_a_pair_of_both_loops_until_atomic() -> None
     with pytest.raises(IllegalCast) as caught:
         split.tag({calls.assemble.c.outer: "g.0", calls.assemble.c.inner: "l.0"})
     # the callee's statement, at the caller's c and the callee's k
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "tag({assemble.c.outer: 'g.0', assemble.c.inner: 'l.0'}) illegal: "
         "y[cell[k]] += yl[k] "
         f"({where(calls.add_local, 'y[cell[k]] +=')}, assemble.add_local called at "

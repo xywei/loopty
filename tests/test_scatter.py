@@ -444,7 +444,7 @@ def test_the_cells_split_onto_work_items_are_refused_with_a_shared_node() -> Non
     schedule = Schedule(scatter).split(scatter.c, 32)
     with pytest.raises(IllegalCast) as caught:
         schedule.tag({scatter.c.outer: "g.0", scatter.c.inner: "l.0"})
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "tag({scatter.c.outer: 'g.0', scatter.c.inner: 'l.0'}) illegal: "
         f"y[cell[c, k]] += yl[c, k] ({where(scatter, '+=')}) at c=0, k=2 and at "
         "c=1, k=1 both update y[3] on example_inputs() (nc=2, nv=4), where "
@@ -600,7 +600,7 @@ def test_updates_reordered_in_one_thread_are_a_reassociation() -> None:
 def test_atomic_refuses_an_exact_accumulation_and_what_is_not_updated() -> None:
     with pytest.raises(IllegalCast) as caught:
         Schedule(exact_scatter).atomic(exact_scatter.m)
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "atomic(exact_scatter.m) illegal: the accumulation into exact_scatter.m "
         "is exact, and "
         "updates that run at the same time are applied in an order the source "
@@ -973,7 +973,7 @@ def test_a_substitution_follows_the_producer_to_the_callers_conflicting_cell():
         schedule.substitute(twice_and_added_back.f)
     # The reader at i=1 directly touches y[node[1]]=y[2]. Its substituted
     # value comes from y[1]; that is the cell overwritten by i=0.
-    assert str(caught.value) == (
+    assert caught.value.summary == (
         "substitute(twice_and_added_back.f) illegal: y[node[i]] += f[i] "
         f"({where(added_back, '+=')}) at i=1 reads y[1], overwritten by the same "
         "statement at i=0, scheduled earlier on the schedule's example inputs "
