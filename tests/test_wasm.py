@@ -166,6 +166,14 @@ def test_with_host_isa_rejected_on_wasm() -> None:
         sched.with_host_isa()
 
 
+def test_relaxed_simd_requires_simd128() -> None:
+    sched = Schedule(axpy, target="wasm")
+    with pytest.raises(ValueError, match="relaxed_simd=True requires simd128=True"):
+        emit_wasm_c(sched, simd128=False, relaxed_simd=True)
+    with pytest.raises(ValueError, match="relaxed_simd=True requires simd128=True"):
+        compile_wasm(sched, simd128=False, relaxed_simd=True)
+
+
 # ---------------------------------------------------------------------------
 # 2. Live .wasm compilation, exactness-aware fast_math & SIMD128 bytecode checks
 # ---------------------------------------------------------------------------
@@ -505,6 +513,181 @@ console.log(JSON.stringify({{ h, f }}));
     not (HAS_TOOLCHAIN and HAS_NODE),
     reason="Requires wasm32 toolchain and Node.js",
 )
+def test_edge_llm_gen3_relaxed_and_portable_parity_and_opcodes(tmp_path: Path) -> None:
+    """Gen-3 Relaxed-SIMD and Portable SIMD128 packed+fused kernels & V8 decode."""
+    from examples import wasm_edge_llm as llm
+
+    mod_rel = llm.compile_edge_llm_wasm(
+        mode="gen3", simd128=True, relaxed_simd=True, fast_math=True
+    )
+    mod_por = llm.compile_edge_llm_wasm(
+        mode="gen3", simd128=True, relaxed_simd=False, fast_math=True
+    )
+
+    assert mod_rel.relaxed_simd is True
+    assert mod_por.relaxed_simd is False
+    assert mod_rel.size_bytes < 15_000
+    assert mod_por.size_bytes < 16_000
+
+    # Bytecode-verify real Relaxed SIMD opcodes vs portable baseline
+    bd_rel = mod_rel.simd_opcode_breakdown
+    bd_por = mod_por.simd_opcode_breakdown
+    assert bd_rel.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) >= 64
+    assert bd_rel.get("f32x4.relaxed_madd", 0) >= 16
+    assert bd_rel.get("i32x4.extadd_pairwise_i16x8_s", 0) >= 16
+    assert bd_por.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) == 0
+    assert bd_por.get("f32x4.relaxed_madd", 0) == 0
+    assert bd_por.get("i32x4.dot_i16x8_s", 0) >= 64
+
+    # Verify individual Gen-3 kernels (quantize_q8_vec_sum, packed GEMVs, fused MLP)
+    rng = np.random.default_rng(17)
+    w_fp = rng.standard_normal((64, 96)).astype(np.float32) * 0.2
+    w_fp2 = rng.standard_normal((64, 96)).astype(np.float32) * 0.2
+    x = rng.standard_normal(96).astype(np.float32)
+    x_blk = x.reshape(3, 32)
+
+    q_res = mod_rel.run("quantize_q8_vec_sum", x=x_blk)
+    ref_xq, ref_xs = llm.quantize_vec_q8_0(x)
+    ref_xsum = ref_xq.astype(np.int32).sum(axis=-1)
+    np.testing.assert_allclose(q_res["x_scale"], ref_xs, rtol=1e-6, atol=1e-6)
+    np.testing.assert_array_equal(q_res["x_q"], ref_xq)
+    np.testing.assert_array_equal(q_res["x_sum"], ref_xsum)
+
+    wq4, ws4 = llm.quantize_q4_0(w_fp)
+    wq4_u, ws4_u = llm.quantize_q4_0(w_fp2)
+    p4 = llm.pack_proj_8row({"w_q": wq4, "w_scale": ws4})
+    gu4 = llm.pack_gate_up_8row(
+        {"w_q": wq4, "w_scale": ws4}, {"w_q": wq4_u, "w_scale": ws4_u}
+    )
+    ref4 = llm._np_qgemv({"w_q": wq4, "w_scale": ws4}, x, "q4", quantize_act=True)
+    ref4_u = llm._np_qgemv({"w_q": wq4_u, "w_scale": ws4_u}, x, "q4", quantize_act=True)
+    ref_gu4 = (ref4 / (np.float32(1.0) + np.exp(-ref4))) * ref4_u
+
+    wq8, ws8 = llm.quantize_q8_0(w_fp)
+    wq8_u, ws8_u = llm.quantize_q8_0(w_fp2)
+    p8 = llm.pack_proj_8row({"w_q": wq8, "w_scale": ws8})
+    gu8 = llm.pack_gate_up_8row(
+        {"w_q": wq8, "w_scale": ws8}, {"w_q": wq8_u, "w_scale": ws8_u}
+    )
+    ref8 = llm._np_qgemv({"w_q": wq8, "w_scale": ws8}, x, "q8", quantize_act=True)
+    ref8_u = llm._np_qgemv({"w_q": wq8_u, "w_scale": ws8_u}, x, "q8", quantize_act=True)
+    ref_gu8 = (ref8 / (np.float32(1.0) + np.exp(-ref8))) * ref8_u
+
+    for mod in (mod_rel, mod_por):
+        o4 = mod.run(
+            "q4_q8_gemv_packed",
+            w_q4=p4["w_q"],
+            w_scale=p4["w_scale"],
+            x_q=ref_xq,
+            x_scale=ref_xs,
+            x_sum=ref_xsum,
+        )["out"].reshape(-1)
+        np.testing.assert_allclose(o4, ref4, rtol=1e-4, atol=1e-4)
+
+        o8 = mod.run(
+            "q8_q8_gemv_packed",
+            w_q=p8["w_q"],
+            w_scale=p8["w_scale"],
+            x_q=ref_xq,
+            x_scale=ref_xs,
+        )["out"].reshape(-1)
+        np.testing.assert_allclose(o8, ref8, rtol=1e-4, atol=1e-4)
+
+        ogu4 = mod.run(
+            "q4_q8_gate_up_swiglu",
+            w_gu=gu4["w_q"],
+            s_gu=gu4["w_scale"],
+            x_q=ref_xq,
+            x_scale=ref_xs,
+            x_sum=ref_xsum,
+        )["out"].reshape(-1)
+        np.testing.assert_allclose(ogu4, ref_gu4, rtol=1e-4, atol=1e-4)
+
+        ogu8 = mod.run(
+            "q8_q8_gate_up_swiglu",
+            w_gu=gu8["w_q"],
+            s_gu=gu8["w_scale"],
+            x_q=ref_xq,
+            x_scale=ref_xs,
+        )["out"].reshape(-1)
+        np.testing.assert_allclose(ogu8, ref_gu8, rtol=1e-4, atol=1e-4)
+
+    # Full 2-layer Gen-3 Q4_0xQ8_0 Transformer decode in live V8 (both modes!)
+    model = llm.init_random_model(llm.LIVE_TEST_MODEL, seed=7)
+    tokens = [3, 17, 42, 7]
+    ref_logits = llm.forward_numpy(model, tokens, quantize_act=True)
+    for mod in (mod_rel, mod_por):
+        logits, _ms = llm.forward_wasm_v8(mod, model, tokens, use_gen3=True)
+        np.testing.assert_allclose(logits, ref_logits, rtol=1e-4, atol=1e-4)
+        assert int(np.argmax(logits)) == int(np.argmax(ref_logits))
+
+    # Also verify Q8_0 multi-layer decode parity in Gen-3
+    q8_cfg = llm.ModelConfig(
+        name="Tiny-Q8-2L",
+        dim=192,
+        hidden_dim=512,
+        n_layers=2,
+        n_heads=6,
+        n_kv_heads=2,
+        vocab_size=256,
+        max_seq_len=32,
+        quant="q8",
+    )
+    model_q8 = llm.init_random_model(q8_cfg, seed=11)
+    ref_q8 = llm.forward_numpy(model_q8, tokens, quantize_act=True)
+    logits_q8, _ms = llm.forward_wasm_v8(mod_rel, model_q8, tokens, use_gen3=True)
+    np.testing.assert_allclose(logits_q8, ref_q8, rtol=1e-4, atol=1e-4)
+    assert int(np.argmax(logits_q8)) == int(np.argmax(ref_q8))
+
+    # Exported Gen-3 Cloudflare workerd bundle runs live in Node V8
+    bundle = llm.export_cloudflare_worker(
+        tmp_path / "gen3_worker", mod_rel, model=model
+    )
+    assert "relaxedSimd" in bundle["worker"].read_text()
+    script = f"""
+import {{ readFileSync }} from "node:fs";
+import {{ createEdgeLLMWorker }} from {str(bundle["engine"])!r};
+const compiled = new WebAssembly.Module(readFileSync({str(bundle["wasm"])!r}));
+const worker = createEdgeLLMWorker(compiled, {{
+  wasmBytes: {mod_rel.size_bytes},
+  simd128: true,
+  relaxedSimd: true,
+  simdOpcodeCount: {mod_rel.simd_opcode_count},
+  relaxedDotCount: {bd_rel.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0)},
+  relaxedMaddCount: {bd_rel.get("f32x4.relaxed_madd", 0)},
+}});
+const h = await (await worker.fetch(new Request("http://edge.local/health"))).json();
+const env = {{
+  WEIGHTS_BIN: readFileSync({str(bundle["weights"])!r}),
+  MANIFEST: JSON.parse(readFileSync({str(bundle["manifest"])!r}, "utf8")),
+}};
+const f = await (await worker.fetch(
+  new Request("http://edge.local/forward", {{
+    method: "POST",
+    headers: {{ "content-type": "application/json" }},
+    body: JSON.stringify({{ tokens: {json.dumps(tokens)} }}),
+  }}),
+  env
+)).json();
+console.log(JSON.stringify({{ h, f }}));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout.strip())
+    assert res["h"]["relaxedSimd"] is True
+    assert res["h"]["relaxedDotCount"] >= 64
+    assert res["h"]["relaxedMaddCount"] >= 16
+    assert res["f"]["nextToken"] == int(np.argmax(ref_logits))
+
+
+@pytest.mark.skipif(
+    not (HAS_TOOLCHAIN and HAS_NODE),
+    reason="Requires wasm32 toolchain and Node.js",
+)
 def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
     """Showdown harness runs cleanly and skips missing npm competitors."""
     from examples import bench_wasm_llm as bench
@@ -512,12 +695,17 @@ def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
     out_json = tmp_path / "showdown.json"
     res = bench.run_showdown(deps_dir=tmp_path / "no_deps", quick=True)
     out_json.write_text(json.dumps(res))
+    assert res["loopty_gen3_relaxed_wasm_bytes"] < 15_000
+    assert res["loopty_gen3_relaxed_dot_opcodes"] >= 64
+    assert res["loopty_gen3_relaxed_madd_opcodes"] >= 16
     assert res["loopty_gen2_wasm_bytes"] < 15_000
     assert res["loopty_gen2_dot_i16x8_opcodes"] >= 32
     smol_rows = res["benchmarks"]["SmolLM2-135M (Q4_0)"]
     by_engine = {r["engine"]: r for r in smol_rows}
+    gen3_tps = by_engine["Loopty Gen-3 Relaxed-SIMD (packed+fused)"]["tok_per_sec"]
     gen2_tps = by_engine["Loopty Gen-2 SIMD128 (i32x4.dot_i16x8_s)"]["tok_per_sec"]
     scal_tps = by_engine["Loopty Scalar Wasm (simd128=False)"]["tok_per_sec"]
     js_tps = by_engine["Pure JS (TypedArray)"]["tok_per_sec"]
-    assert gen2_tps > scal_tps * 2.0
-    assert gen2_tps > js_tps * 3.0
+    assert gen3_tps > gen2_tps * 1.3
+    assert gen3_tps > scal_tps * 4.0
+    assert gen3_tps > js_tps * 5.0
