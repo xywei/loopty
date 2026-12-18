@@ -27,6 +27,7 @@ GROUPS = {
     "Start": {
         "index": "Pythonic HPC",
         "for-gpu-experts": "For GPU experts",
+        "migrate": "Verified migration",
         "idioms": "Canonical recipes",
         "gpu": "CUDA & OpenCL reference",
         "first": "Your first computation",
