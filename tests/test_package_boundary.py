@@ -144,6 +144,8 @@ expected = {
     'tune', 'TuneCandidate', 'TuneResult', 'device_fingerprint', 'clear_tune_cache',
     'inspect', 'InspectReport', 'check_against_native', 'OutputParity', 'ParityReport',
     'trace_launches', 'LaunchTracer', 'LaunchRecord',
+    'PerformanceWarning', 'CostModelReport', 'PerfDiagnostic', 'DeviceProfile',
+    'analyze_schedule', 'rank_schedules', 'assert_perf_budget',
 }
 assert expected <= set(loopty.tools.__all__), expected - set(loopty.tools.__all__)
 for name in sorted(expected):
