@@ -72,6 +72,8 @@ _EXPORTS = {
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
     "LaunchPlan": "loopty.launches",
+    "MigrationCertificate": "loopty.migrate",
+    "MigrationDraft": "loopty.migrate",
     "Nat": "lanky.prelude",
     "PerformanceWarning": "loopty.cost_model",
     "Program": "loopty.kernel",
@@ -98,6 +100,9 @@ _EXPORTS = {
     "dims": "lanky.terms",
     "domain_product": "loopty.domain",
     "facts_for": "loopty.typing",
+    "from_cuda": "loopty.migrate",
+    "from_loopy": "loopty.migrate",
+    "from_opencl": "loopty.migrate",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
     "launch_plan": "loopty.launches",
@@ -116,6 +121,7 @@ _EXPORTS = {
     "tested": "loopty.tested",
     "trace": "loopty.trace",
     "upstream": "loopty.upstream",
+    "verify_migration": "loopty.migrate",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when), but omitted from __all__.
     "when": "loopty.trace",
@@ -147,6 +153,8 @@ __all__ = [
     "IslOracle",
     "Kernel",
     "LaunchPlan",
+    "MigrationCertificate",
+    "MigrationDraft",
     "Nat",
     "PerformanceWarning",
     "Program",
@@ -174,6 +182,9 @@ __all__ = [
     "dims",
     "domain_product",
     "facts_for",
+    "from_cuda",
+    "from_loopy",
+    "from_opencl",
     "invalidate_checked",
     "kernel",
     "launch_plan",
@@ -192,6 +203,7 @@ __all__ = [
     "tested",
     "trace",
     "upstream",
+    "verify_migration",
 ]
 
 
@@ -269,6 +281,14 @@ if TYPE_CHECKING:
     from loopty.layout import layout
     from loopty.library import library
     from loopty.math import let
+    from loopty.migrate import (
+        MigrationCertificate,
+        MigrationDraft,
+        from_cuda,
+        from_loopy,
+        from_opencl,
+        verify_migration,
+    )
     from loopty.oracle import IslOracle
     from loopty.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
