@@ -6879,7 +6879,13 @@ class Schedule:
         finally:
             _REPLAYED_AT.reset(token)
 
-    def vectorize(self, loop: Any, width: int | None = None) -> Schedule:
+    def vectorize(
+        self,
+        loop: Any,
+        width: int | None = None,
+        *,
+        pattern: str | None = None,
+    ) -> Schedule:
         """Portably vectorize ``loop`` on C or OpenCL.
 
         * On C targets: ``width=None`` delegates to :meth:`simd`
@@ -6890,6 +6896,11 @@ class Schedule:
           splits ``loop`` by ``width``, and tags ``loop.inner`` with ``"vec"``.
           Contiguous unit-stride access on vectorized arrays is checked by
           :attr:`buildable`.
+        * Optional ``pattern`` (e.g. ``"widening_dot"``, ``"wasm_simd128"``,
+          ``"wasm_relaxed_simd"``, ``"x86_avx2"``, ``"x86_avx_vnni"``,
+          ``"arm_neon"``, ``"cuda_dp4a"``) formally verifies widening integer
+          dot-product range & non-overflow obligations on ``loop`` via
+          :mod:`loopty.dot_isa` before applying vectorization.
         """
         if isinstance(loop, Mapping):
             raise TypeError("vectorize() takes one loop handle")
@@ -6897,6 +6908,44 @@ class Schedule:
             isinstance(width, bool) or not isinstance(width, int)
         ):
             raise TypeError("vectorize() width must be a positive integer or None")
+        if pattern is not None:
+            from lanky.ledger import Status
+
+            from loopty.dot_isa import (
+                SUPPORTED_ISAS,
+                check_dot_obligations,
+                detect_widening_dots,
+            )
+
+            isa_for_pattern = (
+                ("wasm_simd128" if self._target == "wasm" else "x86_avx2")
+                if pattern in ("widening_dot", "dot")
+                else pattern
+            )
+            if isa_for_pattern not in SUPPORTED_ISAS and pattern not in (
+                "widening_dot",
+                "dot",
+            ):
+                known = ", ".join(("widening_dot", *SUPPORTED_ISAS))
+                raise ValueError(
+                    f"unknown vectorize pattern {pattern!r}; expected one of: {known}"
+                )
+            loop_name = self._loop(loop, f"vectorize({loop!r}, pattern={pattern!r})")
+            dots = detect_widening_dots(self, isa=isa_for_pattern)
+            matched = [d for d in dots if d.reduction_iname == loop_name]
+            if not matched:
+                raise ValueError(
+                    f"vectorize(..., pattern={pattern!r}): no widening integer "
+                    f"dot reduction found on loop {loop_name!r}"
+                )
+            for dot in matched:
+                for fact in check_dot_obligations(dot.spec):
+                    if fact.status is Status.REFUTED:
+                        raise IllegalCast(
+                            fact.statement,
+                            witness=fact.provenance.get("witness"),
+                            fact=fact,
+                        )
         if self._target in _C_TARGETS:
             if width is None:
                 return self.simd(loop)
