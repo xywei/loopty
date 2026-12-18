@@ -56,8 +56,6 @@ _IMPORTED_NS = time.time_ns()
 _EXPORTS = {
     "Access": "loopty.term",
     "Arr": "loopty.arr",
-    "BenchResult": "loopty.bench",
-    "CompareReport": "loopty.bench",
     "Scratch": "loopty.arr",
     "ArrType": "loopty.term",
     "Const": "loopty.specialize",
@@ -68,18 +66,11 @@ _EXPORTS = {
     "IllegalCast": "loopty.schedule",
     "IllegalRewrite": "loopty.rewriting",
     "IllegalStreaming": "loopty.streaming",
-    "InspectReport": "loopty.inspect_tools",
     "IslOracle": "loopty.oracle",
     "Kernel": "loopty.kernel",
-    "LaunchRecord": "loopty.launch_trace",
-    "LaunchTracer": "loopty.launch_trace",
-    "OutputParity": "loopty.inspect_tools",
-    "ParityReport": "loopty.inspect_tools",
     "Program": "loopty.kernel",
     "Ragged": "loopty.arr",
-    "RaggedFamily": "loopty.arr",
     "Reduction": "loopty.term",
-    "RooflineEstimate": "loopty.bench",
     "Rows": "loopty.compiled",
     "Schedule": "loopty.schedule",
     "ScopedTemp": "loopty.term",
@@ -88,8 +79,6 @@ _EXPORTS = {
     "Table": "loopty.table",
     "Term": "loopty.term",
     "TraceError": "loopty.trace",
-    "TuneCandidate": "loopty.tune",
-    "TuneResult": "loopty.tune",
     "UnbuildableSchedule": "loopty.schedule",
     "Where": "loopty.domain",
     "argmax": "loopty.reduction",
@@ -97,20 +86,12 @@ _EXPORTS = {
     "atomic_max": "loopty.arr",
     "atomic_min": "loopty.arr",
     "atomic_or": "loopty.arr",
-    "bench": "loopty.bench",
-    "clear_tune_cache": "loopty.tune",
-    "compact": "loopty.algorithms",
-    "compact_indices": "loopty.algorithms",
-    "compare_schedules": "loopty.bench",
-    "csr_bin": "loopty.algorithms",
     "declare_domain": "loopty.domain",
-    "device_fingerprint": "loopty.tune",
     "dims": "lanky.terms",
     "domain_product": "loopty.domain",
     "facts_for": "loopty.typing",
     "invalidate_checked": "loopty.device_contract",
     "kernel": "loopty.kernel",
-    "last_event": "loopty.compiled",
     "layout": "loopty.layout",
     "let": "loopty.math",
     "library": "loopty.library",
@@ -119,18 +100,14 @@ _EXPORTS = {
     "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
     "running_max": "loopty.streaming",
-    "scan_sum": "loopty.algorithms",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
-    "store": "loopty.arr",
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
-    "trace_launches": "loopty.launch_trace",
-    "tune": "loopty.tune",
     "upstream": "loopty.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
-    # write (loopty.trace.when).
+    # write (loopty.trace.when), but omitted from __all__.
     "when": "loopty.trace",
 }
 
@@ -143,41 +120,30 @@ _ALIASES = {"sum": "reduce_sum"}
 
 __all__ = [
     "Access",
-    "ArrType",
     "Arr",
-    "BenchResult",
-    "CompareReport",
+    "ArrType",
     "Const",
     "DType",
     "Dim",
-    "Scratch",
     "Distinct",
     "Fin",
     "IllegalCast",
     "IllegalRewrite",
     "IllegalStreaming",
-    "InspectReport",
     "IslOracle",
     "Kernel",
-    "LaunchRecord",
-    "LaunchTracer",
-    "OutputParity",
-    "ParityReport",
     "Program",
     "Ragged",
-    "RaggedFamily",
     "Reduction",
-    "RooflineEstimate",
     "Rows",
     "Schedule",
     "ScopedTemp",
+    "Scratch",
     "Sigma",
     "Stmt",
     "Table",
     "Term",
     "TraceError",
-    "TuneCandidate",
-    "TuneResult",
     "UnbuildableSchedule",
     "Where",
     "__version__",
@@ -186,20 +152,12 @@ __all__ = [
     "atomic_max",
     "atomic_min",
     "atomic_or",
-    "bench",
-    "clear_tune_cache",
-    "compact",
-    "compact_indices",
-    "compare_schedules",
-    "csr_bin",
     "declare_domain",
-    "device_fingerprint",
     "dims",
     "domain_product",
     "facts_for",
     "invalidate_checked",
     "kernel",
-    "last_event",
     "layout",
     "let",
     "library",
@@ -208,17 +166,12 @@ __all__ = [
     "reduce_min",
     "reduce_sum",
     "running_max",
-    "scan_sum",
     "scope",
     "scratch",
-    "store",
     "table",
     "tested",
     "trace",
-    "trace_launches",
-    "tune",
     "upstream",
-    "when",
 ]
 
 
@@ -273,30 +226,18 @@ if TYPE_CHECKING:
 
     from lanky.terms import Dim, dims
 
-    from loopty.algorithms import compact, compact_indices, csr_bin, scan_sum
     from loopty.arr import (
         Ragged,
-        RaggedFamily,
         atomic_max,
         atomic_min,
         atomic_or,
         scratch,
-        store,
     )
-    from loopty.bench import (
-        BenchResult,
-        CompareReport,
-        RooflineEstimate,
-        bench,
-        compare_schedules,
-    )
-    from loopty.compiled import Rows, last_event
+    from loopty.compiled import Rows
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain, domain_product
     from loopty.handles import scope
-    from loopty.inspect_tools import InspectReport, OutputParity, ParityReport
     from loopty.kernel import Kernel, Program, kernel, program
-    from loopty.launch_trace import LaunchRecord, LaunchTracer, trace_launches
     from loopty.layout import layout
     from loopty.library import library
     from loopty.math import let
@@ -309,14 +250,7 @@ if TYPE_CHECKING:
     from loopty.table import Table, table
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.tested import tested
-    from loopty.trace import TraceError, trace, when
-    from loopty.tune import (
-        TuneCandidate,
-        TuneResult,
-        clear_tune_cache,
-        device_fingerprint,
-        tune,
-    )
+    from loopty.trace import TraceError, trace
     from loopty.typing import facts_for
     from loopty.upstream import upstream
 

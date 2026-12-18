@@ -2,7 +2,7 @@
 
 Provides:
 - :func:`check_against_native` / :class:`ParityReport` / :class:`OutputParity`
-- :func:`inspect_schedule` / :class:`InspectReport`
+- :func:`inspect` (:func:`inspect_schedule`) / :class:`InspectReport`
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ __all__ = [
     "ParityReport",
     "check_against_native",
     "compare_arrays",
+    "inspect",
     "inspect_schedule",
 ]
 
@@ -976,6 +977,10 @@ def inspect_schedule(obj: Any, queue: Any = None) -> InspectReport:
         f"inspect_schedule expects a Schedule or Compiled object, "
         f"got {type(obj).__name__}"
     )
+
+
+#: Alias for :func:`inspect_schedule`, exported as :func:`loopty.tools.inspect`.
+inspect = inspect_schedule
 
 
 # }}}

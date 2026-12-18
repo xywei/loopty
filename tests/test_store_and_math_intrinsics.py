@@ -1,4 +1,4 @@
-"""Tests for PR-U1: ``loopty.store``, constant-``Fin`` ``reduce_min``/``reduce_max``,
+"""Tests for constant-``Fin`` ``reduce_min``/``reduce_max``,
 and ``loopty.math`` bitwise + special functions across native, C, and OpenCL PoCL.
 """
 
@@ -13,7 +13,6 @@ from lanky.prelude import Bool, Int, Real
 
 from loopty import (
     Arr,
-    Const,
     DType,
     Fin,
     Schedule,
@@ -21,8 +20,6 @@ from loopty import (
     kernel,
     reduce_max,
     reduce_min,
-    reduce_sum,
-    store,
 )
 from loopty.executor import LoopyExecutor, emit_code
 from loopty.math import (
@@ -54,159 +51,7 @@ def _opencl() -> None:
 
 
 # =========================================================================
-# 1. loopty.store(out, idx, val, *, accumulate=False)
-# =========================================================================
-
-T_INEXACT = DType("T", default=Real, kind="inexact")
-
-
-@kernel
-def store_1d(
-    x: Arr[Fin[n], T_INEXACT],  # noqa: F821
-    out: Arr[Fin[n], T_INEXACT],  # noqa: F821
-    accumulate: Const[bool] = False,
-):
-    for i in out.dom:
-        store(out, i, 2.0 * x[i], accumulate=accumulate)
-
-
-@kernel
-def store_3d_reduce(
-    a: Arr[Fin[nb], Fin[no], Fin[nk], T_INEXACT],  # noqa: F821
-    b: Arr[Fin[nk], Fin[nr], T_INEXACT],  # noqa: F821
-    out: Arr[Fin[nb], Fin[no], Fin[nr], T_INEXACT],  # noqa: F821
-    accumulate: Const[bool] = False,
-):
-    for bi in out.dom:
-        for oi in out.dom[bi]:
-            for ri in out.dom[bi, oi]:
-                val = reduce_sum(a[bi, oi, ki] * b[ki, ri] for ki in b.dom)
-                store(out, (bi, oi, ri), val, accumulate=accumulate)
-
-
-@kernel
-def store_scatter_atomic(
-    idx: Arr[Fin[m], Fin[n]],  # noqa: F821
-    vals: Arr[Fin[m], Real],  # noqa: F821
-    out: Arr[Fin[n], Real],  # noqa: F821
-    accumulate: Const[bool] = True,
-):
-    for i in idx.dom:
-        store(out, idx[i], vals[i], accumulate=accumulate)
-
-
-def test_store_1d_trace_kind_and_location() -> None:
-    k_assign = store_1d.specialize(accumulate=False)
-    k_accum = store_1d.specialize(accumulate=True)
-    assert k_assign.term.stmts[0].kind == "assign"
-    assert k_accum.term.stmts[0].kind == "accumulate"
-    assert "test_store_and_math_intrinsics.py" in k_assign.term.stmts[0].where
-    assert "test_store_and_math_intrinsics.py" in k_accum.term.stmts[0].where
-
-
-@pytest.mark.parametrize("dtype", [np.float64, np.complex128])
-@pytest.mark.parametrize("accumulate", [False, True])
-def test_store_1d_native_and_c(dtype, accumulate: bool) -> None:
-    rng = np.random.default_rng(10)
-    x = rng.normal(size=8).astype(dtype)
-    init = rng.normal(size=8).astype(dtype)
-    if np.issubdtype(dtype, np.complexfloating):
-        x = x + 1j * rng.normal(size=8)
-        init = init + 1j * rng.normal(size=8)
-    expected = init + 2.0 * x if accumulate else 2.0 * x
-
-    kern = store_1d.specialize(T=dtype, accumulate=accumulate)
-    out_native = Arr.from_numpy(init.copy())
-    kern(x=Arr.from_numpy(x), out=out_native)
-    np.testing.assert_allclose(out_native.numpy(), expected, rtol=1e-14, atol=1e-14)
-
-    compiled = LoopyExecutor().run(kern, x=x, out=init.copy())["out"]
-    np.testing.assert_allclose(compiled, expected, rtol=1e-14, atol=1e-14)
-
-
-@pytest.mark.parametrize("dtype", [np.float64, np.complex128])
-@pytest.mark.parametrize("accumulate", [False, True])
-def test_store_3d_reduce_native_and_c(dtype, accumulate: bool) -> None:
-    rng = np.random.default_rng(11)
-    a = rng.normal(size=(2, 3, 4)).astype(dtype)
-    b = rng.normal(size=(4, 5)).astype(dtype)
-    init = rng.normal(size=(2, 3, 5)).astype(dtype)
-    if np.issubdtype(dtype, np.complexfloating):
-        a = a + 1j * rng.normal(size=(2, 3, 4))
-        b = b + 1j * rng.normal(size=(4, 5))
-        init = init + 1j * rng.normal(size=(2, 3, 5))
-    prod = np.einsum("bok,kr->bor", a, b)
-    expected = init + prod if accumulate else prod
-
-    kern = store_3d_reduce.specialize(T=dtype, accumulate=accumulate)
-    assert kern.term.stmts[0].kind == ("accumulate" if accumulate else "assign")
-
-    out_native = Arr.from_numpy(init.copy())
-    kern(a=Arr.from_numpy(a), b=Arr.from_numpy(b), out=out_native)
-    np.testing.assert_allclose(out_native.numpy(), expected, rtol=1e-13, atol=1e-13)
-
-    compiled = LoopyExecutor().run(kern, a=a, b=b, out=init.copy())["out"]
-    np.testing.assert_allclose(compiled, expected, rtol=1e-13, atol=1e-13)
-
-
-@pytest.mark.parametrize("dtype", [np.float64, np.complex128])
-@pytest.mark.parametrize("accumulate", [False, True])
-def test_store_opencl_1d_and_3d(dtype, accumulate: bool) -> None:
-    _opencl()
-    rng = np.random.default_rng(12)
-    x = rng.normal(size=8).astype(dtype)
-    init = rng.normal(size=8).astype(dtype)
-    if np.issubdtype(dtype, np.complexfloating):
-        x = x + 1j * rng.normal(size=8)
-        init = init + 1j * rng.normal(size=8)
-    expected = init + 2.0 * x if accumulate else 2.0 * x
-
-    kern1 = store_1d.specialize(T=dtype, accumulate=accumulate)
-    got1 = LoopyExecutor(target="opencl").run(kern1, x=x, out=init.copy())["out"]
-    np.testing.assert_allclose(got1, expected, rtol=1e-14, atol=1e-14)
-
-    a = rng.normal(size=(2, 3, 4)).astype(dtype)
-    b = rng.normal(size=(4, 5)).astype(dtype)
-    init3 = rng.normal(size=(2, 3, 5)).astype(dtype)
-    if np.issubdtype(dtype, np.complexfloating):
-        a = a + 1j * rng.normal(size=(2, 3, 4))
-        b = b + 1j * rng.normal(size=(4, 5))
-        init3 = init3 + 1j * rng.normal(size=(2, 3, 5))
-    prod = np.einsum("bok,kr->bor", a, b)
-    expected3 = init3 + prod if accumulate else prod
-
-    kern3 = store_3d_reduce.specialize(T=dtype, accumulate=accumulate)
-    got3 = LoopyExecutor(target="opencl").run(kern3, a=a, b=b, out=init3.copy())["out"]
-    np.testing.assert_allclose(got3, expected3, rtol=1e-13, atol=1e-13)
-
-
-def test_store_preserves_atomic_accumulation() -> None:
-    kern = store_scatter_atomic.specialize(accumulate=True)
-    assert kern.term.stmts[0].kind == "accumulate"
-    sched = Schedule(kern).atomic(kern.out)
-    idx = np.array([0, 1, 0, 2, 1, 0], dtype=np.int32)
-    vals = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=np.float64)
-    out = np.array([10.0, 20.0, 30.0], dtype=np.float64)
-    got = LoopyExecutor().run(sched, idx=idx, vals=vals, out=out.copy())["out"]
-    np.testing.assert_allclose(got, [20.0, 27.0, 34.0])
-
-
-def test_store_refuses_symbolic_accumulate() -> None:
-    @kernel
-    def bad_store(
-        x: Arr[Fin[n], Real],  # noqa: F821
-        out: Arr[Fin[n], Real],  # noqa: F821
-        acc: Bool,
-    ):
-        for i in out.dom:
-            store(out, i, x[i], accumulate=acc)
-
-    with pytest.raises(TraceError, match="Const\\[bool\\]"):
-        bad_store.trace()
-
-
-# =========================================================================
-# 2. Constant-Fin reduce_min / reduce_max
+# Constant-Fin reduce_min / reduce_max
 # =========================================================================
 
 

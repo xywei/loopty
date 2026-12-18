@@ -7,11 +7,11 @@ from dataclasses import dataclass
 import islpy as isl
 
 from loopty import window
-from loopty.affine_handles import _statements
-from loopty.explain import _traversal
-from loopty.footprints import _exact_access, _points_at
+from loopty.affine_handles import statements
+from loopty.explain import traversal
+from loopty.footprints import exact_access, points_at
 from loopty.handles import Array, Call, Statement
-from loopty.order import _common_domain
+from loopty.order import common_domain
 from loopty.schedule import Schedule
 
 
@@ -69,7 +69,7 @@ class Correspondence:
 
     def image(self, *point: int, **sizes: int) -> tuple[tuple[int, ...], ...]:
         """Enumerate a small finite image in lexicographic order at concrete sizes."""
-        return _points_at(self.relation, point, sizes)
+        return points_at(self.relation, point, sizes)
 
 
 def _uses(before: Schedule, after: Schedule, producer: str, reader: str) -> isl.Map:
@@ -90,7 +90,7 @@ def _uses(before: Schedule, after: Schedule, producer: str, reader: str) -> isl.
     pair = [term.stmt(producer), term.stmt(reader)]
     writes = reads = None
     for access in window.accesses(term, name, pair):
-        cells = _exact_access(access, before._origin_layout, name)
+        cells = exact_access(access, before._origin_layout, name)
         cells = cells.intersect_domain(before._origin)
         if access.kind == "write":
             writes = cells
@@ -120,18 +120,18 @@ def correspondence(
     the schedule's represented domain, without inferring a serial execution
     order, reduction terms, values, or which data-dependent guards succeed.
     """
-    _common_domain(before, after, allow_removed=True)
+    common_domain(before, after, allow_removed=True)
     if of is None:
         ids = [sid for sid in before._layout.stmt_ids if sid not in before._gone]
     else:
-        ids = _statements(before, of, "correspondence")
+        ids = statements(before, of, "correspondence")
     if len(ids) != 1:
         raise ValueError("select one scheduled statement with of=")
     (sid,) = ids
-    left = _traversal(before, sid)
+    left = traversal(before, sid)
     links = left.reverse()
     if at is not None:
-        readers = _statements(after, at, "correspondence")
+        readers = statements(after, at, "correspondence")
         if len(readers) != 1:
             raise ValueError("select one scheduled reader with at=")
         (reader,) = readers
@@ -139,5 +139,5 @@ def correspondence(
         sid = reader
     elif sid in after._gone:
         raise ValueError("select a reader of the substituted value with at=")
-    right = _traversal(after, sid)
+    right = traversal(after, sid)
     return Correspondence(left.range(), right.range(), links.apply_range(right))

@@ -47,12 +47,13 @@ is needed to write another one.
 | Location | What belongs here |
 | --- | --- |
 | [Core](../src/loopty) | Typed expressions, domains, dependencies, transformations, evidence and lowering. A primitive should state its preconditions and explain a refusal. |
-| [Standard library](../src/loopty/stdlib) | Reusable Python recipes, functions and claims that users import explicitly. They use core operations and carry their ordinary evidence. |
+| [Standard library](../src/loopty/stdlib) | Reusable Python recipes, functions and claims that users import explicitly. They use public core operations and carry their ordinary evidence. |
+| [Tools](../src/loopty/tools) | Benchmarking (`bench`, `compare_schedules`), device-keyed autotuning (`tune`), static/device inspection (`inspect`), parity checks (`check_against_native`), and launch tracing (`trace_launches`). Sits strictly above core; core never imports `loopty.tools`. |
 | [Examples](../examples) | Concrete kernels and target-specific demonstrations such as the Hopper [collective](../examples/cuda/hopper/mma.py). |
 | [Benchmarks](../benchmarks) | Specialized implementations, platform calibration, proposed rewrites, ranking, timing and comparisons with vendor libraries. |
 | [Agent skills](../.agents/skills) | How to plan experiments, interpret measurements and decide what to try next. |
 
-The wheel contains the core and standard library. Use a checkout or source
+The wheel contains the core, standard library, and tools. Use a checkout or source
 distribution for the other layers. Run benchmark modules from the checkout
 root. For instance, this emits CUDA without a GPU.
 

@@ -46,6 +46,7 @@ import sys
 import threading
 import time
 import weakref
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from ctypes import addressof, c_char
 from dataclasses import dataclass, field
@@ -61,28 +62,8 @@ __all__ = [
     "Rows",
     "SlowCall",
     "compiled_only",
-    "last_event",
     "on_a_device",
 ]
-
-
-#: Thread-local record of the calling thread's most recent OpenCL event across
-#: compiled launches and algorithm primitives.
-_LAST_EVENT_TLS = threading.local()
-
-
-def last_event() -> Any:
-    """Return the OpenCL ``cl.Event`` from the calling thread's last device op.
-
-    Updated by compiled kernel launches and :mod:`loopty.algorithms` device
-    primitives. Returns ``None`` on host calls or before any device launch on
-    the current thread.
-    """
-    return getattr(_LAST_EVENT_TLS, "event", None)
-
-
-def _set_last_event(event: Any) -> None:
-    _LAST_EVENT_TLS.event = event
 
 
 class SlowCall(UserWarning):
@@ -450,9 +431,27 @@ def _with_variant(
     return kernel.copy(callables_table=type(kernel.callables_table)(callables))
 
 
-#: Per-device (keyed by ``device.int_ptr``) cached preferred WG multiple.
+#: Per-device (keyed by portable device identity tuple) cached preferred WG multiple.
 _DEVICE_PREF_WG_LOCK = threading.RLock()
-_DEVICE_PREFERRED_WG_MULTIPLE: dict[int, int] = {}
+_DEVICE_PREFERRED_WG_MULTIPLE_MAX = 256
+_DEVICE_PREFERRED_WG_MULTIPLE: OrderedDict[tuple[str, str, str, int], int] = (
+    OrderedDict()
+)
+
+
+def _device_cache_key(device: Any) -> tuple[str, str, str, int] | None:
+    """Return a portable cache key for an OpenCL device (never a raw C pointer)."""
+    if device is None:
+        return None
+    vendor = str(getattr(device, "vendor", "")).strip()
+    name = str(getattr(device, "name", "")).strip()
+    version = str(getattr(device, "version", "")).strip()
+    max_wg = getattr(device, "max_work_group_size", 0)
+    if not isinstance(max_wg, int) or isinstance(max_wg, bool):
+        max_wg = 0
+    if not (vendor or name or version or max_wg):
+        return None
+    return (vendor, name, version, max_wg)
 
 
 def _next_pow2(n: int) -> int:
@@ -470,14 +469,15 @@ def _prev_pow2(n: int) -> int:
 
 
 def _record_preferred_wg_multiple(info: Any, device: Any) -> None:
-    """Cache ``CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE`` per device pointer."""
+    """Cache ``CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE`` per device identity."""
     if device is None or not hasattr(info, "cl_kernels"):
         return
-    ptr = getattr(device, "int_ptr", None)
-    if not isinstance(ptr, int):
+    key = _device_cache_key(device)
+    if key is None:
         return
     with _DEVICE_PREF_WG_LOCK:
-        if ptr in _DEVICE_PREFERRED_WG_MULTIPLE:
+        if key in _DEVICE_PREFERRED_WG_MULTIPLE:
+            _DEVICE_PREFERRED_WG_MULTIPLE.move_to_end(key)
             return
     import pyopencl as cl
 
@@ -494,7 +494,13 @@ def _record_preferred_wg_multiple(info: Any, device: Any) -> None:
                 continue
             if pref >= 1:
                 with _DEVICE_PREF_WG_LOCK:
-                    _DEVICE_PREFERRED_WG_MULTIPLE.setdefault(ptr, pref)
+                    _DEVICE_PREFERRED_WG_MULTIPLE.setdefault(key, pref)
+                    _DEVICE_PREFERRED_WG_MULTIPLE.move_to_end(key)
+                    while (
+                        len(_DEVICE_PREFERRED_WG_MULTIPLE)
+                        > _DEVICE_PREFERRED_WG_MULTIPLE_MAX
+                    ):
+                        _DEVICE_PREFERRED_WG_MULTIPLE.popitem(last=False)
                 return
 
 
@@ -510,10 +516,13 @@ def _preferred_wg_multiple(device: Any) -> int | None:
         val = getattr(device, attr, None)
         if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
             return val
-    ptr = getattr(device, "int_ptr", None)
-    if isinstance(ptr, int):
+    key = _device_cache_key(device)
+    if key is not None:
         with _DEVICE_PREF_WG_LOCK:
-            return _DEVICE_PREFERRED_WG_MULTIPLE.get(ptr)
+            found = _DEVICE_PREFERRED_WG_MULTIPLE.get(key)
+            if found is not None:
+                _DEVICE_PREFERRED_WG_MULTIPLE.move_to_end(key)
+            return found
     return None
 
 
@@ -1353,7 +1362,6 @@ class Compiled:
     @last_event.setter
     def last_event(self, value: Any) -> None:
         self._tls.last_event = value
-        _set_last_event(value)
 
     @property
     def queue(self) -> Any:
@@ -1605,34 +1613,6 @@ class Compiled:
             return_outputs=False,
         )
 
-    def inspect(self) -> Any:
-        """Inspect generated code, memory footprint, barriers, and device occupancy."""
-        from loopty.inspect_tools import inspect_schedule
-
-        return inspect_schedule(self)
-
-    def check_against_native(
-        self,
-        *args: Any,
-        queue: Any = None,
-        rtol: float | None = None,
-        atol: float | None = None,
-        strict: bool = False,
-        **kwargs: Any,
-    ) -> Any:
-        """Compare this compiled kernel against the native Python reference."""
-        from loopty.inspect_tools import check_against_native
-
-        return check_against_native(
-            self,
-            *args,
-            queue=queue,
-            rtol=rtol,
-            atol=atol,
-            strict=strict,
-            **kwargs,
-        )
-
     def _invoke(
         self,
         queue: Any,
@@ -1647,11 +1627,11 @@ class Compiled:
     ) -> Any:
         from loopty.contract import check_arguments, resolve_sizes
         from loopty.executor import _quiet_parameter_finder
+        from loopty.hooks import ACTIVE_LAUNCH_OBSERVER, CONTRACT_SINK
         from loopty.isl_reading import declining
-        from loopty.launch_trace import _ACTIVE_TRACER
         from loopty.refusal import naming_the_fix
 
-        tracer = _ACTIVE_TRACER.get()
+        tracer = ACTIVE_LAUNCH_OBSERVER.get()
         t_start_ns = time.perf_counter_ns() if tracer is not None else 0
         contract_check_ms = 0.0
         checked_args: tuple[str, ...] = ()
@@ -1700,10 +1680,8 @@ class Compiled:
                     else self._contract.for_call(queue=run_q, wait_for=call_wait)
                 )
                 if tracer is not None:
-                    from loopty.launch_trace import _CONTRACT_SINK
-
                     sink: dict[str, Any] = {}
-                    tok = _CONTRACT_SINK.set(sink)
+                    tok = CONTRACT_SINK.set(sink)
                     tc0 = time.perf_counter()
                     try:
                         check_arguments(
@@ -1716,7 +1694,7 @@ class Compiled:
                         )
                     finally:
                         contract_check_ms = (time.perf_counter() - tc0) * 1e3
-                        _CONTRACT_SINK.reset(tok)
+                        CONTRACT_SINK.reset(tok)
                     checked_args = sink.get("checked_args", ())
                     unchecked_args = sink.get("unchecked_args", ())
                 else:
@@ -1779,13 +1757,6 @@ class Compiled:
         if auto_events and self._context is not None and event is not None:
             _attach_output_event(supplied, lowering.results, event)
         if tracer is not None:
-            from loopty.launch_trace import (
-                LaunchRecord,
-                extract_grid_sizes,
-                extract_shapes,
-                format_specialization,
-            )
-
             t_end_ns = time.perf_counter_ns()
             if _trace_contract_override is not None:
                 contract_check_ms = float(
@@ -1797,25 +1768,22 @@ class Compiled:
                 unchecked_args = tuple(
                     _trace_contract_override.get("unchecked_args", unchecked_args)
                 )
-            if self._context is not None:
-                g_size, l_size = extract_grid_sizes(base_kernel, sizes, call)
-            else:
-                g_size, l_size = None, None
-            rec = LaunchRecord(
+            tracer.on_launch(
                 kernel_name=term.name,
-                specialization=format_specialization(self._source, _trace_spec),
-                shapes=extract_shapes(supplied),
-                global_size=g_size,
-                local_size=l_size,
-                host_ms=(t_end_ns - t_start_ns) * 1e-6,
-                device_ms=None,
+                source=self._source,
+                trace_spec=_trace_spec,
+                supplied=supplied,
+                base_kernel=base_kernel,
+                sizes=sizes,
+                call=call,
+                is_device=self._context is not None,
+                host_start_ns=t_start_ns,
+                host_end_ns=t_end_ns,
                 contract_check_ms=contract_check_ms,
-                unchecked_args=unchecked_args,
                 checked_args=checked_args,
-                _host_start_ns=t_start_ns,
-                _host_end_ns=t_end_ns,
+                unchecked_args=unchecked_args,
+                event=event,
             )
-            tracer.record(rec, event=event)
         if return_outputs:
             return {name: supplied[name] for name in lowering.results}
         return event
@@ -2706,7 +2674,8 @@ class PolymorphicCompiled:
         self._once = tuple(_once)
         self._once_all = bool(_once_all)
         self._pos_names = _positional_names(schedule._source)
-        self._cache: dict[tuple[Any, ...], Compiled] = {}
+        self._cache: OrderedDict[tuple[Any, ...], Compiled] = OrderedDict()
+        self._cache_max: int = 256
         self._lock = threading.RLock()
         self._tls = threading.local()
         if self._target == "opencl":
@@ -2740,7 +2709,6 @@ class PolymorphicCompiled:
     @last_event.setter
     def last_event(self, value: Any) -> None:
         self._tls.last_event = value
-        _set_last_event(value)
 
     @property
     def queue(self) -> Any:
@@ -2807,6 +2775,7 @@ class PolymorphicCompiled:
         with self._lock:
             found = self._cache.get(key)
             if found is not None:
+                self._cache.move_to_end(key)
                 return found
             spec_sched = self._schedule.specialize(type_bindings, **const_values)
             compiled = spec_sched.compiled(self._ctx_or_queue)
@@ -2815,6 +2784,9 @@ class PolymorphicCompiled:
             elif self._once:
                 compiled = compiled.checking_once(*self._once)
             self._cache[key] = compiled
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_max:
+                self._cache.popitem(last=False)
             return compiled
 
     def _prepare_dispatch(
@@ -3097,7 +3069,6 @@ class AdaptiveCompiled:
     @last_event.setter
     def last_event(self, value: Any) -> None:
         self._tls.last_event = value
-        _set_last_event(value)
 
     @property
     def queue(self) -> Any:
@@ -3391,34 +3362,6 @@ class AdaptiveCompiled:
             return_outputs=False,
         )
 
-    def inspect(self) -> Any:
-        """Inspect generated code, memory footprint, barriers, and device occupancy."""
-        from loopty.inspect_tools import inspect_schedule
-
-        return inspect_schedule(self)
-
-    def check_against_native(
-        self,
-        *args: Any,
-        queue: Any = None,
-        rtol: float | None = None,
-        atol: float | None = None,
-        strict: bool = False,
-        **kwargs: Any,
-    ) -> Any:
-        """Compare this adaptive compiled kernel against native Python on copies."""
-        from loopty.inspect_tools import check_against_native
-
-        return check_against_native(
-            self,
-            *args,
-            queue=queue,
-            rtol=rtol,
-            atol=atol,
-            strict=strict,
-            **kwargs,
-        )
-
 
 def _bind_host(executor, call):
     """Freeze one Loopy C invocation after the checked run.
@@ -3466,7 +3409,7 @@ def _bind_host(executor, call):
     return _Direct(fn, pointers, buffers, getattr(kernel, "code", ""))
 
 
-class _Direct:
+class DirectBinding:
     """One checked ABI binding. Keep the library and array owners alive."""
 
     def __init__(self, fn, pointers, buffers, source):
@@ -3476,11 +3419,14 @@ class _Direct:
         self.source = source
 
     def __call__(self):
-        _check_buffers(self.buffers)
+        check_buffers(self.buffers)
         self.fn(*self.pointers)
 
 
-def _check_buffers(buffers, borrow=c_char.from_buffer):
+_Direct = DirectBinding
+
+
+def check_buffers(buffers, borrow=c_char.from_buffer):
     # Borrow a single byte to query the current address of writable C arrays.
     # Never retain the view across calls. Even an array with the same shape
     # can have moved after a resize. Read-only inputs need the NumPy path.
@@ -3497,6 +3443,9 @@ def _check_buffers(buffers, borrow=c_char.from_buffer):
         current = addressof(borrow(a)) if direct else a.ctypes.data
         if current != address:
             raise ValueError("prepared buffer changed layout, prepare again")
+
+
+_check_buffers = check_buffers
 
 
 class Prepared:
@@ -3533,6 +3482,17 @@ class Prepared:
 
     def __repr__(self) -> str:
         return f"<prepared {self._name} on the host>"
+
+    @property
+    def direct_binding(self) -> DirectBinding | None:
+        """Direct layout-only host ABI binding, or ``None`` if unavailable."""
+        if (
+            self._plain
+            and self._layout_only
+            and isinstance(self._bound, DirectBinding)
+        ):
+            return self._bound
+        return None
 
     def __call__(self) -> dict[str, Any]:
         """Run the kernel again on the prepared arrays; return the outputs."""

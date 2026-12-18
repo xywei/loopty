@@ -1,4 +1,6 @@
-"""A reusable schedule must work without the experiments or recipe library."""
+"""Enforce docs/layers.md: core stays one-way and free of stdlib/tools coupling."""
+
+from __future__ import annotations
 
 import ast
 import subprocess
@@ -8,33 +10,63 @@ from pathlib import Path
 import loopty
 
 
-def test_import_direction():
+def _imported_names(path: Path, relative: Path) -> list[tuple[int, str, str]]:
+    """Return ``(lineno, full_module_or_name, leaf_symbol)`` for all imports."""
+    out: list[tuple[int, str, str]] = []
+    for node in ast.walk(ast.parse(path.read_bytes())):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                out.append((node.lineno, item.name, item.name.rsplit(".", 1)[-1]))
+        elif isinstance(node, ast.ImportFrom):
+            parent = node.module or ""
+            if node.level:
+                prefix = ("loopty", *relative.parts[: -node.level])
+                parent = ".".join((*prefix, parent)).rstrip(".")
+            for item in node.names:
+                full = f"{parent}.{item.name}" if parent else item.name
+                out.append((node.lineno, full, item.name))
+    return out
+
+
+def test_import_direction() -> None:
     root = Path(loopty.__file__).parent
-    violations = []
+    violations: list[str] = []
     for path in root.rglob("*.py"):
         relative = path.relative_to(root)
+        top = relative.parts[0]
         forbidden = {"benchmarks", "examples", "tests", "egglog"}
-        if relative.parts[0] != "stdlib":
+        if top != "stdlib":
             forbidden.add("loopty.stdlib")
-        for node in ast.walk(ast.parse(path.read_bytes())):
-            if isinstance(node, ast.Import):
-                names = [item.name for item in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                parent = node.module or ""
-                if node.level:
-                    prefix = ("loopty", *relative.parts[:-node.level])
-                    parent = ".".join((*prefix, parent)).rstrip(".")
-                names = [parent + "." + item.name for item in node.names]
-            else:
-                continue
-            for name in names:
-                if any(name == f or name.startswith(f + ".") for f in forbidden):
-                    violations.append(f"{relative}:{node.lineno} imports {name}")
+        if top != "tools":
+            forbidden.add("loopty.tools")
+        for lineno, name, _leaf in _imported_names(path, relative):
+            if any(name == f or name.startswith(f + ".") for f in forbidden):
+                violations.append(f"{relative}:{lineno} imports {name}")
     assert not violations, violations
 
 
-def test_schedule_has_no_workload_frontend():
-    # Run in a fresh interpreter so collecting tests cannot preload the recipes.
+def test_stdlib_uses_only_public_core_imports() -> None:
+    """``loopty.stdlib`` must only import public (non-underscore) core symbols."""
+    root = Path(loopty.__file__).parent
+    stdlib_dir = root / "stdlib"
+    violations: list[str] = []
+    for path in stdlib_dir.rglob("*.py"):
+        relative = path.relative_to(root)
+        for lineno, full, leaf in _imported_names(path, relative):
+            if not full.startswith("loopty."):
+                continue
+            # Intra-stdlib private helpers are allowed; core private imports are not.
+            if full.startswith("loopty.stdlib."):
+                continue
+            if leaf.startswith("_") or any(
+                part.startswith("_") for part in full.split(".")[1:]
+            ):
+                violations.append(f"{relative}:{lineno} imports private {full}")
+    assert not violations, violations
+
+
+def test_schedule_has_no_workload_frontend() -> None:
+    # Run in a fresh interpreter so collecting tests cannot preload recipes or tools.
     subprocess.run(
         [
             sys.executable,
@@ -43,9 +75,69 @@ def test_schedule_has_no_workload_frontend():
 import loopty
 assert "loopy" not in sys.modules
 from loopty import Schedule, kernel
-assert not {"gemms", "register_tile"}.intersection(vars(Schedule))
-assert not {"loopty.stdlib", "benchmarks", "egglog"}.intersection(sys.modules)
+from loopty.compiled import AdaptiveCompiled, Compiled
+from loopty.launches import _MultiPhaseCompiled
+forbidden_sched = {
+    "gemms", "register_tile", "tune", "inspect", "check_against_native",
+}
+assert not forbidden_sched.intersection(vars(Schedule))
+for cls in (Compiled, AdaptiveCompiled, _MultiPhaseCompiled):
+    assert not {"inspect", "check_against_native"}.intersection(vars(cls)), cls
+forbidden_mods = {"loopty.stdlib", "loopty.tools", "benchmarks", "egglog"}
+assert not forbidden_mods.intersection(sys.modules)
 """,
         ],
         check=True,
     )
+
+
+def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
+    removed = {
+        "when",
+        "RaggedFamily",
+        "store",
+        "last_event",
+        "scan_sum",
+        "compact",
+        "compact_indices",
+        "csr_bin",
+        "bench",
+        "BenchResult",
+        "RooflineEstimate",
+        "compare_schedules",
+        "CompareReport",
+        "tune",
+        "TuneCandidate",
+        "TuneResult",
+        "device_fingerprint",
+        "clear_tune_cache",
+        "InspectReport",
+        "OutputParity",
+        "ParityReport",
+        "trace_launches",
+        "LaunchTracer",
+        "LaunchRecord",
+    }
+    leaked = removed.intersection(loopty.__all__)
+    assert not leaked, leaked
+
+
+def test_tools_subpackage_exports_and_lazy_import() -> None:
+    probe = """import sys
+import loopty
+import loopty.tools
+bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
+assert not bad, bad
+expected = {
+    'bench', 'BenchResult', 'RooflineEstimate', 'compare_schedules', 'CompareReport',
+    'tune', 'TuneCandidate', 'TuneResult', 'device_fingerprint', 'clear_tune_cache',
+    'inspect', 'InspectReport', 'check_against_native', 'OutputParity', 'ParityReport',
+    'trace_launches', 'LaunchTracer', 'LaunchRecord',
+}
+assert expected <= set(loopty.tools.__all__), expected - set(loopty.tools.__all__)
+for name in sorted(expected):
+    getattr(loopty.tools, name)
+bad2 = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
+assert not bad2, bad2
+"""
+    subprocess.run([sys.executable, "-c", probe], check=True)

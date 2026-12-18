@@ -5368,18 +5368,6 @@ class SymArr:
             raise TraceError(f"unknown atomic operation {op!r}")
         self._store(indices, expr, where, frame_statement_text(frame))
 
-    def _store_at(
-        self, key: Any, value: Any, *, accumulate: bool, frame: Any
-    ) -> None:
-        """Write or accumulate ``value`` at ``key``, recording ``frame``'s location."""
-        where = _location(frame)
-        self.tracer._check_scoped_live(self.name, where)
-        key = _exact_key(key, self.tracer)
-        self._refuse_whole(key, where, write=True)
-        indices = _index_tuple(key)
-        rhs = self._read(indices, where) + value if accumulate else value
-        self._store(indices, rhs, where, frame_statement_text(frame))
-
     def _store(
         self, indices: tuple[Any, ...], value: Any, where: str, text: str = ""
     ) -> None:
@@ -8044,8 +8032,8 @@ def _ragged_family_name(
     """Resolve ``spec`` to ``(family_name, explicit_offsets_param_or_None)``.
 
     For ``Ragged`` (anonymous), creates a synthetic non-parameter family name
-    unique to ``param_name``. For ``Ragged("csr")``, ``RaggedFamily("csr")``,
-    and ``Ragged["csr"]`` (``explicit=False``), always uses a count-free
+    unique to ``param_name``. For ``Ragged("csr")`` and ``Ragged["csr"]``
+    (``explicit=False``), always uses a count-free
     synthetic family (never binding to an explicit offsets parameter, avoiding
     any parameter-name or isl-keyword collision deterministically). For
     ``Ragged[starts]`` (``explicit=True``) where ``starts`` IS an array
@@ -8098,8 +8086,8 @@ def array_type(
     parameter of this kernel is ragged: writing ``val: Arr[Fin[n], Fin[cnt],
     Real]`` next to ``cnt: Arr[Fin[n], Nat]`` says that row ``r`` of ``val`` has
     ``cnt[r]`` entries, which is the dependent sum spelled point-free. Writing
-    ``val: Arr[Fin[n], Ragged, Real]``, ``Ragged("family")`` /
-    ``RaggedFamily("family")``, ``Ragged["family"]``, or ``Ragged[starts]``
+    ``val: Arr[Fin[n], Ragged, Real]``, ``Ragged("family")``,
+    ``Ragged["family"]``, or ``Ragged[starts]``
     declares a count-free CSR ragged axis whose row lengths come from the
     offsets directly. Any other symbolic size is an ordinary size parameter,
     uniform across rows.

@@ -22,7 +22,7 @@ from pymbolic.mapper.stringifier import PREC_NONE
 
 from loopty import Schedule
 from loopty.executor import emit_code
-from loopty.lower import InProcessCTarget, _ExecutableCCode
+from loopty.lower import ExecutableCCode, InProcessCTarget
 from loopty.named import as_isl_set
 from loopty.term import ArrType
 
@@ -186,7 +186,7 @@ class _VectorTarget(InProcessCTarget):
         return _VectorBuilder(self)
 
 
-class _VectorBuilder(_ExecutableCCode):
+class _VectorBuilder(ExecutableCCode):
     """Use Loopy's bounds and verify the final lane body before replacing it."""
 
     def emit_sequential_loop(

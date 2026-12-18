@@ -807,10 +807,10 @@ def _prepare_runnable(
         _positional_names,
     )
     from loopty.executor import process_queue
-    from loopty.inspect_tools import _copy_for_compiled, _infer_queue_from_args
     from loopty.kernel import Kernel, Program
     from loopty.launches import LaunchPlan, _MultiPhaseCompiled
     from loopty.schedule import Schedule
+    from loopty.tools.inspect_tools import _copy_for_compiled, _infer_queue_from_args
 
     if isinstance(obj, (Kernel, Program)):
         obj = Schedule(obj, target="opencl" if queue is not None else "c")
@@ -953,7 +953,7 @@ def _run_one_timed(
 
     Returns ``(host_ms, device_ms, contract_check_ms, checked_args)``.
     """
-    from loopty.launch_trace import trace_launches
+    from loopty.tools.launch_trace import trace_launches
 
     with trace_launches(prof_queue, profile=(target == "opencl")) as tr:
         t0 = time.perf_counter()
@@ -1306,7 +1306,7 @@ def compare_schedules(
     ``verify=True``, every candidate's outputs are compared against the first
     schedule's outputs at ``(rtol, atol)``.
     """
-    from loopty.inspect_tools import (
+    from loopty.tools.inspect_tools import (
         _copy_for_compiled,
         _extract_host_output,
         compare_arrays,

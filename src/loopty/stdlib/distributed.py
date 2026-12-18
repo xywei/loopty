@@ -23,7 +23,7 @@ from loopty import Schedule
 from loopty.contract import check_arguments, compiled_storage, resolve_sizes
 from loopty.instructions import Group
 from loopty.kernel import Kernel
-from loopty.lower import _children
+from loopty.lower import expr_children
 from loopty.stdlib.placement import _fixed, _slice, strips
 from loopty.stdlib.workers import serve
 from loopty.term import ArrType, Reduction
@@ -56,7 +56,7 @@ def _formula(expr, axes, names, *, projections=None):
         return
     if isinstance(expr, p.Variable | Reduction | p.Call):
         raise ValueError("cannot translate index or extent values, calls or reductions")
-    for child in _children(expr):
+    for child in expr_children(expr):
         _formula(child, axes, names, projections=projections)
 
 

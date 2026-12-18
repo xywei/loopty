@@ -24,7 +24,7 @@ from loopty.handles import (
 from loopty.idx import is_affine, isl_expr
 
 
-def _statements(schedule, selector, text):
+def statements(schedule, selector, text):
     if isinstance(selector, Statement):
         schedule._own(selector, text)
         if selector.id not in schedule._layout.coords or selector.id in schedule._gone:
@@ -60,6 +60,9 @@ def _statements(schedule, selector, text):
     raise TypeError(
         f"{text}: each statement map needs a call, written array or one of its writes"
     )
+
+
+_statements = statements
 
 
 def _piece(schedule, coordinates, text):

@@ -25,7 +25,7 @@ def _at(relation: isl.Map, coordinates: tuple[int, ...]) -> isl.Set:
     return relation.range()
 
 
-def _points_at(
+def points_at(
     relation: isl.Map, coordinates: tuple[int, ...], sizes: dict[str, int]
 ) -> tuple[tuple[int, ...], ...]:
     names = relation.get_var_names(isl.dim_type.param)
@@ -122,7 +122,7 @@ class TileFootprint:
         return TileLayout(mapping.intersect_domain(cells.project_out_all_params()))
 
 
-def _exact_access(access: window.Access, origin: _Layout, name: str) -> isl.Map:
+def exact_access(access: window.Access, origin: _Layout, name: str) -> isl.Map:
     """Original statement instances to cells, rejecting widened approximations."""
     stmt = access.stmt
     if (
@@ -169,7 +169,7 @@ def footprint(
     return _grouped(schedule, name, typ, at, window.accesses(term, name, term.stmts))
 
 
-def _grouped(schedule, name, typ, at, accesses):
+def grouped(schedule, name, typ, at, accesses):
     """Use the same projection for exact input and output cell sets."""
     axes = tuple(schedule._loop(axis, "footprint") for axis in at)
     if len(set(axes)) != len(axes):
@@ -193,3 +193,8 @@ def _grouped(schedule, name, typ, at, accesses):
     if not bounds:
         raise ValueError(f"out-of-bounds footprint for {name}: {bounds.detail}")
     return TileFootprint(result.coalesce())
+
+
+_points_at = points_at
+_exact_access = exact_access
+_grouped = grouped

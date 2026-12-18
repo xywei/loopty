@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from loopty.effects import Event, _name
+from loopty.effects import Event, validate_name
 from loopty.execution import ExecutionPlan
 from loopty.instructions import Group
 from loopty.stdlib.observations import ErrorBudget
@@ -39,7 +39,7 @@ class _Collective:
     distribute: bool
 
     def __post_init__(self):
-        _name(self.name)
+        validate_name(self.name)
         if self.root not in self.group.members:
             raise ValueError(f"{self.root} is outside {self.group.name}")
         if type(self.tree) is not bool or type(self.reassociate) is not bool:

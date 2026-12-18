@@ -1,8 +1,7 @@
 """Portable device-keyed tile and schedule autotuner for Loopty.
 
 Provides :func:`tune`, :func:`device_fingerprint`, :func:`clear_tune_cache`,
-:class:`TuneCandidate`, and :class:`TuneResult`, plus the
-:meth:`loopty.schedule.Schedule.tune` convenience method.
+:class:`TuneCandidate`, and :class:`TuneResult`.
 
 This module imports neither ``loopy``, ``islpy``, nor ``pyopencl`` at module
 import time, preserving Loopty's fast lazy startup.
@@ -10,6 +9,7 @@ import time, preserving Loopty's fast lazy startup.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import inspect
 import itertools
@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,8 +45,26 @@ TUNE_CACHE_ENV = "LOOPTY_TUNE_CACHE_DIR"
 _CACHE_FORMAT = 1
 
 _CACHE_LOCK = threading.RLock()
-#: In-memory cache: ``(cache_scope, cache_hash) -> dict[str, Any]``.
-_MEMORY_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+#: Maximum number of entries retained in the process-wide in-memory LRU cache.
+_MEMORY_CACHE_MAX = 256
+#: Bounded LRU in-memory cache: ``(cache_scope, cache_hash) -> dict[str, Any]``.
+_MEMORY_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+
+
+def _memory_cache_get(key: tuple[str, str]) -> dict[str, Any] | None:
+    with _CACHE_LOCK:
+        entry = _MEMORY_CACHE.get(key)
+        if entry is not None:
+            _MEMORY_CACHE.move_to_end(key)
+        return entry
+
+
+def _memory_cache_put(key: tuple[str, str], value: dict[str, Any]) -> None:
+    with _CACHE_LOCK:
+        _MEMORY_CACHE[key] = value
+        _MEMORY_CACHE.move_to_end(key)
+        while len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX:
+            _MEMORY_CACHE.popitem(last=False)
 
 #: Standard OpenCL CL_DEVICE_TYPE_* bitmask names (avoids importing pyopencl).
 _CL_DEVICE_TYPE_BITS: tuple[tuple[int, str], ...] = (
@@ -449,13 +468,40 @@ def _to_host_array(val: Any) -> np.ndarray:
     return np.asarray(val).copy()
 
 
+def _exactness_map_for_schedule(
+    sched: Any, output_names: Iterable[str]
+) -> dict[str, str]:
+    """Resolve ``tolerance.py`` exactness classes for ``output_names`` on ``sched``."""
+    from loopty.executor import exactness_of_output
+
+    sched_obj = getattr(sched, "schedule", sched)
+    term = getattr(sched_obj, "term", None)
+    if term is None:
+        return {}
+    out: dict[str, str] = {}
+    for name in output_names:
+        try:
+            out[name] = exactness_of_output(term, sched_obj, name)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
 def _compare_outputs(
     got: Mapping[str, np.ndarray],
     ref: Mapping[str, np.ndarray],
     *,
-    rtol: float,
-    atol: float,
+    rtol: float | None = None,
+    atol: float | None = None,
+    exactness_by_name: Mapping[str, str] | None = None,
 ) -> tuple[bool, float, str | None]:
+    """Compare candidate outputs with :func:`loopty.tools.inspect_tools.compare_arrays`.
+
+    When ``rtol`` and ``atol`` are both ``None``, applies the per-output
+    exactness classes from :mod:`loopty.tolerance`.
+    """
+    from loopty.tools.inspect_tools import compare_arrays
+
     if set(got.keys()) != set(ref.keys()):
         return (
             False,
@@ -464,25 +510,29 @@ def _compare_outputs(
         )
     max_err = 0.0
     for name in sorted(ref.keys()):
-        a = got[name]
-        b = ref[name]
-        if a.shape != b.shape:
+        ex = (exactness_by_name or {}).get(name, "")
+        parity = compare_arrays(
+            name,
+            got[name],
+            ref[name],
+            exactness=ex,
+            rtol=rtol,
+            atol=atol,
+        )
+        if parity.shape_got != parity.shape_want:
             return (
                 False,
                 float("inf"),
-                f"output {name!r} shape mismatch: {a.shape} != {b.shape}",
+                f"output {name!r} shape mismatch: "
+                f"{parity.shape_got} != {parity.shape_want}",
             )
-        if a.size > 0:
-            diff = np.abs(a - b)
-            err = float(np.max(diff))
-            if err > max_err:
-                max_err = err
-        if not np.allclose(a, b, rtol=rtol, atol=atol, equal_nan=True):
+        if parity.max_abs_err > max_err:
+            max_err = parity.max_abs_err
+        if not parity.ok:
             return (
                 False,
                 max_err,
-                f"output {name!r} failed parity check (max_abs_err={max_err:.3e}, "
-                f"rtol={rtol}, atol={atol})",
+                f"output {name!r} failed parity check ({str(parity).strip()})",
             )
     return True, max_err, None
 
@@ -531,6 +581,22 @@ def _infer_problem_key(inputs: Mapping[str, Any]) -> str:
     return _canonical_json(parts)
 
 
+def _hash_schedule_into(h: Any, sched_like: Any) -> None:
+    sched = getattr(sched_like, "schedule", sched_like)
+    term = getattr(sched, "term", None)
+    if term is not None:
+        try:
+            from loopty.build_cache import digest as term_digest
+
+            d = term_digest(term)
+            if d is not None:
+                h.update(d.encode("utf-8"))
+        except Exception:  # noqa: BLE001
+            h.update(repr(term.name).encode("utf-8"))
+    h.update(str(getattr(sched, "target", "")).encode("utf-8"))
+    h.update(repr(getattr(sched, "_steps", ())).encode("utf-8"))
+
+
 def _compute_kernel_digest(
     schedule_factory: Callable[..., Any] | None,
     specs: Sequence[_CandidateSpec],
@@ -540,7 +606,14 @@ def _compute_kernel_digest(
         return explicit_digest
     h = hashlib.sha256()
     if schedule_factory is not None:
-        unwrapped = inspect.unwrap(schedule_factory)
+        fn: Any = schedule_factory
+        bound_args: tuple[Any, ...] = ()
+        bound_kw: dict[str, Any] = {}
+        while isinstance(fn, functools.partial):
+            bound_args = fn.args + bound_args
+            bound_kw = {**fn.keywords, **bound_kw}
+            fn = fn.func
+        unwrapped = inspect.unwrap(fn)
         h.update(str(getattr(unwrapped, "__module__", "")).encode("utf-8"))
         h.update(b"|")
         h.update(str(getattr(unwrapped, "__qualname__", "")).encode("utf-8"))
@@ -550,23 +623,25 @@ def _compute_kernel_digest(
             h.update(code.co_code)
             h.update(b"|")
             h.update(_canonical_json(code.co_varnames).encode("utf-8"))
+        for arg in bound_args:
+            h.update(b"|")
+            if _is_schedule_like(arg):
+                _hash_schedule_into(h, arg)
+            else:
+                h.update(_canonical_json(arg).encode("utf-8"))
+        for k, v in sorted(bound_kw.items()):
+            h.update(b"|")
+            h.update(k.encode("utf-8"))
+            h.update(b"=")
+            if _is_schedule_like(v):
+                _hash_schedule_into(h, v)
+            else:
+                h.update(_canonical_json(v).encode("utf-8"))
     else:
         for spec in specs:
             h.update(_canonical_json(spec.params).encode("utf-8"))
             if spec.prebuilt is not None:
-                sched = getattr(spec.prebuilt, "schedule", spec.prebuilt)
-                term = getattr(sched, "term", None)
-                if term is not None:
-                    try:
-                        from loopty.build_cache import digest as term_digest
-
-                        d = term_digest(term)
-                        if d is not None:
-                            h.update(d.encode("utf-8"))
-                    except Exception:  # noqa: BLE001
-                        h.update(repr(term.name).encode("utf-8"))
-                h.update(str(getattr(sched, "target", "")).encode("utf-8"))
-                h.update(repr(getattr(sched, "_steps", ())).encode("utf-8"))
+                _hash_schedule_into(h, spec.prebuilt)
     return h.hexdigest()[:24]
 
 
@@ -767,8 +842,8 @@ def tune(
     warmup: int = 1,
     repeat: int = 5,
     verify: bool = True,
-    rtol: float = 1e-10,
-    atol: float = 1e-12,
+    rtol: float | None = None,
+    atol: float | None = None,
     cache_dir: str | os.PathLike[str] | None = None,
     use_cache: bool = True,
     _kernel_digest: str | None = None,
@@ -830,8 +905,7 @@ def tune(
     cache_scope = str(disk_dir.resolve()) if disk_dir is not None else "__memory__"
 
     if use_cache:
-        with _CACHE_LOCK:
-            mem_entry = _MEMORY_CACHE.get((cache_scope, cache_hash))
+        mem_entry = _memory_cache_get((cache_scope, cache_hash))
         if mem_entry is not None:
             matched = _match_cached_spec(specs, mem_entry["best_params"])
             if matched is not None:
@@ -864,11 +938,13 @@ def tune(
                         best_sched = None
                     if best_sched is not None:
                         entries = _entries_from_cache(disk_entry.get("entries"))
-                        with _CACHE_LOCK:
-                            _MEMORY_CACHE[(cache_scope, cache_hash)] = {
+                        _memory_cache_put(
+                            (cache_scope, cache_hash),
+                            {
                                 **disk_entry,
                                 "_best_schedule": best_sched,
-                            }
+                            },
+                        )
                         return TuneResult(
                             best_params=dict(matched.params),
                             best_schedule=best_sched,
@@ -934,8 +1010,17 @@ def tune(
                 ref_outputs = got_host
                 max_abs_err = 0.0
             else:
+                ex_map = (
+                    _exactness_map_for_schedule(sched, got_host.keys())
+                    if rtol is None and atol is None
+                    else None
+                )
                 ok, err_val, err_msg = _compare_outputs(
-                    got_host, ref_outputs, rtol=rtol, atol=atol
+                    got_host,
+                    ref_outputs,
+                    rtol=rtol,
+                    atol=atol,
+                    exactness_by_name=ex_map,
                 )
                 max_abs_err = err_val
                 if not ok:
@@ -1007,11 +1092,13 @@ def tune(
             "best_ms": best_ms,
             "entries": [e.to_dict() for e in entries_tuple],
         }
-        with _CACHE_LOCK:
-            _MEMORY_CACHE[(cache_scope, cache_hash)] = {
+        _memory_cache_put(
+            (cache_scope, cache_hash),
+            {
                 **cache_payload,
                 "_best_schedule": best_sched,
-            }
+            },
+        )
         if disk_dir is not None:
             _write_disk_cache(disk_dir, cache_hash, cache_payload)
 
