@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "loopty"
-version = "0.13.0"
+version = "0.14.0"
 description = "Pythonic HPC. Typed numerical kernels and checked schedules."
 readme = "README.md"
 license = "MIT"

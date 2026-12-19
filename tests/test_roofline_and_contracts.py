@@ -615,4 +615,77 @@ def test_custom_performance_contract_predicate() -> None:
     assert "synthetic custom witness" in rep.summary()
 
 
+def test_schedule_convenience_methods_end_to_end() -> None:
+    """Verify all 5 Schedule.* Roofline Navigator convenience forwarders."""
+    from loopty import CalibratedDevice, ProfileReport
+
+    spec_gemm = _gemm_f32.specialize(F32=np.float32)
+    sched_gemm = (
+        Schedule(spec_gemm, target="opencl")
+        .on_groups(spec_gemm.i)
+        .split(spec_gemm.j, 64)
+        .on_items(spec_gemm.j.inner)
+    )
+    shapes = {"M": 512, "N": 512, "K": 512}
+
+    # 1. Schedule.roofline(...)
+    rf = sched_gemm.roofline("hopper_gpu", shapes=shapes)
+    assert isinstance(rf, RooflineReport)
+    assert rf.isa_pipe_ceiling.best_eligible_pipe == "tensor_fp16"
+
+    # 2. Schedule.suggest_optimizations(...)
+    opps = sched_gemm.suggest_optimizations("hopper_gpu", shapes=shapes)
+    assert any(o.kind == "contraction_pipe" for o in opps)
+
+    # 3 & 4. Schedule.check_contracts(...) & Schedule.enforce_contracts(...)
+    spec_ax = _axpy_f32.specialize(F32=np.float32)
+    sched_c_tiled = (
+        Schedule(spec_ax, target="c")
+        .split(spec_ax.i, 4)
+        .simd(spec_ax.i.inner)
+    )
+    chk = sched_c_tiled.check_contracts(
+        [assert_tiled("i", 4), assert_vector_width(128)],
+        profile="cpu",
+    )
+    assert isinstance(chk, ContractReport)
+    assert chk.passed is True
+
+    enforced = sched_c_tiled.enforce_contracts(
+        [assert_tiled("i", 4)],
+        profile="cpu",
+    )
+    assert enforced.passed is True
+
+    sched_c_plain = Schedule(spec_ax, target="c")
+    with pytest.raises(PerformanceContractError):
+        sched_c_plain.enforce_contracts([assert_tiled("i", 4)], profile="cpu")
+
+    # 5. Schedule.profile(...)
+    n = 1024
+    x = np.ones(n, dtype=np.float32)
+    y = np.zeros(n, dtype=np.float32)
+    cal = CalibratedDevice(
+        target="c",
+        fingerprint="test-fp",
+        device_label="synthetic_cpu",
+        dram_bw_gbs=50.0,
+        l1_bw_gbs=200.0,
+        compute_gflops=100.0,
+        launch_overhead_us=1.0,
+        calibrated_at=0.0,
+    )
+    prof = sched_c_tiled.profile(
+        {"x": x, "y": y},
+        device_profile=cal,
+        flops=2.0 * n,
+        bytes_moved=12.0 * n,
+        warmup=1,
+        repeats=3,
+    )
+    assert isinstance(prof, ProfileReport)
+    assert prof.median_ms >= 0.0
+    assert prof.achieved_gbs is not None and prof.achieved_gbs > 0.0
+
+
 # }}}

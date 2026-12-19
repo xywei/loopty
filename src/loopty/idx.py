@@ -97,14 +97,23 @@ class _TracedFin(FinType):
         """Select the reduction binder or the statement loop at the first point."""
         import sys
 
-        from lanky.terms import current_trace
-
-        from loopty.trace import _location, _loop_targets, current_tracer
+        from loopty.trace import _loop_targets, current_tracer
 
         tracer = current_tracer()
         if tracer is None:
-            yield from LankyFin[self.bound]
-            return
+            return iter(LankyFin[self.bound])
+        # Capture loop targets at GET_ITER time so CPython 3.12.12+ FOR_ITER_GEN
+        # f_lasti shifts onto inline CACHE slots never drop the source loop name.
+        iter_names = _loop_targets(sys._getframe(1))
+        return self._iter_traced(tracer, iter_names)
+
+    def _iter_traced(self, tracer: Any, iter_names: tuple[str, ...] | None):
+        import sys
+
+        from lanky.terms import current_trace
+
+        from loopty.trace import _location, _loop_targets
+
         frame = sys._getframe(1)
         owner = object()
         binder_trace = current_trace()
@@ -114,7 +123,7 @@ class _TracedFin(FinType):
             finally:
                 tracer.release(owner)
             return
-        names = _loop_targets(frame)
+        names = _loop_targets(frame) or iter_names
         bound = self.bound
         guard = tracer.guard()
         if guard is not None:

@@ -95,6 +95,11 @@ def for_targets(code: Any, offset: int) -> tuple[str, ...] | None:
     listing, index_of = _instructions(code)
     position = index_of.get(offset)
     if position is None:
+        # CPython 3.12.12+ FOR_ITER_GEN can advance f_lasti onto FOR_ITER's
+        # inline CACHE slot (2 bytes after FOR_ITER); step back one word.
+        prev_pos = index_of.get(offset - 2)
+        if prev_pos is not None and listing[prev_pos].opname == "FOR_ITER":
+            return _targets_from(listing, prev_pos + 1)
         return None
     current = listing[position]
     if current.opname == "GET_ITER":
@@ -109,6 +114,12 @@ def for_targets(code: Any, offset: int) -> tuple[str, ...] | None:
         return None
     if current.opname == "FOR_ITER":
         return _targets_from(listing, position + 1)
+    if (
+        position > 0
+        and listing[position - 1].opname == "FOR_ITER"
+        and (current.opname.startswith("STORE_") or current.opname == "UNPACK_SEQUENCE")
+    ):
+        return _targets_from(listing, position)
     return None
 
 

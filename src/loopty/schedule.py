@@ -16249,4 +16249,115 @@ class Schedule:
             self, loop, widths=widths, hoist=hoist, target=self.target, name=name
         )
 
+    def roofline(
+        self,
+        profile: Any = None,
+        *,
+        shapes: Mapping[str, int] | None = None,
+        code: str | None = None,
+    ) -> Any:
+        """Compute a 3-layer hardware-pipe roofline + Little's-Law report.
+
+        Delegates to :func:`loopty.roofline.analyze_roofline`.
+        """
+        from loopty.roofline import analyze_roofline
+
+        return analyze_roofline(self, profile, shapes=shapes, code=code)
+
+    def suggest_optimizations(
+        self,
+        profile: Any = None,
+        *,
+        shapes: Mapping[str, int] | None = None,
+    ) -> Any:
+        """Discover polyhedral and hardware-pipe optimization opportunities.
+
+        Delegates to :func:`loopty.roofline.suggest_optimizations`.
+        """
+        from loopty.roofline import suggest_optimizations
+
+        return suggest_optimizations(self, profile, shapes=shapes)
+
+    def check_contracts(
+        self,
+        contracts: Sequence[Any],
+        *,
+        profile: Any = None,
+        shapes: Mapping[str, int] | None = None,
+        code: str | None = None,
+        compiler_stats: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Verify declarative performance ``contracts`` against this schedule.
+
+        Delegates to :func:`loopty.contracts.check_contracts`.
+        """
+        from loopty.contracts import check_contracts
+
+        return check_contracts(
+            self,
+            contracts,
+            profile=profile,
+            shapes=shapes,
+            code=code,
+            compiler_stats=compiler_stats,
+        )
+
+    def enforce_contracts(
+        self,
+        contracts: Sequence[Any],
+        *,
+        profile: Any = None,
+        shapes: Mapping[str, int] | None = None,
+        code: str | None = None,
+        compiler_stats: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Verify ``contracts`` and raise PerformanceContractError on failure.
+
+        Delegates to :func:`loopty.contracts.enforce_contracts`.
+        """
+        from loopty.contracts import enforce_contracts
+
+        return enforce_contracts(
+            self,
+            contracts,
+            profile=profile,
+            shapes=shapes,
+            code=code,
+            compiler_stats=compiler_stats,
+        )
+
+    def profile(
+        self,
+        inputs: Mapping[str, Any],
+        *,
+        device_profile: Any = None,
+        flops: float | None = None,
+        bytes_moved: float | None = None,
+        dtype_ablation_fn: Any = None,
+        warmup: int = 2,
+        repeats: int = 7,
+        queue: Any = None,
+        collect_compiler_feedback: bool = False,
+    ) -> Any:
+        """Profile this schedule against empirically calibrated device ceilings.
+
+        Delegates to :func:`loopty.profiler.profile_kernel`.
+        """
+        from loopty.profiler import profile_kernel
+
+        return profile_kernel(
+            self,
+            inputs,
+            target=self.target,
+            queue=queue,
+            device_profile=device_profile,
+            flops=flops,
+            bytes_moved=bytes_moved,
+            dtype_ablation_fn=dtype_ablation_fn,
+            warmup=warmup,
+            repeats=repeats,
+            collect_compiler_feedback=collect_compiler_feedback,
+        )
+
+
 
