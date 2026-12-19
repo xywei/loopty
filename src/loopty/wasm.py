@@ -149,24 +149,6 @@ _MATH_IMPLS: dict[str, str] = {
         "static inline double fmin(double a, double b) "
         "{ return (a <= b || b != b) ? a : b; }"
     ),
-    "expf": """\
-static inline float expf(float x) {
-  float xc = x < -87.336545f ? -87.336545f : (x > 88.722839f ? 88.722839f : x);
-  float kf = __builtin_rintf(xc * 1.4426950408889634f);
-  int32_t k = (int32_t)kf;
-  float r = (xc - kf * 0.693145751953125f) - kf * 1.428606765330187045e-6f;
-  float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + r * (
-      0.041666668f + r * (0.0083333338f + r * 0.0013888889f)))));
-  union { uint32_t u; float f; } scale;
-  scale.u = (uint32_t)(k + 127) << 23;
-  float res = p * scale.f;
-  res = x < -87.336545f ? 0.0f : res;
-  res = x > 88.722839f ? __builtin_inff() : res;
-  return res;
-}""",
-    "exp2f": (
-        "static inline float exp2f(float x) { return expf(x * 0.6931471805599453f); }"
-    ),
     "expm1f": """\
 static inline float expm1f(float x) {
   if (fabsf(x) < 1e-4f) return x + 0.5f * x * x;
@@ -311,13 +293,6 @@ static inline double cos(double x) {
   return (q1 & 2) ? -v : v;
 }""",
     "tan": "static inline double tan(double x) { return sin(x) / cos(x); }",
-    "tanhf": """\
-static inline float tanhf(float x) {
-  float ax = fabsf(x);
-  float e = expf(-2.0f * ax);
-  float r = (1.0f - e) / (1.0f + e);
-  return x < 0.0f ? -r : r;
-}""",
     "tanh": """\
 static inline double tanh(double x) {
   double ax = fabs(x);
@@ -449,6 +424,8 @@ static inline double atan2(double y, double x) {
         "{ return atan2(sqrt(1.0 - x * x), x); }"
     ),
 }
+
+_FAST_MATH_DELEGATED = frozenset({"expf", "exp2f", "tanhf"})
 
 _STRIPPED_HEADERS = frozenset({"stdlib.h", "stdio.h", "math.h", "omp.h"})
 
@@ -810,7 +787,7 @@ def detect_wasm_runtime(preferred: str | None = None) -> str | None:
 def _needed_math_symbols(c_source: str) -> list[str]:
     """Return topologically ordered freestanding math functions referenced in C."""
     needed: set[str] = set()
-    for sym in _MATH_IMPLS:
+    for sym in _MATH_DEPS:
         if re.search(rf"\b{re.escape(sym)}\s*\(", c_source):
             needed.add(sym)
     # Transitive closure over dependencies.
@@ -1463,209 +1440,107 @@ static inline void loopty_wasm_dot4_i8_32_batch(
   }
 }"""
 
-_WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED = """\
-static inline void loopty_wasm_dot4_u4_i8_32_kbatch(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    int32_t const *__restrict__ xsum,
-    float *__restrict__ out,
-    int32_t nb,
-    int32_t nt) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  if (nt > 8 && nt < 16) {
-    for (int32_t b = 0; b < nb; ++b) {
-      uint8_t const *wp = wq + b * 64;
-      v128_t wb0 = wasm_v128_load(wp), wb1 = wasm_v128_load(wp + 16);
-      v128_t wb2 = wasm_v128_load(wp + 32), wb3 = wasm_v128_load(wp + 48);
-      v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);
-      v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);
-      v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);
-      v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);
-      v128_t wsv = wasm_v128_load(ws + b * 4);
-      int8_t const *xp = xq + b * nt * 32;
-      float const *xsp = xs + b * nt;
-      int32_t const *xsump = xsum + b * nt;
-      for (int32_t p = 0; p < nt; ++p) {
-        v128_t xl = wasm_v128_load(xp + p * 32);
-        v128_t xh = wasm_v128_load(xp + p * 32 + 16);
-        v128_t r0 = wasm_i16x8_add(
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w0l),
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w0h));
-        v128_t r1 = wasm_i16x8_add(
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w1l),
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w1h));
-        v128_t r2 = wasm_i16x8_add(
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w2l),
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w2h));
-        v128_t r3 = wasm_i16x8_add(
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w3l),
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w3h));
-        v128_t iv = wasm_i32x4_add(
-            loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3),
-            wasm_i32x4_splat(-8 * xsump[p]));
-        v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xsp[p]));
-        float *op = out + p * 4;
-        wasm_v128_store(
-            op,
-            wasm_f32x4_relaxed_madd(
-                wasm_f32x4_convert_i32x4(iv), sc, wasm_v128_load(op)));
-      }
-    }
-    return;
-  }
-  int32_t p0 = 0;
-  for (; p0 + 7 < nt; p0 += 8) {
-    v128_t a0 = wasm_v128_load(out + (p0 + 0) * 4);
-    v128_t a1 = wasm_v128_load(out + (p0 + 1) * 4);
-    v128_t a2 = wasm_v128_load(out + (p0 + 2) * 4);
-    v128_t a3 = wasm_v128_load(out + (p0 + 3) * 4);
-    v128_t a4 = wasm_v128_load(out + (p0 + 4) * 4);
-    v128_t a5 = wasm_v128_load(out + (p0 + 5) * 4);
-    v128_t a6 = wasm_v128_load(out + (p0 + 6) * 4);
-    v128_t a7 = wasm_v128_load(out + (p0 + 7) * 4);
-    for (int32_t b = 0; b < nb; ++b) {
-      uint8_t const *wp = wq + b * 64;
-      v128_t wb0 = wasm_v128_load(wp), wb1 = wasm_v128_load(wp + 16);
-      v128_t wb2 = wasm_v128_load(wp + 32), wb3 = wasm_v128_load(wp + 48);
-      v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);
-      v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);
-      v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);
-      v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);
-      v128_t wsv = wasm_v128_load(ws + b * 4);
-      int8_t const *xp = xq + (b * nt + p0) * 32;
-      float const *xsp = xs + b * nt + p0;
-      int32_t const *xsump = xsum + b * nt + p0;
-#define LOOPTY_KB8(K, ACC) do { \\
-        v128_t xl = wasm_v128_load(xp + (K) * 32); \\
-        v128_t xh = wasm_v128_load(xp + (K) * 32 + 16); \\
-        v128_t r0 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w0l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w0h)); \\
-        v128_t r1 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w1l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w1h)); \\
-        v128_t r2 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w2l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w2h)); \\
-        v128_t r3 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w3l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w3h)); \\
-        v128_t iv = wasm_i32x4_add( \\
-            loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3), \\
-            wasm_i32x4_splat(-8 * xsump[(K)])); \\
-        v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xsp[(K)])); \\
-        ACC = wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, ACC); \\
-      } while (0)
-      LOOPTY_KB8(0, a0); LOOPTY_KB8(1, a1); LOOPTY_KB8(2, a2); LOOPTY_KB8(3, a3);
-      LOOPTY_KB8(4, a4); LOOPTY_KB8(5, a5); LOOPTY_KB8(6, a6); LOOPTY_KB8(7, a7);
-#undef LOOPTY_KB8
-    }
-    wasm_v128_store(out + (p0 + 0) * 4, a0);
-    wasm_v128_store(out + (p0 + 1) * 4, a1);
-    wasm_v128_store(out + (p0 + 2) * 4, a2);
-    wasm_v128_store(out + (p0 + 3) * 4, a3);
-    wasm_v128_store(out + (p0 + 4) * 4, a4);
-    wasm_v128_store(out + (p0 + 5) * 4, a5);
-    wasm_v128_store(out + (p0 + 6) * 4, a6);
-    wasm_v128_store(out + (p0 + 7) * 4, a7);
-  }
-  for (; p0 + 3 < nt; p0 += 4) {
-    v128_t a0 = wasm_v128_load(out + (p0 + 0) * 4);
-    v128_t a1 = wasm_v128_load(out + (p0 + 1) * 4);
-    v128_t a2 = wasm_v128_load(out + (p0 + 2) * 4);
-    v128_t a3 = wasm_v128_load(out + (p0 + 3) * 4);
-    for (int32_t b = 0; b < nb; ++b) {
-      uint8_t const *wp = wq + b * 64;
-      v128_t wb0 = wasm_v128_load(wp), wb1 = wasm_v128_load(wp + 16);
-      v128_t wb2 = wasm_v128_load(wp + 32), wb3 = wasm_v128_load(wp + 48);
-      v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);
-      v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);
-      v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);
-      v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);
-      v128_t wsv = wasm_v128_load(ws + b * 4);
-      int8_t const *xp = xq + (b * nt + p0) * 32;
-      float const *xsp = xs + b * nt + p0;
-      int32_t const *xsump = xsum + b * nt + p0;
-#define LOOPTY_KB4(K, ACC) do { \\
-        v128_t xl = wasm_v128_load(xp + (K) * 32); \\
-        v128_t xh = wasm_v128_load(xp + (K) * 32 + 16); \\
-        v128_t r0 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w0l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w0h)); \\
-        v128_t r1 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w1l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w1h)); \\
-        v128_t r2 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w2l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w2h)); \\
-        v128_t r3 = wasm_i16x8_add( \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w3l), \\
-            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w3h)); \\
-        v128_t iv = wasm_i32x4_add( \\
-            loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3), \\
-            wasm_i32x4_splat(-8 * xsump[(K)])); \\
-        v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xsp[(K)])); \\
-        ACC = wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, ACC); \\
-      } while (0)
-      LOOPTY_KB4(0, a0); LOOPTY_KB4(1, a1); LOOPTY_KB4(2, a2); LOOPTY_KB4(3, a3);
-#undef LOOPTY_KB4
-    }
-    wasm_v128_store(out + (p0 + 0) * 4, a0);
-    wasm_v128_store(out + (p0 + 1) * 4, a1);
-    wasm_v128_store(out + (p0 + 2) * 4, a2);
-    wasm_v128_store(out + (p0 + 3) * 4, a3);
-  }
-  for (; p0 < nt; ++p0) {
-    v128_t a0 = wasm_v128_load(out + p0 * 4);
-    for (int32_t b = 0; b < nb; ++b) {
-      uint8_t const *wp = wq + b * 64;
-      int8_t const *xp = xq + (b * nt + p0) * 32;
-      v128_t xl = wasm_v128_load(xp), xh = wasm_v128_load(xp + 16);
-      v128_t wb0 = wasm_v128_load(wp), wb1 = wasm_v128_load(wp + 16);
-      v128_t wb2 = wasm_v128_load(wp + 32), wb3 = wasm_v128_load(wp + 48);
-      v128_t r0 = wasm_i16x8_add(
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb0, mask)),
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb0, 4)));
-      v128_t r1 = wasm_i16x8_add(
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb1, mask)),
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb1, 4)));
-      v128_t r2 = wasm_i16x8_add(
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb2, mask)),
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb2, 4)));
-      v128_t r3 = wasm_i16x8_add(
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb3, mask)),
-          wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb3, 4)));
-      v128_t iv = wasm_i32x4_add(
-          loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3),
-          wasm_i32x4_splat(-8 * xsum[b * nt + p0]));
-      v128_t sc = wasm_f32x4_mul(
-          wasm_v128_load(ws + b * 4), wasm_f32x4_splat(xs[b * nt + p0]));
-      a0 = wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, a0);
-    }
-    wasm_v128_store(out + p0 * 4, a0);
-  }
-}"""
+def _emit_wasm_dot4_u4_kbatch_relaxed() -> str:
+    """Emit the 4-row Relaxed-SIMD U4×I8 kbatch helper with (8, 4, 1) waterfall."""
+    load_w4 = (
+        "      uint8_t const *wp = wq + b * 64;\n"
+        "      v128_t wb0 = wasm_v128_load(wp), wb1 = wasm_v128_load(wp + 16);\n"
+        "      v128_t wb2 = wasm_v128_load(wp + 32), wb3 = wasm_v128_load(wp + 48);\n"
+        "      v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);\n"
+        "      v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);\n"
+        "      v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);\n"
+        "      v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);\n"
+        "      v128_t wsv = wasm_v128_load(ws + b * 4);\n"
+    )
+    dot_step_macro = (
+        "#define LOOPTY_KB_STEP(K, ACC) do { \\\n"
+        "        v128_t xl = wasm_v128_load(xp + (K) * 32); \\\n"
+        "        v128_t xh = wasm_v128_load(xp + (K) * 32 + 16); \\\n"
+        "        v128_t r0 = wasm_i16x8_add( \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w0l), \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w0h)); \\\n"
+        "        v128_t r1 = wasm_i16x8_add( \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w1l), \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w1h)); \\\n"
+        "        v128_t r2 = wasm_i16x8_add( \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w2l), \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w2h)); \\\n"
+        "        v128_t r3 = wasm_i16x8_add( \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w3l), \\\n"
+        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w3h)); \\\n"
+        "        v128_t iv = wasm_i32x4_add( \\\n"
+        "            loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3), \\\n"
+        "            wasm_i32x4_splat(-8 * xsump[(K)])); \\\n"
+        "        v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xsp[(K)])); \\\n"
+        "        ACC = wasm_f32x4_relaxed_madd( \\\n"
+        "            wasm_f32x4_convert_i32x4(iv), sc, ACC); \\\n"
+        "      } while (0)\n"
+    )
 
-_WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED_I32 = """\
-static inline void loopty_wasm_dot4_u4_i8_32_kbatch(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    int32_t const *__restrict__ xsum,
-    float *__restrict__ out,
-    int32_t nb,
-    int32_t nt) {
-  for (int32_t b = 0; b < nb; ++b) {
-    loopty_wasm_dot4_u4_i8_32_batch(
-        wq + b * 64, ws + b * 4, xq + b * nt * 32,
-        xs + b * nt, xsum + b * nt, out, nt);
-  }
-}"""
+    def _strip_loop(w: int) -> str:
+        loads = "\n".join(
+            f"    v128_t a{k} = wasm_v128_load(out + (p0 + {k}) * 4);"
+            for k in range(w)
+        )
+        steps = " ".join(f"LOOPTY_KB_STEP({k}, a{k});" for k in range(w))
+        stores = "\n".join(
+            f"    wasm_v128_store(out + (p0 + {k}) * 4, a{k});" for k in range(w)
+        )
+        cond = f"p0 + {w - 1} < nt" if w > 1 else "p0 < nt"
+        inc = f"p0 += {w}" if w > 1 else "++p0"
+        return (
+            f"  for (; {cond}; {inc}) {{\n"
+            f"{loads}\n"
+            f"    for (int32_t b = 0; b < nb; ++b) {{\n"
+            f"{load_w4}"
+            f"      int8_t const *xp = xq + (b * nt + p0) * 32;\n"
+            f"      float const *xsp = xs + b * nt + p0;\n"
+            f"      int32_t const *xsump = xsum + b * nt + p0;\n"
+            f"      {steps}\n"
+            f"    }}\n"
+            f"{stores}\n"
+            f"  }}\n"
+        )
 
-_WASM_SIMD_DOT4_U4_I8_32_KBATCH_PORTABLE = """\
+    return (
+        "static inline void loopty_wasm_dot4_u4_i8_32_kbatch(\n"
+        "    uint8_t const *__restrict__ wq,\n"
+        "    float const *__restrict__ ws,\n"
+        "    int8_t const *__restrict__ xq,\n"
+        "    float const *__restrict__ xs,\n"
+        "    int32_t const *__restrict__ xsum,\n"
+        "    float *__restrict__ out,\n"
+        "    int32_t nb,\n"
+        "    int32_t nt) {\n"
+        "  v128_t mask = wasm_i8x16_splat(0x0f);\n"
+        f"{dot_step_macro}"
+        "  if (nt > 8 && nt < 16) {\n"
+        "    for (int32_t b = 0; b < nb; ++b) {\n"
+        f"{load_w4}"
+        "      int8_t const *xp = xq + b * nt * 32;\n"
+        "      float const *xsp = xs + b * nt;\n"
+        "      int32_t const *xsump = xsum + b * nt;\n"
+        "      for (int32_t p = 0; p < nt; ++p) {\n"
+        "        float *op = out + p * 4;\n"
+        "        v128_t acc = wasm_v128_load(op);\n"
+        "        LOOPTY_KB_STEP(p, acc);\n"
+        "        wasm_v128_store(op, acc);\n"
+        "      }\n"
+        "    }\n"
+        "    return;\n"
+        "  }\n"
+        "  int32_t p0 = 0;\n"
+        f"{_strip_loop(8)}"
+        f"{_strip_loop(4)}"
+        f"{_strip_loop(1)}"
+        "#undef LOOPTY_KB_STEP\n"
+        "}"
+    )
+
+
+_WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED = _emit_wasm_dot4_u4_kbatch_relaxed()
+
+_WASM_SIMD_DOT4_U4_I8_32_KBATCH_WRAPPER = """\
 static inline void loopty_wasm_dot4_u4_i8_32_kbatch(
     uint8_t const *__restrict__ wq,
     float const *__restrict__ ws,
@@ -1812,62 +1687,31 @@ _DOT_I8_32_RE = re.compile(
     r"\(\s*0\s*\+\s*(?P<b>[A-Za-z_]\w*)\[(?P<bbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\);"
 )
 
-_DOT_Q4_I8_32_RE = re.compile(
-    r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
-    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=j)\s*<=\s*15;\s*\+\+(?P=j)\s*\)\n"
-    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
-    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*-8\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
-    r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
-    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
-    r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
-    r"\s*\+\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
-    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*-8\s*\+\s*loopty_rshift_uint8\("
-    r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
-    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
-    r"\[(?P<xbase2>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
-)
+def _compile_nibble_dot_regex(half: int, bias: int) -> re.Pattern[str]:
+    """Build the split-half 4-bit nibble dot loop matcher for ``(half, bias)``."""
+    return re.compile(
+        r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
+        r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
+        r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
+        rf"(?P=j)\s*<=\s*{half - 1};\s*\+\+(?P=j)\s*\)\n"
+        r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*"
+        r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
+        rf"(?:\(int(?:16|32)_t\)\s*)?\(\s*{bias}\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
+        r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
+        r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
+        r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
+        r"\s*\+\s*"
+        r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
+        rf"(?:\(int(?:16|32)_t\)\s*)?\(\s*{bias}\s*\+\s*loopty_rshift_uint8\("
+        r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
+        r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
+        r"\[(?P<xbase2>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
+    )
 
-_DOT_U4_I8_32_RE = re.compile(
-    r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
-    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=j)\s*<=\s*15;\s*\+\+(?P=j)\s*\)\n"
-    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
-    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
-    r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
-    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
-    r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
-    r"\s*\+\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
-    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*loopty_rshift_uint8\("
-    r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
-    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
-    r"\[(?P<xbase2>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
-)
 
-_DOT_U4_I8_64_RE = re.compile(
-    r"(?m)^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(?0\)?|0);\n"
-    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=j)\s*<=\s*31;\s*\+\+(?P=j)\s*\)\n"
-    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
-    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
-    r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)"
-    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
-    r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?"
-    r"\s*\+\s*"
-    r"(?:\(int(?:16|32)_t\)\s*\(\s*)?"
-    r"(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*loopty_rshift_uint8\("
-    r"(?P=w)\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
-    r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)"
-    r"\[(?P<xbase2>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
-)
+_DOT_Q4_I8_32_RE = _compile_nibble_dot_regex(16, -8)
+_DOT_U4_I8_32_RE = _compile_nibble_dot_regex(16, 0)
+_DOT_U4_I8_64_RE = _compile_nibble_dot_regex(32, 0)
 
 _DOT_CALL_LINE_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?P<acc>[A-Za-z_]\w*)\s*=\s*"
@@ -2343,7 +2187,30 @@ def _build_math_preamble(
     if symbols:
         parts.append("")
         parts.append("/* Freestanding Wasm32 math helpers (no libm required) */")
+        fast_syms = [s for s in symbols if s in _FAST_MATH_DELEGATED]
+        emitted_fast = False
         for sym in symbols:
+            if sym in _FAST_MATH_DELEGATED:
+                if not emitted_fast:
+                    from loopty.fast_math import (
+                        MathPolicy,
+                        freestanding_math_preamble,
+                    )
+
+                    policy = MathPolicy(
+                        exactness="approx",
+                        target="wasm",
+                        allow_fma=True,
+                        fast_transcendentals=True,
+                        max_ulp_bound=4.0,
+                    )
+                    fm_code = freestanding_math_preamble(
+                        policy, fast_syms, name_prefix=""
+                    ).strip()
+                    if fm_code:
+                        parts.append(fm_code)
+                    emitted_fast = True
+                continue
             parts.append(_MATH_IMPLS[sym])
     if any(
         (
@@ -2468,12 +2335,11 @@ def _build_math_preamble(
                 else _WASM_SIMD_DOT4_I8_32_BATCH_PORTABLE
             )
         if uses_dot4_u4_32_kbatch:
-            if not relaxed_simd:
-                parts.append(_WASM_SIMD_DOT4_U4_I8_32_KBATCH_PORTABLE)
-            elif use_i32_dot32:
-                parts.append(_WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED_I32)
-            else:
-                parts.append(_WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED)
+            parts.append(
+                _WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED
+                if (relaxed_simd and not use_i32_dot32)
+                else _WASM_SIMD_DOT4_U4_I8_32_KBATCH_WRAPPER
+            )
         if uses_dot4_i8_kbatch:
             parts.append(
                 _WASM_SIMD_DOT4_I8_32_KBATCH_RELAXED
@@ -3135,19 +3001,19 @@ def _compile_c_to_wasm(
     if opt_level not in (0, 1, 2, 3):
         raise ValueError(f"opt_level must be 0, 1, 2, or 3, got {opt_level!r}")
 
-    # Note: omit -ffinite-math-only (part of -ffast-math) so reduce_max /
-    # running_max's -INFINITY initializers remain well-defined!
-    math_flags = (
-        [
-            "-fno-math-errno",
-            "-fno-trapping-math",
-            "-fassociative-math",
-            "-fno-signed-zeros",
-            "-freciprocal-math",
-            "-ffp-contract=fast",
-        ]
-        if fast_math
-        else ["-fno-fast-math", "-fno-math-errno", "-fno-trapping-math"]
+    from loopty.fast_math import MathPolicy, c_compiler_flags
+
+    # Delegate compiler flags to loopty.fast_math (preserves -INFINITY for reduce_max).
+    math_flags = list(
+        c_compiler_flags(
+            MathPolicy(
+                exactness="approx" if fast_math else "exact",
+                target="wasm",
+                allow_fma=fast_math,
+                fast_transcendentals=fast_math,
+                max_ulp_bound=4.0 if fast_math else 0.5,
+            )
+        )
     )
 
     with tempfile.TemporaryDirectory(prefix="loopty_wasm_") as tmpdir:
