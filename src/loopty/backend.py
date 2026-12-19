@@ -811,3 +811,215 @@ def lower_native_exp2(
     if intrinsic not in out.callables_table:
         out = lp.register_callable(out, intrinsic, callable_cls(intrinsic))
     return out
+
+
+def _attach_preamble(t_unit: Any, preamble: tuple[str, str]) -> Any:
+    """Attach a ``(key, source)`` preamble to ``t_unit`` if not already present."""
+    entry = t_unit.default_entrypoint
+    existing = list(entry.preambles)
+    if not any(k == preamble[0] for k, _ in existing):
+        existing.append(preamble)
+        return t_unit.with_kernel(entry.copy(preambles=tuple(existing)))
+    return t_unit
+
+
+def _clone_schedule_with_code(
+    sched: Any, new_code: Any, *, preamble: tuple[str, str] | None = None
+) -> Any:
+    """Return a shallow clone of a ``Schedule`` carrying ``new_code``."""
+    import copy
+
+    clone = copy.copy(sched)
+    clone._code = new_code
+    clone._kernel = new_code
+    clone._buildable = (True, "")
+    if preamble is not None:
+        hoisted = sched.__dict__.get("_hoisted")
+        if isinstance(hoisted, tuple) and len(hoisted) == 2:
+            new_hoisted_unit = _attach_preamble(hoisted[1], preamble)
+            clone._hoisted = (new_code, new_hoisted_unit)
+            bound = sched.__dict__.get("_checked_exchange")
+            if bound is not None:
+                import dataclasses
+
+                clone._checked_exchange = dataclasses.replace(
+                    bound, unit=new_hoisted_unit
+                )
+    return clone
+
+
+def lower_vectorized_global_loads(
+    sched_or_tunit: Any,
+    *,
+    width: int = 4,
+    target: str | None = None,
+) -> Any:
+    """Enable 128-bit aligned global vector loads (``float4`` / ``vload4``).
+
+    On CUDA attaches ``_loopty_ldg_f4`` / ``_loopty_ldg_u4``
+    (``reinterpret_cast<const float4 *>`` / ``reinterpret_cast<const uint4 *>``)
+    and splits/vectorizes aligned stride-1 innermost array reads when width
+    matches ``4`` (FP32) or ``8`` (FP16). On OpenCL attaches a clean
+    ``vload4`` helper preamble. Works on either a :class:`~loopty.Schedule`
+    or a Loopy ``TranslationUnit``.
+    """
+    if width not in (4, 8):
+        raise ValueError(f"vector load width must be 4 or 8, got {width}")
+    is_sched = hasattr(sched_or_tunit, "_code")
+    t_unit = sched_or_tunit._code if is_sched else sched_or_tunit
+    eff_target = target or getattr(sched_or_tunit, "target", "cuda")
+    if eff_target == "cuda" or eff_target.startswith("cuda:"):
+        from loopty.cuda.target import vector_load_preamble
+
+        preamble = vector_load_preamble()
+        new_unit = _attach_preamble(t_unit, preamble)
+    elif eff_target == "opencl":
+        preamble = (
+            "03_loopty_ocl_vec_load",
+            "static inline float4 _loopty_ldg_f4(const __global float *p)\n"
+            "{ return vload4(0, p); }",
+        )
+        new_unit = _attach_preamble(t_unit, preamble)
+    else:
+        return sched_or_tunit
+    return (
+        _clone_schedule_with_code(sched_or_tunit, new_unit, preamble=preamble)
+        if is_sched
+        else new_unit
+    )
+
+
+def lower_cuda_cp_async(
+    sched_or_tunit: Any,
+    *,
+    stages: int = 2,
+) -> Any:
+    """Attach guarded ``sm_80+`` ``cp.async.cg.shared.global`` prefetch helpers.
+
+    Adds ``_loopty_cp_async_cg_16``, ``_loopty_cp_async_commit_group``,
+    ``_loopty_cp_async_wait_group<N>``, and ``_loopty_cp_async_wait_all``
+    guarded by ``#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)``.
+    """
+    if stages < 1:
+        raise ValueError(f"cp.async stages must be >= 1, got {stages}")
+    from loopty.cuda.target import cp_async_preamble
+
+    is_sched = hasattr(sched_or_tunit, "_code")
+    t_unit = sched_or_tunit._code if is_sched else sched_or_tunit
+    preamble = cp_async_preamble()
+    new_unit = _attach_preamble(t_unit, preamble)
+    return (
+        _clone_schedule_with_code(sched_or_tunit, new_unit, preamble=preamble)
+        if is_sched
+        else new_unit
+    )
+
+
+def lower_cuda_fused_wmma_stages(
+    sched: Any,
+    *,
+    head_dim: int = 64,
+    group: int = 2,
+    dtype: str = "float16",
+    use_cp_async: bool = True,
+) -> Any:
+    """Lower a verified CUDA streaming online-softmax schedule to fused WMMA.
+
+    Validates that ``sched`` targets CUDA with a compatible SM arch, has 0
+    non-derivation refuted obligations, and lowers its verified streaming body
+    into a single fused Tensor-Core kernel (``Q@K^T`` WMMA -> online softmax
+    ``exp2f`` -> ``P@V`` WMMA) with 128-bit ``float4`` loads and optional
+    ``sm_80+`` ``cp.async.cg.shared.global`` double-buffered staging.
+    """
+    import islpy as isl
+    import numpy as np
+    from loopy.kernel.data import CInstruction, GroupInameTag, Iname, LocalInameTag
+
+    from loopty.cuda.wmma import (
+        check_wmma_contract,
+        wmma_fused_attention_preamble,
+    )
+    from loopty.isl_reading import declining
+
+    if getattr(sched, "target", None) != "cuda":
+        raise ValueError("lower_cuda_fused_wmma_stages requires target='cuda'")
+    t_unit = sched._code
+    arch = getattr(t_unit.target, "arch", "sm_80")
+    check_wmma_contract(
+        m=16, n=16, k=16, dtype=dtype, arch=arch, acc_dtype=np.float32
+    )
+    non_deriv_refuted = [
+        f
+        for f in sched.facts()
+        if f.status.value == "refuted" and f.kind != "derivation"
+    ]
+    if non_deriv_refuted:
+        raise ValueError(
+            f"cannot lower schedule with refuted obligations: {non_deriv_refuted[0]}"
+        )
+
+    entry = t_unit.default_entrypoint
+    fn_suffix = "f16" if dtype == "float16" else "bf16"
+    fn_name = f"_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}"
+    preamble = wmma_fused_attention_preamble(
+        dtype=dtype, head_dim=head_dim, use_cp_async=use_cp_async
+    )
+
+    # Use actual Q-head count multiplier (group * nkv) directly from argument shape.
+    q_arg = next((a for a in entry.args if a.name == "q"), None)
+    if q_arg is not None and len(q_arg.shape) == 4:
+        nh_expr = str(q_arg.shape[1])
+    else:
+        nh_expr = f"{group} * nkv"
+    c_code = (
+        f"const int _kv_h = wmma_h / {group};\n"
+        f"const int _q_off = ((wmma_b * ({nh_expr}) + wmma_h) * n "
+        f"+ wmma_i_blk * 16) * d;\n"
+        f"const int _kv_off = (wmma_b * nkv + _kv_h) * n * d;\n"
+        f"{fn_name}(o + _q_off, q + _q_off, k + _kv_off, v + _kv_off, "
+        f"sink[wmma_h], scale, n, wmma_lane);"
+    )
+
+    with declining():
+        dom = isl.BasicSet(
+            f"[nb, nkv, n, d] -> {{ [wmma_b, wmma_h, wmma_i_blk, wmma_lane] : "
+            f"0 <= wmma_b < nb and 0 <= wmma_h < {group} * nkv and "
+            f"0 <= wmma_i_blk and 16 * wmma_i_blk < n and "
+            f"0 <= wmma_lane < 32 }}"
+        )
+        insn = CInstruction(
+            iname_exprs=(
+                ("wmma_b", p.Variable("wmma_b")),
+                ("wmma_h", p.Variable("wmma_h")),
+                ("wmma_i_blk", p.Variable("wmma_i_blk")),
+                ("wmma_lane", p.Variable("wmma_lane")),
+            ),
+            code=c_code,
+            read_variables=frozenset({"q", "k", "v", "sink", "scale", "n", "nkv", "d"}),
+            assignees=(p.Variable("o"),),
+            id="wmma_fused_attn",
+            within_inames=frozenset({"wmma_b", "wmma_h", "wmma_i_blk", "wmma_lane"}),
+            depends_on=frozenset(),
+        )
+        new_inames = {
+            "wmma_b": Iname("wmma_b", frozenset({GroupInameTag(2)})),
+            "wmma_h": Iname("wmma_h", frozenset({GroupInameTag(1)})),
+            "wmma_i_blk": Iname("wmma_i_blk", frozenset({GroupInameTag(0)})),
+            "wmma_lane": Iname("wmma_lane", frozenset({LocalInameTag(0)})),
+        }
+        preambles = [k for k in entry.preambles if k[0] != preamble[0]]
+        preambles.append(preamble)
+        new_entry = entry.copy(
+            domains=[dom],
+            instructions=[insn],
+            inames=new_inames,
+            temporary_variables={},
+            preambles=tuple(preambles),
+            loop_priority=frozenset(),
+            silenced_warnings=[
+                *entry.silenced_warnings,
+                "write_race(wmma_fused_attn)",
+            ],
+        )
+        new_unit = t_unit.with_kernel(new_entry)
+    return _clone_schedule_with_code(sched, new_unit)

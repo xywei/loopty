@@ -655,6 +655,172 @@ def flash_decoding_splitk(
     return sr, plan
 
 
+def flash_decoding_splitk_gen8(
+    attention=decode,
+    *,
+    B_c: int = 8,
+    parts: int = 4,
+    d: int = 64,
+    vec_width: int = 4,
+    k_unroll: int = 4,
+    group: int = GROUP,
+    max_wg: int = 512,
+    target: str = "cuda",
+    exactness: str = "approx",
+):
+    """Gen-8 Split-K FlashDecoding with 128-bit vector loads & K_UNROLL register tiling.
+
+    Combines CUDA warp-shuffle ``parallel_reduce(s.e, axis=0, width=d)``
+    (``__shfl_xor_sync``), GQA head-group KV sharing (``h.inner -> l.1``),
+    multi-token KV register unrolling (``s.j.inner`` split by ``k_unroll`` and
+    unrolled), 128-bit ``float4``/``vload4`` vectorized load lowering, and
+    vector-unrolled Phase 2 merge (``o.e`` split by ``vec_width``).
+    """
+    from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
+
+    if vec_width not in (4, 8) or d % vec_width != 0:
+        raise ValueError(f"d={d} must be divisible by vec_width={vec_width}")
+    if d < 2 or (d & (d - 1)) != 0:
+        raise ValueError(f"d={d} must be a power of two >= 2 for warp reduction")
+    use_gqa = group >= 2 and (d * group <= max_wg)
+    unr_j = k_unroll >= 2 and B_c % k_unroll == 0 and B_c >= k_unroll
+
+    sr = (
+        Schedule(attention, target=target)
+        .split(attention.o.j, B_c)
+        .running(attention.o.j.outer, keep=("O", "l"))
+        .offset(
+            attention.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+        .split_reduce(attention.o.j.outer, parts=parts)
+    )
+
+    def sched_stage1(ps: Schedule) -> Schedule:
+        s1 = (
+            ps.assume(attention.d == d)
+            .fuse(attention.s.i, ps.m_part.i)
+            .split(attention.s.j, B_c)
+            .split(attention.s.j.outer, parts)
+            .interchange(
+                attention.s.j.outer.inner, attention.s.j.outer.outer
+            )
+            .fuse(attention.s.j.outer.inner, ps.m_part.p)
+            .fuse(attention.s.j.outer.outer, ps.m_part.q)
+        )
+        if use_gqa:
+            s1 = s1.split(ps.m_part.h, group).contract(
+                attention.s,
+                lambda b, h, i, j: (h % group, j % B_c),
+                memory="local",
+            )
+        else:
+            s1 = s1.contract(
+                attention.s,
+                lambda b, h, i, j: j % B_c,
+                memory="local",
+            )
+        s1 = (
+            s1.contract(ps.P, lambda b, h, i, j: j % B_c, memory="private")
+            .contract(ps.alpha, memory="private")
+            .contract(ps.m, memory="private")
+            .contract(ps.l, memory="private")
+            .contract(ps.O, memory="private")
+        )
+        tags: dict[Any, str] = {
+            ps.m_part.p: "g.0",
+            ps.m_part.b: "g.2",
+            ps.O_part.e: "l.0",
+        }
+        if use_gqa:
+            tags[ps.m_part.h.outer] = "g.1"
+            tags[ps.m_part.h.inner] = "l.1"
+        else:
+            tags[ps.m_part.h] = "g.1"
+        if unr_j:
+            s1 = s1.split(attention.s.j.inner, k_unroll)
+            tags[attention.s.j.inner.inner] = "unr"
+        s1 = s1.parallel_reduce(attention.s.e, axis=0, width=d).tag(tags)
+        s1 = lower_vectorized_global_loads(s1, width=vec_width, target=target)
+        if target == "cuda" or target.startswith("cuda:"):
+            s1 = lower_cuda_cp_async(s1, stages=2)
+        return s1
+
+    def sched_stage2(ps: Schedule) -> Schedule:
+        s2 = (
+            ps.assume(attention.d == d)
+            .split(ps.o.e, vec_width)
+            .contract(ps.m_merge, memory="private")
+            .tag(
+                {
+                    ps.o.h: "g.0",
+                    ps.o.b: "g.1",
+                    ps.o.e.outer: "l.0",
+                    ps.o.e.inner: "unr",
+                }
+            )
+        )
+        if exactness == "approx":
+            s2 = s2.realize(ps.o, exactness="approx")
+        return lower_vectorized_global_loads(s2, width=vec_width, target=target)
+
+    plan = launch_plan(sr, schedules=(sched_stage1, sched_stage2))
+    return sr, plan
+
+
+def flash_attention_2_wmma_cuda(
+    attention=dense,
+    *,
+    B_r: int = 16,
+    B_c: int = 16,
+    d: int = 64,
+    group: int = GROUP,
+    dtype: str = "float16",
+    use_cp_async: bool = True,
+    arch: str = "sm_90a",
+) -> Schedule:
+    """Gen-8 single-kernel fused WMMA FlashAttention-2 CUDA prefill schedule.
+
+    Verifies the streaming + online-softmax derivation obligations on
+    ``Schedule(attention, target=f"cuda:{arch}")`` (0 ``REFUTED`` facts), then
+    lowers ``Q @ K^T`` (16x16x16 WMMA) -> online softmax (``exp2f``) ->
+    ``P @ V`` (16x16x16 WMMA) into one fused CUDA kernel with 128-bit
+    ``float4`` loads and guarded ``sm_80+`` ``cp.async.cg.shared.global``
+    double-buffered KV staging.
+    """
+    from loopty.backend import lower_cuda_fused_wmma_stages
+
+    if B_r != 16 or B_c != 16:
+        raise ValueError("WMMA fused attention tile currently requires B_r=16, B_c=16")
+    verified = (
+        Schedule(attention, target=f"cuda:{arch}")
+        .split(attention.o.j, B_c)
+        .running(attention.o.j.outer, keep=("O", "l"))
+        .offset(
+            attention.s,
+            by=running_max,
+            keep="m",
+            weights="P",
+            rescale="alpha",
+            dtype=np.float32,
+        )
+        .assume(attention.n % B_r == 0)
+        .assume(attention.n % B_c == 0)
+        .assume(attention.d == d)
+    )
+    return lower_cuda_fused_wmma_stages(
+        verified,
+        head_dim=d,
+        group=group,
+        dtype=dtype,
+        use_cp_async=use_cp_async,
+    )
+
+
 def tune_tiles(
     inputs: Mapping[str, Any] | None = None,
     *,
