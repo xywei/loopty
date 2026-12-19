@@ -425,3 +425,191 @@ def test_compose_schedule_quantize_and_tile_waterfall(scheme_name: str) -> None:
         Y_wf = qwf.run(packed, X, bias=bias, executor="c")
         err = 0.0 if T == 0 else float(np.max(np.abs(Y_base - Y_wf)))
         assert err < 1e-6, f"quantize({scheme_name})+waterfall T={T} err={err}"
+
+
+# ---------------------------------------------------------------------------
+# 4. Zero-hsum Per-Row W7A8 Quantization (w_u7 = w_s7 + 64 in [0, 127])
+# ---------------------------------------------------------------------------
+
+
+def test_w7a8_per_row_shifted_dot_exact_identity_and_dequant_parity() -> None:
+    assert BlockQuant.W7A8 == BlockQuant("W7A8")
+    assert BlockQuant.from_spec("w7a8") == BlockQuant.W7A8
+    assert BlockQuant.W7A8.is_w7a8 is True
+    assert BlockQuant.W7A8.is_q4 is False
+    assert BlockQuant.W7A8.group_size is None
+    assert BlockQuant.W7A8.weight_bits == 7
+    assert BlockQuant.W7A8.qmin == -64
+    assert BlockQuant.W7A8.qmax == 63
+    assert BlockQuant.W7A8.zero_point_shift == 64
+    assert BlockQuant.W7A8.bits_per_weight == pytest.approx(8.0)
+
+    rng = np.random.default_rng(707)
+    W = rng.standard_normal((32, 256)).astype(np.float32)
+    x = rng.standard_normal(256).astype(np.float32)
+    X = rng.standard_normal((30, 256)).astype(np.float32)
+
+    packed = pack_weights(W, BlockQuant.W7A8)
+    assert isinstance(packed, PackedWeights)
+    assert packed.w_q.dtype == np.uint8
+    assert packed.w_q.shape == (8, 4, 256)
+    assert packed.w_scale.shape == (8, 4)  # 1 float32 scale per output row
+    assert packed.row_bias_sum is not None
+    assert packed.row_bias_sum.shape == (8, 4)
+    assert int(packed.w_q.min()) >= 0
+    assert int(packed.w_q.max()) <= 127
+    assert packed.layout.isl_proved is True
+    assert packed.max_quant_error(W) <= float(np.max(packed.w_scale)) * 0.5 + 1e-6
+
+    w_u7_2d = packed.layout.unpack(packed.w_q).astype(np.int32)
+    w_s7_2d = w_u7_2d - 64
+    assert np.array_equal(
+        packed.row_bias_sum.reshape(32), w_s7_2d.sum(axis=-1, dtype=np.int32)
+    )
+
+    # 1D per-token activation quantization & bit-exact shifted dot identity:
+    # acc - 64 * sum_x_i32 == sum(w_s7 * x_q)
+    qa1 = quantize_activations_q8(x, group_size=None)
+    assert qa1.sum_x_i32 is not None
+    assert qa1.x_q.shape == (256,)
+    assert qa1.x_scale.shape == (1,)
+    assert qa1.sum_x_i32.shape == (1,)
+    acc_1d = (w_u7_2d * qa1.x_q.astype(np.int32)[None, :]).sum(axis=-1, dtype=np.int32)
+    signed_1d = (w_s7_2d * qa1.x_q.astype(np.int32)[None, :]).sum(
+        axis=-1, dtype=np.int32
+    )
+    assert np.array_equal(acc_1d - 64 * qa1.sum_x_i32[0], signed_1d)
+
+    # 2D per-token activation quantization & bit-exact shifted dot identity
+    qa2 = quantize_activations_q8(X, group_size=None)
+    assert qa2.sum_x_i32 is not None
+    assert qa2.x_q.shape == (30, 256)
+    assert qa2.x_scale.shape == (30,)
+    assert qa2.sum_x_i32.shape == (30,)
+    acc_2d = qa2.x_q.astype(np.int32) @ w_u7_2d.T
+    signed_2d = qa2.x_q.astype(np.int32) @ w_s7_2d.T
+    assert np.array_equal(acc_2d - 64 * qa2.sum_x_i32[:, None], signed_2d)
+
+    # Block-32 quantize_activations_q8 also populates exact per-token sum_x_i32
+    qa_blk = quantize_activations_q8(X, group_size=32)
+    assert qa_blk.sum_x_i32 is not None
+    assert qa_blk.sum_x_i32.shape == (30,)
+    assert np.array_equal(qa_blk.sum_x_i32, qa_blk.x_sum.sum(axis=0, dtype=np.int32))
+
+    # Dequantized W @ x parity vs FP32: < 1.5% rel L2 on bounded weights,
+    # < 2.0% rel L2 and > 0.999 cosine on unbounded Gaussian noise
+    ref_1d = W @ x
+    deq_1d = packed.dequantize() @ qa1.dequantize()
+    rel_l2_1d = float(np.linalg.norm(deq_1d - ref_1d) / np.linalg.norm(ref_1d))
+    assert rel_l2_1d < 0.02
+    assert _cosine_similarity(deq_1d, ref_1d) > 0.999
+
+    ref_2d = X @ W.T
+    deq_2d = qa2.dequantize() @ packed.dequantize().T
+    rel_l2_2d = float(np.linalg.norm(deq_2d - ref_2d) / np.linalg.norm(ref_2d))
+    assert rel_l2_2d < 0.02
+    assert _cosine_similarity(deq_2d, ref_2d) > 0.999
+
+    W_unif = rng.uniform(-1.0, 1.0, size=(32, 256)).astype(np.float32)
+    x_unif = rng.uniform(-1.0, 1.0, size=256).astype(np.float32)
+    pw_u = pack_weights(W_unif, BlockQuant.W7A8)
+    qa_u = quantize_activations_q8(x_unif, group_size=None)
+    ref_u = W_unif @ x_unif
+    deq_u = pw_u.dequantize() @ qa_u.dequantize()
+    assert float(np.linalg.norm(deq_u - ref_u) / np.linalg.norm(ref_u)) < 0.015
+    assert _cosine_similarity(deq_u, ref_u) > 0.9995
+
+
+def test_w7a8_quantize_schedule_compiled_c_waterfall_and_lanky_facts() -> None:
+    rng = np.random.default_rng(808)
+    W = rng.standard_normal((24, 128)).astype(np.float32)
+    x = rng.standard_normal(128).astype(np.float32)
+    X = rng.standard_normal((30, 128)).astype(np.float32)
+    bias = rng.standard_normal(24).astype(np.float32)
+
+    # 1. 1D GEMV with BlockQuant.W7A8
+    q_gemv = Schedule(fp32_gemv, target="c").quantize("W", BlockQuant.W7A8)
+    assert isinstance(q_gemv, QuantizedSchedule)
+    assert q_gemv.scheme == BlockQuant.W7A8
+    assert q_gemv.layout.isl_proved is True
+    assert all(f.status != Status.REFUTED for f in q_gemv.obligations)
+    assert all(f.status == Status.DECIDED for f in q_gemv.dot_facts)
+    assert any(
+        "7-bit" in f.statement or "[0, 127]" in f.statement
+        for f in q_gemv.dot_facts
+    )
+    assert q_gemv.dot_spec.rhs_range == (0, 127)
+    assert q_gemv.dot_spec.relaxed_dot_mode == "i32x4"
+    assert q_gemv.error_bound_fact.status == Status.DECIDED
+    assert q_gemv.error_bound_fact.provenance["scheme"] == "W7A8"
+    assert q_gemv.error_bound_fact.provenance["zero_point_shift"] == 64
+
+    pw = q_gemv.pack_weights(W)
+    yv_py = q_gemv.run(pw, x, executor="native")
+    yv_c = q_gemv.run(pw, x, executor="c")
+    assert np.max(np.abs(yv_py - yv_c)) == 0.0
+
+    # Bit-exact check vs shifted int32 arithmetic
+    qa1 = q_gemv.quantize_activations(x)
+    assert qa1.sum_x_i32 is not None
+    w_u7 = pw.layout.unpack(pw.w_q).astype(np.int32)
+    dot_i32 = (w_u7 * qa1.x_q.astype(np.int32)[None, :]).sum(axis=-1, dtype=np.int32)
+    ref_q1 = (
+        pw.w_scale.reshape(24)
+        * qa1.x_scale[0]
+        * (dot_i32 - 64 * qa1.sum_x_i32[0]).astype(np.float32)
+    )
+    assert np.max(np.abs(yv_c - ref_q1)) < 1e-5
+
+    ref_fp32_1d = W @ x
+    rel_l2_1d = float(
+        np.linalg.norm(yv_c - ref_fp32_1d) / np.linalg.norm(ref_fp32_1d)
+    )
+    assert rel_l2_1d < 0.02
+    assert _cosine_similarity(yv_c, ref_fp32_1d) > 0.999
+
+    # 2. Biased 1D GEMV + Biased 2D Batched GEMM (T=30)
+    q_gemv_b = quantize_kernel(fp32_gemv_bias, "W", BlockQuant.W7A8, target="c")
+    assert all(f.status != Status.REFUTED for f in q_gemv_b.facts())
+    yvb_py = q_gemv_b.run(pw, x, bias=bias, executor="native")
+    yvb_c = q_gemv_b.run(pw, x, bias=bias, executor="c")
+    assert np.max(np.abs(yvb_py - yvb_c)) == 0.0
+    assert _cosine_similarity(yvb_c, W @ x + bias) > 0.999
+
+    q_gemm = Schedule(fp32_gemm_bias, target="c").quantize("W", BlockQuant.W7A8)
+    assert q_gemm.is_batched is True
+    assert q_gemm.has_bias is True
+    assert all(f.status != Status.REFUTED for f in q_gemm.facts())
+    Y_py = q_gemm.run(pw, X, bias=bias, executor="native")
+    Y_c = q_gemm.run(pw, X, bias=bias, executor="c")
+    assert np.max(np.abs(Y_py - Y_c)) == 0.0
+    ref_fp32_2d = X @ W.T + bias[None, :]
+    rel_l2_2d = float(
+        np.linalg.norm(Y_c - ref_fp32_2d) / np.linalg.norm(ref_fp32_2d)
+    )
+    assert rel_l2_2d < 0.02
+    assert _cosine_similarity(Y_c, ref_fp32_2d) > 0.999
+
+    # 3. Composes with tile_waterfall("t", (8, 4, 1)) & quantize_layer_map
+    qwf = q_gemm.tile_waterfall("t", widths=(8, 4, 1))
+    assert qwf.partition_fact.status == Status.DECIDED
+    assert qwf.disjoint_fact.status == Status.DECIDED
+    for T in [0, 1, 7, 15, 30]:
+        Xt = rng.standard_normal((T, 128)).astype(np.float32)
+        Yb = q_gemm.run(pw, Xt, bias=bias, executor="c")
+        Yw = qwf.run(pw, Xt, bias=bias, executor="c")
+        err = 0.0 if T == 0 else float(np.max(np.abs(Yb - Yw)))
+        assert err < 1e-6, f"W7A8+waterfall T={T} err={err}"
+
+    qmap = quantize_layer_map(
+        {"attn.q_proj": fp32_gemm_bias, "ffn.up_proj": fp32_gemm_bias},
+        precision_map={"attn.*": "W7A8", "ffn.*": BlockQuant.W7A8},
+        target="c",
+    )
+    assert all(qs.scheme == BlockQuant.W7A8 for qs in qmap.values())
+
+    # 4. Freestanding Wasm C emission succeeds cleanly
+    q_wasm = Schedule(fp32_gemv, target="wasm").quantize("W", BlockQuant.W7A8)
+    wasm_c = q_wasm.emit_code(simd128=True, relaxed_simd=True)
+    assert "__attribute__((export_name(" in wasm_c
+    assert "64" in wasm_c
