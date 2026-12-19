@@ -90,6 +90,57 @@ class _CudaCode(CUDACASTBuilder):
         return [*super().preamble_generators(), _half_type_headers, _shfl_xor_preamble]
 
 
+def _format_compute_cap(major: int, minor: int) -> str:
+    """Format a CUDA compute capability pair into an ``nvcc -arch`` target."""
+    if (major, minor) == (9, 0):
+        return "sm_90a"
+    if (major, minor) == (10, 0):
+        return "sm_100a"
+    return f"sm_{major}{minor}"
+
+
+@functools.cache
+def detect_cuda_arch(device: int = 0) -> str:
+    """Detect the active CUDA GPU's SM architecture, falling back to ``'sm_80'``.
+
+    Queries ``cuda.core.Device(device).compute_capability`` first, then
+    ``nvidia-smi`` if ``cuda.core`` is unavailable. Never raises on hosts
+    without a CUDA GPU or driver.
+    """
+    try:
+        import cuda.core as core
+
+        dev = core.Device(device)
+        cap = dev.compute_capability
+        major = int(getattr(cap, "major", cap[0]))
+        minor = int(getattr(cap, "minor", cap[1]))
+        if major >= 5:
+            return _format_compute_cap(major, minor)
+    except Exception:  # noqa: BLE001 - optional CUDA driver / cuda.core
+        pass
+    try:
+        import shutil
+        import subprocess
+
+        smi = shutil.which("nvidia-smi")
+        if smi is not None:
+            done = subprocess.run(
+                [smi, "--query-gpu=compute_cap", "--format=csv,noheader"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if done.returncode == 0:
+                lines = [ln.strip() for ln in done.stdout.splitlines() if ln.strip()]
+                if 0 <= device < len(lines):
+                    parts = lines[device].split(".")
+                    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                        return _format_compute_cap(int(parts[0]), int(parts[1]))
+    except Exception:  # noqa: BLE001 - optional nvidia-smi
+        pass
+    return "sm_80"
+
+
 class CudaTarget(lp.CudaTarget):
     """loopy's ``CudaTarget`` for one architecture, with the half types.
 

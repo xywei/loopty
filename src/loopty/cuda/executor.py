@@ -341,14 +341,17 @@ class CudaKernel:
             view = views[argument.name]
             read[argument.name] = self._as_read(argument, view, device)
         sizes = self._sizes(read, given)
-        value_of = {}
+        scalars = self._scalars(given)
+        value_of: dict[str, Any] = {}
         for argument in self.arguments:
             if argument.array:
                 view = read[argument.name]
                 self._check_layout(argument, view, sizes)
                 value_of[argument.name] = np.uint64(view.pointer)
-            else:
+            elif argument.dtype.kind in ("i", "u", "b"):
                 value_of[argument.name] = argument.dtype.type(sizes[argument.name])
+            else:
+                value_of[argument.name] = scalars[argument.name]
         # Every argument is checked; only the generated function's are passed.
         return _Packed(tuple(value_of[name] for name in self.signature), sizes)
 
@@ -383,11 +386,43 @@ class CudaKernel:
             "as the type the kernel reads: nothing is converted"
         )
 
+    def _scalars(self, given: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate and marshal non-integer (float/complex) scalar ``ValueArg``s."""
+        scalars: dict[str, Any] = {}
+        for argument in self.arguments:
+            if argument.array or argument.dtype.kind in ("i", "u", "b"):
+                continue
+            if argument.name not in given:
+                raise TypeError(
+                    f"{self.name} needs the scalar {argument.name}; pass it by name"
+                )
+            value = given[argument.name]
+            if argument.dtype.kind == "f":
+                if isinstance(value, bool) or not isinstance(
+                    value, numbers.Real | np.floating | np.integer
+                ):
+                    raise TypeError(
+                        f"{self.name} takes {argument.name} as a real number"
+                    )
+            elif argument.dtype.kind == "c":
+                if isinstance(value, bool) or not isinstance(
+                    value, numbers.Complex | np.number
+                ):
+                    raise TypeError(
+                        f"{self.name} takes {argument.name} as a complex number"
+                    )
+            scalars[argument.name] = argument.dtype.type(value)
+        return scalars
+
     def _sizes(self, read: Mapping[str, ArrayView],
                given: Mapping[str, Any]) -> dict[str, int]:
         sizes: dict[str, int] = {}
         for argument in self.arguments:
-            if argument.array or argument.name not in given:
+            if (
+                argument.array
+                or argument.dtype.kind not in ("i", "u", "b")
+                or argument.name not in given
+            ):
                 continue
             value = given[argument.name]
             if not isinstance(value, numbers.Integral):
@@ -423,8 +458,13 @@ class CudaKernel:
                         "not a whole multiple"
                     )
                 sizes[size] = number
-        missing = [a.name for a in self.arguments
-                   if not a.array and a.name not in sizes]
+        missing = [
+            a.name
+            for a in self.arguments
+            if not a.array
+            and a.dtype.kind in ("i", "u", "b")
+            and a.name not in sizes
+        ]
         if missing:
             raise TypeError(
                 f"{self.name} needs {', '.join(missing)}, which no array's shape "

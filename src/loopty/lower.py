@@ -492,7 +492,7 @@ class _NativeExp2(_RealExp2):
 
 
 class _CudaFastExp2(_RealExp2):
-    """CUDA ``__exp2f``: single-precision SFU base-2 exponential (MUFU.EX2)."""
+    """CUDA ``exp2f``: single-precision base-2 exponential device intrinsic."""
 
     model = "exp"
 
@@ -517,12 +517,17 @@ def normalize_target_name(target: str | None) -> str:
 
 
 def cuda_arch_of(target: str | None) -> str:
-    """Resolve the CUDA SM architecture from ``target`` or ``LOOPTY_CUDA_ARCH``."""
+    """Resolve the CUDA SM architecture from ``target``, env, or live GPU."""
     import os
+
+    from loopty.cuda.target import detect_cuda_arch
 
     if isinstance(target, str) and target.startswith("cuda:"):
         return target.split(":", 1)[1].strip()
-    return os.environ.get("LOOPTY_CUDA_ARCH", "").strip() or "sm_80"
+    env_arch = os.environ.get("LOOPTY_CUDA_ARCH", "").strip()
+    if env_arch:
+        return env_arch
+    return detect_cuda_arch()
 
 
 @tag_dataclass
@@ -3255,7 +3260,7 @@ class ExpressionLowerer(Mapper):
             and target == np.float32
             and self.lowering.fast_math
         ):
-            name = "__exp2f"
+            name = "exp2f"
         elif (
             name in ("log2", "exp2")
             and (self.lowering.target == "c" or is_cuda_target(self.lowering.target))
@@ -6896,7 +6901,7 @@ def lower_generic(
     if effective_fast_math and target == "opencl" and "exp2" in called:
         kernel = lp.register_callable(kernel, "native_exp2", _NativeExp2("native_exp2"))
     if fast_math and is_cuda_target(target) and "exp2" in called:
-        kernel = lp.register_callable(kernel, "__exp2f", _CudaFastExp2("__exp2f"))
+        kernel = lp.register_callable(kernel, "exp2f", _CudaFastExp2("exp2f"))
     kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
     if assumptions is not None:

@@ -144,7 +144,7 @@ def _refuted_count(sched: Schedule) -> int:
 
 
 def test_cuda_target_basic_and_fast_math():
-    """Schedule(..., target='cuda') emits CUDA C++ with __exp2f under approx."""
+    """Schedule(..., target='cuda') emits CUDA C++ with exp2f (never __exp2f)."""
     sched = (
         Schedule(_cuda_vec_exp, target="cuda")
         .rewrite(_cuda_vec_exp.y, by=exp_as_exp2)
@@ -164,7 +164,145 @@ def test_cuda_target_basic_and_fast_math():
     assert "__global__" in code
     assert "blockIdx" in code
     assert "threadIdx" in code
-    assert "__exp2f(" in code
+    assert "exp2f(" in code
+    assert "__exp2f" not in code
+
+
+def test_cuda_float_scalar_marshaling():
+    """CudaKernel.pack accepts float32/float64 scalars alongside int sizes."""
+    from loopty.cuda.executor import ArrayView, CudaKernel, _arguments, _signature
+    from loopty.isl_reading import declining
+
+    @kernel
+    def _scaled_copy(
+        x: Arr[Fin[n], np.float32],
+        scale: np.float32,
+        bias: np.float64,
+        y: Arr[Fin[n], np.float32],
+    ):
+        for i in y.dom:
+            y[i] = scale * x[i] + bias
+
+    sched = (
+        Schedule(_scaled_copy, target="cuda:sm_80")
+        .split(_scaled_copy.y.i, 32)
+        .tag({_scaled_copy.y.i.outer: "g.0", _scaled_copy.y.i.inner: "l.0"})
+    )
+    t_unit = sched._code
+    ck = object.__new__(CudaKernel)
+    ck.t_unit = t_unit
+    ck.name = t_unit.default_entrypoint.name
+    ck.arguments = _arguments(t_unit.default_entrypoint)
+    with declining():
+        ck.signature = _signature(t_unit, ck.name, ck.arguments)
+
+    views = {
+        "x": ArrayView(0x1000, (64,), (1,), 4, "f", True, 0),
+        "y": ArrayView(0x2000, (64,), (1,), 4, "f", False, 0),
+    }
+    packed = ck.pack(
+        views, {"scale": np.float32(0.125), "bias": 1.5}, device=0
+    )
+    assert packed.sizes == {"n": 64}
+    by_name = dict(zip(ck.signature, packed.values, strict=True))
+    assert isinstance(by_name["scale"], np.float32)
+    assert float(by_name["scale"]) == pytest.approx(0.125)
+    assert isinstance(by_name["bias"], np.float64)
+    assert float(by_name["bias"]) == pytest.approx(1.5)
+
+    # Plain Python float also marshals to np.float32 cleanly.
+    packed_py = ck.pack(views, {"scale": 0.25, "bias": 2.0}, device=0)
+    by_name_py = dict(zip(ck.signature, packed_py.values, strict=True))
+    assert isinstance(by_name_py["scale"], np.float32)
+    assert float(by_name_py["scale"]) == pytest.approx(0.25)
+
+    # Missing or invalid float scalar is refused cleanly.
+    with pytest.raises(TypeError, match="scale"):
+        ck.pack(views, {"bias": 1.0}, device=0)
+    with pytest.raises(TypeError, match="scale"):
+        ck.pack(views, {"scale": True, "bias": 1.0}, device=0)
+
+
+def test_cuda_multiphase_launchplan_promoted_shapes():
+    """_CudaMultiPhaseCompiled unpacks (name, ArrType, needs_zero) and pools bufs."""
+    from examples.attention import decode, flash_decoding_splitk
+
+    from loopty.cuda.executor import _arguments
+    from loopty.launches import _CudaMultiPhaseCompiled
+
+    _sr, plan = flash_decoding_splitk(
+        decode, B_c=4, parts=4, d=32, gqa_share=True, par_j=True, target="cuda"
+    )
+    assert plan._phase_schedules is not None
+    assert len(plan._promoted_temps) >= 3
+
+    calls: list[tuple[int, dict[str, object]]] = []
+
+    class _FakePhase:
+        def __init__(self, idx: int, ps: Schedule) -> None:
+            self._idx = idx
+            self.arguments = _arguments(ps._code.default_entrypoint)
+
+        def __call__(self, **kw: object) -> None:
+            calls.append((self._idx, kw))
+
+    mp = object.__new__(_CudaMultiPhaseCompiled)
+    mp._plan_obj = plan
+    mp._schedule = plan.schedule
+    mp._term = plan.schedule.term
+    mp._target = "cuda"
+    mp._device = 0
+    mp._promoted = plan._promoted_temps
+    mp._phases = tuple(
+        _FakePhase(i, ps) for i, ps in enumerate(plan._phase_schedules)
+    )
+    mp._pool = {}
+    mp._alloc_device = lambda sample, shape, dtype, *, zero=False: (
+        np.zeros(shape, dtype=dtype) if zero else np.empty(shape, dtype=dtype)
+    )
+
+    q = np.zeros((1, 4, 1, 32), dtype=np.float32)
+    k = np.zeros((1, 2, 64, 32), dtype=np.float32)
+    v = np.zeros((1, 2, 64, 32), dtype=np.float32)
+    sink = np.zeros((4,), dtype=np.float32)
+    o = np.zeros((1, 4, 1, 32), dtype=np.float32)
+
+    mp(q=q, k=k, v=v, sink=sink, scale=np.float32(0.1767767), o=o)
+    assert len(calls) == 2
+    p0_kw = calls[0][1]
+    p1_kw = calls[1][1]
+    assert "scale" in p0_kw and "scale" not in p1_kw
+    assert p0_kw["O_part"].shape == (1, 4, 1, 4, 32)
+    assert p0_kw["l_part"].shape == (1, 4, 1, 4)
+    assert p0_kw["m_part"].shape == (1, 4, 1, 4)
+    assert p1_kw["O_part"] is p0_kw["O_part"]
+
+    # Second call reuses pooled intermediate buffers.
+    mp(q=q, k=k, v=v, sink=sink, scale=np.float32(0.1767767), o=o)
+    assert calls[2][1]["O_part"] is p0_kw["O_part"]
+
+
+def test_cuda_arch_detection_and_override(monkeypatch: pytest.MonkeyPatch):
+    """cuda_arch_of respects explicit suffix, LOOPTY_CUDA_ARCH, and live GPU cap."""
+    from loopty.cuda.target import _format_compute_cap, detect_cuda_arch
+    from loopty.lower import cuda_arch_of
+
+    assert _format_compute_cap(9, 0) == "sm_90a"
+    assert _format_compute_cap(10, 0) == "sm_100a"
+    assert _format_compute_cap(8, 0) == "sm_80"
+    assert _format_compute_cap(8, 9) == "sm_89"
+
+    assert cuda_arch_of("cuda:sm_90a") == "sm_90a"
+    assert cuda_arch_of("cuda:sm_86") == "sm_86"
+
+    monkeypatch.setenv("LOOPTY_CUDA_ARCH", "sm_89")
+    assert cuda_arch_of("cuda") == "sm_89"
+    assert cuda_arch_of("cuda:sm_90a") == "sm_90a"
+
+    monkeypatch.delenv("LOOPTY_CUDA_ARCH", raising=False)
+    detected = detect_cuda_arch()
+    assert re.fullmatch(r"sm_[0-9]+[a-z]?", detected) is not None
+    assert cuda_arch_of("cuda") == detected
 
 
 def test_cuda_warp_shuffle_parallel_reduce():
@@ -512,8 +650,20 @@ def test_opencl_fp16_with_cache_local_and_fp16_output():
 
 
 def test_cpu_multirow_br4_parity_and_pragmas():
-    """cpu_fast_schedule(dense, B_r=4) emits OpenMP+SIMD and matches FP64."""
-    from examples.attention import cpu_fast_schedule, dense, make_inputs, reference
+    """cpu_fast_schedule(dense, B_r=4) genuinely emits i_outer/i_inner + OpenMP+SIMD."""
+    from examples.attention import (
+        _has_row_dependent_j,
+        causal,
+        cpu_fast_schedule,
+        dense,
+        make_inputs,
+        reference,
+        sliding_window,
+    )
+
+    assert not _has_row_dependent_j(dense)
+    assert _has_row_dependent_j(causal)
+    assert _has_row_dependent_j(sliding_window)
 
     sched = cpu_fast_schedule(
         dense, B_r=4, B_c=16, unroll_r=True, parallel_rows=True
@@ -529,6 +679,17 @@ def test_cpu_multirow_br4_parity_and_pragmas():
     code = emit_code(sched)
     assert "#pragma omp parallel for" in code
     assert "#pragma omp simd" in code
+    # Verify B_r=4 split & parallel(o.i.outer) are genuinely emitted (not a no-op!)
+    assert "i_outer" in code
+    assert re.search(
+        r"#pragma omp parallel for[^\n]*\n\s*for\s*\([^)]*\bi_outer\b", code
+    ) is not None, code
+
+    sched_no_unr = cpu_fast_schedule(
+        dense, B_r=4, B_c=16, unroll_r=False, parallel_rows=True
+    )
+    code_no_unr = emit_code(sched_no_unr)
+    assert "i_outer" in code_no_unr and "i_inner" in code_no_unr
 
     data = make_inputs("dense", nb=1, nkv=2, n=32, d=16, seed=7)
     ref = reference(data, "dense")
