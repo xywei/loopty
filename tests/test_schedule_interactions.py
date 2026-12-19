@@ -112,3 +112,67 @@ def test_prefix_support_is_reused():
     assert next_index.reused == set(index.support)
     assert not next_index.invalidated
     assert len(next_index.support) > len(index.support)
+
+
+def test_unified_shrink_private_axes_hw_and_local_modes():
+    """Unified shrink_private_axes handles both hw-constant and local-sliced axes."""
+    import loopy as lp
+    import numpy as np
+
+    from loopty._schedule.private_axes import (
+        _collapse_private_hw_axes,
+        _shrink_private_local_axes,
+        shrink_private_axes,
+    )
+
+    # 1. Work-item-constant hw axis collapses (8,) -> (1,)
+    knl_hw = lp.make_kernel(
+        "{[i, j]: 0 <= i < 8 and 0 <= j < 4}",
+        """
+        tmp[i, j] = a[i, j] + 1.0
+        out[i, j] = tmp[i, j] * 2.0
+        """,
+        [
+            lp.GlobalArg("a", np.float32, shape=(8, 4)),
+            lp.GlobalArg("out", np.float32, shape=(8, 4)),
+            lp.TemporaryVariable(
+                "tmp",
+                dtype=np.float32,
+                shape=(8, 4),
+                address_space=lp.AddressSpace.PRIVATE,
+            ),
+        ],
+        lang_version=(2018, 2),
+    )
+    knl_hw = lp.tag_inames(knl_hw, {"i": "l.0"})
+    shrunk_hw = shrink_private_axes(knl_hw)
+    assert shrunk_hw.default_entrypoint.temporary_variables["tmp"].shape == (1, 4)
+    compat_hw = _collapse_private_hw_axes(knl_hw)
+    assert compat_hw.default_entrypoint.temporary_variables["tmp"].shape == (1, 4)
+
+    # 2. Block-sliced local axis projects (2 * lid + r) -> (r,) shrinking 16 -> 2
+    knl_loc = lp.make_kernel(
+        "{[lid, r]: 0 <= lid < 8 and 0 <= r < 2}",
+        """
+        buf[2 * lid + r] = a[2 * lid + r]
+        out[2 * lid + r] = buf[2 * lid + r] + 1.0
+        """,
+        [
+            lp.GlobalArg("a", np.float32, shape=(16,)),
+            lp.GlobalArg("out", np.float32, shape=(16,)),
+            lp.TemporaryVariable(
+                "buf",
+                dtype=np.float32,
+                shape=(16,),
+                address_space=lp.AddressSpace.PRIVATE,
+            ),
+        ],
+        lang_version=(2018, 2),
+    )
+    knl_loc = lp.tag_inames(knl_loc, {"lid": "l.0"})
+    shrunk_loc = shrink_private_axes(knl_loc)
+    assert shrunk_loc.default_entrypoint.temporary_variables["buf"].shape == (2,)
+    compat_loc = _shrink_private_local_axes(knl_loc)
+    assert compat_loc.default_entrypoint.temporary_variables["buf"].shape == (2,)
+    with pytest.raises(ValueError, match="mode"):
+        shrink_private_axes(knl_loc, mode="invalid")
