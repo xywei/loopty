@@ -740,7 +740,8 @@ def lower_native_exp2(
 ) -> Any:
     """Rewrite single-precision ``exp2``/``exp2f`` calls to GPU SFU intrinsics.
 
-    On OpenCL emits ``native_exp2(...)``; on CUDA emits ``__exp2f(...)``.
+    On OpenCL emits ``native_exp2(...)``; on CUDA emits ``exp2f(...)`` (the
+    standard CUDA device math intrinsic; ``__exp2f`` is undefined in nvcc).
     Only single-precision (``float32``) calls in the selected instructions are
     rewritten; ``float64`` calls remain ``exp2``.
     """
@@ -754,7 +755,7 @@ def lower_native_exp2(
 
     if kernel is None:
         return kernel
-    intrinsic = "__exp2f" if target == "cuda" else "native_exp2"
+    intrinsic = "exp2f" if target == "cuda" else "native_exp2"
     callable_cls = _CudaFastExp2 if target == "cuda" else _NativeExp2
     entry = kernel.default_entrypoint
     selected = None if insn_ids is None else set(insn_ids)

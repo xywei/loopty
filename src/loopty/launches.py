@@ -378,24 +378,34 @@ class _CudaMultiPhaseCompiled:
         self._pool: dict[tuple[str, tuple[int, ...], str], Any] = {}
 
     def _alloc_device(
-        self, sample: Any, shape: tuple[int, ...], dtype: np.dtype
+        self,
+        sample: Any,
+        shape: tuple[int, ...],
+        dtype: np.dtype,
+        *,
+        zero: bool = False,
     ) -> Any:
         mod = type(sample).__module__.split(".", 1)[0]
         if mod == "torch":
             import torch
 
             t_dtype = getattr(torch, np.dtype(dtype).name)
-            return torch.empty(shape, dtype=t_dtype, device=sample.device)
+            fn = torch.zeros if zero else torch.empty
+            return fn(shape, dtype=t_dtype, device=sample.device)
         import cupy as cp
 
-        return cp.empty(shape, dtype=dtype)
+        fn = cp.zeros if zero else cp.empty
+        return fn(shape, dtype=dtype)
 
     def __call__(self, *args: Any, stream: Any = None, **kwargs: Any) -> Any:
         if args:
             raise TypeError(
                 "CUDA multi-phase LaunchPlan calls require keyword arguments"
             )
-        # Resolve sizes from passed array shapes using the first phase's solver.
+        # Resolve sizes from passed array shapes using the phase solvers.
+        from lanky.terms import evaluate
+
+        from loopty.contract import compiled_storage
         from loopty.cuda.executor import _solve
 
         sizes: dict[str, int] = {}
@@ -413,24 +423,29 @@ class _CudaMultiPhaseCompiled:
                     if solved is not None and solved[1] >= 0:
                         sizes.setdefault(solved[0], solved[1])
         for k, v in kwargs.items():
-            if isinstance(v, int | np.integer):
+            if not isinstance(v, bool) and isinstance(v, int | np.integer):
                 sizes[k] = int(v)
 
         call_env = dict(kwargs)
-        for ptemp in self._promoted:
-            from lanky.terms import evaluate
-
-            shape = tuple(int(evaluate(ax, sizes)) for ax in ptemp.shape_terms)
-            key = (ptemp.name, shape, str(ptemp.dtype))
+        for tname, ttype, needs_zero in self._promoted:
+            shape = tuple(int(evaluate(ax, sizes)) for ax in ttype.shape_terms)
+            dtype = compiled_storage(ttype.dtype)
+            assert dtype is not None
+            key = (tname, shape, dtype.str)
             buf = self._pool.get(key)
             if buf is None:
                 if sample_arr is None:
                     raise RuntimeError(
                         "cannot allocate CUDA inter-phase buffer without a device array"
                     )
-                buf = self._alloc_device(sample_arr, shape, ptemp.dtype)
+                buf = self._alloc_device(sample_arr, shape, dtype, zero=needs_zero)
                 self._pool[key] = buf
-            call_env[ptemp.name] = buf
+            elif needs_zero and 0 not in shape:
+                if hasattr(buf, "zero_"):
+                    buf.zero_()
+                else:
+                    buf.fill(0)
+            call_env[tname] = buf
 
         for phase in self._phases:
             phase_kwargs = {

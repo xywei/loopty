@@ -249,17 +249,19 @@ def tiles_of(rows: int):
 
 def _has_row_dependent_j(attention) -> bool:
     """Return True if ``attention``'s score domain couples ``j`` bounds to ``i``."""
-    try:
-        term = attention.term
-        for stmt in term.statements:
-            if stmt.name == "s":
-                dom = str(stmt.domain)
-                # Banded/causal masks mention both i and j in a single constraint.
-                for part in dom.split(" and "):
-                    if "i" in part and "j" in part:
-                        return True
-    except Exception:  # noqa: BLE001
-        return True
+    import re
+
+    term = attention.term
+    for stmt in term.stmts:
+        if stmt.assignee.array == "s":
+            dom = str(stmt.domain)
+            if ":" not in dom:
+                continue
+            body = dom.split(":", 1)[1].rstrip("} ")
+            # Banded/causal masks mention both `i` and `j` in a single constraint.
+            for part in body.split(" and "):
+                if re.search(r"\bi\b", part) and re.search(r"\bj\b", part):
+                    return True
     return False
 
 
@@ -268,7 +270,7 @@ def cpu_fast_schedule(
     *,
     B_r: int = 4,
     B_c: int = 32,
-    unroll_r: bool = True,
+    unroll_r: bool = False,
     parallel_rows: bool = True,
     exactness: str = "reassoc",
 ) -> Schedule:
