@@ -284,3 +284,52 @@ def test_the_host_compiler_is_the_one_named(
     monkeypatch.setenv("LOOPTY_NVCC_CCBIN", str(tmp_path / "missing"))
     with pytest.raises(FileNotFoundError, match="host C\\+\\+ compiler"):
         build.host_compiler()
+
+
+def test_gcc16_on_cuda13_auto_selects_gpp15_or_allow_unsupported_compiler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When default g++ > 15 on CUDA 13.x, prefer g++-15 else pass fallback flag."""
+    monkeypatch.delenv("LOOPTY_NVCC_CCBIN", raising=False)
+    build._version.cache_clear()
+
+    # Fake nvcc reporting CUDA 13.1
+    nvcc_bin = tmp_path / "nvcc"
+    nvcc_bin.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = "--version" ]; then\n'
+        '  echo "Cuda compilation tools, release 13.1, V13.1.0"\n'
+        '  exit 0\n'
+        'fi\n'
+        'while [ "$1" != "-o" ]; do shift; done\n'
+        'echo fake > "$2"\n'
+    )
+    nvcc_bin.chmod(0o755)
+    _program(tmp_path / "cuobjdump", "SASS")
+
+    # Case 1: g++ is GCC 16, and g++-15 IS present on PATH -> selects g++-15!
+    dir_with_15 = tmp_path / "with15"
+    dir_with_15.mkdir()
+    _program(dir_with_15 / "g++", "g++ (GCC) 16.0.1 20260401")
+    gpp15 = _program(dir_with_15 / "g++-15", "g++ (GCC) 15.3.0")
+    monkeypatch.setenv("PATH", f"{dir_with_15}:{os.environ.get('PATH', '')}")
+    ccbin, compat = build._select_host_compiler(str(nvcc_bin))
+    assert ccbin == str(Path(gpp15).resolve())
+    assert compat == ()
+
+    # Case 2: g++ is GCC 16, no g++-15 on PATH -> passes -allow-unsupported-compiler.
+    dir_only_16 = tmp_path / "only16"
+    dir_only_16.mkdir()
+    gpp16 = _program(dir_only_16 / "g++", "g++ (GCC) 16.1.0")
+    monkeypatch.setenv("PATH", str(dir_only_16))
+    build._version.cache_clear()
+    ccbin2, compat2 = build._select_host_compiler(str(nvcc_bin))
+    assert ccbin2 == str(Path(gpp16).resolve())
+    assert compat2 == ("-allow-unsupported-compiler",)
+
+    # Verify build_cubin wires -allow-unsupported-compiler into the nvcc command
+    monkeypatch.setenv("LOOPTY_BUILD_CACHE", "off")
+    res = build.build_cubin("src", arch="sm_90a", nvcc=str(nvcc_bin))
+    assert "-allow-unsupported-compiler" in res.command
+    assert "-ccbin" in res.command
+    assert res.command[res.command.index("-ccbin") + 1] == str(Path(gpp16).resolve())

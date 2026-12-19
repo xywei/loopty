@@ -724,4 +724,64 @@ def test_bench_attention_cpu_only_no_opencl_exits_zero():
     assert "error:" not in proc.stdout.lower()
 
 
+def test_cuda_multiphase_forwards_array_derived_size_symbols_to_later_phases():
+    """_CudaMultiPhaseCompiled forwards Phase-0 array sizes (e.g. nk) to Phase 1."""
+    from dataclasses import dataclass
+
+    import pymbolic.primitives as prim
+
+    from loopty.launches import _CudaMultiPhaseCompiled
+
+    @dataclass(frozen=True)
+    class _FakeArg:
+        name: str
+        array: bool
+        shape: tuple = ()
+
+    recorded: list[dict] = []
+
+    class _FakePhase:
+        def __init__(self, args: tuple[_FakeArg, ...]) -> None:
+            self.arguments = args
+
+        def __call__(self, **kw) -> None:
+            recorded.append(dict(kw))
+
+    # Phase 0 derives `nk` from array `k`'s axis 2; Phase 1 only takes scalar `nk` + `o`
+    phase0 = _FakePhase(
+        (
+            _FakeArg(
+                "k",
+                True,
+                (
+                    prim.Variable("nb"),
+                    prim.Variable("nkv"),
+                    prim.Variable("nk"),
+                    prim.Variable("d"),
+                ),
+            ),
+            _FakeArg("nk", False),
+        )
+    )
+    phase1 = _FakePhase(
+        (
+            _FakeArg("o", True, (prim.Variable("nb"), prim.Variable("d"))),
+            _FakeArg("nk", False),
+        )
+    )
+
+    runner = object.__new__(_CudaMultiPhaseCompiled)
+    runner._phases = (phase0, phase1)
+    runner._promoted = ()
+    runner._pool = {}
+
+    k_arr = np.zeros((1, 2, 64, 16), dtype=np.float32)
+    o_arr = np.zeros((1, 16), dtype=np.float32)
+    # Call WITHOUT manual `nk=64` kwarg!
+    runner(k=k_arr, o=o_arr)
+    assert len(recorded) == 2
+    assert recorded[0]["nk"] == 64
+    assert recorded[1]["nk"] == 64
+
+
 # }}}
