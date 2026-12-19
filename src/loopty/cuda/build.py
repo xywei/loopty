@@ -31,6 +31,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -104,10 +105,61 @@ def _program(name: str, what: str) -> str:
     return str(Path(found).resolve())
 
 
+def _gcc_major_version(compiler_path: str) -> int | None:
+    """Return the GCC major version from ``--version`` output, or ``None``."""
+    try:
+        text = _version(compiler_path)
+    except Exception:  # noqa: BLE001
+        return None
+    first = text.splitlines()[0] if text else ""
+    if "g++" not in first.lower() and "gcc" not in first.lower():
+        return None
+    m = re.search(r"\)\s+(\d+)\.\d+", first) or re.search(r"\b(\d+)\.\d+\.\d+", first)
+    return int(m.group(1)) if m else None
+
+
+def _nvcc_major_version(nvcc_path: str) -> int | None:
+    """Return the CUDA toolkit major version from ``nvcc --version``, or ``None``."""
+    try:
+        text = _version(nvcc_path)
+    except Exception:  # noqa: BLE001
+        return None
+    m = re.search(r"release\s+(\d+)\.\d+", text)
+    return int(m.group(1)) if m else None
+
+
 def host_compiler() -> str:
     """The host compiler nvcc is told to use: ``LOOPTY_NVCC_CCBIN``, else ``g++``."""
-    return _program(os.environ.get("LOOPTY_NVCC_CCBIN", "").strip() or "g++",
-                    "host C++ compiler")
+    explicit = os.environ.get("LOOPTY_NVCC_CCBIN", "").strip()
+    if explicit:
+        return _program(explicit, "host C++ compiler")
+    default = _program("g++", "host C++ compiler")
+    major = _gcc_major_version(default)
+    if major is not None and major > 15 and shutil.which("g++-15") is not None:
+        return _program("g++-15", "host C++ compiler")
+    return default
+
+
+def _select_host_compiler(nvcc_path: str) -> tuple[str, tuple[str, ...]]:
+    """Return ``(ccbin_path, compat_flags)`` for ``nvcc_path``.
+
+    On CUDA 13.x hosts where default ``g++`` is GCC 16+, automatically selects
+    ``g++-15`` if available on ``PATH``, or appends
+    ``-allow-unsupported-compiler`` when no older ``g++-15`` is installed.
+    """
+    explicit = os.environ.get("LOOPTY_NVCC_CCBIN", "").strip()
+    if explicit:
+        return _program(explicit, "host C++ compiler"), ()
+    ccbin = host_compiler()
+    gcc_major = _gcc_major_version(ccbin)
+    nvcc_major = _nvcc_major_version(nvcc_path)
+    if (
+        gcc_major is not None
+        and gcc_major > 15
+        and (nvcc_major is None or nvcc_major >= 13)
+    ):
+        return ccbin, ("-allow-unsupported-compiler",)
+    return ccbin, ()
 
 
 def include_digest(include: Path) -> str:
@@ -182,8 +234,9 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
 
     roots = tuple(Path(d).resolve() for d in include_dirs)
     nvcc_path = _program(nvcc, "CUDA compiler")
-    ccbin = host_compiler()
-    flags = (*FLAGS, *extra_flags, f"-arch={arch}", "-ccbin", ccbin,
+    ccbin, compat_flags = _select_host_compiler(nvcc_path)
+    compat = tuple(f for f in compat_flags if f not in extra_flags)
+    flags = (*FLAGS, *compat, *extra_flags, f"-arch={arch}", "-ccbin", ccbin,
              *(flag for root in roots for flag in ("-I", str(root))))
     name = key(source, flags, nvcc=nvcc_path, ccbin=ccbin, include_dirs=roots)
 

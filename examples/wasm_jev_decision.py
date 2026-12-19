@@ -37,13 +37,18 @@ import numpy as np
 
 from loopty import (
     Arr,
+    BlockQuant,
     Fin,
     Schedule,
     Scratch,
     WasmModule,
     compile_wasm_module,
+    dims,
+    encoder_stack,
     facts_for,
     kernel,
+    pack_weights,
+    quantize_activations_q8,
     reduce_max,
     reduce_sum,
 )
@@ -818,33 +823,21 @@ TINY_ENCODER_Q4 = EncoderConfig(
 
 
 def quantize_q8_0(w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize ``[m, k]`` float32 weights into Q8_0 (32-element blocks)."""
-    m, k = w.shape
-    nb = k // QBLOCK
-    blocks = w.astype(np.float32).reshape(m, nb, QBLOCK)
-    amax = np.max(np.abs(blocks), axis=-1)
-    scales = np.where(amax > 0.0, amax / np.float32(127.0), np.float32(1.0)).astype(
-        np.float32
+    """Quantize ``[m, k]`` float32 weights into Q8_0 via :func:`loopty.pack_weights`."""
+    pw = pack_weights(w, BlockQuant("Q8_0", group_size=QBLOCK, row_tile=1))
+    return (
+        np.ascontiguousarray(pw.w_q[:, :, 0, :]),
+        np.ascontiguousarray(pw.w_scale[:, :, 0]),
     )
-    q = np.clip(np.round(blocks / scales[:, :, None]), -127, 127).astype(np.int8)
-    return np.ascontiguousarray(q), np.ascontiguousarray(scales)
 
 
 def quantize_q4_0(w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize ``[m, k]`` float32 weights into packed Q4_0 (32-el blocks, +8)."""
-    m, k = w.shape
-    nb = k // QBLOCK
-    blocks = w.astype(np.float32).reshape(m, nb, QBLOCK)
-    amax = np.max(np.abs(blocks), axis=-1)
-    scales = np.where(amax > 0.0, amax / np.float32(7.0), np.float32(1.0)).astype(
-        np.float32
+    """Quantize ``[m, k]`` float32 weights into Q4_0 via :func:`loopty.pack_weights`."""
+    pw = pack_weights(w, BlockQuant("Q4_0", group_size=QBLOCK, row_tile=1))
+    return (
+        np.ascontiguousarray(pw.w_q[:, :, 0, :]),
+        np.ascontiguousarray(pw.w_scale[:, :, 0]),
     )
-    q_signed = np.clip(np.round(blocks / scales[:, :, None]), -8, 7).astype(np.int32)
-    q_u4 = (q_signed + 8).astype(np.uint8)
-    packed = (q_u4[:, :, :Q4_BYTES] | (q_u4[:, :, Q4_BYTES:] << np.uint8(4))).astype(
-        np.uint8
-    )
-    return np.ascontiguousarray(packed), np.ascontiguousarray(scales)
 
 
 def pack_r4(wq: np.ndarray, ws: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -946,13 +939,8 @@ def _np_layernorm(
 
 
 def _np_q8_act(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    nb = x.shape[-1] // QBLOCK
-    blks = x.reshape(*x.shape[:-1], nb, QBLOCK)
-    sc = np.maximum(
-        np.max(np.abs(blks), axis=-1) / np.float32(127.0), np.float32(1e-30)
-    ).astype(np.float32)
-    q = np.rint(blks / sc[..., None]).astype(np.int8)
-    return q, sc
+    qa = quantize_activations_q8(x, group_size=QBLOCK, batched_layout="nt_nb")
+    return qa.x_q, qa.x_scale
 
 
 def _np_qlinear(
@@ -1254,6 +1242,62 @@ def jev_decide_from_embeddings(
 # }}}
 
 
+# {{{ 4. Declarative model-surgery pipeline (encoder_stack + quantize + budget)
+
+
+def build_jev_surgery_plan(
+    *,
+    cfg: EncoderConfig = MINILM_L6_V2_Q4,
+    seq_len: int = 16,
+    max_ms: float = 10.0,
+    max_mem_mb: float = 128.0,
+    device: str = "wasm_relaxed_simd",
+) -> dict[str, Any]:
+    """Build a declarative MiniLM encoder Pipeline + budget/quantize/waterfall plan."""
+    pipe = encoder_stack(
+        "jev_minilm_encoder",
+        n_layers=cfg.n_layers,
+        d_model=cfg.dim,
+        d_ff=cfg.hidden_dim,
+        norm="layernorm",
+        activation="gelu",
+        pre_norm=False,
+        eps=cfg.layer_norm_eps,
+        seq_len=seq_len,
+    )
+    budget_plan = pipe.fit_budget(
+        max_ms=max_ms,
+        max_mem_mb=max_mem_mb,
+        device=device,
+        shape_hints={"T": seq_len, "n_layers": cfg.n_layers},
+    )
+    T, M, K = dims("T M K")
+
+    @kernel
+    def _fp32_linear_bias(
+        W: Arr[M, K, np.float32],
+        X: Arr[T, K, np.float32],
+        bias: Arr[M, np.float32],
+        Y: Arr[T, M, np.float32],
+    ):
+        for t, r in Y.dom:
+            Y[t, r] = bias[r] + reduce_sum(W[r, k] * X[t, k] for k in W.dom[r])
+
+    scheme = BlockQuant("Q4_0" if cfg.quant == "q4" else "Q8_0")
+    q_sched = Schedule(_fp32_linear_bias, target="wasm").quantize("W", scheme)
+    wf_sched = q_sched.tile_waterfall("t", widths=budget_plan.tile_widths)
+    return {
+        "pipeline": pipe,
+        "budget_plan": budget_plan,
+        "quantized_schedule": q_sched,
+        "waterfall_schedule": wf_sched,
+        "arena_plan": pipe.plan_arena(sizes={"T": seq_len, "n_layers": cfg.n_layers}),
+    }
+
+
+# }}}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1261,12 +1305,54 @@ def main() -> None:
         action="store_true",
         help="Run quick formal verification + 2-layer V8 parity smoke test.",
     )
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Print declarative Loopty model-surgery plan (encoder_stack + budget).",
+    )
+    parser.add_argument(
+        "--budget",
+        type=float,
+        default=10.0,
+        help="Latency budget in milliseconds for --plan (default: 10.0).",
+    )
+    parser.add_argument(
+        "--mem-mb",
+        type=float,
+        default=128.0,
+        help="Memory budget in MiB for --plan (default: 128.0).",
+    )
+    parser.add_argument(
+        "--seq-len",
+        type=int,
+        default=16,
+        help="Sequence length for --plan (default: 16).",
+    )
     args = parser.parse_args()
-    _ = args
 
     print("=" * 74)
     print("Loopty -> Verified Wasm Relaxed-SIMD all-MiniLM-L6-v2 & Jev-API Engine")
     print("=" * 74)
+
+    if args.plan:
+        surgery = build_jev_surgery_plan(
+            seq_len=args.seq_len, max_ms=args.budget, max_mem_mb=args.mem_mb
+        )
+        bp = surgery["budget_plan"]
+        ap = surgery["arena_plan"]
+        wf = surgery["waterfall_schedule"]
+        print(bp.summary())
+        print(
+            f"\nArena liveness coloring: {ap.arena_bytes / 1024:.1f} KiB "
+            f"(naive {ap.naive_scratch_bytes / 1024:.1f} KiB)"
+        )
+        scheme_name = surgery["quantized_schedule"].scheme.scheme
+        print(
+            f"Quantize + tile_waterfall: scheme={scheme_name}, "
+            f"widths={wf.widths}, partition={wf.partition_fact.status.name}, "
+            f"disjoint={wf.disjoint_fact.status.name}"
+        )
+        return
 
     v = verification_summary()
     print(f"[1] Lanky / Loopty formal verification ({len(ALL_KERNELS)} kernels): {v}")

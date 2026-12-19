@@ -427,6 +427,8 @@ class _CudaMultiPhaseCompiled:
                 sizes[k] = int(v)
 
         call_env = dict(kwargs)
+        for sname, sval in sizes.items():
+            call_env.setdefault(sname, sval)
         for tname, ttype, needs_zero in self._promoted:
             shape = tuple(int(evaluate(ax, sizes)) for ax in ttype.shape_terms)
             dtype = compiled_storage(ttype.dtype)
@@ -801,7 +803,11 @@ class _MultiPhaseCompiled:
         for p_idx, (phase, pnames) in enumerate(
             zip(self._phases, self._phase_param_names, strict=True)
         ):
-            phase_args = {name: all_args[name] for name in pnames if name in all_args}
+            phase_args = {
+                name: (all_args[name] if name in all_args else sizes[name])
+                for name in pnames
+                if name in all_args or name in sizes
+            }
             phase_ev = phase._invoke(
                 q,
                 _dedup_events(cur_wait),
@@ -1389,7 +1395,7 @@ def _partition(s, unit, cuts):
     ends.append(len(ids))
     target = (
         _SourceTarget()
-        if isinstance(unit.target, CheckedOpenCLTarget)
+        if isinstance(unit.target, CheckedOpenCLTarget) or s.target == "cuda"
         else _DeviceTarget()
     )
     unit = unit.with_kernel(entry.copy(target=target)).copy(target=target)
