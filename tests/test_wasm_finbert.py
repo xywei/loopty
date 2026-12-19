@@ -70,6 +70,26 @@ def test_finbert_wordpiece_and_market_impact_score() -> None:
     assert neg["score"] == -77
 
 
+def test_finbert_declarative_surgery_plan() -> None:
+    """Declarative FinBERT surgery proves ISL [CLS] slicing + 10ms budget fit."""
+    from examples import wasm_finbert_worker as fb
+
+    surgery = fb.build_finbert_surgery_plan(
+        seq_len=14, max_ms=10.0, max_mem_mb=128.0, cls_only_last=True
+    )
+    bp = surgery["budget_plan"]
+    sr = surgery["slice_report"]
+    wf = surgery["waterfall_schedule"]
+    ap = surgery["arena_plan"]
+    assert bp.fits
+    assert bp.est_ms <= 10.0
+    assert bp.est_mem_mb <= 128.0
+    assert sr is not None and sr.verified and sr.flop_reduction_ratio > 0.0
+    assert ap.arena_bytes < ap.naive_scratch_bytes
+    assert wf.partition_fact.status.name == "DECIDED"
+    assert wf.disjoint_fact.status.name == "DECIDED"
+
+
 @pytest.mark.skipif(
     not (HAS_TOOLCHAIN and HAS_NODE),
     reason="Requires wasm32 toolchain and Node.js",

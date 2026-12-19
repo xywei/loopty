@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import struct
 import subprocess
 import tempfile
@@ -46,180 +45,75 @@ import numpy as np
 
 from loopty import (
     Arr,
+    BlockQuant,
     Fin,
     Schedule,
     Scratch,
     WasmModule,
     compile_wasm_module,
+    dims,
+    encoder_stack,
     facts_for,
     kernel,
+    pack_weights,
+    quantize_activations_q8,
     reduce_max,
     reduce_sum,
 )
-from loopty.math import abs as l_abs
-from loopty.math import bit_and, exp, fmax, rint, rshift, sqrt, tanh
+from loopty.math import bit_and, exp, rshift, tanh
 
-#: Quantization block size (GGML Q4_0 / Q8_0).
-QBLOCK = 32
-#: Packed bytes per Q4_0 block.
-Q4_BYTES = 16
+try:
+    from examples.wasm_jev_decision import (
+        Q4_BYTES,
+        QBLOCK,
+        bidirectional_mha,
+        bidirectional_mha_schedule,
+        gelu_quantize_q8,
+        gelu_quantize_q8_schedule,
+        layernorm_quantize_q8,
+        layernorm_quantize_q8_schedule,
+        quantize_q8_0,
+        quantize_q8_vec_sum,
+        quantize_q8_vec_sum_schedule,
+        res_layernorm_quantize_q8,
+        res_layernorm_quantize_q8_schedule,
+        wordpiece_tokenize,
+    )
+    from examples.wasm_jev_decision import (
+        pack_r4 as pack_r4,
+    )
+    from examples.wasm_jev_decision import (
+        quantize_q4_0 as quantize_q4_0,
+    )
+except ImportError:  # executed directly via `python examples/wasm_finbert_worker.py`
+    from wasm_jev_decision import (  # type: ignore[no-redef]
+        Q4_BYTES,
+        QBLOCK,
+        bidirectional_mha,
+        bidirectional_mha_schedule,
+        gelu_quantize_q8,
+        gelu_quantize_q8_schedule,
+        layernorm_quantize_q8,
+        layernorm_quantize_q8_schedule,
+        quantize_q8_0,
+        quantize_q8_vec_sum,
+        quantize_q8_vec_sum_schedule,
+        res_layernorm_quantize_q8,
+        res_layernorm_quantize_q8_schedule,
+        wordpiece_tokenize,
+    )
+    from wasm_jev_decision import (
+        pack_r4 as pack_r4,
+    )
+    from wasm_jev_decision import (
+        quantize_q4_0 as quantize_q4_0,
+    )
+
 #: Sentiment class labels matching ``9mark9/finbert-minilm-sentiment`` id2label.
 SENTIMENT_LABELS = ("negative", "neutral", "positive")
 
 
-# {{{ 1. Formally verified 12-layer FinBERT / MiniLM-L12-H384 kernels
-
-
-@kernel
-def layernorm_quantize_q8(
-    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    weight: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    bias: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    inv_n: np.float32,
-    eps: np.float32,
-    mu: Scratch[Fin[1], np.float32],
-    inv_std: Scratch[Fin[1], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
-    y_out: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    x_scale: Arr[Fin[nb], np.float32],
-    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
-    x_sum: Arr[Fin[nb], np.int32],
-):
-    """Fused LayerNorm + dynamic Q8_0 activation quantization + per-block sum."""
-    for k in mu.dom:
-        mu[k] = reduce_sum(x[b, j] for b in x_scale.dom for j in x.dom[b]) * inv_n
-    for k in inv_std.dom:
-        inv_std[k] = np.float32(1.0) / sqrt(
-            reduce_sum(
-                (x[b, j] - mu[0]) * (x[b, j] - mu[0])
-                for b in x_scale.dom
-                for j in x.dom[b]
-            )
-            * inv_n
-            + eps
-        )
-    for b, j in y_out.dom:
-        y_out[b, j] = (x[b, j] - mu[0]) * inv_std[0] * weight[b, j] + bias[b, j]
-    for b in x_scale.dom:
-        x_scale[b] = fmax(
-            reduce_max(l_abs(y_out[b, j]) for j in y_out.dom[b]) / np.float32(127.0),
-            np.float32(1e-30),
-        )
-    for b in inv_s.dom:
-        inv_s[b] = np.float32(1.0) / x_scale[b]
-    for b, j in x_q.dom:
-        x_q[b, j] = np.int8(0) + rint(y_out[b, j] * inv_s[b])
-    for b in x_sum.dom:
-        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
-
-
-@kernel
-def res_layernorm_quantize_q8(
-    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    delta: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    weight: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    bias: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    inv_n: np.float32,
-    eps: np.float32,
-    res_buf: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
-    mu: Scratch[Fin[1], np.float32],
-    inv_std: Scratch[Fin[1], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
-    y_out: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    x_scale: Arr[Fin[nb], np.float32],
-    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
-    x_sum: Arr[Fin[nb], np.int32],
-):
-    """Fused Post-LN Residual Add + LayerNorm + Q8_0 quantization + int32 sum."""
-    for b, j in res_buf.dom:
-        res_buf[b, j] = x[b, j] + delta[b, j]
-    for k in mu.dom:
-        mu[k] = (
-            reduce_sum(res_buf[b, j] for b in x_scale.dom for j in res_buf.dom[b])
-            * inv_n
-        )
-    for k in inv_std.dom:
-        inv_std[k] = np.float32(1.0) / sqrt(
-            reduce_sum(
-                (res_buf[b, j] - mu[0]) * (res_buf[b, j] - mu[0])
-                for b in x_scale.dom
-                for j in res_buf.dom[b]
-            )
-            * inv_n
-            + eps
-        )
-    for b, j in y_out.dom:
-        y_out[b, j] = (
-            (res_buf[b, j] - mu[0]) * inv_std[0] * weight[b, j] + bias[b, j]
-        )
-    for b in x_scale.dom:
-        x_scale[b] = fmax(
-            reduce_max(l_abs(y_out[b, j]) for j in y_out.dom[b]) / np.float32(127.0),
-            np.float32(1e-30),
-        )
-    for b in inv_s.dom:
-        inv_s[b] = np.float32(1.0) / x_scale[b]
-    for b, j in x_q.dom:
-        x_q[b, j] = np.int8(0) + rint(y_out[b, j] * inv_s[b])
-    for b in x_sum.dom:
-        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
-
-
-@kernel
-def gelu_quantize_q8(
-    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    g_blk: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
-    x_scale: Arr[Fin[nb], np.float32],
-    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
-    x_sum: Arr[Fin[nb], np.int32],
-):
-    """Fused tanh-GELU + dynamic Q8_0 quantization + per-block int32 sum."""
-    for b, j in g_blk.dom:
-        g_blk[b, j] = (
-            np.float32(0.5)
-            * x[b, j]
-            * (
-                np.float32(1.0)
-                + tanh(
-                    np.float32(0.7978845608)
-                    * (x[b, j] + np.float32(0.044715) * x[b, j] * x[b, j] * x[b, j])
-                )
-            )
-        )
-    for b in x_scale.dom:
-        x_scale[b] = fmax(
-            reduce_max(l_abs(g_blk[b, j]) for j in g_blk.dom[b]) / np.float32(127.0),
-            np.float32(1e-30),
-        )
-    for b in inv_s.dom:
-        inv_s[b] = np.float32(1.0) / x_scale[b]
-    for b, j in x_q.dom:
-        x_q[b, j] = np.int8(0) + rint(g_blk[b, j] * inv_s[b])
-    for b in x_sum.dom:
-        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
-
-
-@kernel
-def quantize_q8_vec_sum(
-    x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    x_scale: Arr[Fin[nb], np.float32],
-    x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
-    x_sum: Arr[Fin[nb], np.int32],
-    inv_s: Scratch[Fin[nb], np.float32],
-):
-    """Fused Q8_0 activation quantization + per-block int32 sum."""
-    for b in x_scale.dom:
-        x_scale[b] = fmax(
-            reduce_max(l_abs(x[b, j]) for j in x.dom[b]) / np.float32(127.0),
-            np.float32(1e-30),
-        )
-    for b in inv_s.dom:
-        inv_s[b] = np.float32(1.0) / x_scale[b]
-    for b, j in x_q.dom:
-        x_q[b, j] = np.int8(0) + rint(x[b, j] * inv_s[b])
-    for b in x_sum.dom:
-        x_sum[b] = reduce_sum(np.int32(0) + x_q[b, j] for j in x_q.dom[b])
+# {{{ 1. FinBERT-specific verified kernels (shared BERT kernels from wasm_jev_decision)
 
 
 @kernel
@@ -356,38 +250,6 @@ def q8_q8_gemv_r4_bias(
 
 
 @kernel
-def bidirectional_mha(
-    qkv: Arr[Fin[seq], Fin[3], Fin[nh], Fin[d], np.float32],
-    inv_sqrt_d: np.float32,
-    s: Scratch[Fin[nh], Fin[seq], Fin[seq], np.float32],
-    m_buf: Scratch[Fin[nh], Fin[seq], np.float32],
-    p: Scratch[Fin[nh], Fin[seq], Fin[seq], np.float32],
-    l_buf: Scratch[Fin[nh], Fin[seq], np.float32],
-    out: Arr[Fin[seq], Fin[nh], Fin[d], np.float32],
-):
-    """Bidirectional multi-head self-attention directly on fused ``[seq, 3, nh, d]``."""
-    for h, i, j in s.dom:
-        s[h, i, j] = inv_sqrt_d * reduce_sum(
-            qkv[i, 0, h, e] * qkv[j, 1, h, e] for e in qkv.dom[i, 0, h]
-        )
-    for h, i in m_buf.dom:
-        if s.dom[h, i].size > 0:
-            m_buf[h, i] = reduce_max(s[h, i, j] for j in s.dom[h, i])
-    for h, i, j in p.dom:
-        p[h, i, j] = exp(s[h, i, j] - m_buf[h, i])
-    for h, i in l_buf.dom:
-        if p.dom[h, i].size > 0:
-            l_buf[h, i] = np.float32(1.0) / reduce_sum(p[h, i, j] for j in p.dom[h, i])
-    for h, i in l_buf.dom:
-        for e in out.dom[i, h]:
-            out[i, h, e] = np.float32(0.0)
-    for h, i, j in p.dom:
-        for e in out.dom[i, h]:
-            if p.dom[h, i].size > 0:
-                out[i, h, e] += (p[h, i, j] * l_buf[h, i]) * qkv[j, 2, h, e]
-
-
-@kernel
 def cls_only_mha(
     q0: Arr[Fin[nh], Fin[d], np.float32],
     kv: Arr[Fin[seq], Fin[2], Fin[nh], Fin[d], np.float32],
@@ -459,39 +321,6 @@ def pooler_tanh_classifier(
 
 def build_finbert_schedules() -> list[Schedule]:
     """Build checked ``target='wasm'`` schedules for all 11 FinBERT kernels."""
-    kln = layernorm_quantize_q8
-    s_ln = (
-        Schedule(kln, target="wasm")
-        .fuse(kln.b[2], kln.b[3], kln.b[4], kln.b[5], kln.b[6])
-        .contract(kln.inv_s, lambda b: 0)
-        .vectorize(kln.y_out.j)
-        .vectorize(kln.x_q.j)
-    )
-    krln = res_layernorm_quantize_q8
-    s_rln = (
-        Schedule(krln, target="wasm")
-        .fuse(krln.b[3], krln.b[4], krln.b[5], krln.b[6], krln.b[7])
-        .contract(krln.inv_s, lambda b: 0)
-        .vectorize(krln.res_buf.j)
-        .vectorize(krln.y_out.j)
-        .vectorize(krln.x_q.j)
-    )
-    kg = gelu_quantize_q8
-    s_gelu = (
-        Schedule(kg, target="wasm")
-        .fuse(kg.b[0], kg.b[1], kg.b[2], kg.b[3], kg.b[4])
-        .contract(kg.g_blk, lambda b, j: j)
-        .contract(kg.inv_s, lambda b: 0)
-        .vectorize(kg.g_blk.j)
-        .vectorize(kg.x_q.j)
-    )
-    kq = quantize_q8_vec_sum
-    s_quant = (
-        Schedule(kq, target="wasm")
-        .fuse(kq.b[0], kq.b[1], kq.b[2], kq.b[3])
-        .contract(kq.inv_s, lambda b: 0)
-        .vectorize(kq.x_q.j)
-    )
     kd4 = q4_q8_gemm_dyn_bias
     s_d4 = (
         Schedule(kd4, target="wasm")
@@ -510,18 +339,6 @@ def build_finbert_schedules() -> list[Schedule]:
     s_v4 = Schedule(kv4, target="wasm").unroll(kv4.r[0]).unroll(kv4.r[1])
     kv8 = q8_q8_gemv_r4_bias
     s_v8 = Schedule(kv8, target="wasm").unroll(kv8.r[0]).unroll(kv8.r[1])
-    km = bidirectional_mha
-    s_mha = (
-        Schedule(km, target="wasm")
-        .fuse(km.h[0], km.h[1], km.h[2], km.h[3], km.h[4], km.h[5])
-        .fuse(km.i[0], km.i[1], km.i[2], km.i[3], km.i[4], km.i[5])
-        .contract(km.s, lambda h, i, j: j)
-        .contract(km.m_buf, lambda h, i: 0)
-        .contract(km.p, lambda h, i, j: j)
-        .contract(km.l_buf, lambda h, i: 0)
-        .vectorize(km.p.j)
-        .vectorize(km.e[2])
-    )
     kc = cls_only_mha
     s_cls_mha = (
         Schedule(kc, target="wasm")
@@ -536,15 +353,15 @@ def build_finbert_schedules() -> list[Schedule]:
     kp = pooler_tanh_classifier
     s_pool_cls = Schedule(kp, target="wasm").vectorize(kp.pooled.e)
     return [
-        s_ln,
-        s_rln,
-        s_gelu,
-        s_quant,
+        layernorm_quantize_q8_schedule,
+        res_layernorm_quantize_q8_schedule,
+        gelu_quantize_q8_schedule,
+        quantize_q8_vec_sum_schedule,
         s_d4,
         s_d8,
         s_v4,
         s_v8,
-        s_mha,
+        bidirectional_mha_schedule,
         s_cls_mha,
         s_pool_cls,
     ]
@@ -1002,45 +819,6 @@ TINY_FINBERT_Q8 = FinbertConfig(
 )
 
 
-def quantize_q8_0(w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize ``[m, k]`` float32 weights into Q8_0 (32-element blocks)."""
-    m, k = w.shape
-    nb = k // QBLOCK
-    blocks = w.astype(np.float32).reshape(m, nb, QBLOCK)
-    amax = np.max(np.abs(blocks), axis=-1)
-    scales = np.where(amax > 0.0, amax / np.float32(127.0), np.float32(1.0)).astype(
-        np.float32
-    )
-    q = np.clip(np.round(blocks / scales[:, :, None]), -127, 127).astype(np.int8)
-    return np.ascontiguousarray(q), np.ascontiguousarray(scales)
-
-
-def quantize_q4_0(w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize ``[m, k]`` float32 weights into packed Q4_0 (32-el blocks, +8)."""
-    m, k = w.shape
-    nb = k // QBLOCK
-    blocks = w.astype(np.float32).reshape(m, nb, QBLOCK)
-    amax = np.max(np.abs(blocks), axis=-1)
-    scales = np.where(amax > 0.0, amax / np.float32(7.0), np.float32(1.0)).astype(
-        np.float32
-    )
-    q_signed = np.clip(np.round(blocks / scales[:, :, None]), -8, 7).astype(np.int32)
-    q_u4 = (q_signed + 8).astype(np.uint8)
-    packed = (q_u4[:, :, :Q4_BYTES] | (q_u4[:, :, Q4_BYTES:] << np.uint8(4))).astype(
-        np.uint8
-    )
-    return np.ascontiguousarray(packed), np.ascontiguousarray(scales)
-
-
-def pack_r4(wq: np.ndarray, ws: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Pack ``[m, nb, blk]`` weights into 4-row tiles ``[m // 4, nb, 4, blk]``."""
-    m_rows, nb = ws.shape
-    m4 = m_rows // 4
-    pq = np.ascontiguousarray(wq.reshape(m4, 4, nb, -1).transpose(0, 2, 1, 3))
-    ps = np.ascontiguousarray(ws.reshape(m4, 4, nb).transpose(0, 2, 1))
-    return pq, ps
-
-
 def market_impact_score(probs: np.ndarray) -> dict[str, Any]:
     """Convert ``[P(neg), P(neu), P(pos)]`` into ``-100..+100`` market impact."""
     p_neg, p_neu, p_pos = float(probs[0]), float(probs[1]), float(probs[2])
@@ -1056,58 +834,22 @@ def market_impact_score(probs: np.ndarray) -> dict[str, Any]:
     }
 
 
-def wordpiece_tokenize(
-    text: str, vocab: dict[str, int], max_len: int = 128
-) -> list[int]:
-    """Exact BERT uncased WordPiece tokenizer matching ``tokenizer.json``."""
-    tokens = re.findall(r"[a-z0-9]+|[^\s\w]", text.lower())
-    cls_id = vocab.get("[CLS]", 101)
-    sep_id = vocab.get("[SEP]", 102)
-    unk_id = vocab.get("[UNK]", 100)
-    ids = [cls_id]
-    for tok in tokens:
-        if len(ids) >= max_len - 1:
-            break
-        if tok in vocab:
-            ids.append(vocab[tok])
-            continue
-        start = 0
-        sub_ids: list[int] = []
-        ok = True
-        while start < len(tok):
-            end = len(tok)
-            found = None
-            while start < end:
-                sub = tok[start:end] if start == 0 else "##" + tok[start:end]
-                if sub in vocab:
-                    found = vocab[sub]
-                    break
-                end -= 1
-            if found is None:
-                ok = False
-                break
-            sub_ids.append(found)
-            start = end
-        ids.extend(sub_ids if ok else [unk_id])
-    return ids[: max_len - 1] + [sep_id]
-
-
 def init_random_finbert(cfg: FinbertConfig, seed: int = 19) -> dict[str, Any]:
     """Create a deterministic quantized FinBERT-compatible model for CI tests."""
     rng = np.random.default_rng(seed)
-    qfn = quantize_q4_0 if cfg.quant == "q4" else quantize_q8_0
+    scheme = BlockQuant("Q4_0" if cfg.quant == "q4" else "Q8_0")
 
     def qproj(m_out: int, k_in: int) -> dict[str, np.ndarray]:
         w = (rng.standard_normal((m_out, k_in)) * 0.04).astype(np.float32)
         b = (rng.standard_normal((m_out,)) * 0.01).astype(np.float32)
-        wq, ws = qfn(w)
-        pq, ps = pack_r4(wq, ws)
-        return {"w_fp32": w, "wq": pq, "ws": ps, "b": b}
+        pw = pack_weights(w, scheme)
+        return {"w_fp32": w, "wq": pw.w_q, "ws": pw.w_scale, "b": b}
 
     we = (rng.standard_normal((cfg.vocab_size, cfg.dim)) * 0.05).astype(np.float32)
     we_q, we_s = quantize_q8_0(we)
     pool_w = (rng.standard_normal((cfg.dim, cfg.dim)) * 0.04).astype(np.float32)
-    pool_wq, pool_ws = pack_r4(*quantize_q8_0(pool_w))
+    pool_pw = pack_weights(pool_w, BlockQuant("Q8_0"))
+    pool_wq, pool_ws = pool_pw.w_q, pool_pw.w_scale
     layers = []
     for _ in range(cfg.n_layers):
         layers.append(
@@ -1160,17 +902,17 @@ def load_pretrained_finbert(
         return np.frombuffer(raw[s:e], dtype=np.float32).reshape(info["shape"]).copy()
 
     cfg = FINBERT_MINILM_L12_Q4 if quant == "q4" else FINBERT_MINILM_L12_Q8
-    qfn = quantize_q4_0 if quant == "q4" else quantize_q8_0
+    scheme = BlockQuant("Q4_0" if quant == "q4" else "Q8_0")
 
     def qproj(w: np.ndarray, b: np.ndarray) -> dict[str, np.ndarray]:
-        wq, ws = qfn(w)
-        pq, ps = pack_r4(wq, ws)
-        return {"wq": pq, "ws": ps, "b": b.astype(np.float32)}
+        pw = pack_weights(w, scheme)
+        return {"wq": pw.w_q, "ws": pw.w_scale, "b": b.astype(np.float32)}
 
     we = get_t("bert.embeddings.word_embeddings.weight")
     we_q, we_s = quantize_q8_0(we)
     pool_w = get_t("bert.pooler.dense.weight")
-    pool_wq, pool_ws = pack_r4(*quantize_q8_0(pool_w))
+    pool_pw = pack_weights(pool_w, BlockQuant("Q8_0"))
+    pool_wq, pool_ws = pool_pw.w_q, pool_pw.w_scale
     layers = []
     for li in range(cfg.n_layers):
         p = f"bert.encoder.layer.{li}"
@@ -1242,13 +984,7 @@ def _dequant_packed(proj: dict[str, np.ndarray], quant: str) -> np.ndarray:
 
 
 def _quant_act_np(x: np.ndarray) -> np.ndarray:
-    orig = x.shape
-    blk = x.astype(np.float32).reshape(-1, QBLOCK)
-    sc = np.maximum(
-        np.max(np.abs(blk), axis=-1) / np.float32(127.0), np.float32(1e-30)
-    )
-    q = np.rint(blk / sc[:, None]).astype(np.int8)
-    return (q.astype(np.float32) * sc[:, None]).reshape(orig)
+    return quantize_activations_q8(x, group_size=QBLOCK).dequantize()
 
 
 def _layernorm_np(
@@ -1607,7 +1343,74 @@ def run_finbert_wasm_node(
 # }}}
 
 
-# {{{ 5. CLI showcase
+# {{{ 5. Declarative model-surgery pipeline (encoder_stack + slicing + fit_budget)
+
+
+def build_finbert_surgery_plan(
+    *,
+    cfg: FinbertConfig = FINBERT_MINILM_L12_Q4,
+    seq_len: int = 14,
+    max_ms: float = 10.0,
+    max_mem_mb: float = 128.0,
+    cls_only_last: bool = True,
+    device: str = "wasm_relaxed_simd",
+) -> dict[str, Any]:
+    """Build declarative FinBERT Pipeline with ISL [CLS] slicing + budget plan."""
+    pipe = encoder_stack(
+        "finbert_minilm_l12",
+        n_layers=cfg.n_layers,
+        d_model=cfg.dim,
+        d_ff=cfg.hidden_dim,
+        norm="layernorm",
+        activation="gelu",
+        pre_norm=False,
+        eps=cfg.layer_norm_eps,
+        seq_len=seq_len,
+    )
+    output_demand = {"H_out": {0: (0, 1)}} if cls_only_last else None
+    hints = {"T": seq_len, "n_layers": cfg.n_layers}
+    pruned_pipe, slice_report = (
+        pipe.prune_dead_slices(output_demand, size_hints=hints)
+        if output_demand is not None
+        else (pipe, None)
+    )
+    budget_plan = pipe.fit_budget(
+        max_ms=max_ms,
+        max_mem_mb=max_mem_mb,
+        device=device,
+        output_demand=output_demand,
+        shape_hints=hints,
+    )
+    T, M, K = dims("T M K")
+
+    @kernel
+    def _fp32_linear_bias(
+        W: Arr[M, K, np.float32],
+        X: Arr[T, K, np.float32],
+        bias: Arr[M, np.float32],
+        Y: Arr[T, M, np.float32],
+    ):
+        for t, r in Y.dom:
+            Y[t, r] = bias[r] + reduce_sum(W[r, k] * X[t, k] for k in W.dom[r])
+
+    scheme = BlockQuant("Q4_0" if cfg.quant == "q4" else "Q8_0")
+    q_sched = Schedule(_fp32_linear_bias, target="wasm").quantize("W", scheme)
+    wf_sched = q_sched.tile_waterfall("t", widths=budget_plan.tile_widths)
+    return {
+        "pipeline": pipe,
+        "pruned_pipeline": pruned_pipe,
+        "slice_report": slice_report,
+        "budget_plan": budget_plan,
+        "quantized_schedule": q_sched,
+        "waterfall_schedule": wf_sched,
+        "arena_plan": pipe.plan_arena(sizes={"T": seq_len, "n_layers": cfg.n_layers}),
+    }
+
+
+# }}}
+
+
+# {{{ 6. CLI showcase
 
 
 def main() -> None:
@@ -1633,7 +1436,61 @@ def main() -> None:
         default=30,
         help="Timed V8 iterations per sequence length.",
     )
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help=(
+            "Print declarative Loopty model-surgery plan "
+            "(encoder_stack + prune_dead_slices + fit_budget)."
+        ),
+    )
+    parser.add_argument(
+        "--budget",
+        type=float,
+        default=10.0,
+        help="Latency budget in milliseconds for --plan (default: 10.0).",
+    )
+    parser.add_argument(
+        "--mem-mb",
+        type=float,
+        default=128.0,
+        help="Memory budget in MiB for --plan (default: 128.0).",
+    )
+    parser.add_argument(
+        "--seq-len",
+        type=int,
+        default=14,
+        help="Sequence length for --plan (default: 14).",
+    )
     args = parser.parse_args()
+
+    if args.plan:
+        cfg = FINBERT_MINILM_L12_Q4 if args.quant == "q4" else FINBERT_MINILM_L12_Q8
+        surgery = build_finbert_surgery_plan(
+            cfg=cfg,
+            seq_len=args.seq_len,
+            max_ms=args.budget,
+            max_mem_mb=args.mem_mb,
+            cls_only_last=True,
+        )
+        bp = surgery["budget_plan"]
+        ap = surgery["arena_plan"]
+        sr = surgery["slice_report"]
+        wf = surgery["waterfall_schedule"]
+        print(bp.summary())
+        if sr is not None:
+            print(f"\nISL [CLS]-only slicing: {sr.summary()} (verified={sr.verified})")
+        print(
+            f"Arena liveness coloring: {ap.arena_bytes / 1024:.1f} KiB "
+            f"(naive {ap.naive_scratch_bytes / 1024:.1f} KiB)"
+        )
+        scheme_name = surgery["quantized_schedule"].scheme.scheme
+        print(
+            f"Quantize + tile_waterfall: scheme={scheme_name}, "
+            f"widths={wf.widths}, partition={wf.partition_fact.status.name}, "
+            f"disjoint={wf.disjoint_fact.status.name}"
+        )
+        return
 
     verif = verification_summary()
     print(f"Loopty formal verification (11 FinBERT kernels): {verif}")

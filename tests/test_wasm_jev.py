@@ -80,6 +80,22 @@ def test_jev_wordpiece_and_decision_schema_math() -> None:
     assert out["severity"]["expected_score"] > 0.95
 
 
+def test_jev_declarative_surgery_plan() -> None:
+    """Declarative encoder_stack + fit_budget + quantize + tile_waterfall works."""
+    from examples import wasm_jev_decision as jev
+
+    surgery = jev.build_jev_surgery_plan(seq_len=16, max_ms=10.0, max_mem_mb=128.0)
+    bp = surgery["budget_plan"]
+    wf = surgery["waterfall_schedule"]
+    ap = surgery["arena_plan"]
+    assert bp.fits
+    assert bp.est_ms <= 10.0
+    assert bp.est_mem_mb <= 128.0
+    assert ap.arena_bytes < ap.naive_scratch_bytes
+    assert wf.partition_fact.status.name == "DECIDED"
+    assert wf.disjoint_fact.status.name == "DECIDED"
+
+
 @pytest.mark.skipif(
     not (HAS_TOOLCHAIN and HAS_NODE),
     reason="Requires wasm32 toolchain and Node.js",
