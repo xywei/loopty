@@ -203,13 +203,44 @@ Verified on **real pretrained `sentence-transformers/all-MiniLM-L6-v2` weights**
 
 With a **`9.46 KiB` gzipped** total Cloudflare Worker upload (`28.24 KiB` raw), Loopty executes a complete 6-layer `all-MiniLM-L6-v2` embedding **plus** typed Jev-API `noul`/`choice`/`score` decision in **`7 ms` CPU (`Q4_0`, `T=16`)** or **`9 ms` CPU (`Q8_0`, `T=12`, `0.9996` cosine)** inside a single **Cloudflare Workers Free Plan** HTTP request — with **zero Workers AI neuron charges** and **zero GPU hop**.
 
-Reproduce the showcase, export a deployable Cloudflare Worker, or run the head-to-head showdown:
+## Showcase: 26.5 KB Verified 12-Layer FinBERT (`9mark9/finbert-minilm-sentiment`) in `≤ 10 ms`
+
+[`examples/wasm_finbert_worker.py`](../examples/wasm_finbert_worker.py) pushes twice as deep — compiling a full **33.4M-parameter, 12-layer BERT sequence classifier** (`9mark9/finbert-minilm-sentiment`: `MiniLM-L12-H384`, 97.9% Financial PhraseBank accuracy, `dim=384, hidden=1536, 12 heads, head_dim=32`, Post-LN LayerNorm, GELU, `[CLS]` pooler + `tanh` + 3-class sentiment head) from **11 formally verified Loopty `@kernel`s (`241 ASSUMED, 38 DECIDED, 0 REFUTED`)** into **ONE `27,103`-byte (`26.47 KiB` raw / `8.61 KiB` gzipped) standalone `.wasm` binary** (`2,006` `v128` ops).
+
+Three general-purpose, zero-accuracy-loss optimizations bring full 12-layer FinBERT inside Cloudflare Workers' **10 ms Free Plan CPU cap**:
+
+1. **Auto-fused register-tiled single-weight-pass GEMM** (`loopty_wasm_dot4_u4_i8_32_kbatch` / `loopty_wasm_dot4_i8_32_kbatch` in `loopty.wasm`): hoists 4-row weight loads and nibble unpacking across the inner token loop (`8`-token register tiles + single-pass hoisted loop for `9 <= T <= 15`), eliminating redundant weight passes and token padding.
+2. **Exact `[CLS]`-only Layer 12** (`cls_only_mha` + single-token `gemv_r4_bias`): `BertForSequenceClassification` only consumes token `0` (`[CLS]`) after Layer 12, cutting >75% of Layer 12 FLOPs with **`0.00e+00`** live V8 logit difference (`3.33e-16` in FP32).
+3. **Exact dynamic sequence length**: scores exact headline WordPiece length `T` without fixed `T=16` padding.
+
+Verified on **real pretrained `9mark9/finbert-minilm-sentiment` weights** across 15 live financial news headlines (with market impact score `round(100 * (P(positive) - P(negative)))`):
+
+- **`Q8_0` fidelity vs FP32**: **`15/15 (100.0%)`** class agreement, max probability diff **`0.0047`** (`35.85 MB` weights / `37.19 MB` Wasm memory).
+- **`Q4_0` fidelity vs FP32**: **`13/15 (86.7%)`** class agreement (the 2 flips are borderline neutral/sentiment scores `-5` vs `-3` and `+15` vs `+11`), max probability diff **`0.0934`** (`25.72 MB` weights / `27.06 MB` Wasm memory).
+- **Live headline examples (`Q8_0` / `Q4_0`)**:
+  - `"NVIDIA beats Q4 revenue expectations by 18% and raises full-year guidance sharply."` → **`positive` (`+53` / `+47`)**
+  - `"Regional bank warns of surging commercial real estate defaults and slashes dividend."` → **`negative` (`-42` / `-35`)**
+  - `"US Stocks Surge for Third Day as Confidence in AI Trade Returns"` → **`positive` (`+51` / `+47`)**
+
+### Head-to-Head vs `onnxruntime-web` (12L `MiniLM-L12-H384`) & Live Cloudflare Workers Free Plan
+
+| Engine (`12L, dim=384, hidden=1536`, 33.4M) | `.wasm` Gzip | Cold Start | RAM / Wasm Mem | Node v24 V8 (`T=8 / 12 / 16 / 20`) | Live CF Workers Free Plan (`wrangler tail` `cpuTime`, warm) | CF Free Plan (`≤ 10 ms` CPU, `≤ 128 MB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| **Loopty Gen-4 FinBERT (`Q4_0`, kbatch + `[CLS]`-L12)** | **8.61 KiB** | **~1.5 ms** | **27.1 MB Wasm** | **9.51 / 14.30 / 20.43 / 24.50 ms** | **`T=8`: `9 ms` (`6 ms` marginal) \| `T=12`: `10 ms`** *(T=16: `16 ms`)* | **PASS (`≤ 10 ms`!)** |
+| **Loopty Gen-4 FinBERT (`Q8_0`, 100% FP32 agree)** | **8.61 KiB** | **~1.5 ms** | **37.2 MB Wasm** | **17.02 / 22.11 / 28.00 / 37.83 ms** | **`T=8`: `10 ms`** *(T=12: `15 ms`)* | **PASS (`≤ 10 ms`!)** |
+| Loopty Old Batch-4 Full 12L (`Q4_0`) | 6.24 KiB | ~1.0 ms | 27.1 MB Wasm | 13.09 / 16.40 / 23.19 / 29.21 ms | — | — |
+| `onnxruntime-web` (INT8 Wasm, GEMM-only lower bound) | 3.62 MB | 623.2 ms | 376.2 MB RSS | 18.23 / 23.29 / 30.33 / 41.28 ms | Blocked | **FAIL** *(>3 MB gz, dynamic compile, 376 MB RSS)* |
+| `onnxruntime-web` (FP32 Wasm, GEMM-only lower bound) | 3.62 MB | 712.2 ms | 474.8 MB RSS | 24.90 / 37.92 / 44.23 / 57.70 ms | Blocked | **FAIL** *(>3 MB gz, dynamic compile, 475 MB RSS)* |
+
+Reproduce the showcases, export a deployable Cloudflare Worker, or run the head-to-head showdown:
 
 ```sh
 python examples/wasm_edge_llm.py
 python examples/wasm_edge_llm.py --export-worker /tmp/edge-llm-worker
+python examples/wasm_jev_decision.py
+python examples/wasm_finbert_worker.py
 python examples/bench_wasm_llm.py --deps /tmp/loopty_wasm_bench_deps
-lanky check examples/wasm_edge_llm.py
+lanky check examples/wasm_edge_llm.py examples/wasm_jev_decision.py examples/wasm_finbert_worker.py
 ```
 
 For GPU backends (OpenCL and CUDA), see [GPU schedules and generated code](gpu.md) and [CUDA](cuda.md).
