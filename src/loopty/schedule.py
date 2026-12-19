@@ -16986,6 +16986,46 @@ class Schedule:
 
         return artifact_facts(self, arguments)
 
+    def quantize(
+        self,
+        arg: Any,
+        scheme: Any = "Q8_0",
+        *,
+        name: str | None = None,
+    ) -> Any:
+        """Lower a floating-point weight matrix ``arg`` into a block-quantized schedule.
+
+        Delegates to :func:`loopty.quantize.quantize_kernel`, returning a
+        :class:`~loopty.quantize.QuantizedSchedule` with offline weight packer,
+        dynamic Q8_0 activation quantizer, ISL-proved 4-row packed kernel
+        (``0 REFUTED``), ``dot_isa`` non-overflow proofs, and a ``DECIDED``
+        quantization error-bound fact.
+        """
+        from loopty.quantize import quantize_kernel
+
+        arg_name = arg if isinstance(arg, str) else getattr(arg, "name", str(arg))
+        return quantize_kernel(self, arg_name, scheme, target=self.target, name=name)
+
+    def tile_waterfall(
+        self,
+        loop: Any,
+        widths: Sequence[int] = (8, 4, 1),
+        *,
+        hoist: str | Sequence[str] | None = None,
+        name: str | None = None,
+    ) -> Any:
+        """Decompose ``loop`` into ISL-proved disjoint, exhaustive greedy strips.
+
+        Delegates to :func:`loopty.waterfall.tile_waterfall`, returning a
+        :class:`~loopty.waterfall.WaterfallSchedule` with zero padding waste
+        for arbitrary dynamic trip counts ``T >= 0``.
+        """
+        from loopty.waterfall import tile_waterfall
+
+        return tile_waterfall(
+            self, loop, widths=widths, hoist=hoist, target=self.target, name=name
+        )
+
 
 def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
     """An assumption as isl text, or a ``ValueError`` saying why it cannot be one."""

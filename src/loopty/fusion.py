@@ -823,11 +823,33 @@ def _render_expr(
             clause_s = f" if {rec(node.clause)}" if node.clause is not None else ""
             return f"{fn}({body_s} {' '.join(for_parts)}{clause_s})"
         if isinstance(node, Difference):
-            parts = [rec(c) for c in node.children]
-            if len(parts) == 2:
-                return f"({parts[0]} - {parts[1]})"
-            head = " + ".join(parts[:-1])
-            return f"({head} - {parts[-1]})"
+            head_parts = [rec(c) for c in node.children[:-1]]
+            last = node.children[-1]
+            # Loopty's tracer stores `a - b` as Difference((a, -1 * b)) or
+            # Difference((a, -const)); strip the embedded negation before `-`.
+            if (
+                isinstance(last, prim.Product)
+                and len(last.children) >= 2
+                and isinstance(last.children[0], numbers.Integral)
+                and int(last.children[0]) == -1
+            ):
+                unneg = (
+                    last.children[1]
+                    if len(last.children) == 2
+                    else type(last)(last.children[1:])
+                )
+                last_s = rec(unneg)
+            elif (
+                isinstance(last, numbers.Real)
+                and not isinstance(last, bool)
+                and float(last) < 0
+            ):
+                last_s = _render_dtype_literal(-last)
+            else:
+                last_s = rec(last)
+            if len(head_parts) == 1:
+                return f"({head_parts[0]} - {last_s})"
+            return f"({' + '.join(head_parts)} - {last_s})"
         if isinstance(node, prim.Sum):
             parts: list[str] = []
             for idx_c, c in enumerate(node.children):
