@@ -50,6 +50,8 @@ class PrecisionSpec:
     accuracy_rank: int
     compute_scale: float
     is_quantized: bool = True
+    relaxed_simd_compute_scale: float | None = None
+    stream_scale: float = 1.0
 
 
 #: Calibrated device rooflines (Cloudflare Workers Wasm edge, host CPU, GPU).
@@ -122,28 +124,39 @@ ROOFLINE_PROFILES: dict[str, HardwareRoofline] = {
     ),
 }
 
-#: Weight storage bytes/elem (including block-32 scale overhead) & accuracy rank.
+#: Weight storage bytes/elem (including scale overhead) & accuracy rank.
 PRECISION_SPECS: dict[str, PrecisionSpec] = {
     "FP32": PrecisionSpec(
         name="FP32",
         bytes_per_elem=4.0,
-        accuracy_rank=4,
+        accuracy_rank=5,
         compute_scale=0.45,
         is_quantized=False,
     ),
     "FP16": PrecisionSpec(
         name="FP16",
         bytes_per_elem=2.0,
-        accuracy_rank=3,
+        accuracy_rank=4,
         compute_scale=0.75,
         is_quantized=False,
     ),
     "Q8_0": PrecisionSpec(
         name="Q8_0",
         bytes_per_elem=1.125,  # 32 * 1B + 4B f32 scale / 32
-        accuracy_rank=2,
+        accuracy_rank=3,
         compute_scale=1.0,
         is_quantized=True,
+    ),
+    "W7A8": PrecisionSpec(
+        name="W7A8",
+        bytes_per_elem=1.0,  # 1B uint8 (w_s7 + 64 in [0, 127]) + 1 f32 scale / row
+        accuracy_rank=2,
+        compute_scale=1.35,
+        is_quantized=True,
+        # Zero per-block hsum4 & zero per-block f32 cvt via
+        # i32x4.relaxed_dot_i8x16_i7x16_add_s / VPDPBUSD -> 2.1x throughput
+        relaxed_simd_compute_scale=2.1,
+        stream_scale=1.5,
     ),
     "Q4_0": PrecisionSpec(
         name="Q4_0",
@@ -606,13 +619,21 @@ def _evaluate_candidate(
                 w_bytes_total * cache_reuse + sp.act_bytes_per_call * sp.loop_mult
             )
             eff_bw = (
-                roofline.effective_stream_gb_s
+                roofline.effective_stream_gb_s * pspec.stream_scale
                 if pspec.is_quantized
                 else roofline.dram_bw_gb_s
             )
             mem_ms = stream_bytes / (eff_bw * 1e6)  # GB/s == bytes / ns -> /1e6 for ms
+            comp_scale = (
+                pspec.relaxed_simd_compute_scale
+                if (
+                    roofline.name == "wasm_relaxed_simd"
+                    and pspec.relaxed_simd_compute_scale is not None
+                )
+                else pspec.compute_scale
+            )
             eff_gops = (
-                roofline.peak_gops * pspec.compute_scale * tile_compute_eff
+                roofline.peak_gops * comp_scale * tile_compute_eff
                 if pspec.is_quantized
                 else roofline.peak_gflops * tile_compute_eff
             )
@@ -655,7 +676,7 @@ def fit_budget(
     max_mem_mb: float,
     device: str = "wasm_relaxed_simd",
     shape_hints: Mapping[str, int] | None = None,
-    precision_candidates: Sequence[str] = ("Q8_0", "Q4_0"),
+    precision_candidates: Sequence[str] = ("Q8_0", "W7A8", "Q4_0"),
     output_demand: Mapping[str, Any] | None = None,
 ) -> BudgetPlan:
     """Search Pareto-optimal slicing, mixed precision, and tiling for a budget.

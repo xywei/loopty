@@ -33,7 +33,7 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 
@@ -48,30 +48,39 @@ __all__ = [
     "quantize_layer_map",
 ]
 
-QuantSchemeName = Literal["Q8_0", "Q4_0", "Q4_0_64"]
-_VALID_SCHEMES = frozenset({"Q8_0", "Q4_0", "Q4_0_64"})
+QuantSchemeName = Literal["Q8_0", "Q4_0", "Q4_0_64", "W7A8"]
+_VALID_SCHEMES = frozenset({"Q8_0", "Q4_0", "Q4_0_64", "W7A8"})
 
 
 @dataclass(frozen=True)
 class BlockQuant:
-    """Declarative block-quantization specification for :meth:`Schedule.quantize`.
+    """Declarative quantization specification for :meth:`Schedule.quantize`.
 
     Parameters
     ----------
     scheme:
         ``"Q8_0"`` (8-bit symmetric signed weights, default ``group_size=32``),
         ``"Q4_0"`` (4-bit split-half packed weights with ``-8`` bias, default
-        ``group_size=32``), or ``"Q4_0_64"`` (4-bit split-half packed weights,
-        default ``group_size=64``).
+        ``group_size=32``), ``"Q4_0_64"`` (4-bit split-half packed weights,
+        default ``group_size=64``), or ``"W7A8"`` (zero-``hsum`` per-row
+        symmetric 7-bit weights ``w_s7 in [-64, 63]`` stored shifted as
+        ``uint8`` ``w_u7 = w_s7 + 64 in [0, 127]``, 1 FP32 scale per row,
+        exact ``acc - 64 * sum_x_i32`` bias correction).
     group_size:
         Number of elements sharing one FP32 scale factor (defaults to ``64``
-        for ``"Q4_0_64"`` and ``32`` otherwise).
+        for ``"Q4_0_64"``, ``None`` for per-row ``"W7A8"``, and ``32``
+        otherwise).
     row_tile:
         Row-interleave packing tile along the output dimension ``M`` (default
         ``4`` for 4-row SIMD128 / Relaxed-SIMD register blocking).
     symmetric:
         Symmetric zero-centered quantization (``True`` by default).
     """
+
+    Q8_0: ClassVar[BlockQuant]
+    Q4_0: ClassVar[BlockQuant]
+    Q4_0_64: ClassVar[BlockQuant]
+    W7A8: ClassVar[BlockQuant]
 
     scheme: QuantSchemeName = "Q8_0"
     group_size: int | None = None
@@ -84,22 +93,34 @@ class BlockQuant:
             raise ValueError(
                 f"unknown quantization scheme {self.scheme!r}; expected one of: {valid}"
             )
-        resolved_g = (
-            (64 if self.scheme == "Q4_0_64" else 32)
-            if self.group_size is None
-            else int(self.group_size)
-        )
-        if resolved_g <= 0 or resolved_g % 2 != 0:
-            raise ValueError(
-                f"group_size must be a positive even integer, got {resolved_g}"
+        if self.scheme == "W7A8":
+            resolved_g: int | None = (
+                None if self.group_size is None else int(self.group_size)
             )
+            if resolved_g is not None and (resolved_g <= 0 or resolved_g % 2 != 0):
+                raise ValueError(
+                    f"group_size must be a positive even integer, got {resolved_g}"
+                )
+        else:
+            resolved_g = (
+                (64 if self.scheme == "Q4_0_64" else 32)
+                if self.group_size is None
+                else int(self.group_size)
+            )
+            if resolved_g <= 0 or resolved_g % 2 != 0:
+                raise ValueError(
+                    f"group_size must be a positive even integer, got {resolved_g}"
+                )
         if self.row_tile <= 0:
             raise ValueError(f"row_tile must be positive, got {self.row_tile}")
         object.__setattr__(self, "group_size", resolved_g)
 
     @classmethod
     def from_spec(cls, spec: BlockQuant | str) -> BlockQuant:
-        """Coerce a scheme string (``'Q8_0'``, ``'Q4_0'``, ``'Q4_0_64'``) or object."""
+        """Coerce a scheme string (``'Q8_0'``, ``'Q4_0'``, ``'Q4_0_64'``, ``'W7A8'``).
+
+        Also accepts an existing :class:`BlockQuant` instance.
+        """
         if isinstance(spec, cls):
             return spec
         if isinstance(spec, str):
@@ -114,43 +135,81 @@ class BlockQuant:
         return self.scheme in ("Q4_0", "Q4_0_64")
 
     @property
+    def is_w7a8(self) -> bool:
+        return self.scheme == "W7A8"
+
+    @property
     def weight_bits(self) -> int:
-        return 4 if self.is_q4 else 8
+        if self.is_q4:
+            return 4
+        if self.is_w7a8:
+            return 7
+        return 8
+
+    @property
+    def zero_point_shift(self) -> int:
+        """Unsigned storage offset added to signed quantized weights."""
+        if self.is_q4:
+            return 8
+        if self.is_w7a8:
+            return 64
+        return 0
 
     @property
     def bits_per_weight(self) -> float:
-        """Effective bits per weight including one FP32 scale per ``group_size``."""
+        """Effective bits per weight including FP32 scale overhead."""
+        if self.is_w7a8:
+            # Stored as 1 byte uint8 (w_s7 + 64 in [0, 127]) + 1 FP32 scale/row
+            if self.group_size is None:
+                return 8.0
+            return 8.0 + 32.0 / float(self.group_size)
         assert self.group_size is not None
         return float(self.weight_bits) + 32.0 / float(self.group_size)
 
     @property
     def qmin(self) -> int:
-        return -8 if self.is_q4 else -127
+        if self.is_q4:
+            return -8
+        if self.is_w7a8:
+            return -64
+        return -127
 
     @property
     def qmax(self) -> int:
-        return 7 if self.is_q4 else 127
+        if self.is_q4:
+            return 7
+        if self.is_w7a8:
+            return 63
+        return 127
 
     @property
-    def packed_k_inner(self) -> int:
-        assert self.group_size is not None
+    def packed_k_inner(self) -> int | None:
+        if self.group_size is None:
+            return None
         return self.group_size // 2 if self.is_q4 else self.group_size
 
     @property
     def max_rel_step(self) -> float:
-        """Worst-case per-element rounding error relative to block max."""
+        """Worst-case per-element rounding error relative to block/row max."""
         return 0.5 / float(self.qmax)
+
+
+BlockQuant.Q8_0 = BlockQuant(scheme="Q8_0")
+BlockQuant.Q4_0 = BlockQuant(scheme="Q4_0")
+BlockQuant.Q4_0_64 = BlockQuant(scheme="Q4_0_64")
+BlockQuant.W7A8 = BlockQuant(scheme="W7A8")
 
 
 @dataclass(frozen=True)
 class PackedWeights:
-    """Offline-packed block-quantized weight matrix with scales and ISL layout."""
+    """Offline-packed quantized weight matrix with scales and ISL layout."""
 
     w_q: np.ndarray
     w_scale: np.ndarray
     layout: Any
     scheme: BlockQuant
     orig_shape: tuple[int, int]
+    row_bias_sum: np.ndarray | None = None
 
     @property
     def nbytes(self) -> int:
@@ -158,9 +217,14 @@ class PackedWeights:
 
     def dequantize(self) -> np.ndarray:
         """Dequantize packed weights back to a 2D ``(M, K)`` ``float32`` matrix."""
+        m, k = self.orig_shape
+        if self.scheme.is_w7a8:
+            unpacked_u7 = self.layout.unpack(self.w_q).astype(np.int32)
+            w_s7 = (unpacked_u7 - self.scheme.zero_point_shift).astype(np.float32)
+            scales_1d = self.w_scale.reshape(m).astype(np.float32)
+            return np.ascontiguousarray(w_s7 * scales_1d[:, None], dtype=np.float32)
         assert self.scheme.group_size is not None
         unpacked_int = self.layout.unpack(self.w_q).astype(np.float32)
-        m, k = self.orig_shape
         g = self.scheme.group_size
         # w_scale has shape (m // rt, k // g, rt) -> restore to (m, k // g)
         scales_2d = (
@@ -179,17 +243,24 @@ class PackedWeights:
 
 @dataclass(frozen=True)
 class QuantizedActivations:
-    """Dynamically Q8_0-quantized activations with exact ``int32`` per-block sums."""
+    """Dynamically Q8-quantized activations with exact ``int32`` sums."""
 
     x_q: np.ndarray
     x_scale: np.ndarray
     x_sum: np.ndarray
-    group_size: int
+    group_size: int | None
     orig_shape: tuple[int, ...]
     batched_layout: str = "nb_nt"
+    sum_x_i32: np.ndarray | None = None
 
     def dequantize(self) -> np.ndarray:
         """Dequantize activations back to original FP32 shape."""
+        if self.batched_layout == "per_row_1d":
+            deq = self.x_q.astype(np.float32) * self.x_scale[0]
+            return np.ascontiguousarray(deq.reshape(self.orig_shape), dtype=np.float32)
+        if self.batched_layout == "per_row":
+            deq = self.x_q.astype(np.float32) * self.x_scale[:, None]
+            return np.ascontiguousarray(deq.reshape(self.orig_shape), dtype=np.float32)
         if len(self.orig_shape) == 1:
             deq = self.x_q.astype(np.float32) * self.x_scale[:, None]
             return np.ascontiguousarray(deq.reshape(self.orig_shape), dtype=np.float32)
@@ -207,20 +278,78 @@ class QuantizedActivations:
 def quantize_activations_q8(
     x_fp32: Any,
     *,
-    group_size: int = 32,
+    group_size: int | None = 32,
     batched_layout: Literal["nb_nt", "nt_nb"] = "nb_nt",
 ) -> QuantizedActivations:
-    """Dynamically quantize 1D ``(K,)`` or 2D ``(T, K)`` activations to ``Q8_0``.
+    """Dynamically quantize 1D ``(K,)`` or 2D ``(T, K)`` activations to ``Q8``.
 
-    Computes symmetric per-block ``int8`` values in ``[-127, 127]``, FP32
-    scales, and exact ``int32`` block sums ``x_sum`` used by ``Q4_0`` /
-    ``Q4_0_64`` kernels for the bit-exact ``-8 * x_sum`` offset identity.
+    When ``group_size`` is an integer (e.g. ``32`` or ``64``), computes
+    per-block symmetric ``int8`` values in ``[-127, 127]``, per-block FP32
+    scales, per-block ``int32`` sums ``x_sum`` (for ``Q4_0``), and full-token
+    ``int32`` sums ``sum_x_i32``.
+
+    When ``group_size=None`` (per-token mode for zero-``hsum`` ``W7A8``),
+    computes a single FP32 scale per token, contiguous ``int8`` activations,
+    and exact per-token ``sum_x_i32`` for the bit-exact
+    ``acc - 64 * sum_x_i32`` bias correction.
     """
     arr = np.asarray(x_fp32, dtype=np.float32)
     if arr.ndim not in (1, 2):
         raise ValueError(
             f"quantize_activations_q8 expects a 1D or 2D array, got shape {arr.shape}"
         )
+
+    if group_size is None:
+        if arr.ndim == 1:
+            max_abs = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
+            scale_val = max(max_abs / 127.0, 1e-30)
+            x_scale = np.array([scale_val], dtype=np.float32)
+            x_q = np.clip(
+                np.rint(arr / np.float32(scale_val)), -127.0, 127.0
+            ).astype(np.int8)
+            sum_x = np.array(
+                [int(x_q.astype(np.int32).sum(dtype=np.int32))], dtype=np.int32
+            )
+            return QuantizedActivations(
+                x_q=np.ascontiguousarray(x_q),
+                x_scale=x_scale,
+                x_sum=sum_x,
+                group_size=None,
+                orig_shape=arr.shape,
+                batched_layout="per_row_1d",
+                sum_x_i32=sum_x,
+            )
+
+        t_dim, k_dim = arr.shape
+        if t_dim == 0:
+            empty_sum = np.zeros((0,), dtype=np.int32)
+            return QuantizedActivations(
+                x_q=np.zeros((0, k_dim), dtype=np.int8),
+                x_scale=np.zeros((0,), dtype=np.float32),
+                x_sum=empty_sum,
+                group_size=None,
+                orig_shape=arr.shape,
+                batched_layout="per_row",
+                sum_x_i32=empty_sum,
+            )
+        max_abs_v = np.max(np.abs(arr), axis=-1) if k_dim > 0 else np.zeros(t_dim)
+        x_scale = np.maximum(
+            max_abs_v / np.float32(127.0), np.float32(1e-30)
+        ).astype(np.float32)
+        x_q = np.clip(
+            np.rint(arr / x_scale[:, None]), -127.0, 127.0
+        ).astype(np.int8)
+        sum_x = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+        return QuantizedActivations(
+            x_q=np.ascontiguousarray(x_q),
+            x_scale=np.ascontiguousarray(x_scale),
+            x_sum=np.ascontiguousarray(sum_x),
+            group_size=None,
+            orig_shape=arr.shape,
+            batched_layout="per_row",
+            sum_x_i32=np.ascontiguousarray(sum_x),
+        )
+
     if group_size <= 0:
         raise ValueError(f"group_size must be positive, got {group_size}")
     k = arr.shape[-1]
@@ -240,6 +369,9 @@ def quantize_activations_q8(
         inv_s = (np.float32(1.0) / x_scale)[:, None]
         x_q = np.clip(np.rint(blks * inv_s), -127.0, 127.0).astype(np.int8)
         x_sum = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+        sum_x_i32 = np.array(
+            [int(x_sum.sum(dtype=np.int32))], dtype=np.int32
+        )
         return QuantizedActivations(
             x_q=np.ascontiguousarray(x_q),
             x_scale=np.ascontiguousarray(x_scale),
@@ -247,11 +379,13 @@ def quantize_activations_q8(
             group_size=group_size,
             orig_shape=arr.shape,
             batched_layout="1d",
+            sum_x_i32=sum_x_i32,
         )
 
     t_dim = arr.shape[0]
     blks = arr.reshape(t_dim, nb, group_size)
     if t_dim == 0:
+        empty_tok = np.zeros((0,), dtype=np.int32)
         if batched_layout == "nb_nt":
             return QuantizedActivations(
                 x_q=np.zeros((nb, 0, group_size), dtype=np.int8),
@@ -260,6 +394,7 @@ def quantize_activations_q8(
                 group_size=group_size,
                 orig_shape=arr.shape,
                 batched_layout=batched_layout,
+                sum_x_i32=empty_tok,
             )
         return QuantizedActivations(
             x_q=np.zeros((0, nb, group_size), dtype=np.int8),
@@ -268,6 +403,7 @@ def quantize_activations_q8(
             group_size=group_size,
             orig_shape=arr.shape,
             batched_layout=batched_layout,
+            sum_x_i32=empty_tok,
         )
 
     max_abs = np.max(np.abs(blks), axis=-1)
@@ -277,6 +413,7 @@ def quantize_activations_q8(
     inv_s = (np.float32(1.0) / x_scale)[:, :, None]
     x_q = np.clip(np.rint(blks * inv_s), -127.0, 127.0).astype(np.int8)
     x_sum = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+    sum_x_i32 = np.ascontiguousarray(x_sum.sum(axis=-1, dtype=np.int32))
 
     if batched_layout == "nb_nt":
         x_q = np.ascontiguousarray(x_q.transpose(1, 0, 2))
@@ -298,13 +435,64 @@ def quantize_activations_q8(
         group_size=group_size,
         orig_shape=arr.shape,
         batched_layout=batched_layout,
+        sum_x_i32=sum_x_i32,
     )
+
+
+def _per_row_tile_layout(tile_r: int) -> Any:
+    """Build an ISL-proved ``(M, K) <-> (M // tile_r, tile_r, K)`` layout."""
+    from loopty.layout import LayoutTransform
+
+    class _PerRowTileLayout(LayoutTransform):
+        def __init__(self, rt: int) -> None:
+            self.tile_r = int(rt)
+            isl_map = (
+                f"[M_t, K] -> {{ [r, k] -> [rt, ri, k] : "
+                f"0 <= r < {self.tile_r} * M_t and 0 <= k < K and "
+                f"rt = floor(r / {self.tile_r}) and ri = r mod {self.tile_r} }}"
+            )
+            packed_dom = (
+                f"[M_t, K] -> {{ [rt, ri, k] : "
+                f"0 <= rt < M_t and 0 <= ri < {self.tile_r} and 0 <= k < K }}"
+            )
+            super().__init__(
+                name=f"PerRowTileLayout(tile_r={self.tile_r})",
+                isl_map=isl_map,
+                packed_domain=packed_dom,
+            )
+
+        def pack(self, host_array: Any) -> np.ndarray:
+            arr = np.asarray(host_array)
+            if arr.ndim != 2:
+                raise ValueError(f"expected 2D array, got shape {arr.shape}")
+            m, k = arr.shape
+            if m % self.tile_r != 0:
+                raise ValueError(
+                    f"row count {m} is not divisible by tile_r={self.tile_r}"
+                )
+            return np.ascontiguousarray(
+                arr.reshape(m // self.tile_r, self.tile_r, k)
+            )
+
+        def unpack(self, packed_array: Any) -> np.ndarray:
+            arr = np.asarray(packed_array)
+            if arr.ndim != 3 or arr.shape[1] != self.tile_r:
+                raise ValueError(
+                    f"expected 3D packed array (*, {self.tile_r}, K), "
+                    f"got shape {arr.shape}"
+                )
+            m_t, rt, k = arr.shape
+            return np.ascontiguousarray(arr.reshape(m_t * rt, k))
+
+    return _PerRowTileLayout(tile_r)
 
 
 def _layout_for_scheme(scheme: BlockQuant) -> Any:
     """Build the ISL-proved :mod:`loopty.layout` transform for ``scheme``."""
     from loopty.layout import Int4, QuantBlockLayout, RowBlockLayout
 
+    if scheme.is_w7a8:
+        return _per_row_tile_layout(scheme.row_tile)
     assert scheme.group_size is not None
     if scheme.is_q4:
         return QuantBlockLayout(
@@ -326,18 +514,61 @@ def pack_weights(
 ) -> PackedWeights:
     """Offline-quantize and pack a 2D FP32 weight matrix ``(M, K)``.
 
-    Uses ISL-proved :class:`~loopty.layout.RowBlockLayout` (``Q8_0``) or
-    :class:`~loopty.layout.QuantBlockLayout` with :data:`~loopty.layout.Int4`
-    split-half packing (``Q4_0`` / ``Q4_0_64``). Guarantees every element obeys
-    ``|W - dequant(W)| <= scale / 2``.
+    Supports:
+    - ``Q8_0``: ISL-proved :class:`~loopty.layout.RowBlockLayout` (block-32 ``int8``)
+    - ``Q4_0`` / ``Q4_0_64``: :class:`~loopty.layout.QuantBlockLayout` with
+      :data:`~loopty.layout.Int4` split-half packing
+    - ``W7A8``: per-row symmetric 7-bit weights ``w_s7 in [-64, 63]`` stored
+      shifted as ``uint8`` ``w_u7 = w_s7 + 64 in [0, 127]`` with 1 FP32 scale
+      per output row (zero per-block ``hsum`` overhead)
+
+    Guarantees every element obeys ``|W - dequant(W)| <= scale / 2``.
     """
     bq = BlockQuant.from_spec(scheme)
-    assert bq.group_size is not None
     arr = np.asarray(w_fp32, dtype=np.float32)
     if arr.ndim != 2:
         raise ValueError(f"pack_weights expects a 2D array, got shape {arr.shape}")
     m, k = arr.shape
     rt = bq.row_tile
+
+    if bq.is_w7a8:
+        if m % rt != 0 or k <= 0:
+            raise ValueError(
+                f"weight shape {arr.shape} must have M divisible by "
+                f"row_tile={rt} and K > 0"
+            )
+        if bq.group_size is not None and k % bq.group_size != 0:
+            raise ValueError(
+                f"weight K={k} must be divisible by group_size={bq.group_size}"
+            )
+        m_tiles = m // rt
+        max_abs = np.max(np.abs(arr), axis=-1)
+        scales_1d = np.maximum(
+            max_abs / np.float32(bq.qmax), np.float32(1e-30)
+        ).astype(np.float32)
+        w_s7 = np.clip(
+            np.rint(arr / scales_1d[:, None]), float(bq.qmin), float(bq.qmax)
+        ).astype(np.int8)
+        w_u7 = (w_s7.astype(np.int16) + bq.zero_point_shift).astype(np.uint8)
+        layout = _layout_for_scheme(bq)
+        w_q = layout.pack(w_u7)
+        w_scale = np.ascontiguousarray(
+            scales_1d.reshape(m_tiles, rt), dtype=np.float32
+        )
+        row_bias_sum = np.ascontiguousarray(
+            w_s7.astype(np.int32).sum(axis=-1, dtype=np.int32).reshape(m_tiles, rt),
+            dtype=np.int32,
+        )
+        return PackedWeights(
+            w_q=w_q,
+            w_scale=w_scale,
+            layout=layout,
+            scheme=bq,
+            orig_shape=(m, k),
+            row_bias_sum=row_bias_sum,
+        )
+
+    assert bq.group_size is not None
     g = bq.group_size
     if m % rt != 0 or k % g != 0:
         raise ValueError(
@@ -566,20 +797,82 @@ def _synthesize_quantized_source(
     fn_name: str,
 ) -> str:
     """Emit a verified 4-row-packed quantized Loopty ``@kernel`` source."""
-    assert scheme.group_size is not None
     rt = scheme.row_tile
-    g = scheme.group_size
-    half = g // 2
-    is_q4 = scheme.is_q4
-    wq_name = "w_q4" if is_q4 else "w_q"
-    wq_dtype = "np.uint8" if is_q4 else "np.int8"
-    wq_inner = half if is_q4 else g
     has_bias = pattern.bias_name is not None
     bias_param = (
         f"    {pattern.bias_name}: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
         if has_bias
         else ""
     )
+
+    if scheme.is_w7a8:
+        # Zero-hsum per-row W7A8: single full-K int32 dot + exact -64 * sum_x_i32
+        shift = scheme.zero_point_shift
+        if not pattern.is_batched:
+            bias_prefix = f"{pattern.bias_name}[t, r] + " if has_bias else ""
+            return (
+                f"@kernel\n"
+                f"def {fn_name}(\n"
+                f"    w_u7: Arr[Fin[m_t], Fin[{rt}], Fin[k], np.uint8],\n"
+                f"    w_scale: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
+                f"{bias_param}"
+                f"    x_q: Arr[Fin[k], np.int8],\n"
+                f"    x_scale: np.float32,\n"
+                f"    sum_x_i32: np.int32,\n"
+                f"    {pattern.out_name}: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
+                f"):\n"
+                f"    for t in {pattern.out_name}.dom:\n"
+                f"        for r in {pattern.out_name}.dom[t]:\n"
+                f"            {pattern.out_name}[t, r] = {bias_prefix}(\n"
+                f"                w_scale[t, r]\n"
+                f"                * x_scale\n"
+                f"                * (\n"
+                f"                    reduce_sum(\n"
+                f"                        (np.int32(0) + w_u7[t, r, j])\n"
+                f"                        * (np.int32(0) + x_q[j])\n"
+                f"                        for j in w_u7.dom[t, r]\n"
+                f"                    )\n"
+                f"                    - np.int32({shift}) * sum_x_i32\n"
+                f"                )\n"
+                f"            )"
+            )
+
+        bias_prefix = f"{pattern.bias_name}[mt, r] + " if has_bias else ""
+        return (
+            f"@kernel\n"
+            f"def {fn_name}(\n"
+            f"    w_u7: Arr[Fin[m_t], Fin[{rt}], Fin[k], np.uint8],\n"
+            f"    w_scale: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
+            f"{bias_param}"
+            f"    x_q: Arr[Fin[nt], Fin[k], np.int8],\n"
+            f"    x_scale: Arr[Fin[nt], np.float32],\n"
+            f"    sum_x_i32: Arr[Fin[nt], np.int32],\n"
+            f"    {pattern.out_name}: Arr[Fin[nt], Fin[m_t], Fin[{rt}], np.float32],\n"
+            f"):\n"
+            f"    for t in {pattern.out_name}.dom:\n"
+            f"        for mt in {pattern.out_name}.dom[t]:\n"
+            f"            for r in {pattern.out_name}.dom[t, mt]:\n"
+            f"                {pattern.out_name}[t, mt, r] = {bias_prefix}(\n"
+            f"                    w_scale[mt, r]\n"
+            f"                    * x_scale[t]\n"
+            f"                    * (\n"
+            f"                        reduce_sum(\n"
+            f"                            (np.int32(0) + w_u7[mt, r, j])\n"
+            f"                            * (np.int32(0) + x_q[t, j])\n"
+            f"                            for j in w_u7.dom[mt, r]\n"
+            f"                        )\n"
+            f"                        - np.int32({shift}) * sum_x_i32[t]\n"
+            f"                    )\n"
+            f"                )"
+        )
+
+    assert scheme.group_size is not None
+    g = scheme.group_size
+    half = g // 2
+    is_q4 = scheme.is_q4
+    wq_name = "w_q4" if is_q4 else "w_q"
+    wq_dtype = "np.uint8" if is_q4 else "np.int8"
+    wq_inner = half if is_q4 else g
 
     if not pattern.is_batched:
         # 1D GEMV: matches q4_q8_gemv_r4_bias / q8_q8_gemv_r4_bias
@@ -756,7 +1049,9 @@ class QuantizedSchedule:
         *,
         batched_layout: Literal["nb_nt", "nt_nb"] = "nb_nt",
     ) -> QuantizedActivations:
-        """Dynamically quantize activations ``(K,)`` or ``(T, K)`` to ``Q8_0``."""
+        """Dynamically quantize activations ``(K,)`` or ``(T, K)`` to ``Q8``."""
+        if self.scheme.is_w7a8:
+            return quantize_activations_q8(x_fp32, group_size=None)
         assert self.scheme.group_size is not None
         return quantize_activations_q8(
             x_fp32,
@@ -779,15 +1074,34 @@ class QuantizedSchedule:
         m, _k = packed.orig_shape
         rt = self.scheme.row_tile
         m_t = m // rt
-        wq_key = "w_q4" if self.scheme.is_q4 else "w_q"
-        kwargs: dict[str, Any] = {
-            wq_key: packed.w_q,
-            "w_scale": packed.w_scale,
-            "x_q": qact.x_q,
-            "x_scale": qact.x_scale,
-        }
-        if self.scheme.is_q4:
-            kwargs["x_sum"] = qact.x_sum
+        if self.scheme.is_w7a8:
+            sum_x = qact.sum_x_i32 if qact.sum_x_i32 is not None else qact.x_sum
+            if self.is_batched:
+                kwargs: dict[str, Any] = {
+                    "w_u7": packed.w_q,
+                    "w_scale": packed.w_scale,
+                    "x_q": qact.x_q,
+                    "x_scale": qact.x_scale,
+                    "sum_x_i32": sum_x,
+                }
+            else:
+                kwargs = {
+                    "w_u7": packed.w_q,
+                    "w_scale": packed.w_scale,
+                    "x_q": qact.x_q,
+                    "x_scale": np.float32(qact.x_scale.reshape(-1)[0]),
+                    "sum_x_i32": np.int32(sum_x.reshape(-1)[0]),
+                }
+        else:
+            wq_key = "w_q4" if self.scheme.is_q4 else "w_q"
+            kwargs = {
+                wq_key: packed.w_q,
+                "w_scale": packed.w_scale,
+                "x_q": qact.x_q,
+                "x_scale": qact.x_scale,
+            }
+            if self.scheme.is_q4:
+                kwargs["x_sum"] = qact.x_sum
         if self.has_bias:
             assert self.bias_name is not None
             if bias is None:
@@ -924,7 +1238,6 @@ def quantize_kernel(
     from loopty.schedule import IllegalCast, Schedule
 
     bq = BlockQuant.from_spec(scheme)
-    assert bq.group_size is not None
 
     if isinstance(kernel_or_sched, Schedule):
         orig_kernel = getattr(kernel_or_sched, "_source", kernel_or_sched)
@@ -947,6 +1260,7 @@ def quantize_kernel(
 
     # 2. Formal dot_isa range & non-overflow proof gate
     if bq.is_q4:
+        assert bq.group_size is not None
         dot_isa_name = "wasm_relaxed_simd"
         dot_spec = DotSpec(
             lhs_range=(-127, 127),
@@ -959,7 +1273,22 @@ def quantize_kernel(
             batch_rows=bq.row_tile,
             name=f"{term.name}_{bq.scheme.lower()}",
         )
+    elif bq.is_w7a8:
+        dot_isa_name = "wasm_relaxed_simd"
+        dot_spec = DotSpec(
+            lhs_range=(-127, 127),
+            rhs_range=(0, 127),
+            block_len=bq.group_size if bq.group_size is not None else 4096,
+            acc_bits=32,
+            isa=dot_isa_name,
+            relaxed_dot_mode="i32x4",
+            packed_nibble=False,
+            nibble_bias=bq.zero_point_shift,
+            batch_rows=bq.row_tile,
+            name=f"{term.name}_{bq.scheme.lower()}",
+        )
     else:
+        assert bq.group_size is not None
         dot_isa_name = "wasm_simd128"
         dot_spec = DotSpec(
             lhs_range=(-127, 127),
@@ -996,15 +1325,19 @@ def quantize_kernel(
         )
 
     # 4. Transparent quantization error-bound Fact
+    granularity = (
+        "per-row" if bq.group_size is None else f"group_size={bq.group_size}"
+    )
     error_bound_fact = Fact(
         id=fact_id("quant-error-bound", q_name, detail=f"{arg}:{bq.scheme}"),
         kind="quant-error-bound",
         statement=(
             f"per-element quantization error of {arg} under {bq.scheme} "
-            f"(group_size={bq.group_size}, row_tile={bq.row_tile}, "
+            f"({granularity}, row_tile={bq.row_tile}, "
             f"bits_per_weight={bq.bits_per_weight:.2f}) is bounded by "
             f"|W - dequant(W)| <= scale / 2 "
-            f"(max relative step {bq.max_rel_step:.6f} of block max)"
+            f"(max relative step {bq.max_rel_step:.6f} of "
+            f"{'row' if bq.group_size is None else 'block'} max)"
         ),
         status=Status.DECIDED,
         decided_by="interval-arithmetic",
@@ -1018,6 +1351,7 @@ def quantize_kernel(
             "bits_per_weight": bq.bits_per_weight,
             "qmin": bq.qmin,
             "qmax": bq.qmax,
+            "zero_point_shift": bq.zero_point_shift,
             "max_step_error": "scale / 2",
             "max_rel_step": bq.max_rel_step,
         },

@@ -680,4 +680,67 @@ def test_standalone_block_helpers_compose_custom_pipeline() -> None:
     assert "self_attn_v_proj" in rep.preserved_stages
 
 
+def test_fit_budget_discovers_w7a8_on_t30_wasm_relaxed_simd() -> None:
+    """On a T=30 encoder with tight 10 ms budget, fit_budget discovers W7A8."""
+    pipe = encoder_stack(
+        "finviz_t30_11l",
+        n_layers=11,
+        d_model=512,
+        d_ff=2048,
+        seq_len=30,
+        norm="layernorm",
+        activation="gelu",
+        pre_norm=False,
+    )
+
+    # Compare single-precision baselines at T=30 on wasm_relaxed_simd
+    plan_q8 = fit_budget(
+        pipe,
+        max_ms=100.0,
+        max_mem_mb=128.0,
+        device="wasm_relaxed_simd",
+        precision_candidates=("Q8_0",),
+    )
+    plan_q4 = fit_budget(
+        pipe,
+        max_ms=100.0,
+        max_mem_mb=128.0,
+        device="wasm_relaxed_simd",
+        precision_candidates=("Q4_0",),
+    )
+    plan_w7 = fit_budget(
+        pipe,
+        max_ms=100.0,
+        max_mem_mb=128.0,
+        device="wasm_relaxed_simd",
+        precision_candidates=("w7a8",),
+    )
+    # W7A8 is ~2.1x faster than Q8_0, faster than Q4_0, and smaller than Q8_0
+    assert plan_w7.est_ms < plan_q8.est_ms / 1.9
+    assert plan_w7.est_ms < plan_q4.est_ms
+    assert plan_w7.est_mem_mb < plan_q8.est_mem_mb
+
+    # At max_ms=10.0 on wasm_relaxed_simd, neither Q8_0 nor Q4_0 fits,
+    # so default fit_budget automatically discovers W7A8!
+    assert plan_q8.est_ms > 10.0
+    assert plan_q4.est_ms > 10.0
+    assert plan_w7.est_ms <= 10.0
+
+    plan_auto = fit_budget(
+        pipe,
+        max_ms=10.0,
+        max_mem_mb=128.0,
+        device="wasm_relaxed_simd",
+    )
+    assert plan_auto.fits is True
+    assert plan_auto.est_ms <= 10.0
+    weighted_precs = {
+        row["precision"]
+        for row in plan_auto.stage_breakdown
+        if row["weight_mb"] > 0.0
+    }
+    assert weighted_precs == {"W7A8"}
+    assert "W7A8" in plan_auto.summary()
+
+
 # }}}
