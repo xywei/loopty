@@ -13,7 +13,9 @@ from typing import Any
 #: Where each public name lives.
 _NAMES = {
     "CudaTarget": "loopty.cuda.target",
+    "cp_async_preamble": "loopty.cuda.target",
     "detect_cuda_arch": "loopty.cuda.target",
+    "vector_load_preamble": "loopty.cuda.target",
     "Collective": "loopty.cuda.collectives",
     "Operand": "loopty.cuda.collectives",
     "collective": "loopty.cuda.collectives",

@@ -83,11 +83,81 @@ def _half_type_headers(preamble_info: Any) -> Any:
         yield ("00_loopty_cuda_bf16", "#include <cuda_bf16.h>")
 
 
+def vector_load_preamble() -> tuple[str, str]:
+    """CUDA 128-bit aligned global vector load helpers (``float4`` / ``uint4``)."""
+    return (
+        "03_loopty_cuda_vec_load",
+        "__device__ __forceinline__ float4 _loopty_ldg_f4(const float *p)\n"
+        "{ return *reinterpret_cast<const float4 *>(p); }\n"
+        "__device__ __forceinline__ uint4 _loopty_ldg_u4(const void *p)\n"
+        "{ return *reinterpret_cast<const uint4 *>(p); }",
+    )
+
+
+def cp_async_preamble() -> tuple[str, str]:
+    """CUDA ``sm_80+`` ``cp.async.cg.shared.global`` double-buffer prefetch helpers."""
+    return (
+        "04_loopty_cuda_cp_async",
+        "#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)\n"
+        "__device__ __forceinline__ void _loopty_cp_async_cg_16(\n"
+        "    void *smem_ptr, const void *gmem_ptr)\n"
+        "{\n"
+        "    unsigned smem_addr = static_cast<unsigned>(\n"
+        "        __cvta_generic_to_shared(smem_ptr));\n"
+        '    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\\n"\n'
+        '                 :: "r"(smem_addr), "l"(gmem_ptr));\n'
+        "}\n"
+        "__device__ __forceinline__ void _loopty_cp_async_commit_group()\n"
+        '{ asm volatile("cp.async.commit_group;\\n" ::: "memory"); }\n'
+        "template <int N>\n"
+        "__device__ __forceinline__ void _loopty_cp_async_wait_group()\n"
+        '{ asm volatile("cp.async.wait_group %0;\\n" :: "n"(N) : "memory"); }\n'
+        "__device__ __forceinline__ void _loopty_cp_async_wait_all()\n"
+        '{ asm volatile("cp.async.wait_all;\\n" ::: "memory"); }\n'
+        "#else\n"
+        "__device__ __forceinline__ void _loopty_cp_async_cg_16(\n"
+        "    void *smem_ptr, const void *gmem_ptr)\n"
+        "{\n"
+        "    *reinterpret_cast<uint4 *>(smem_ptr) =\n"
+        "        *reinterpret_cast<const uint4 *>(gmem_ptr);\n"
+        "}\n"
+        "__device__ __forceinline__ void _loopty_cp_async_commit_group() {}\n"
+        "template <int N>\n"
+        "__device__ __forceinline__ void _loopty_cp_async_wait_group() {}\n"
+        "__device__ __forceinline__ void _loopty_cp_async_wait_all() {}\n"
+        "#endif",
+    )
+
+
+def _vector_load_preamble_gen(preamble_info: Any) -> Any:
+    seen = {
+        getattr(f, "name", "")
+        for f in getattr(preamble_info, "seen_functions", ())
+    }
+    if "_loopty_ldg_f4" in seen or "_loopty_ldg_u4" in seen:
+        yield vector_load_preamble()
+
+
+def _cp_async_preamble_gen(preamble_info: Any) -> Any:
+    seen = {
+        getattr(f, "name", "")
+        for f in getattr(preamble_info, "seen_functions", ())
+    }
+    if any(name.startswith("_loopty_cp_async_") for name in seen):
+        yield cp_async_preamble()
+
+
 class _CudaCode(CUDACASTBuilder):
     """loopy's CUDA kernel code, with half headers and warp-shuffle helpers."""
 
     def preamble_generators(self) -> Any:
-        return [*super().preamble_generators(), _half_type_headers, _shfl_xor_preamble]
+        return [
+            *super().preamble_generators(),
+            _half_type_headers,
+            _shfl_xor_preamble,
+            _vector_load_preamble_gen,
+            _cp_async_preamble_gen,
+        ]
 
 
 def _format_compute_cap(major: int, minor: int) -> str:
