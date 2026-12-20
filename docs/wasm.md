@@ -243,4 +243,6 @@ python examples/bench_wasm_llm.py --deps /tmp/loopty_wasm_bench_deps
 lanky check examples/wasm_edge_llm.py examples/wasm_jev_decision.py examples/wasm_finbert_worker.py
 ```
 
+For a step-by-step walkthrough building a zero-glue WebAssembly Relaxed-SIMD transformer classifier—and the full 6-layer `MiniLM-L6` FinBERT edge case study in [TapePulse](https://github.com/xywei/tape-pulse) (`13.73 KiB` gz `.wasm`, `0` lines of C, `6–9 ms` CPU on Cloudflare Workers Free Plan)—see [Step 7. Compiling a transformer classifier to WebAssembly](step-7.md).
+
 For GPU backends (OpenCL and CUDA), see [GPU schedules and generated code](gpu.md) and [CUDA](cuda.md).

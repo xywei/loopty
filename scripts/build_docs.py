@@ -47,6 +47,7 @@ GROUPS = {
         "step-4": "4. Optical transmission",
         "step-5": "5. Audio matching",
         "step-6": "6. Separable GPU transforms",
+        "step-7": "7. Transformer classifier in Wasm",
     },
     "Explore": {
         "elements": "Elements ↗",
