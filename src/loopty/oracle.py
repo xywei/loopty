@@ -40,9 +40,24 @@ from typing import Any
 import islpy as isl
 from lanky.ledger import Fact, Status
 
+from loopty._isl_fastpaths import (
+    ENV_ISL_FASTPATHS,
+    cache_tier4_result,
+    clear_oracle_fastpath_cache,
+    fast_is_bijection_on,
+    fast_is_bijective,
+    fast_is_empty,
+    fast_is_monotone,
+    fast_is_subset,
+    fastpaths_enabled,
+    oracle_fastpath_stats,
+    record_tier_hit,
+    reset_oracle_fastpath_stats,
+)
 from loopty._isl_quota import IslQuotaExceeded, isl_quota
 
 __all__ = [
+    "ENV_ISL_FASTPATHS",
     "TRUST_CLASS",
     "AtSizes",
     "Bijective",
@@ -53,13 +68,17 @@ __all__ = [
     "Monotone",
     "Subset",
     "Verdict",
+    "clear_oracle_fastpath_cache",
     "decide",
+    "fastpaths_enabled",
     "is_bijection_on",
     "is_bijective",
     "is_empty",
     "is_monotone",
     "is_subset",
     "label_witness",
+    "oracle_fastpath_stats",
+    "reset_oracle_fastpath_stats",
     "reuse_decisions",
     "sample_pair",
     "sample_parameters",
@@ -311,8 +330,15 @@ def _reusable(check):
 @_reusable
 def is_empty(a_set: isl.Set | isl.Map) -> bool:
     """Is the set (or map) empty? The base question every other one reduces to."""
+    fast = fast_is_empty(a_set)
+    if fast is not None:
+        record_tier_hit(fast.tier)
+        return fast.value
     with isl_quota(a_set.get_ctx(), label="oracle.is_empty", objects=(a_set,)):
-        return bool(a_set.is_empty())
+        result = bool(a_set.is_empty())
+    record_tier_hit("tier4_isl")
+    cache_tier4_result("empty", result, a_set)
+    return result
 
 
 @_reusable
@@ -324,15 +350,32 @@ def is_subset(small: isl.Set, large: isl.Set) -> Verdict:
     access reaches and the array does not.
     """
     try:
+        fast = fast_is_subset(small, large)
+        if fast is not None:
+            if fast.value:
+                record_tier_hit(fast.tier)
+                return Verdict(True, None, "subset")
+            if fast.witness is not None:
+                record_tier_hit(fast.tier)
+                point = fast.witness
+                return Verdict(
+                    False,
+                    point,
+                    f"point {point} is in the first set but not in the second",
+                    {},
+                )
         with isl_quota(
             small.get_ctx(), label="oracle.is_subset", objects=(small, large)
         ):
             outside = small.subtract(large)
             if outside.is_empty():
+                record_tier_hit("tier4_isl")
+                cache_tier4_result("subset", True, small, large)
                 return Verdict(True, None, "subset")
             point, parameters = _witness(outside)
     except IslQuotaExceeded as exc:
         return _unproved_verdict(exc)
+    record_tier_hit("tier4_isl")
     at = _at_text(parameters)
     return Verdict(
         False,
@@ -353,16 +396,21 @@ def is_bijective(a_map: isl.Map) -> Verdict:
     to two places.
     """
     try:
-        with isl_quota(
-            a_map.get_ctx(), label="oracle.is_bijective", objects=(a_map,)
-        ):
+        fast = fast_is_bijective(a_map)
+        if fast is not None and fast.value:
+            record_tier_hit(fast.tier)
+            return Verdict(True, None, "bijective")
+        with isl_quota(a_map.get_ctx(), label="oracle.is_bijective", objects=(a_map,)):
             if a_map.is_bijective():
+                record_tier_hit("tier4_isl")
+                cache_tier4_result("bijective", True, a_map)
                 return Verdict(True, None, "bijective")
             if not a_map.is_injective():
                 collisions = a_map.apply_range(a_map.reverse()).subtract(
                     _identity_like(a_map)
                 )
                 pair, parameters = _witness(collisions)
+                record_tier_hit("tier4_isl")
                 return Verdict(
                     False,
                     pair,
@@ -377,6 +425,7 @@ def is_bijective(a_map: isl.Map) -> Verdict:
                 _identity_like(inverse)
             )
             pair, parameters = _witness(splits)
+            record_tier_hit("tier4_isl")
             return Verdict(
                 False,
                 pair,
@@ -401,19 +450,27 @@ def is_bijection_on(a_map: isl.Map, domain: isl.Set) -> Verdict:
     first failure is the point the map misses.
     """
     try:
+        fast = fast_is_bijection_on(a_map, domain)
+        if fast is not None and fast.value:
+            record_tier_hit(fast.tier)
+            return Verdict(True, None, "bijective")
         with isl_quota(
             a_map.get_ctx(), label="oracle.is_bijection_on", objects=(a_map, domain)
         ):
             missing = domain.subtract(a_map.domain())
             if not missing.is_empty():
                 point, parameters = _witness(missing)
+                record_tier_hit("tier4_isl")
                 return Verdict(
                     False,
                     point,
                     f"not total: instance {point} has no image{_at_text(parameters)}",
                     parameters,
                 )
-            return is_bijective(a_map.intersect_domain(domain))
+            verdict = is_bijective(a_map.intersect_domain(domain))
+            if verdict.ok:
+                cache_tier4_result("bijection_on", True, a_map, domain)
+            return verdict
     except IslQuotaExceeded as exc:
         return _unproved_verdict(exc)
 
@@ -439,17 +496,31 @@ def is_monotone(schedule: isl.Map, deps: isl.Map) -> Verdict:
     axis is a separate question, which :mod:`loopty.schedule` asks.
     """
     try:
+        fast = fast_is_monotone(schedule, deps)
+        if fast is not None and fast.value:
+            record_tier_hit(fast.tier)
+            detail = (
+                "no dependences to violate"
+                if deps.plain_is_empty()
+                else "schedule is monotone on the dependences"
+            )
+            return Verdict(True, None, detail)
         with isl_quota(
             schedule.get_ctx(), label="oracle.is_monotone", objects=(schedule, deps)
         ):
+            orig_deps = deps
             deps = deps.subtract(_identity_like(deps))
             if deps.is_empty():
+                record_tier_hit("tier4_isl")
+                cache_tier4_result("monotone", True, schedule, orig_deps)
                 return Verdict(True, None, "no dependences to violate")
 
             timed = deps.apply_domain(schedule).apply_range(schedule)
             before = isl.Map.lex_lt(timed.get_space().domain())
             violating_times = timed.subtract(before)
             if violating_times.is_empty():
+                record_tier_hit("tier4_isl")
+                cache_tier4_result("monotone", True, schedule, orig_deps)
                 return Verdict(True, None, "schedule is monotone on the dependences")
 
             inverse = schedule.reverse()
@@ -462,6 +533,7 @@ def is_monotone(schedule: isl.Map, deps: isl.Map) -> Verdict:
             pair, parameters = _witness(sampled)
     except IslQuotaExceeded as exc:
         return _unproved_verdict(exc)
+    record_tier_hit("tier4_isl")
     return Verdict(
         False,
         pair,
