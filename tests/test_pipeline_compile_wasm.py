@@ -26,7 +26,6 @@ from loopty.pipeline import (
     BufferSpec,
     DynamicDimHook,
     LoopStage,
-    ScratchBuffer,
     SliceRef,
     Stage,
     WasmArenaLayout,
@@ -138,23 +137,16 @@ def _make_three_stage_pipeline() -> Pipeline:
             "alpha": BufferSpec("alpha", dtype=np.float32, is_scalar=True),
         },
         outputs={"out": BufferSpec("out", shape=("N",), dtype=np.float32)},
-        scratch={
-            "t1": ScratchBuffer("t1", shape=("N",), dtype=np.float32),
-            "t2": ScratchBuffer("t2", shape=("N",), dtype=np.float32),
-        },
     )
 
 
 def _make_deep_chain_pipeline(n_stages: int = 5) -> Pipeline:
-    """Sequential chain with non-overlapping scratch buffers for reuse tests."""
+    """Sequential chain with non-overlapping internal buffers for reuse tests."""
     stages = []
-    scratch: dict[str, ScratchBuffer] = {}
     prev = "x"
     for i in range(n_stages):
         is_last = i == n_stages - 1
         dst = "out" if is_last else f"s{i}"
-        if not is_last:
-            scratch[dst] = ScratchBuffer(dst, shape=("N",), dtype=np.float32)
         stages.append(
             Stage(
                 relu_1d if i % 2 == 1 else add_bias_1d,
@@ -175,7 +167,6 @@ def _make_deep_chain_pipeline(n_stages: int = 5) -> Pipeline:
             "bias": BufferSpec("bias", shape=("N",), dtype=np.float32),
         },
         outputs={"out": BufferSpec("out", shape=("N",), dtype=np.float32)},
-        scratch=scratch,
     )
 
 
@@ -185,14 +176,11 @@ def _make_unrolled_mlp_pipeline(n_layers: int = 4, d: int = 8) -> Pipeline:
     inputs: dict[str, BufferSpec] = {
         "x": BufferSpec("x", shape=(d,), dtype=np.float32),
     }
-    scratch: dict[str, ScratchBuffer] = {}
     prev = "x"
     for i in range(n_layers):
         inputs[f"w_{i}"] = BufferSpec(f"w_{i}", shape=(d, d), dtype=np.float32)
         inputs[f"bias_{i}"] = BufferSpec(f"bias_{i}", shape=(d,), dtype=np.float32)
         dst = "out" if i == n_layers - 1 else f"h_{i}"
-        if dst != "out":
-            scratch[dst] = ScratchBuffer(dst, shape=(d,), dtype=np.float32)
         stages.append(
             Stage(
                 linear_bias_relu_1d,
@@ -206,7 +194,6 @@ def _make_unrolled_mlp_pipeline(n_layers: int = 4, d: int = 8) -> Pipeline:
         stages,
         inputs=inputs,
         outputs={"out": BufferSpec("out", shape=(d,), dtype=np.float32)},
-        scratch=scratch,
         size_hints={"D": d},
     )
 
@@ -604,7 +591,6 @@ def test_emit_driver_dynamic_dim_hook_for_token_pruning() -> None:
         ],
         inputs={"H_in": BufferSpec("H_in", shape=("T", "D"), dtype=np.float32)},
         outputs={"H_out": BufferSpec("H_out", shape=("T", "D"), dtype=np.float32)},
-        scratch={"mid": ScratchBuffer("mid", shape=("T", "D"), dtype=np.float32)},
         size_hints={"T": 8, "D": 4},
     )
     hook = DynamicDimHook(
@@ -839,7 +825,6 @@ def test_compile_wasm_dynamic_dim_hook_live_v8() -> None:
         ],
         inputs={"H_in": BufferSpec("H_in", shape=("T", "D"), dtype=np.float32)},
         outputs={"H_out": BufferSpec("H_out", shape=("T", "D"), dtype=np.float32)},
-        scratch={"mid": ScratchBuffer("mid", shape=("T", "D"), dtype=np.float32)},
         size_hints={"T": 8, "D": 4},
     )
     hook = DynamicDimHook(
@@ -911,10 +896,6 @@ def test_compile_wasm_explicit_pointer_abi_and_loop_stage_live_v8() -> None:
             "b_all": BufferSpec("b_all", shape=(n_layers, d), dtype=np.float32),
         },
         outputs={"out": BufferSpec("out", shape=(d,), dtype=np.float32)},
-        scratch={
-            "cur": ScratchBuffer("cur", shape=(d,), dtype=np.float32),
-            "nxt": ScratchBuffer("nxt", shape=(d,), dtype=np.float32),
-        },
         size_hints={"D": d, "N": d},
     )
     mod = pipe.compile_wasm(entry_name="run_loop_explicit", weight_table_arg=False)

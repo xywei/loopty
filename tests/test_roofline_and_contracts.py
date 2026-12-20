@@ -398,7 +398,6 @@ def test_suggest_optimizations_pipeline_intermediate_fusion() -> None:
         ],
         inputs=("x",),
         outputs=("out",),
-        scratch=("tmp", "tmp2"),
         size_hints={"N": 256, "D": 64, "E": 512},
     )
 
