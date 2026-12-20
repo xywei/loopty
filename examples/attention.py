@@ -655,26 +655,91 @@ def flash_decoding_splitk(
     return sr, plan
 
 
+def recommended_splitk_parts(
+    *,
+    batch: int,
+    n_kv_heads: int,
+    group: int = 1,
+    gqa_tile: int = 1,
+    n_kv: int = 65536,
+    B_c: int = 8,
+    target_ctas: int = 16384,
+    max_parts: int = 256,
+) -> int:
+    """Return a power-of-two Split-K ``parts`` count that keeps Hopper saturated.
+
+    Accounts for GQA head-group packing (``gqa_tile`` query heads per CTA):
+    fewer head blocks per batch/KV-head automatically scale ``parts`` up so
+    total CTAs stay near ``target_ctas`` while keeping >= 4 ``B_c`` tiles per
+    partition.
+    """
+    if gqa_tile < 1 or group % gqa_tile != 0:
+        raise ValueError(
+            f"gqa_tile={gqa_tile} must be a positive divisor of group={group}"
+        )
+    head_blocks = max(1, batch * n_kv_heads * (group // gqa_tile))
+    needed = max(4, (target_ctas + head_blocks - 1) // head_blocks)
+    # Round up to a power of two for balanced Split-K reductions.
+    parts = 1 << (needed - 1).bit_length()
+    max_by_nk = max(1, n_kv // max(1, B_c * 4))
+    cap = min(max_parts, max_by_nk)
+    if cap < 1:
+        return 1
+    cap_pow2 = 1 << (cap.bit_length() - 1)
+    return min(parts, cap_pow2)
+
+
+def _select_gqa_tile(group: int, d: int, max_wg: int, gqa_tile: int | None) -> int:
+    """Select a legal divisor of ``group`` keeping ``d * gqa_tile <= max_wg``."""
+    if group < 1:
+        raise ValueError(f"group must be >= 1, got {group}")
+    if gqa_tile is not None:
+        if gqa_tile < 1 or group % gqa_tile != 0:
+            raise ValueError(
+                f"gqa_tile={gqa_tile} must be a positive divisor of group={group}"
+            )
+        if d * gqa_tile > max_wg:
+            raise ValueError(
+                f"d * gqa_tile = {d * gqa_tile} exceeds max_wg={max_wg}"
+            )
+        return gqa_tile
+    best = 1
+    for cand in range(2, group + 1):
+        if group % cand == 0 and d * cand <= max_wg:
+            best = cand
+    return best
+
+
 def flash_decoding_splitk_gen8(
     attention=decode,
     *,
     B_c: int = 8,
-    parts: int = 4,
+    parts: int | None = None,
     d: int = 64,
     vec_width: int = 4,
     k_unroll: int = 4,
     group: int = GROUP,
-    max_wg: int = 512,
+    gqa_tile: int | None = None,
+    max_wg: int = 256,
+    batch: int | None = None,
+    n_kv_heads: int | None = None,
+    n_kv: int | None = None,
     target: str = "cuda",
     exactness: str = "approx",
 ):
     """Gen-8 Split-K FlashDecoding with 128-bit vector loads & K_UNROLL register tiling.
 
     Combines CUDA warp-shuffle ``parallel_reduce(s.e, axis=0, width=d)``
-    (``__shfl_xor_sync``), GQA head-group KV sharing (``h.inner -> l.1``),
-    multi-token KV register unrolling (``s.j.inner`` split by ``k_unroll`` and
-    unrolled), 128-bit ``float4``/``vload4`` vectorized load lowering, and
-    vector-unrolled Phase 2 merge (``o.e`` split by ``vec_width``).
+    (``__shfl_xor_sync``), bounded GQA head-group KV sharing (``h.inner -> l.1``
+    with ``gqa_tile`` dividing ``group`` and ``d * gqa_tile <= max_wg``,
+    defaulting ``max_wg=256`` to avoid 512-thread register/barrier cliffs on
+    Hopper), multi-token KV register unrolling (``s.j.inner`` split by
+    ``k_unroll`` and unrolled), 128-bit ``float4``/``vload4`` vectorized load
+    lowering, and vector-unrolled Phase 2 merge (``o.e`` split by ``vec_width``).
+
+    When ``parts`` is ``None``, automatically scales ``parts`` up for GQA
+    using :func:`recommended_splitk_parts` (if ``batch``/``n_kv_heads``/``n_kv``
+    are supplied) or ``4 * gqa_tile`` otherwise so Hopper stays saturated.
     """
     from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
 
@@ -682,7 +747,22 @@ def flash_decoding_splitk_gen8(
         raise ValueError(f"d={d} must be divisible by vec_width={vec_width}")
     if d < 2 or (d & (d - 1)) != 0:
         raise ValueError(f"d={d} must be a power of two >= 2 for warp reduction")
-    use_gqa = group >= 2 and (d * group <= max_wg)
+    eff_gqa_tile = _select_gqa_tile(group, d, max_wg, gqa_tile)
+    use_gqa = eff_gqa_tile >= 2
+    if parts is None:
+        if batch is not None and n_kv_heads is not None and n_kv is not None:
+            eff_parts = recommended_splitk_parts(
+                batch=batch,
+                n_kv_heads=n_kv_heads,
+                group=group,
+                gqa_tile=eff_gqa_tile,
+                n_kv=n_kv,
+                B_c=B_c,
+            )
+        else:
+            eff_parts = max(4, 4 * eff_gqa_tile)
+    else:
+        eff_parts = parts
     unr_j = k_unroll >= 2 and B_c % k_unroll == 0 and B_c >= k_unroll
 
     sr = (
@@ -697,7 +777,7 @@ def flash_decoding_splitk_gen8(
             rescale="alpha",
             dtype=np.float32,
         )
-        .split_reduce(attention.o.j.outer, parts=parts)
+        .split_reduce(attention.o.j.outer, parts=eff_parts)
     )
 
     def sched_stage1(ps: Schedule) -> Schedule:
@@ -705,7 +785,7 @@ def flash_decoding_splitk_gen8(
             ps.assume(attention.d == d)
             .fuse(attention.s.i, ps.m_part.i)
             .split(attention.s.j, B_c)
-            .split(attention.s.j.outer, parts)
+            .split(attention.s.j.outer, eff_parts)
             .interchange(
                 attention.s.j.outer.inner, attention.s.j.outer.outer
             )
@@ -713,9 +793,9 @@ def flash_decoding_splitk_gen8(
             .fuse(attention.s.j.outer.outer, ps.m_part.q)
         )
         if use_gqa:
-            s1 = s1.split(ps.m_part.h, group).contract(
+            s1 = s1.split(ps.m_part.h, eff_gqa_tile).contract(
                 attention.s,
-                lambda b, h, i, j: (h % group, j % B_c),
+                lambda b, h, i, j: (h % eff_gqa_tile, j % B_c),
                 memory="local",
             )
         else:
@@ -778,7 +858,7 @@ def flash_attention_2_wmma_cuda(
     B_r: int = 16,
     B_c: int = 16,
     d: int = 64,
-    group: int = GROUP,
+    group: int | None = None,
     dtype: str = "float16",
     use_cp_async: bool = True,
     arch: str = "sm_90a",
@@ -787,18 +867,27 @@ def flash_attention_2_wmma_cuda(
 
     Verifies the streaming + online-softmax derivation obligations on
     ``Schedule(attention, target=f"cuda:{arch}")`` (0 ``REFUTED`` facts), then
-    lowers ``Q @ K^T`` (16x16x16 WMMA) -> online softmax (``exp2f``) ->
-    ``P @ V`` (16x16x16 WMMA) into one fused CUDA kernel with 128-bit
-    ``float4`` loads and guarded ``sm_80+`` ``cp.async.cg.shared.global``
+    inspects the kernel's ISL score domain (default-deny: ``dense``,
+    ``causal: j <= i``, or ``sliding_window: i - W < j <= i``; any other
+    ``Where`` predicate raises ``ValueError``) and lowers ``Q @ K^T``
+    (16x16x16 WMMA) -> masked online softmax (``exp2f``) -> ``P @ V``
+    (16x16x16 WMMA) into one fused CUDA kernel with KV tile skipping, 128-bit
+    ``float4`` loads, and guarded ``sm_80+`` ``cp.async.cg.shared.global``
     double-buffered KV staging.
     """
-    from loopty.backend import lower_cuda_fused_wmma_stages
+    from loopty.backend import (
+        _classify_fused_attention_domain,
+        lower_cuda_fused_wmma_stages,
+    )
 
     if B_r != 16 or B_c != 16:
         raise ValueError("WMMA fused attention tile currently requires B_r=16, B_c=16")
+    base = Schedule(attention, target=f"cuda:{arch}")
+    # Fail fast on unsupported Where masks or GQA group mismatches before
+    # running the streaming/online-softmax ISL derivation.
+    _classify_fused_attention_domain(base._code.default_entrypoint, group=group)
     verified = (
-        Schedule(attention, target=f"cuda:{arch}")
-        .split(attention.o.j, B_c)
+        base.split(attention.o.j, B_c)
         .running(attention.o.j.outer, keep=("O", "l"))
         .offset(
             attention.s,

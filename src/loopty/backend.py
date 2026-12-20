@@ -915,23 +915,296 @@ def lower_cuda_cp_async(
     )
 
 
+def _infer_gqa_group_from_isl(
+    nh_expr: str,
+    nkv_expr: str,
+    param_names: Sequence[str],
+    group: int | None,
+) -> int:
+    """Validate or infer the positive integer GQA head ratio ``nh / nkv`` via ISL."""
+    param_str = ", ".join(param_names)
+    pos_conds = " and ".join(f"{pn} >= 1" for pn in param_names) or "1 = 1"
+    h_actual = isl.Set(
+        f"[{param_str}] -> {{ [_h] : {pos_conds} and 0 <= _h < {nh_expr} }}"
+    )
+    if group is not None:
+        if not isinstance(group, int) or isinstance(group, bool) or group < 1:
+            raise ValueError(f"GQA group must be a positive integer, got {group!r}")
+        h_expected = isl.Set(
+            f"[{param_str}] -> {{ [_h] : {pos_conds} and "
+            f"0 <= _h < {group} * ({nkv_expr}) }}"
+        )
+        if not h_actual.is_equal(h_expected):
+            raise ValueError(
+                f"GQA group={group} does not match kernel head shapes "
+                f"q.shape[1]={nh_expr}, k.shape[1]={nkv_expr}"
+            )
+        return group
+
+    for cand in range(1, 129):
+        h_expected = isl.Set(
+            f"[{param_str}] -> {{ [_h] : {pos_conds} and "
+            f"0 <= _h < {cand} * ({nkv_expr}) }}"
+        )
+        if h_actual.is_equal(h_expected):
+            return cand
+    raise ValueError(
+        f"cannot infer positive integer GQA group from q.shape[1]={nh_expr} "
+        f"and k.shape[1]={nkv_expr}"
+    )
+
+
+def _classify_fused_attention_domain(
+    entry: Any,
+    *,
+    group: int | None,
+) -> tuple[str, int | None, int, dict[str, Any]]:
+    """Strictly classify a fused WMMA attention kernel's ``s`` domain via ISL.
+
+    Default-deny: returns ``(mask, window, resolved_group, shapes)`` ONLY when
+    the ISL domain of ``s[b, h, i, j]`` is mathematically equal (``is_equal``)
+    to one of the three supported attention masks:
+
+    * ``("dense", None)`` — ``0 <= i < n, 0 <= j < n``
+    * ``("causal", None)`` — ``0 <= i < n, 0 <= j <= i``
+    * ``("sliding_window", W)`` — ``0 <= i < n, i - W < j <= i`` (``W >= 1``)
+
+    Any other ``Where`` predicate, extra runtime guard predicate, non-square
+    sequence length, or mismatched GQA ratio raises ``ValueError``.
+    """
+    from loopty.isl_reading import declining
+
+    args_by_name = {a.name: a for a in entry.args}
+    for req in ("q", "k", "v", "sink", "o"):
+        if req not in args_by_name:
+            raise ValueError(
+                f"lower_cuda_fused_wmma_stages requires kernel argument {req!r}"
+            )
+    q_arg = args_by_name["q"]
+    k_arg = args_by_name["k"]
+    v_arg = args_by_name["v"]
+    o_arg = args_by_name["o"]
+    sink_arg = args_by_name["sink"]
+    for name, arg, rank in (
+        ("q", q_arg, 4),
+        ("k", k_arg, 4),
+        ("v", v_arg, 4),
+        ("o", o_arg, 4),
+        ("sink", sink_arg, 1),
+    ):
+        if arg.shape is None or len(arg.shape) != rank:
+            raise ValueError(
+                f"lower_cuda_fused_wmma_stages requires rank-{rank} array {name!r}, "
+                f"got shape {arg.shape!r}"
+            )
+
+    nb_expr = str(q_arg.shape[0])
+    nh_expr = str(q_arg.shape[1])
+    nkv_expr = str(k_arg.shape[1])
+    n_expr = str(q_arg.shape[2])
+    d_expr = str(q_arg.shape[3])
+
+    if (
+        str(k_arg.shape[0]) != nb_expr
+        or str(v_arg.shape[0]) != nb_expr
+        or str(o_arg.shape[0]) != nb_expr
+    ):
+        raise ValueError("q, k, v, o must share batch dimension")
+    if (
+        str(k_arg.shape[2]) != n_expr
+        or str(v_arg.shape[2]) != n_expr
+        or str(o_arg.shape[2]) != n_expr
+    ):
+        raise ValueError(
+            "lower_cuda_fused_wmma_stages requires square prefill sequence "
+            f"dimensions (q={q_arg.shape[2]}, k={k_arg.shape[2]}, "
+            f"v={v_arg.shape[2]}, o={o_arg.shape[2]})"
+        )
+    if (
+        str(k_arg.shape[3]) != d_expr
+        or str(v_arg.shape[3]) != d_expr
+        or str(o_arg.shape[3]) != d_expr
+    ):
+        raise ValueError("q, k, v, o must share head dimension")
+    if str(v_arg.shape[1]) != nkv_expr:
+        raise ValueError(
+            f"k and v must share KV head dimension ({nkv_expr} vs {v_arg.shape[1]})"
+        )
+    if str(o_arg.shape[1]) != nh_expr or str(sink_arg.shape[0]) != nh_expr:
+        raise ValueError(
+            f"q, o, and sink must share query head dimension "
+            f"(q={nh_expr}, o={o_arg.shape[1]}, sink={sink_arg.shape[0]})"
+        )
+
+    s_insns = [
+        insn for insn in entry.instructions if "s" in insn.assignee_var_names()
+    ]
+    if len(s_insns) != 1:
+        raise ValueError(
+            "lower_cuda_fused_wmma_stages requires exactly one score instruction "
+            f"writing 's', found {len(s_insns)}"
+        )
+    s_insn = s_insns[0]
+    if s_insn.predicates:
+        preds = ", ".join(sorted(str(pr) for pr in s_insn.predicates))
+        raise ValueError(
+            f"lower_cuda_fused_wmma_stages refuses unsupported runtime "
+            f"predicate(s) on score instruction 's': {preds}"
+        )
+    assignee = getattr(s_insn, "assignee", None)
+    if (
+        not isinstance(assignee, p.Subscript)
+        or not isinstance(assignee.aggregate, p.Variable)
+        or assignee.aggregate.name != "s"
+        or len(assignee.index_tuple) != 4
+        or not all(isinstance(idx, p.Variable) for idx in assignee.index_tuple)
+    ):
+        raise ValueError(
+            "lower_cuda_fused_wmma_stages requires score assignment "
+            f"s[b, h, i, j], got {assignee!r}"
+        )
+    b_name, h_name, i_name, j_name = (idx.name for idx in assignee.index_tuple)
+    if s_insn.within_inames != frozenset({b_name, h_name, i_name, j_name}):
+        raise ValueError(
+            "lower_cuda_fused_wmma_stages requires score instruction 's' to "
+            f"iterate over ({b_name}, {h_name}, {i_name}, {j_name}), got "
+            f"{sorted(s_insn.within_inames)}"
+        )
+
+    with declining():
+        s_dom = entry.get_inames_domain(s_insn.within_inames)
+        s_set = (
+            isl.Set.from_basic_set(s_dom)
+            if isinstance(s_dom, isl.BasicSet)
+            else s_dom
+        )
+        dim_names = [
+            s_set.get_dim_name(isl.dim_type.set, idx)
+            for idx in range(s_set.dim(isl.dim_type.set))
+        ]
+        param_names = [
+            s_set.get_dim_name(isl.dim_type.param, idx)
+            for idx in range(s_set.dim(isl.dim_type.param))
+        ]
+        if set(dim_names) != {b_name, h_name, i_name, j_name} or len(dim_names) != 4:
+            raise ValueError(
+                f"unexpected ISL domain dimensions for 's': {dim_names!r}"
+            )
+
+        resolved_group = _infer_gqa_group_from_isl(
+            nh_expr, nkv_expr, param_names, group
+        )
+
+        param_str = ", ".join(param_names)
+        dim_str = ", ".join(dim_names)
+        pos_conds = " and ".join(f"{pn} >= 1" for pn in param_names) or "1 = 1"
+
+        pos_ctx = isl.Set(
+            f"[{param_str}] -> {{ [{dim_str}] : {pos_conds} }}"
+        )
+        actual = s_set.intersect(pos_ctx)
+        dense_set = isl.Set(
+            f"[{param_str}] -> {{ [{dim_str}] : {pos_conds} and "
+            f"0 <= {b_name} < {nb_expr} and "
+            f"0 <= {h_name} < {nh_expr} and "
+            f"0 <= {i_name} < {n_expr} and "
+            f"0 <= {j_name} < {n_expr} }}"
+        )
+
+        shapes = {
+            "nb": nb_expr,
+            "nh": nh_expr,
+            "nkv": nkv_expr,
+            "n": n_expr,
+            "d": d_expr,
+            "params": tuple(param_names),
+        }
+
+        if actual.is_equal(dense_set):
+            return ("dense", None, resolved_group, shapes)
+
+        causal_set = dense_set.intersect(
+            isl.Set(
+                f"[{param_str}] -> {{ [{dim_str}] : {j_name} <= {i_name} }}"
+            )
+        )
+        if actual.is_equal(causal_set):
+            return ("causal", None, resolved_group, shapes)
+
+        bsets = actual.get_basic_sets()
+        if len(bsets) == 1:
+            b_idx = dim_names.index(b_name)
+            h_idx = dim_names.index(h_name)
+            i_idx = dim_names.index(i_name)
+            j_idx = dim_names.index(j_name)
+            n_params = len(param_names)
+            cand_windows: set[int] = set()
+            for c in bsets[0].get_constraints():
+                n_divs = c.dim(isl.dim_type.div)
+                if any(
+                    c.get_coefficient_val(isl.dim_type.div, d_i).to_python() != 0
+                    for d_i in range(n_divs)
+                ):
+                    continue
+                if any(
+                    c.get_coefficient_val(isl.dim_type.param, p_i).to_python() != 0
+                    for p_i in range(n_params)
+                ):
+                    continue
+                if (
+                    c.get_coefficient_val(isl.dim_type.set, b_idx).to_python() != 0
+                    or c.get_coefficient_val(isl.dim_type.set, h_idx).to_python() != 0
+                ):
+                    continue
+                ci = c.get_coefficient_val(isl.dim_type.set, i_idx).to_python()
+                cj = c.get_coefficient_val(isl.dim_type.set, j_idx).to_python()
+                cc = c.get_constant_val().to_python()
+                if not c.is_equality():
+                    if ci == -1 and cj == 1 and cc >= 0:
+                        cand_windows.add(cc + 1)
+                elif (ci == -1 and cj == 1 and cc == 0) or (
+                    ci == 1 and cj == -1 and cc == 0
+                ):
+                    cand_windows.add(1)
+
+            for w_cand in sorted(cand_windows):
+                win_set = dense_set.intersect(
+                    isl.Set(
+                        f"[{param_str}] -> {{ [{dim_str}] : "
+                        f"{i_name} - {w_cand} < {j_name} and "
+                        f"{j_name} <= {i_name} }}"
+                    )
+                )
+                if actual.is_equal(win_set):
+                    return ("sliding_window", w_cand, resolved_group, shapes)
+
+    raise ValueError(
+        "lower_cuda_fused_wmma_stages only supports dense, causal (j <= i), "
+        "or causal sliding-window (i - W < j <= i) attention score domains; "
+        f"refusing unsupported score domain: {s_dom}"
+    )
+
+
 def lower_cuda_fused_wmma_stages(
     sched: Any,
     *,
     head_dim: int = 64,
-    group: int = 2,
+    group: int | None = None,
     dtype: str = "float16",
     use_cp_async: bool = True,
 ) -> Any:
     """Lower a verified CUDA streaming online-softmax schedule to fused WMMA.
 
     Validates that ``sched`` targets CUDA with a compatible SM arch, has 0
-    non-derivation refuted obligations, and lowers its verified streaming body
-    into a single fused Tensor-Core kernel (``Q@K^T`` WMMA -> online softmax
-    ``exp2f`` -> ``P@V`` WMMA) with 128-bit ``float4`` loads and optional
-    ``sm_80+`` ``cp.async.cg.shared.global`` double-buffered staging.
+    non-derivation refuted obligations, and strictly verifies via ISL set
+    equality that the kernel's score domain matches one of the three explicitly
+    supported attention masks (``dense``, ``causal: j <= i``, or
+    ``sliding_window: i - W < j <= i``), refusing any other ``Where``
+    constraint loudly. Lowers its verified streaming body into a single fused
+    Tensor-Core kernel (``Q@K^T`` WMMA -> masked online softmax ``exp2f`` ->
+    ``P@V`` WMMA) with 128-bit ``float4`` loads, KV tile skipping, and
+    optional ``sm_80+`` ``cp.async.cg.shared.global`` double-buffered staging.
     """
-    import islpy as isl
     import numpy as np
     from loopy.kernel.data import CInstruction, GroupInameTag, Iname, LocalInameTag
 
@@ -959,34 +1232,53 @@ def lower_cuda_fused_wmma_stages(
         )
 
     entry = t_unit.default_entrypoint
-    fn_suffix = "f16" if dtype == "float16" else "bf16"
-    fn_name = f"_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}"
-    preamble = wmma_fused_attention_preamble(
-        dtype=dtype, head_dim=head_dim, use_cp_async=use_cp_async
+    mask, window, resolved_group, shapes = _classify_fused_attention_domain(
+        entry, group=group
     )
 
-    # Use actual Q-head count multiplier (group * nkv) directly from argument shape.
-    q_arg = next((a for a in entry.args if a.name == "q"), None)
-    if q_arg is not None and len(q_arg.shape) == 4:
-        nh_expr = str(q_arg.shape[1])
-    else:
-        nh_expr = f"{group} * nkv"
+    fn_suffix = "f16" if dtype == "float16" else "bf16"
+    mask_tag = f"win{window}" if mask == "sliding_window" else mask
+    fn_name = f"_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}_{mask_tag}"
+    preamble = wmma_fused_attention_preamble(
+        dtype=dtype,
+        head_dim=head_dim,
+        use_cp_async=use_cp_async,
+        mask=mask,
+        window=window,
+    )
+
+    nb_expr = shapes["nb"]
+    nh_expr = shapes["nh"]
+    nkv_expr = shapes["nkv"]
+    n_expr = shapes["n"]
+    d_expr = shapes["d"]
     c_code = (
-        f"const int _kv_h = wmma_h / {group};\n"
-        f"const int _q_off = ((wmma_b * ({nh_expr}) + wmma_h) * n "
-        f"+ wmma_i_blk * 16) * d;\n"
-        f"const int _kv_off = (wmma_b * nkv + _kv_h) * n * d;\n"
+        f"const int _kv_h = wmma_h / {resolved_group};\n"
+        f"const int _q_row_base = wmma_i_blk * 16;\n"
+        f"const int _q_off = ((wmma_b * ({nh_expr}) + wmma_h) * {n_expr} "
+        f"+ _q_row_base) * {d_expr};\n"
+        f"const int _kv_off = (wmma_b * ({nkv_expr}) + _kv_h) * {n_expr} * {d_expr};\n"
         f"{fn_name}(o + _q_off, q + _q_off, k + _kv_off, v + _kv_off, "
-        f"sink[wmma_h], scale, n, wmma_lane);"
+        f"sink[wmma_h], scale, {n_expr}, _q_row_base, wmma_lane);"
     )
 
     with declining():
+        dom_params = list(shapes["params"])
+        for sym in (nb_expr, nkv_expr, n_expr, d_expr):
+            if sym.isidentifier() and sym not in dom_params:
+                dom_params.append(sym)
+        dom_param_str = ", ".join(dom_params)
         dom = isl.BasicSet(
-            f"[nb, nkv, n, d] -> {{ [wmma_b, wmma_h, wmma_i_blk, wmma_lane] : "
-            f"0 <= wmma_b < nb and 0 <= wmma_h < {group} * nkv and "
-            f"0 <= wmma_i_blk and 16 * wmma_i_blk < n and "
+            f"[{dom_param_str}] -> {{ "
+            f"[wmma_b, wmma_h, wmma_i_blk, wmma_lane] : "
+            f"0 <= wmma_b < {nb_expr} and 0 <= wmma_h < {nh_expr} and "
+            f"0 <= wmma_i_blk and 16 * wmma_i_blk < {n_expr} and "
             f"0 <= wmma_lane < 32 }}"
         )
+        read_vars = {"q", "k", "v", "sink", "scale"}
+        for sym in (n_expr, nkv_expr, d_expr):
+            if sym.isidentifier():
+                read_vars.add(sym)
         insn = CInstruction(
             iname_exprs=(
                 ("wmma_b", p.Variable("wmma_b")),
@@ -995,7 +1287,7 @@ def lower_cuda_fused_wmma_stages(
                 ("wmma_lane", p.Variable("wmma_lane")),
             ),
             code=c_code,
-            read_variables=frozenset({"q", "k", "v", "sink", "scale", "n", "nkv", "d"}),
+            read_variables=frozenset(read_vars),
             assignees=(p.Variable("o"),),
             id="wmma_fused_attn",
             within_inames=frozenset({"wmma_b", "wmma_h", "wmma_i_blk", "wmma_lane"}),
