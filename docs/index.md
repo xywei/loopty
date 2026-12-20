@@ -92,6 +92,9 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Where does a tile fit on a device? | [Memory spaces and layouts](hardware.md) |
 | Can a library function implement this part? | [Replace a scalar expression](implementation.md) |
 | What makes a schedule legal? | [Inspect the evidence](inspect.md) |
+| How fast can this schedule run, and what limits it? | [Roofline, profiler & contracts](roofline.md) |
+| How do I fuse, quantize, or arena-lower a whole pipeline? | [Pipelines & quantization](pipelines-and-quantization.md) |
+| How do I target NVIDIA CUDA or tensor cores? | [CUDA](cuda.md) |
 | How do I explore alternatives? | [Compose recipes](composing.md) and [use an external search](egraphs.md) |
 
 Loopty records the evidence for each step. A legality check answers whether a change respects the dependencies. Measure runtime separately on the intended hardware. See the [package guide](layers.md) for the boundary between the core, reusable recipes and external search tools.
