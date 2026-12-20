@@ -3,13 +3,15 @@
 Provides:
 - :class:`CalibratedDevice` and :func:`calibrate_device`: runs fast (< 1 s)
   self-contained microbenchmarks on the active target (``"c"``, ``"opencl"``,
-  or ``"cuda"``) to measure real sustained DRAM/L2 STREAM bandwidth (GB/s),
-  L1 bandwidth, FP32 SIMD/FMA compute ceiling (GFLOP/s), and launch/sync
+  ``"cuda"``, or ``"wasm"``) to measure real sustained DRAM/L2 STREAM bandwidth
+  (GB/s), L1 bandwidth, FP32 SIMD/FMA compute ceiling (GFLOP/s), and launch/sync
   overhead (us), caching results in ``~/.cache/loopty/profiles/``.
 - :class:`CompilerFeedback`, :func:`parse_ptxas_output`,
   :func:`parse_clang_rpass`, and :func:`inspect_compiler_feedback`: parses real
-  backend diagnostics (``nvcc --ptxas-options=-v`` register/spill/smem counts
-  and ``clang -Rpass=loop-vectorize`` vectorization/missed-vectorization reports).
+  backend diagnostics (``nvcc --ptxas-options=-v`` register/spill/smem counts,
+  ``clang -Rpass=loop-vectorize`` host C vectorization reports, and
+  ``clang --target=wasm32 -msimd128 -Rpass=loop-vectorize`` WebAssembly SIMD128
+  vectorization reports).
 - :class:`ProfileReport` and :func:`profile_kernel`: measures median/p10/p90
   wall time, achieved GB/s & GFLOP/s against the calibrated hardware ceilings,
   and optional dtype-width differential ablation to diagnose latency/barrier/
@@ -117,9 +119,24 @@ class CalibratedDevice:
         return "\n".join(lines)
 
 
+def _is_wasm_target(target: str) -> bool:
+    t = target.strip().lower()
+    return (
+        t in ("wasm", "wasm32", "wasm_simd128", "wasm_relaxed", "wasm_relaxed_simd")
+        or t.startswith("wasm:")
+    )
+
+
+def _is_wasm_relaxed(target: str) -> bool:
+    return "relaxed" in target.strip().lower()
+
+
 def _normalize_target(target: str) -> str:
-    if target == "cuda" or target.startswith("cuda:"):
+    t = target.strip().lower()
+    if t == "cuda" or t.startswith("cuda:"):
         return "cuda"
+    if _is_wasm_target(t):
+        return "wasm"
     return target
 
 
@@ -200,6 +217,295 @@ def _cuda_fingerprint(target: str) -> tuple[str, str]:
     raw = f"cuda|{arch}"
     digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
     return digest, f"cuda-{arch}"
+
+
+def _wasm_fingerprint(target: str) -> tuple[str, str, Any, str | None]:
+    from loopty.wasm import detect_wasm_runtime, detect_wasm_toolchain
+
+    relaxed = _is_wasm_relaxed(target)
+    mode = "relaxed-simd" if relaxed else "simd128"
+    tc = detect_wasm_toolchain()
+    rt = detect_wasm_runtime()
+    arch = platform.machine() or "unknown"
+    if tc is not None and rt is not None:
+        raw = f"wasm|{mode}|{tc.kind}|{rt}|{arch}"
+        label = f"wasm-{mode}-{rt}"
+    else:
+        raw = f"wasm|{mode}|preset"
+        label = f"wasm-{mode}-preset"
+    digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
+    return digest, label, tc, rt
+
+
+_WASM_MICROBENCH_SRC = r"""
+typedef int int32_t;
+
+__attribute__((visibility("default")))
+void bench_stream_triad(float *__restrict__ c, const float *__restrict__ a,
+                        const float *__restrict__ b, float s, int32_t n,
+                        int32_t reps) {
+    for (int32_t r = 0; r < reps; ++r) {
+        const float sr = s + (float)(r & 3) * 1e-6f;
+        for (int32_t i = 0; i < n; ++i) {
+            c[i] = a[i] + sr * b[i];
+        }
+    }
+}
+
+__attribute__((visibility("default")))
+void bench_l1_copy(float *__restrict__ dst, const float *__restrict__ src,
+                   int32_t n, int32_t reps) {
+    for (int32_t r = 0; r < reps; ++r) {
+        const float bias = 1.0f + (float)(r & 3) * 1e-6f;
+        for (int32_t i = 0; i < n; ++i) {
+            dst[i] = src[i] + bias;
+        }
+    }
+}
+
+__attribute__((visibility("default")))
+float bench_fma(int32_t iters) {
+    float a[16];
+    float b[16];
+    for (int32_t j = 0; j < 16; ++j) {
+        a[j] = 1.0001f + (float)j * 0.0001f;
+        b[j] = 0.9999f - (float)j * 0.0001f;
+    }
+    const float k = 1.000001f;
+    for (int32_t i = 0; i < iters; ++i) {
+        for (int32_t j = 0; j < 16; ++j) {
+            a[j] = a[j] * k + b[j];
+        }
+    }
+    float acc = 0.0f;
+    for (int32_t j = 0; j < 16; ++j) {
+        acc += a[j];
+    }
+    return acc;
+}
+
+__attribute__((visibility("default")))
+void bench_noop(void) {}
+"""
+
+_WASM_CAL_JS_SCRIPT = r"""
+const fs = require("fs");
+const wasmBytes = fs.readFileSync(process.argv[2]);
+
+(async () => {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+  const mem = ex.memory;
+  const heapBase = ex.__heap_base ? Number(ex.__heap_base.value) : 65536;
+  const align16 = (x) => (x + 15) & ~15;
+
+  const nStream = 524288;
+  const bytesStream = nStream * 4;
+  const ptrA = align16(heapBase);
+  const ptrB = align16(ptrA + bytesStream);
+  const ptrC = align16(ptrB + bytesStream);
+  const endPtr = align16(ptrC + bytesStream);
+
+  const curBytes = mem.buffer.byteLength;
+  if (endPtr > curBytes) {
+    mem.grow(Math.ceil((endPtr - curBytes) / 65536));
+  }
+  const f32 = new Float32Array(mem.buffer);
+  const offA = ptrA >> 2;
+  const offB = ptrB >> 2;
+  f32.fill(1.0, offA, offA + nStream);
+  f32.fill(2.0, offB, offB + nStream);
+
+  // 1. STREAM Triad
+  ex.bench_stream_triad(ptrC, ptrA, ptrB, 1.5, nStream, 1);
+  const repsS = 6;
+  let t0 = process.hrtime.bigint();
+  ex.bench_stream_triad(ptrC, ptrA, ptrB, 1.5, nStream, repsS);
+  const dtS = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
+  const dramBw = (repsS * nStream * 3 * 4) / (dtS * 1e9);
+
+  // 2. L1 copy (4096 floats = 16 KB each = 32 KB total)
+  const nL1 = 4096;
+  ex.bench_l1_copy(ptrC, ptrA, nL1, 10);
+  const repsL1 = 3000;
+  t0 = process.hrtime.bigint();
+  ex.bench_l1_copy(ptrC, ptrA, nL1, repsL1);
+  const dtL1 = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
+  const l1Bw = (repsL1 * nL1 * 2 * 4) / (dtL1 * 1e9);
+
+  // 3. FP32 SIMD FMA compute ceiling (16 FMAs = 32 FLOPs per iter)
+  ex.bench_fma(10000);
+  const itersFma = 1000000;
+  t0 = process.hrtime.bigint();
+  const sink = ex.bench_fma(itersFma);
+  const dtFma = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
+  const computeGf = (itersFma * 32.0) / (dtFma * 1e9);
+
+  // 4. Wasm call / trampoline overhead
+  const nCalls = 5000;
+  for (let i = 0; i < 100; i++) ex.bench_noop();
+  t0 = process.hrtime.bigint();
+  for (let i = 0; i < nCalls; i++) ex.bench_noop();
+  const launchUs = Number(process.hrtime.bigint() - t0) / 1e3 / nCalls;
+
+  process.stdout.write(
+    JSON.stringify({
+      dram_bw_gbs: dramBw,
+      l1_bw_gbs: l1Bw,
+      compute_gflops: computeGf,
+      launch_overhead_us: launchUs,
+      sink: Number(sink),
+    })
+  );
+})().catch((err) => {
+  process.stderr.write(String((err && err.stack) || err) + "\n");
+  process.exit(1);
+});
+"""
+
+
+def _wasm_preset(relaxed_simd: bool) -> tuple[float, float, float, float]:
+    """Conservative offline Wasm SIMD128 / Relaxed SIMD roofline presets."""
+    if relaxed_simd:
+        return 29.9, 60.0, 48.0, 1.5
+    return 29.9, 60.0, 24.0, 2.0
+
+
+def _run_wasm_calibration_wasmtime(
+    wasm_bytes: bytes, *, relaxed_simd: bool
+) -> tuple[float, float, float, float]:
+    import wasmtime
+
+    config = wasmtime.Config()
+    config.wasm_simd = True
+    if relaxed_simd and hasattr(config, "wasm_relaxed_simd"):
+        config.wasm_relaxed_simd = True
+    engine = wasmtime.Engine(config)
+    store = wasmtime.Store(engine)
+    module = wasmtime.Module(engine, wasm_bytes)
+    instance = wasmtime.Instance(store, module, [])
+    exports = instance.exports(store)
+    mem = exports["memory"]
+
+    heap_base = (
+        int(exports["__heap_base"].value(store))
+        if "__heap_base" in exports
+        else 65536
+    )
+
+    def _align16(x: int) -> int:
+        return (x + 15) & ~15
+
+    n_stream = 524_288
+    bytes_stream = n_stream * 4
+    ptr_a = _align16(heap_base)
+    ptr_b = _align16(ptr_a + bytes_stream)
+    ptr_c = _align16(ptr_b + bytes_stream)
+    end_ptr = _align16(ptr_c + bytes_stream)
+
+    cur_bytes = mem.data_len(store)
+    if end_ptr > cur_bytes:
+        mem.grow(store, (end_ptr - cur_bytes + 65535) // 65536)
+
+    base_addr = ctypes.addressof(mem.data_ptr(store).contents)
+    a = np.ones(n_stream, dtype=np.float32)
+    b = np.full(n_stream, 2.0, dtype=np.float32)
+    ctypes.memmove(base_addr + ptr_a, a.ctypes.data, bytes_stream)
+    ctypes.memmove(base_addr + ptr_b, b.ctypes.data, bytes_stream)
+
+    fn_triad = exports["bench_stream_triad"]
+    fn_l1 = exports["bench_l1_copy"]
+    fn_fma = exports["bench_fma"]
+    fn_noop = exports["bench_noop"]
+
+    fn_triad(store, ptr_c, ptr_a, ptr_b, 1.5, n_stream, 1)
+    reps_s = 6
+    t0 = time.perf_counter()
+    fn_triad(store, ptr_c, ptr_a, ptr_b, 1.5, n_stream, reps_s)
+    dt_s = max(time.perf_counter() - t0, 1e-9)
+    dram_bw = (reps_s * n_stream * 3 * 4) / (dt_s * 1e9)
+
+    n_l1 = 4096
+    fn_l1(store, ptr_c, ptr_a, n_l1, 10)
+    reps_l1 = 3000
+    t0 = time.perf_counter()
+    fn_l1(store, ptr_c, ptr_a, n_l1, reps_l1)
+    dt_l1 = max(time.perf_counter() - t0, 1e-9)
+    l1_bw = (reps_l1 * n_l1 * 2 * 4) / (dt_l1 * 1e9)
+
+    fn_fma(store, 10_000)
+    iters_fma = 1_000_000
+    t0 = time.perf_counter()
+    _ = fn_fma(store, iters_fma)
+    dt_fma = max(time.perf_counter() - t0, 1e-9)
+    compute_gf = (iters_fma * 32.0) / (dt_fma * 1e9)
+
+    n_calls = 2000
+    for _ in range(50):
+        fn_noop(store)
+    t0 = time.perf_counter()
+    for _ in range(n_calls):
+        fn_noop(store)
+    launch_us = ((time.perf_counter() - t0) / n_calls) * 1e6
+    return dram_bw, l1_bw, compute_gf, launch_us
+
+
+def _run_wasm_calibration_js(
+    runtime_bin: str, wasm_bytes: bytes
+) -> tuple[float, float, float, float]:
+    with tempfile.TemporaryDirectory(prefix="loopty_wasm_cal_") as td:
+        tmp = Path(td)
+        wasm_path = tmp / "cal.wasm"
+        script_path = tmp / "cal.cjs"
+        wasm_path.write_bytes(wasm_bytes)
+        script_path.write_text(_WASM_CAL_JS_SCRIPT)
+        done = subprocess.run(
+            [runtime_bin, str(script_path), str(wasm_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"wasm calibration via {runtime_bin!r} failed: {done.stderr}"
+            )
+        data = json.loads(done.stdout.strip())
+        return (
+            float(data["dram_bw_gbs"]),
+            float(data["l1_bw_gbs"]),
+            float(data["compute_gflops"]),
+            float(data["launch_overhead_us"]),
+        )
+
+
+def _calibrate_wasm_or_preset(
+    target: str, tc: Any, rt: str | None
+) -> tuple[tuple[float, float, float, float], bool]:
+    """Run live Wasm microbench if toolchain + runtime exist, else Wasm preset."""
+    relaxed = _is_wasm_relaxed(target)
+    if tc is not None and rt is not None:
+        try:
+            from loopty.wasm import _compile_c_to_wasm
+
+            wasm_bytes, _kind = _compile_c_to_wasm(
+                _WASM_MICROBENCH_SRC,
+                simd128=True,
+                relaxed_simd=relaxed,
+                opt_level=3,
+                fast_math=True,
+                toolchain=tc,
+            )
+            if rt == "wasmtime":
+                return (
+                    _run_wasm_calibration_wasmtime(wasm_bytes, relaxed_simd=relaxed),
+                    True,
+                )
+            rt_bin = shutil.which(rt)
+            if rt_bin is not None:
+                return _run_wasm_calibration_js(rt_bin, wasm_bytes), True
+        except Exception:  # noqa: BLE001 - fall back cleanly to preset
+            pass
+    return _wasm_preset(relaxed), False
 
 
 _C_MICROBENCH_SRC = r"""
@@ -562,7 +868,8 @@ def calibrate_device(
     Parameters
     ----------
     target:
-        ``"c"``, ``"opencl"``, or ``"cuda"`` (including ``"cuda:sm_90a"``).
+        ``"c"``, ``"opencl"``, ``"cuda"`` (including ``"cuda:sm_90a"``), or
+        ``"wasm"`` (including ``"wasm_simd128"`` / ``"wasm_relaxed_simd"``).
     device:
         Optional OpenCL queue/context/device when ``target == "opencl"``.
     cache:
@@ -574,12 +881,16 @@ def calibrate_device(
     """
     norm = _normalize_target(target)
     ocl_queue = None
+    wasm_tc = None
+    wasm_rt = None
     if norm == "c":
         fingerprint, label = _cpu_fingerprint()
     elif norm == "opencl":
         fingerprint, label, ocl_queue = _opencl_fingerprint(device)
     elif norm == "cuda":
         fingerprint, label = _cuda_fingerprint(target)
+    elif norm == "wasm":
+        fingerprint, label, wasm_tc, wasm_rt = _wasm_fingerprint(target)
     else:
         fingerprint, label = _cpu_fingerprint()
 
@@ -598,6 +909,11 @@ def calibrate_device(
         measured = _calibrate_opencl(ocl_queue)
     elif norm == "cuda":
         measured = _calibrate_cuda_or_preset(target)
+    elif norm == "wasm":
+        measured, is_live = _calibrate_wasm_or_preset(target, wasm_tc, wasm_rt)
+        if not is_live and not label.endswith("-preset"):
+            mode = "relaxed-simd" if _is_wasm_relaxed(target) else "simd128"
+            label = f"wasm-{mode}-preset"
     else:
         measured = _calibrate_c_compiled() or _calibrate_numpy_fallback()
 
@@ -784,25 +1100,195 @@ def parse_clang_rpass(text: str) -> CompilerFeedback:
     )
 
 
+def _is_wasm_module(obj: Any) -> bool:
+    return (
+        hasattr(obj, "wasm_bytes")
+        and hasattr(obj, "c_source")
+        and hasattr(obj, "exports")
+    )
+
+
+def _is_wasm_compiled(obj: Any) -> bool:
+    return hasattr(obj, "module") and _is_wasm_module(obj.module)
+
+
+def _find_clang_binary() -> str | None:
+    search_dirs: list[str] = []
+    for env_var in ("LLVM_PATH", "LLVM_BIN"):
+        val = os.environ.get(env_var)
+        if val:
+            search_dirs.append(val)
+            bin_sub = os.path.join(val, "bin")
+            if os.path.isdir(bin_sub):
+                search_dirs.append(bin_sub)
+    path_str = os.pathsep.join([*search_dirs, os.environ.get("PATH", "")])
+    return shutil.which("clang", path=path_str)
+
+
+def _inspect_wasm_compiler_feedback(
+    source: str,
+    *,
+    raw_target: str,
+    kernel_name: str | None = None,
+    wasm_bytes: bytes | None = None,
+) -> CompilerFeedback:
+    """Run ``clang --target=wasm32`` (or ``zig cc``) with ``-Rpass=loop-vectorize``."""
+    relaxed = _is_wasm_relaxed(raw_target)
+    binary_note = ""
+    if wasm_bytes is not None:
+        try:
+            from loopty.wasm import inspect_wasm_binary
+
+            info = inspect_wasm_binary(wasm_bytes)
+            top_ops = ", ".join(
+                f"{k}={v}"
+                for k, v in list(info["simd_opcode_breakdown"].items())[:6]
+            )
+            binary_note = (
+                f"\n[wasm binary] {info['size_bytes']} B total, "
+                f"{info['code_bytes']} B code, "
+                f"{info['simd_opcode_count']} SIMD128 opcodes"
+                + (f" ({top_ops})" if top_ops else "")
+            )
+        except Exception:  # noqa: BLE001
+            binary_note = ""
+
+    clang = _find_clang_binary()
+    cmd_builder: list[str] | None = None
+    if clang is not None:
+        feat_flags = [
+            "-msimd128",
+            *(["-mrelaxed-simd"] if relaxed else []),
+            "-mnontrapping-fptoint",
+            "-mbulk-memory",
+            "-msign-ext",
+        ]
+        cmd_builder = [
+            clang,
+            "--target=wasm32",
+            "-O3",
+            *feat_flags,
+            "-ffreestanding",
+            "-Rpass=loop-vectorize",
+            "-Rpass-missed=loop-vectorize",
+            "-c",
+        ]
+    else:
+        from loopty.wasm import detect_wasm_toolchain
+
+        tc = detect_wasm_toolchain()
+        if tc is not None and tc.kind == "zig":
+            relaxed_ext = "+relaxed_simd" if relaxed else ""
+            mcpu = (
+                f"generic+simd128{relaxed_ext}"
+                "+nontrapping_fptoint+bulk_memory+sign_ext"
+            )
+            cmd_builder = [
+                tc.compiler,
+                "cc",
+                "-target",
+                "wasm32-freestanding",
+                f"-mcpu={mcpu}",
+                "-O3",
+                "-Rpass=loop-vectorize",
+                "-Rpass-missed=loop-vectorize",
+                "-c",
+            ]
+
+    if cmd_builder is None:
+        return CompilerFeedback(
+            compiler="clang-wasm32",
+            kernel_name=kernel_name,
+            raw_diagnostics=(
+                "wasm32 compiler (clang/zig) not found on PATH; "
+                "skipping wasm32 -Rpass inspection"
+                + binary_note
+            ),
+        )
+
+    with tempfile.TemporaryDirectory(prefix="loopty_wasm_rpass_") as td:
+        c_path = Path(td) / "kernel.c"
+        obj_path = Path(td) / "kernel.o"
+        c_path.write_text(source)
+        done = subprocess.run(
+            [*cmd_builder, str(c_path), "-o", str(obj_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        diag = (done.stdout + "\n" + done.stderr).strip() + binary_note
+        parsed = parse_clang_rpass(diag)
+        return CompilerFeedback(
+            compiler="clang-wasm32",
+            kernel_name=kernel_name,
+            vectorized_loops=parsed.vectorized_loops,
+            missed_vectorizations=parsed.missed_vectorizations,
+            raw_diagnostics=diag,
+        )
+
+
 def inspect_compiler_feedback(
     sched_or_code: Any,
     *,
     target: str | None = None,
     arch: str | None = None,
 ) -> CompilerFeedback:
-    """Invoke ``clang`` or ``nvcc`` for real backend register/vectorization diagnostics.
+    """Invoke ``clang`` (host or ``wasm32``) or ``nvcc`` for real diagnostics.
 
     Degrades gracefully when the requested compiler is not installed on ``PATH``.
     """
-    if isinstance(sched_or_code, str):
+    kernel_name: str | None = None
+    wasm_bytes: bytes | None = None
+    if _is_wasm_compiled(sched_or_code):
+        mod = sched_or_code.module
+        source = str(mod.c_source)
+        wasm_bytes = bytes(mod.wasm_bytes)
+        kernel_name = str(getattr(sched_or_code, "kernel_name", "") or "") or None
+        raw_target = target or (
+            "wasm_relaxed_simd" if getattr(mod, "relaxed_simd", False) else "wasm"
+        )
+        eff_target = _normalize_target(raw_target)
+    elif _is_wasm_module(sched_or_code):
+        source = str(sched_or_code.c_source)
+        wasm_bytes = bytes(sched_or_code.wasm_bytes)
+        exports = getattr(sched_or_code, "exports", {}) or {}
+        kernel_name = next(iter(exports), None)
+        raw_target = target or (
+            "wasm_relaxed_simd"
+            if getattr(sched_or_code, "relaxed_simd", False)
+            else "wasm"
+        )
+        eff_target = _normalize_target(raw_target)
+    elif isinstance(sched_or_code, str):
         source = sched_or_code
-        eff_target = _normalize_target(target or "c")
+        raw_target = target or "c"
+        eff_target = _normalize_target(raw_target)
     else:
-        from loopty.executor import emit_code
+        raw_target = target or getattr(sched_or_code, "target", "c")
+        eff_target = _normalize_target(raw_target)
+        term = getattr(sched_or_code, "term", None)
+        kernel_name = getattr(term, "name", None) or getattr(
+            sched_or_code, "name", None
+        )
+        if eff_target == "wasm":
+            from loopty.wasm import emit_wasm_c
 
-        source = emit_code(sched_or_code)
-        eff_target = _normalize_target(
-            target or getattr(sched_or_code, "target", "c")
+            source = emit_wasm_c(
+                sched_or_code,
+                simd128=True,
+                relaxed_simd=_is_wasm_relaxed(raw_target),
+            )
+        else:
+            from loopty.executor import emit_code
+
+            source = emit_code(sched_or_code)
+
+    if eff_target == "wasm":
+        return _inspect_wasm_compiler_feedback(
+            source,
+            raw_target=raw_target,
+            kernel_name=kernel_name,
+            wasm_bytes=wasm_bytes,
         )
 
     if eff_target == "cuda":
@@ -837,7 +1323,7 @@ def inspect_compiler_feedback(
             return parse_ptxas_output(done.stdout + "\n" + done.stderr)
 
     # Host C target: prefer clang -Rpass=loop-vectorize
-    clang = shutil.which("clang")
+    clang = _find_clang_binary()
     if clang is not None:
         with tempfile.TemporaryDirectory(prefix="loopty_rpass_") as td:
             c_path = Path(td) / "kernel.c"
@@ -998,6 +1484,336 @@ def _cuda_sync_fn() -> Callable[[], None] | None:
     return None
 
 
+_WASM_PROFILE_JS_SCRIPT = r"""
+const fs = require("fs");
+const meta = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const wasmBytes = fs.readFileSync(meta.wasmPath);
+const inBuf = fs.readFileSync(meta.inPath);
+
+(async () => {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const exports = instance.exports;
+  const memory = exports.memory;
+  const fn = exports[meta.kernel];
+  if (typeof fn !== "function") {
+    throw new Error("Missing Wasm export: " + meta.kernel);
+  }
+  const heapBase = exports.__heap_base ? Number(exports.__heap_base.value) : 65536;
+  const align16 = (x) => (x + 15) & ~15;
+  let cursor = align16(heapBase);
+
+  const ptrMap = {};
+  const callArgs = [];
+  for (const p of meta.params) {
+    if (p.isPointer) {
+      const ptr = cursor;
+      cursor = align16(cursor + Math.max(p.nbytes, 16));
+      ptrMap[p.name] = { ptr, nbytes: p.nbytes };
+      callArgs.push(ptr);
+    } else if (p.wasmType === "i64") {
+      callArgs.push(BigInt(p.value));
+    } else {
+      callArgs.push(Number(p.value));
+    }
+  }
+
+  const curBytes = memory.buffer.byteLength;
+  if (cursor > curBytes) {
+    const pages = Math.ceil((cursor - curBytes) / 65536);
+    memory.grow(pages);
+  }
+  const memU8 = new Uint8Array(memory.buffer);
+  for (const p of meta.params) {
+    if (p.isPointer && p.nbytes > 0) {
+      memU8.set(
+        inBuf.subarray(p.inOffset, p.inOffset + p.nbytes),
+        ptrMap[p.name].ptr
+      );
+    }
+  }
+
+  const warmup = meta.warmup || 0;
+  const repeats = Math.max(1, meta.repeats || 1);
+  for (let w = 0; w < warmup; w++) fn(...callArgs);
+
+  const samplesMs = [];
+  for (let r = 0; r < repeats; r++) {
+    const t0 = process.hrtime.bigint();
+    fn(...callArgs);
+    samplesMs.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  process.stdout.write(JSON.stringify({ samplesMs }));
+})().catch((err) => {
+  process.stderr.write(String((err && err.stack) || err) + "\n");
+  process.exit(1);
+});
+"""
+
+
+def _summarize_samples_ms(samples_ms: list[float]) -> tuple[float, float, float]:
+    ordered = sorted(float(s) for s in samples_ms)
+    median_ms = float(statistics.median(ordered))
+    p10_idx = max(0, int(0.1 * (len(ordered) - 1)))
+    p90_idx = min(len(ordered) - 1, int(0.9 * (len(ordered) - 1)))
+    return median_ms, float(ordered[p10_idx]), float(ordered[p90_idx])
+
+
+def _time_wasm_module(
+    mod: Any,
+    kernel_name: str,
+    inputs: Mapping[str, Any],
+    *,
+    warmup: int,
+    repeats: int,
+    runtime: str | None = None,
+) -> tuple[float, float, float]:
+    """Time a compiled :class:`~loopty.wasm.WasmModule` in-process per iteration."""
+    from loopty.wasm import _align_up, _bind_wasm_arguments, detect_wasm_runtime
+
+    rt = detect_wasm_runtime(runtime)
+    if rt is None:
+        raise RuntimeError(
+            "no WebAssembly runtime found; install 'wasmtime', 'node', or 'bun'"
+        )
+    sig = mod.exports[kernel_name]
+    term = getattr(mod, "_terms", {}).get(kernel_name)
+    lowering = getattr(mod, "_lowerings", {}).get(kernel_name)
+    bound = _bind_wasm_arguments(sig, term, lowering, inputs)
+    n_warmup = max(0, warmup)
+    n_repeats = max(1, repeats)
+
+    if rt == "wasmtime":
+        import wasmtime
+
+        config = wasmtime.Config()
+        config.wasm_simd = True
+        if getattr(mod, "relaxed_simd", False) and hasattr(config, "wasm_relaxed_simd"):
+            config.wasm_relaxed_simd = True
+        engine = wasmtime.Engine(config)
+        store = wasmtime.Store(engine)
+        module = wasmtime.Module(engine, mod.wasm_bytes)
+        instance = wasmtime.Instance(store, module, [])
+        exports = instance.exports(store)
+        mem = exports["memory"]
+        fn = exports[sig.name]
+
+        heap_base = (
+            int(exports["__heap_base"].value(store))
+            if "__heap_base" in exports
+            else 65536
+        )
+        cursor = _align_up(heap_base, 16)
+        offsets: dict[str, tuple[int, int]] = {}
+        call_args: list[Any] = []
+        for p in sig.params:
+            if p.is_pointer:
+                arr: np.ndarray = bound[p.name]
+                ptr = cursor
+                cursor = _align_up(cursor + max(arr.nbytes, 16), 16)
+                offsets[p.name] = (ptr, arr.nbytes)
+                call_args.append(ptr)
+            else:
+                call_args.append(bound[p.name])
+
+        cur_bytes = mem.data_len(store)
+        if cursor > cur_bytes:
+            mem.grow(store, (cursor - cur_bytes + 65535) // 65536)
+
+        base_addr = ctypes.addressof(mem.data_ptr(store).contents)
+        for p in sig.params:
+            if p.is_pointer:
+                ptr, nbytes = offsets[p.name]
+                if nbytes > 0:
+                    ctypes.memmove(base_addr + ptr, bound[p.name].ctypes.data, nbytes)
+
+        for _ in range(n_warmup):
+            fn(store, *call_args)
+
+        samples_ms: list[float] = []
+        for _ in range(n_repeats):
+            t0 = time.perf_counter()
+            fn(store, *call_args)
+            samples_ms.append((time.perf_counter() - t0) * 1e3)
+        return _summarize_samples_ms(samples_ms)
+
+    rt_bin = shutil.which(rt)
+    assert rt_bin is not None
+    wasm_path = mod._ensure_wasm_file()
+    with tempfile.TemporaryDirectory(prefix="loopty_wasm_prof_") as td:
+        tmp = Path(td)
+        in_path = tmp / "in.bin"
+        meta_path = tmp / "meta.json"
+        runner_path = tmp / "prof.cjs"
+        runner_path.write_text(_WASM_PROFILE_JS_SCRIPT)
+
+        in_chunks: list[bytes] = []
+        in_offset = 0
+        param_meta: list[dict[str, Any]] = []
+        for p in sig.params:
+            if p.is_pointer:
+                arr = bound[p.name]
+                raw = arr.tobytes(order="C")
+                param_meta.append(
+                    {
+                        "name": p.name,
+                        "isPointer": True,
+                        "wasmType": "i32",
+                        "nbytes": len(raw),
+                        "inOffset": in_offset,
+                    }
+                )
+                in_chunks.append(raw)
+                in_offset += len(raw)
+            else:
+                val = bound[p.name]
+                param_meta.append(
+                    {
+                        "name": p.name,
+                        "isPointer": False,
+                        "wasmType": p.wasm_type,
+                        "value": str(val) if p.wasm_type == "i64" else val,
+                    }
+                )
+
+        in_path.write_bytes(b"".join(in_chunks))
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "wasmPath": str(wasm_path),
+                    "inPath": str(in_path),
+                    "kernel": sig.name,
+                    "params": param_meta,
+                    "warmup": n_warmup,
+                    "repeats": n_repeats,
+                }
+            )
+        )
+        done = subprocess.run(
+            [rt_bin, str(runner_path), str(meta_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"WebAssembly profiling via {rt_bin!r} failed:\n{done.stderr}"
+            )
+        payload = json.loads(done.stdout.strip())
+        return _summarize_samples_ms(payload["samplesMs"])
+
+
+def _object_display_name(obj: Any) -> str:
+    if _is_wasm_compiled(obj):
+        return str(obj.kernel_name)
+    if _is_wasm_module(obj):
+        exports = getattr(obj, "exports", {}) or {}
+        if exports:
+            return str(next(iter(exports)))
+    name = getattr(obj, "name", None)
+    if name is None and hasattr(obj, "term"):
+        name = getattr(obj.term, "name", None)
+    if name is None:
+        name = getattr(obj, "__name__", type(obj).__name__)
+    return str(name)
+
+
+def _measure_target_object(
+    obj: Any,
+    inputs: Mapping[str, Any],
+    *,
+    raw_target: str,
+    eff_target: str,
+    queue: Any,
+    warmup: int,
+    repeats: int,
+) -> tuple[str, tuple[float, float, float] | None, str | None]:
+    """Measure ``obj`` on ``eff_target``, degrading gracefully on absent Wasm tools."""
+    name = _object_display_name(obj)
+    if eff_target == "wasm":
+        if _is_wasm_compiled(obj):
+            from loopty.wasm import detect_wasm_runtime
+
+            rt = detect_wasm_runtime(getattr(obj, "runtime", None))
+            if rt is None:
+                return name, None, "no wasm runtime (wasmtime/node/bun) found on PATH"
+            return (
+                name,
+                _time_wasm_module(
+                    obj.module,
+                    obj.kernel_name,
+                    inputs,
+                    warmup=warmup,
+                    repeats=repeats,
+                    runtime=rt,
+                ),
+                None,
+            )
+        if _is_wasm_module(obj):
+            from loopty.wasm import detect_wasm_runtime
+
+            rt = detect_wasm_runtime()
+            if rt is None:
+                return name, None, "no wasm runtime (wasmtime/node/bun) found on PATH"
+            kname = next(iter(obj.exports))
+            return (
+                kname,
+                _time_wasm_module(
+                    obj,
+                    kname,
+                    inputs,
+                    warmup=warmup,
+                    repeats=repeats,
+                    runtime=rt,
+                ),
+                None,
+            )
+        # Schedule or Kernel targeted for Wasm execution
+        if hasattr(obj, "lowering") or hasattr(obj, "term") or (
+            hasattr(obj, "compiled") and not callable(obj)
+        ):
+            from loopty.wasm import (
+                compile_wasm,
+                detect_wasm_runtime,
+                detect_wasm_toolchain,
+            )
+
+            tc = detect_wasm_toolchain()
+            rt = detect_wasm_runtime()
+            missing: list[str] = []
+            if tc is None:
+                missing.append("wasm32 compiler toolchain (clang+wasm-ld/zig/emcc)")
+            if rt is None:
+                missing.append("wasm runtime (wasmtime/node/bun)")
+            if missing:
+                return name, None, "missing " + " and ".join(missing)
+            mod = compile_wasm(
+                obj,
+                simd128=True,
+                relaxed_simd=_is_wasm_relaxed(raw_target),
+            )
+            kname = next(iter(mod.exports))
+            return (
+                kname,
+                _time_wasm_module(
+                    mod,
+                    kname,
+                    inputs,
+                    warmup=warmup,
+                    repeats=repeats,
+                    runtime=rt,
+                ),
+                None,
+            )
+
+    runner, sync, resolved_name = _resolve_runner_and_sync(
+        obj, target=eff_target, queue=queue
+    )
+    timings = _time_runner(
+        runner, inputs, sync=sync, warmup=warmup, repeats=repeats
+    )
+    return resolved_name, timings, None
+
+
 def _time_runner(
     runner: Callable[..., Any],
     inputs: Mapping[str, Any],
@@ -1018,11 +1834,7 @@ def _time_runner(
         if sync is not None:
             sync()
         samples_ms.append((time.perf_counter() - t0) * 1e3)
-    samples_ms.sort()
-    median_ms = float(statistics.median(samples_ms))
-    p10_idx = max(0, int(0.1 * (len(samples_ms) - 1)))
-    p90_idx = min(len(samples_ms) - 1, int(0.9 * (len(samples_ms) - 1)))
-    return median_ms, float(samples_ms[p10_idx]), float(samples_ms[p90_idx])
+    return _summarize_samples_ms(samples_ms)
 
 
 def _classify_bottleneck(
@@ -1050,7 +1862,7 @@ def profile_kernel(
     sched_or_compiled: Any,
     inputs: Mapping[str, Any],
     *,
-    target: str = "c",
+    target: str | None = None,
     queue: Any = None,
     device_profile: CalibratedDevice | None = None,
     flops: float | None = None,
@@ -1060,7 +1872,12 @@ def profile_kernel(
     repeats: int = 7,
     collect_compiler_feedback: bool = False,
 ) -> ProfileReport:
-    """Profile a Schedule/Compiled kernel against empirically calibrated ceilings.
+    """Profile a Schedule/Compiled/WasmModule kernel against calibrated ceilings.
+
+    When ``target="wasm"`` (or ``sched_or_compiled`` targets Wasm) and the
+    ``wasm32`` compiler toolchain or runtime is absent, degrades gracefully by
+    returning a :class:`ProfileReport` backed by the Wasm preset profile and
+    any available compiler feedback instead of raising.
 
     When ``dtype_ablation_fn`` is supplied (returning either
     ``(halved_sched_or_compiled, halved_inputs)`` or a measured ``alt_median_ms``
@@ -1068,18 +1885,67 @@ def profile_kernel(
     changes wall time by less than ``1.15x``, diagnoses the kernel as
     ``"latency/barrier/issue-bound (dtype-width invariant)"``.
     """
-    eff_target = _normalize_target(getattr(sched_or_compiled, "target", target))
+    if target is not None:
+        raw_target = target
+    elif _is_wasm_compiled(sched_or_compiled):
+        raw_target = (
+            "wasm_relaxed_simd"
+            if getattr(sched_or_compiled.module, "relaxed_simd", False)
+            else "wasm"
+        )
+    elif _is_wasm_module(sched_or_compiled):
+        raw_target = (
+            "wasm_relaxed_simd"
+            if getattr(sched_or_compiled, "relaxed_simd", False)
+            else "wasm"
+        )
+    else:
+        raw_target = str(getattr(sched_or_compiled, "target", "c"))
+
+    eff_target = _normalize_target(raw_target)
     dev = (
         device_profile
         if device_profile is not None
-        else calibrate_device(eff_target, device=queue)
+        else calibrate_device(raw_target, device=queue)
     )
-    runner, sync, name = _resolve_runner_and_sync(
-        sched_or_compiled, target=eff_target, queue=queue
+
+    feedback: CompilerFeedback | None = None
+    if collect_compiler_feedback and (
+        hasattr(sched_or_compiled, "lowering")
+        or hasattr(sched_or_compiled, "term")
+        or _is_wasm_module(sched_or_compiled)
+        or _is_wasm_compiled(sched_or_compiled)
+    ):
+        feedback = inspect_compiler_feedback(sched_or_compiled, target=raw_target)
+
+    name, timings, degraded_reason = _measure_target_object(
+        sched_or_compiled,
+        inputs,
+        raw_target=raw_target,
+        eff_target=eff_target,
+        queue=queue,
+        warmup=warmup,
+        repeats=repeats,
     )
-    median_ms, p10_ms, p90_ms = _time_runner(
-        runner, inputs, sync=sync, warmup=warmup, repeats=repeats
-    )
+    if timings is None:
+        return ProfileReport(
+            name=name,
+            target=eff_target,
+            median_ms=0.0,
+            p10_ms=0.0,
+            p90_ms=0.0,
+            achieved_gbs=None,
+            achieved_gflops=None,
+            bw_roofline_pct=None,
+            compute_roofline_pct=None,
+            roofline_fraction=None,
+            ablation_ratio=None,
+            diagnosis=f"wasm profiling unavailable ({degraded_reason})",
+            device=dev,
+            compiler_feedback=feedback,
+        )
+
+    median_ms, p10_ms, p90_ms = timings
     sec = max(median_ms / 1e3, 1e-12)
 
     nbytes = (
@@ -1111,12 +1977,16 @@ def profile_kernel(
             alt_ms = float(alt)
         elif isinstance(alt, tuple) and len(alt) == 2:
             alt_obj, alt_inputs = alt
-            alt_runner, alt_sync, _ = _resolve_runner_and_sync(
-                alt_obj, target=eff_target, queue=queue
+            _alt_name, alt_timings, _alt_deg = _measure_target_object(
+                alt_obj,
+                alt_inputs,
+                raw_target=raw_target,
+                eff_target=eff_target,
+                queue=queue,
+                warmup=warmup,
+                repeats=repeats,
             )
-            alt_ms, _, _ = _time_runner(
-                alt_runner, alt_inputs, sync=alt_sync, warmup=warmup, repeats=repeats
-            )
+            alt_ms = alt_timings[0] if alt_timings is not None else 0.0
         else:
             raise TypeError(
                 "dtype_ablation_fn must return (sched_or_compiled, inputs) or float ms"
@@ -1129,10 +1999,6 @@ def profile_kernel(
         compute_pct=compute_pct,
         ablation_ratio=ablation_ratio,
     )
-
-    feedback: CompilerFeedback | None = None
-    if collect_compiler_feedback and hasattr(sched_or_compiled, "lowering"):
-        feedback = inspect_compiler_feedback(sched_or_compiled, target=eff_target)
 
     return ProfileReport(
         name=name,
