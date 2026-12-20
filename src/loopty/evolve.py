@@ -343,6 +343,7 @@ class RooflineDelta:
     report_b: Any = None
     cost_a: Any = None
     cost_b: Any = None
+    flop_mismatch_warning: str | None = None
 
     def summary(self) -> str:
         """Return a concise human-readable summary of all roofline & resource deltas."""
@@ -370,6 +371,8 @@ class RooflineDelta:
             f"added={list(self.warnings_added)}, "
             f"removed={list(self.warnings_removed)})",
         ]
+        if self.flop_mismatch_warning is not None:
+            lines.append(f"  WARNING (FLOP mismatch): {self.flop_mismatch_warning}")
         return "\n".join(lines)
 
     def __str__(self) -> str:
@@ -383,8 +386,21 @@ def diff_roofline(
     target: str = "cpu",
     profile: Any = None,
     shapes: Mapping[str, int] | None = None,
+    shapes_a: Mapping[str, int] | None = None,
+    shapes_b: Mapping[str, int] | None = None,
 ) -> RooflineDelta:
-    """Compare ``sched_a`` vs ``sched_b`` via roofline and static cost models."""
+    """Compare ``sched_a`` vs ``sched_b`` via roofline and static cost models.
+
+    Parameters
+    ----------
+    shapes:
+        Shared concrete symbolic size mapping applied to both schedules unless
+        overridden by ``shapes_a`` or ``shapes_b``.
+    shapes_a, shapes_b:
+        Optional per-schedule concrete size mappings for comparing tile-size
+        mutations whose grid parameter changes (e.g., ``n_g = n_boxes // tile_b``
+        for ``tile_b=24`` vs ``tile_b=16``) at matched total work.
+    """
     from loopty.cost_model import analyze_schedule
     from loopty.roofline import analyze_roofline
 
@@ -400,16 +416,28 @@ def diff_roofline(
         else (sched_b.fallback if isinstance(sched_b, DispatchSchedule) else sched_b)
     )
 
+    eff_shapes_a = shapes_a if shapes_a is not None else shapes
+    eff_shapes_b = shapes_b if shapes_b is not None else shapes
+
     prof_arg = _normalize_profile_name(target, profile)
-    rep_a = analyze_roofline(sa, prof_arg, shapes=shapes)
-    rep_b = analyze_roofline(sb, prof_arg, shapes=shapes)
+    rep_a = analyze_roofline(sa, prof_arg, shapes=eff_shapes_a)
+    rep_b = analyze_roofline(sb, prof_arg, shapes=eff_shapes_b)
 
     cm_dev = _cost_model_device_for(target, rep_a.profile)
-    cost_a = analyze_schedule(sa, device=cm_dev)
-    cost_b = analyze_schedule(sb, device=cm_dev)
+    cost_a = analyze_schedule(sa, device=cm_dev, shape_hints=eff_shapes_a)
+    cost_b = analyze_schedule(sb, device=cm_dev, shape_hints=eff_shapes_b)
 
     flops_a = float(rep_a.algorithmic_min.flops)
     flops_b = float(rep_b.algorithmic_min.flops)
+    flop_rel_diff = abs(flops_b - flops_a) / max(flops_a, 1.0)
+    flop_mismatch_warning: str | None = None
+    if flop_rel_diff > 0.05:
+        flop_mismatch_warning = (
+            f"FLOP count differs by {100.0 * flop_rel_diff:.1f}% "
+            f"({flops_a:,.0f} -> {flops_b:,.0f}); if comparing schedules with "
+            "different tile/grid parameters, pass matched shapes_a=... and "
+            "shapes_b=... so both represent the same total work."
+        )
     bytes_a = float(rep_a.scheduled_ceiling.scheduled_global_bytes)
     bytes_b = float(rep_b.scheduled_ceiling.scheduled_global_bytes)
     ai_a = float(rep_a.scheduled_ceiling.scheduled_arithmetic_intensity)
@@ -489,6 +517,7 @@ def diff_roofline(
         report_b=rep_b,
         cost_a=cost_a,
         cost_b=cost_b,
+        flop_mismatch_warning=flop_mismatch_warning,
     )
 
 
@@ -529,6 +558,41 @@ def _schedule_is_legally_valid(result: Any) -> bool:
     return True
 
 
+def _move_result_is_legally_valid(result: Any, base_sched: Any) -> bool:
+    """Fast legality validation for a candidate move produced from ``base_sched``.
+
+    Checks ``buildable`` first, then avoids re-evaluating unchanged lazy
+    ``_rewrites`` / ``_precomputes`` / ``_tabulates`` / ``_implementations``
+    when the move only appended cast/buildable facts to ``result._facts``.
+    """
+    if result is None:
+        return False
+    ok, _reason = getattr(result, "buildable", (True, ""))
+    if not ok:
+        return False
+
+    if isinstance(result, DispatchSchedule):
+        return _schedule_is_legally_valid(result)
+
+    res_dict = getattr(result, "__dict__", None)
+    base_dict = getattr(base_sched, "__dict__", None)
+    if res_dict is not None and base_dict is not None and "_facts" in res_dict:
+        lazy_attrs = ("_rewrites", "_precomputes", "_tabulates", "_implementations")
+        unchanged_lazy = all(
+            len(res_dict.get(attr, ())) == len(base_dict.get(attr, ()))
+            for attr in lazy_attrs
+        )
+        if unchanged_lazy:
+            for fact in res_dict["_facts"]:
+                status = getattr(fact, "status", None)
+                val = getattr(status, "value", str(status))
+                if val == "refuted":
+                    return False
+            return True
+
+    return _schedule_is_legally_valid(result)
+
+
 def _active_loop_handles(sched: Any) -> list[tuple[Any, tuple[str, ...]]]:
     """Return ``[(LoopHandle, iname_tuple), ...]`` for all currently active loops."""
     from loopty.handles import Loop
@@ -546,8 +610,56 @@ def _active_loop_handles(sched: Any) -> list[tuple[Any, tuple[str, ...]]]:
     return out
 
 
+def _is_gpu_hw_tag(tag: Any) -> bool:
+    """Return True when ``tag`` maps a loop onto a GPU group or item axis."""
+    if not tag:
+        return False
+    t = str(tag).strip().lower()
+    return t in ("g", "l") or t.startswith(("g.", "l."))
+
+
+def _iname_extent_and_params(
+    entry: Any,
+    iname: str,
+    term_sizes: set[str],
+) -> tuple[int | None, set[str]]:
+    """Return ``(const_extent_or_None, bound_size_params)`` for ``iname``.
+
+    Inspects ISL ``pw_aff`` pieces of ``entry.get_iname_bounds(iname).size`` so
+    parameters declared in the ISL space header that do not actually bound
+    ``iname`` are ignored.
+    """
+    try:
+        import islpy as isl
+
+        bounds = entry.get_iname_bounds(iname)
+        size_pw = bounds.size
+        pieces = size_pw.get_pieces()
+        if not pieces:
+            return None, set()
+        const_vals: list[int] = []
+        all_const = True
+        params: set[str] = set()
+        for _dom_set, aff in pieces:
+            if aff.is_cst():
+                const_vals.append(int(aff.get_constant_val().to_python()))
+            else:
+                all_const = False
+            n_param = aff.dim(isl.dim_type.param)
+            for p in range(n_param):
+                if aff.involves_dims(isl.dim_type.param, p, 1):
+                    pname = aff.get_dim_name(isl.dim_type.param, p)
+                    if pname in term_sizes:
+                        params.add(pname)
+        if all_const and const_vals:
+            return max(const_vals), params
+        return None, params
+    except Exception:  # noqa: BLE001
+        return None, set(term_sizes)
+
+
 def _loop_size_params(sched: Any, inames: tuple[str, ...]) -> set[str]:
-    """Return symbolic size parameter names constraining ``inames``."""
+    """Return symbolic size parameter names genuinely constraining ``inames``."""
     term_sizes = set(getattr(sched.term, "sizes", ()))
     if not term_sizes:
         return set()
@@ -555,14 +667,240 @@ def _loop_size_params(sched: Any, inames: tuple[str, ...]) -> set[str]:
         entry = sched._kernel.default_entrypoint
         params: set[str] = set()
         for iname in inames:
-            dom = entry.get_inames_domain(frozenset({iname}))
-            dom_str = str(dom)
-            for s in term_sizes:
-                if s in dom_str:
-                    params.add(s)
+            _ext, p = _iname_extent_and_params(entry, iname, term_sizes)
+            params.update(p)
         return params
     except Exception:  # noqa: BLE001
         return set(term_sizes)
+
+
+def _expr_contains_var(expr: Any, var_name: str) -> bool:
+    if expr is None or isinstance(expr, int | float | bool | str):
+        return False
+    cls_name = type(expr).__name__
+    if cls_name == "Variable":
+        return expr.name == var_name
+    if cls_name in ("Sum", "Product"):
+        return any(_expr_contains_var(c, var_name) for c in expr.children)
+    if cls_name == "Subscript":
+        return _expr_contains_var(expr.aggregate, var_name) or any(
+            _expr_contains_var(c, var_name) for c in expr.index_tuple
+        )
+    if cls_name == "Reduction":
+        return _expr_contains_var(expr.expr, var_name)
+    if hasattr(expr, "numerator") and hasattr(expr, "denominator"):
+        return _expr_contains_var(expr.numerator, var_name) or _expr_contains_var(
+            expr.denominator, var_name
+        )
+    if hasattr(expr, "base") and hasattr(expr, "exponent"):
+        return _expr_contains_var(expr.base, var_name) or _expr_contains_var(
+            expr.exponent, var_name
+        )
+    if hasattr(expr, "children"):
+        return any(_expr_contains_var(c, var_name) for c in expr.children)
+    if hasattr(expr, "child"):
+        return _expr_contains_var(expr.child, var_name)
+    if hasattr(expr, "parameters"):
+        return any(_expr_contains_var(c, var_name) for c in expr.parameters)
+    if hasattr(expr, "condition") and hasattr(expr, "then") and hasattr(expr, "else_"):
+        return (
+            _expr_contains_var(expr.condition, var_name)
+            or _expr_contains_var(expr.then, var_name)
+            or _expr_contains_var(expr.else_, var_name)
+        )
+    return False
+
+
+def _linear_unit_stride_coeff(expr: Any, var_name: str) -> bool:
+    """Return True iff ``expr`` is affine in ``var_name`` with unit (+1) stride."""
+    cls_name = type(expr).__name__
+    if cls_name == "Variable":
+        return expr.name == var_name
+    if cls_name == "Sum":
+        found = False
+        for child in expr.children:
+            if _expr_contains_var(child, var_name):
+                if found or not _linear_unit_stride_coeff(child, var_name):
+                    return False
+                found = True
+        return found
+    if cls_name == "Product":
+        found = False
+        for child in expr.children:
+            if _expr_contains_var(child, var_name):
+                if found or not _linear_unit_stride_coeff(child, var_name):
+                    return False
+                found = True
+            elif isinstance(child, int) and not isinstance(child, bool):
+                if child != 1:
+                    return False
+            else:
+                return False
+        return found
+    return False
+
+
+def _is_unit_stride_gpu_loop(entry: Any, iname: str) -> bool:
+    """Structural check: ``iname`` has contiguous unit-stride access on GPU.
+
+    Returns ``False`` if ``iname`` appears inside a reduction summand, in any
+    non-innermost array axis, with non-unit stride, or in no array subscript.
+    """
+    saw_unit_stride = False
+
+    def _walk(node: Any) -> bool:
+        nonlocal saw_unit_stride
+        if node is None or isinstance(node, int | float | bool | str):
+            return True
+        cls_name = type(node).__name__
+        if cls_name == "Reduction":
+            if _expr_contains_var(node.expr, iname):
+                return False
+            return True
+        if cls_name == "Subscript":
+            idx = node.index_tuple
+            if idx:
+                for outer_ax in idx[:-1]:
+                    if _expr_contains_var(outer_ax, iname):
+                        return False
+                if _expr_contains_var(idx[-1], iname):
+                    if not _linear_unit_stride_coeff(idx[-1], iname):
+                        return False
+                    saw_unit_stride = True
+            return True
+        if cls_name in ("Sum", "Product"):
+            return all(_walk(c) for c in node.children)
+        if hasattr(node, "numerator") and hasattr(node, "denominator"):
+            return _walk(node.numerator) and _walk(node.denominator)
+        if hasattr(node, "base") and hasattr(node, "exponent"):
+            return _walk(node.base) and _walk(node.exponent)
+        if hasattr(node, "children"):
+            return all(_walk(c) for c in node.children)
+        if hasattr(node, "child"):
+            return _walk(node.child)
+        if hasattr(node, "parameters"):
+            return all(_walk(c) for c in node.parameters)
+        if (
+            hasattr(node, "condition")
+            and hasattr(node, "then")
+            and hasattr(node, "else_")
+        ):
+            return _walk(node.condition) and _walk(node.then) and _walk(node.else_)
+        if hasattr(node, "left") and hasattr(node, "right"):
+            return _walk(node.left) and _walk(node.right)
+        return True
+
+    for insn in getattr(entry, "instructions", ()):
+        within = getattr(insn, "within_inames", frozenset())
+        if iname not in within:
+            continue
+        if iname in insn.reduction_inames():
+            return False
+        if not _walk(getattr(insn, "assignee", None)):
+            return False
+        if not _walk(getattr(insn, "expression", None)):
+            return False
+    return saw_unit_stride
+
+
+def _collect_subscript_vars_for_array(node: Any, arr_name: str, out: set[str]) -> None:
+    """Collect variable names appearing in subscript indices of ``arr_name``."""
+    if node is None or isinstance(node, int | float | bool | str):
+        return
+    cls_name = type(node).__name__
+    if cls_name == "Subscript":
+        agg = getattr(node, "aggregate", None)
+        if getattr(agg, "name", None) == arr_name:
+            for ax in node.index_tuple:
+                _collect_all_var_names(ax, out)
+        for ax in node.index_tuple:
+            _collect_subscript_vars_for_array(ax, arr_name, out)
+        return
+    if cls_name == "Reduction":
+        _collect_subscript_vars_for_array(node.expr, arr_name, out)
+        return
+    if hasattr(node, "children"):
+        for c in node.children:
+            _collect_subscript_vars_for_array(c, arr_name, out)
+    elif hasattr(node, "child"):
+        _collect_subscript_vars_for_array(node.child, arr_name, out)
+    elif hasattr(node, "parameters"):
+        for c in node.parameters:
+            _collect_subscript_vars_for_array(c, arr_name, out)
+    elif hasattr(node, "numerator") and hasattr(node, "denominator"):
+        _collect_subscript_vars_for_array(node.numerator, arr_name, out)
+        _collect_subscript_vars_for_array(node.denominator, arr_name, out)
+    elif hasattr(node, "base") and hasattr(node, "exponent"):
+        _collect_subscript_vars_for_array(node.base, arr_name, out)
+        _collect_subscript_vars_for_array(node.exponent, arr_name, out)
+    elif (
+        hasattr(node, "condition")
+        and hasattr(node, "then")
+        and hasattr(node, "else_")
+    ):
+        _collect_subscript_vars_for_array(node.condition, arr_name, out)
+        _collect_subscript_vars_for_array(node.then, arr_name, out)
+        _collect_subscript_vars_for_array(node.else_, arr_name, out)
+    elif hasattr(node, "left") and hasattr(node, "right"):
+        _collect_subscript_vars_for_array(node.left, arr_name, out)
+        _collect_subscript_vars_for_array(node.right, arr_name, out)
+
+
+def _collect_all_var_names(node: Any, out: set[str]) -> None:
+    if node is None or isinstance(node, int | float | bool | str):
+        return
+    cls_name = type(node).__name__
+    if cls_name == "Variable":
+        out.add(node.name)
+        return
+    if cls_name == "Subscript":
+        for ax in node.index_tuple:
+            _collect_all_var_names(ax, out)
+        return
+    if hasattr(node, "children"):
+        for c in node.children:
+            _collect_all_var_names(c, out)
+    elif hasattr(node, "child"):
+        _collect_all_var_names(node.child, out)
+    elif hasattr(node, "numerator") and hasattr(node, "denominator"):
+        _collect_all_var_names(node.numerator, out)
+        _collect_all_var_names(node.denominator, out)
+    elif hasattr(node, "base") and hasattr(node, "exponent"):
+        _collect_all_var_names(node.base, out)
+        _collect_all_var_names(node.exponent, out)
+    elif hasattr(node, "parameters"):
+        for c in node.parameters:
+            _collect_all_var_names(c, out)
+
+
+def _array_read_reused_at(
+    entry: Any,
+    arr_name: str,
+    at_inames: tuple[str, ...],
+) -> bool:
+    """Return True iff ``arr_name`` is read by a single instruction inside
+    ``at_inames`` and is reused across at least one inner/sibling loop.
+    """
+    at_set = set(at_inames)
+    readers: list[Any] = []
+    for insn in getattr(entry, "instructions", ()):
+        within = getattr(insn, "within_inames", frozenset())
+        if not at_set <= within:
+            continue
+        if arr_name in insn.read_dependency_names():
+            readers.append(insn)
+    if len(readers) != 1:
+        return False
+    insn = readers[0]
+    all_loops = set(insn.within_inames) | set(insn.reduction_inames())
+    other_loops = all_loops - at_set
+    if not other_loops:
+        return False
+    indexed_vars: set[str] = set()
+    _collect_subscript_vars_for_array(
+        getattr(insn, "expression", None), arr_name, indexed_vars
+    )
+    return bool(other_loops - indexed_vars)
 
 
 def legal_moves(
@@ -570,6 +908,7 @@ def legal_moves(
     *,
     target: str = "cpu",
     include_guarded: bool = True,
+    max_moves: int | None = None,
 ) -> list[LegalMove]:
     """Enumerate applicable, legality-checked candidate moves on ``sched``.
 
@@ -577,17 +916,121 @@ def legal_moves(
     polyhedral cast/legality checker (zero ``IllegalCast``, buildable, zero
     ``REFUTED`` facts) so invoking ``move.apply_fn(sched)`` is guaranteed not
     to raise.
+
+    Structural pre-filters skip already-mapped loops, oversized split/tile
+    factors (constant extent ``E <= k``), non-unit-stride GPU vectorization,
+    non-reused ``cache_local`` arrays, and unrelated size-parameter guards
+    before invoking full schedule transforms.
+
+    Parameters
+    ----------
+    sched:
+        A :class:`~loopty.schedule.Schedule` or
+        :class:`~loopty.guards.DispatchSchedule`.
+    target:
+        Target backend (``"cpu"``, ``"c"``, ``"opencl"``, ``"cuda"``, etc.).
+    include_guarded:
+        Whether to include Timsort-style ``specialize_when`` guarded moves.
+    max_moves:
+        Optional upper cap on returned legal moves; stops early once reached.
     """
     from loopty.schedule import IllegalCast, UnbuildableSchedule
 
+    if max_moves is not None:
+        if (
+            isinstance(max_moves, bool)
+            or not isinstance(max_moves, int)
+            or max_moves < 0
+        ):
+            raise ValueError(
+                f"max_moves must be a non-negative int or None, got {max_moves!r}"
+            )
+        if max_moves == 0:
+            return []
+
     base_sched = sched.fallback if isinstance(sched, DispatchSchedule) else sched
     t_norm = str(target).strip().lower()
-    is_gpu = t_norm in ("gpu", "opencl", "cuda") or t_norm.startswith("cuda:")
+    is_gpu = (
+        t_norm in ("gpu", "opencl", "cuda")
+        or t_norm.startswith(("cuda:", "opencl:"))
+    )
     active = _active_loop_handles(base_sched)
     if not active:
         return []
 
+    # Precompute structural loop metadata once (O(loops) instead of per-move).
+    tags: dict[str, str] = dict(getattr(base_sched, "_tags", {}) or {})
+    reductions: set[str] = set(getattr(base_sched, "_reductions", ()) or ())
+    term_sizes: set[str] = set(getattr(base_sched.term, "sizes", ()))
+    entry = (
+        base_sched._kernel.default_entrypoint
+        if getattr(base_sched, "_kernel", None) is not None
+        else None
+    )
+
+    has_any_local_item_tag = any(
+        str(t).strip().lower() == "l" or str(t).strip().lower().startswith("l.")
+        for t in tags.values()
+    )
+
+    # Instruction membership for fast axis-occupancy and pair-compatibility checks.
+    all_insns: set[str] = set()
+    g0_insns: set[str] = set()
+    l0_insns: set[str] = set()
+    iname_insns: dict[str, set[str]] = {}
+    if entry is not None:
+        for insn in getattr(entry, "instructions", ()):
+            iid = insn.id
+            all_insns.add(iid)
+            within = getattr(insn, "within_inames", frozenset())
+            reds = insn.reduction_inames()
+            for n in within:
+                iname_insns.setdefault(n, set()).add(iid)
+                t = str(tags.get(n, "")).strip().lower()
+                if t == "g.0":
+                    g0_insns.add(iid)
+                elif t == "l.0":
+                    l0_insns.add(iid)
+            for n in reds:
+                iname_insns.setdefault(n, set()).add(iid)
+
+    loop_const_extent: dict[int, int | None] = {}
+    loop_size_params: dict[int, set[str]] = {}
+    loop_is_tagged: dict[int, bool] = {}
+    loop_is_hw_mapped: dict[int, bool] = {}
+    loop_is_reduction: dict[int, bool] = {}
+    loop_insns: dict[int, set[str]] = {}
+
+    for idx, (_lh, inames) in enumerate(active):
+        loop_is_tagged[idx] = any(n in tags for n in inames)
+        loop_is_hw_mapped[idx] = any(_is_gpu_hw_tag(tags.get(n)) for n in inames)
+        loop_is_reduction[idx] = any(n in reductions for n in inames)
+        ins_set: set[str] = set()
+        for n in inames:
+            ins_set.update(iname_insns.get(n, ()))
+        loop_insns[idx] = ins_set
+
+        if entry is not None:
+            exts: list[int] = []
+            all_const = True
+            params: set[str] = set()
+            for n in inames:
+                ext, p = _iname_extent_and_params(entry, n, term_sizes)
+                params.update(p)
+                if ext is None:
+                    all_const = False
+                else:
+                    exts.append(ext)
+            loop_const_extent[idx] = min(exts) if (all_const and exts) else None
+            loop_size_params[idx] = params
+        else:
+            loop_const_extent[idx] = None
+            loop_size_params[idx] = set(term_sizes)
+
     candidates: list[LegalMove] = []
+
+    def _reached_limit() -> bool:
+        return max_moves is not None and len(candidates) >= max_moves
 
     def _try_add(
         name: str,
@@ -595,12 +1038,14 @@ def legal_moves(
         apply_fn: Callable[[Any], Any],
         category: str,
         guard: Guard | None = None,
-    ) -> None:
+    ) -> bool:
+        if _reached_limit():
+            return False
         try:
             res = apply_fn(base_sched)
         except (IllegalCast, UnbuildableSchedule, ValueError, TypeError, RuntimeError):
-            return
-        if _schedule_is_legally_valid(res):
+            return False
+        if _move_result_is_legally_valid(res, base_sched):
             candidates.append(
                 LegalMove(
                     name=name,
@@ -610,34 +1055,64 @@ def legal_moves(
                     guard=guard,
                 )
             )
+            return True
+        return False
 
-    # 1. Tiling / splitting
+    # 1. Tiling / splitting (skip tagged loops and oversized factors E <= k)
     split_factors = (4, 8, 16) if not is_gpu else (8, 16, 32)
-    for lh, _inames in active:
+    for idx, (lh, _inames) in enumerate(active):
+        if _reached_limit():
+            return candidates
+        if loop_is_tagged[idx]:
+            continue
+        const_ext = loop_const_extent[idx]
         for factor in split_factors:
+            if const_ext is not None and const_ext <= factor:
+                continue
             _try_add(
                 name=f"split_{lh}_{factor}",
                 description=f"Split loop {lh} by factor {factor}",
                 apply_fn=lambda s, h=lh, f=factor: s.split(h, f),
                 category="tiling",
             )
+            if _reached_limit():
+                return candidates
 
-    # 2D tiling across pairs of outer loops
-    if len(active) >= 2:
+    # 2D tiling across pairs of compatible untagged outer loops
+    if len(active) >= 2 and not _reached_limit():
         for idx_a in range(min(len(active), 3)):
+            if loop_is_tagged[idx_a]:
+                continue
+            ext_a = loop_const_extent[idx_a]
             for idx_b in range(idx_a + 1, min(len(active), 3)):
+                if loop_is_tagged[idx_b]:
+                    continue
+                if entry is not None and not (loop_insns[idx_a] & loop_insns[idx_b]):
+                    continue
+                ext_b = loop_const_extent[idx_b]
                 la = active[idx_a][0]
                 lb = active[idx_b][0]
                 for tf in (8, 16):
+                    if (ext_a is not None and ext_a <= tf) or (
+                        ext_b is not None and ext_b <= tf
+                    ):
+                        continue
                     _try_add(
                         name=f"tile_{la}_{lb}_{tf}",
                         description=f"Tile loops ({la}, {lb}) by ({tf}, {tf})",
                         apply_fn=lambda s, a=la, b=lb, f=tf: s.tile(a, b, f, f),
                         category="tiling",
                     )
+                    if _reached_limit():
+                        return candidates
 
     # 2. Vectorization & unrolling
-    for lh, _inames in active:
+    for idx, (lh, inames) in enumerate(active):
+        if _reached_limit():
+            return candidates
+        if loop_is_tagged[idx]:
+            continue
+        const_ext = loop_const_extent[idx]
         if not is_gpu:
             _try_add(
                 name=f"simd_{lh}",
@@ -646,23 +1121,55 @@ def legal_moves(
                 category="vectorization",
             )
             for width in (4, 8):
+                if const_ext is not None and const_ext < width:
+                    continue
                 _try_add(
                     name=f"vectorize_{lh}_{width}",
                     description=f"Vectorize loop {lh} with width {width}",
                     apply_fn=lambda s, h=lh, w=width: s.vectorize(h, w),
                     category="vectorization",
                 )
+        else:
+            # GPU vectorize (float4 / double2) on inner unit-stride non-reduction loops
+            if (
+                not loop_is_reduction[idx]
+                and entry is not None
+                and all(_is_unit_stride_gpu_loop(entry, n) for n in inames)
+            ):
+                for width in (2, 4):
+                    if const_ext is not None and (
+                        const_ext < width or const_ext % width != 0
+                    ):
+                        continue
+                    _try_add(
+                        name=f"vectorize_{lh}_{width}",
+                        description=(
+                            f"Vectorize inner unit-stride loop {lh} with width {width}"
+                        ),
+                        apply_fn=lambda s, h=lh, w=width: s.vectorize(h, w),
+                        category="vectorization",
+                    )
         for uf in (2, 4):
+            if const_ext is not None and const_ext <= uf:
+                continue
             _try_add(
                 name=f"unroll_{lh}_{uf}",
                 description=f"Unroll loop {lh} by factor {uf}",
                 apply_fn=lambda s, h=lh, f=uf: s.unroll(h, f),
                 category="unrolling",
             )
+            if _reached_limit():
+                return candidates
 
-    # 3. Parallelism
-    for lh, _inames in active:
+    # 3. Parallelism (skip already-mapped loops and already-occupied axes)
+    for idx, (lh, _inames) in enumerate(active):
+        if _reached_limit():
+            return candidates
+        if loop_is_tagged[idx] or loop_is_hw_mapped[idx]:
+            continue
         if not is_gpu:
+            if loop_is_reduction[idx]:
+                continue
             _try_add(
                 name=f"parallel_{lh}",
                 description=f"Parallelize loop {lh} across host threads",
@@ -670,47 +1177,148 @@ def legal_moves(
                 category="parallelism",
             )
         else:
-            _try_add(
-                name=f"on_groups_{lh}",
-                description=f"Map loop {lh} to GPU work-groups",
-                apply_fn=lambda s, h=lh: s.on_groups(h),
-                category="parallelism",
-            )
-            _try_add(
-                name=f"on_items_{lh}",
-                description=f"Map loop {lh} to GPU work-items",
-                apply_fn=lambda s, h=lh: s.on_items(h),
-                category="parallelism",
-            )
+            my_insns = loop_insns[idx]
+            if (
+                not loop_is_reduction[idx]
+                and not (my_insns & g0_insns)
+                and (not all_insns or all_insns <= (my_insns | g0_insns))
+            ):
+                _try_add(
+                    name=f"on_groups_{lh}",
+                    description=f"Map loop {lh} to GPU work-groups",
+                    apply_fn=lambda s, h=lh: s.on_groups(h),
+                    category="parallelism",
+                )
+            if not (my_insns & l0_insns) and (
+                not all_insns or all_insns <= (my_insns | l0_insns)
+            ):
+                _try_add(
+                    name=f"on_items_{lh}",
+                    description=f"Map loop {lh} to GPU work-items",
+                    apply_fn=lambda s, h=lh: s.on_items(h),
+                    category="parallelism",
+                )
 
-    # 4. Local / private caching (memory hierarchy)
-    if is_gpu:
+    # 4. Local memory staging for read-reused arrays (+1 bank-conflict padding)
+    if is_gpu and not has_any_local_item_tag and not _reached_limit():
         arr_handles = getattr(getattr(base_sched, "_source", None), "arrays", None)
         if arr_handles is not None:
+            written_arrays = {
+                stmt.assignee.array for stmt in getattr(base_sched.term, "stmts", ())
+            }
+            layout_coords = getattr(getattr(base_sched, "_layout", None), "coords", {})
+            outermost_inames = {
+                coords[0] for coords in layout_coords.values() if coords
+            }
+            # Prefer already group-mapped outermost loops as staging scopes;
+            # otherwise outermost non-reduction loops (required by cache_local).
+            group_scoped = [
+                (lh, inames)
+                for idx, (lh, inames) in enumerate(active)
+                if any(
+                    str(tags.get(n, "")).strip().lower().startswith("g.")
+                    for n in inames
+                )
+                and (not outermost_inames or any(n in outermost_inames for n in inames))
+                and not loop_is_reduction[idx]
+            ]
+            if group_scoped:
+                at_candidates = group_scoped[:2]
+            else:
+                at_candidates = [
+                    (lh, inames)
+                    for idx, (lh, inames) in enumerate(active)
+                    if not loop_is_reduction[idx]
+                    and (
+                        not outermost_inames
+                        or any(n in outermost_inames for n in inames)
+                    )
+                ][:2]
+
             for pname, ptype in base_sched.term.params:
+                if _reached_limit():
+                    return candidates
                 if not hasattr(ptype, "axes"):
+                    continue
+                if pname in written_arrays:
                     continue
                 if not hasattr(arr_handles, pname):
                     continue
                 ah = getattr(arr_handles, pname)
-                for lh, _inames in active[:2]:
-                    _try_add(
-                        name=f"cache_local_{pname}_at_{lh}",
-                        description=(
-                            f"Stage array {pname} in local/shared memory at {lh}"
-                        ),
-                        apply_fn=lambda s, a=ah, h=lh: s.cache_local(a, at=h),
-                        category="memory",
-                    )
+                for lh, inames in at_candidates:
+                    if _reached_limit():
+                        return candidates
+                    if entry is not None and not _array_read_reused_at(
+                        entry, pname, inames
+                    ):
+                        continue
+                    pad_retry_fallback = False
+                    try:
+                        res_pad = base_sched.cache_local(ah, at=lh, pad=1)
+                        if _move_result_is_legally_valid(res_pad, base_sched):
+                            candidates.append(
+                                LegalMove(
+                                    name=f"cache_local_{pname}_at_{lh}_pad1",
+                                    description=(
+                                        f"Stage read-reused array {pname} in "
+                                        f"local/shared memory at {lh} with +1 "
+                                        "bank-conflict padding"
+                                    ),
+                                    apply_fn=lambda s, a=ah, h=lh: s.cache_local(
+                                        a, at=h, pad=1
+                                    ),
+                                    category="memory",
+                                )
+                            )
+                            continue
+                        pad_retry_fallback = True
+                    except (
+                        IllegalCast,
+                        UnbuildableSchedule,
+                        ValueError,
+                        TypeError,
+                        RuntimeError,
+                    ) as exc:
+                        if "pad" in str(exc).lower():
+                            pad_retry_fallback = True
+                    if pad_retry_fallback and not _reached_limit():
+                        _try_add(
+                            name=f"cache_local_{pname}_at_{lh}",
+                            description=(
+                                f"Stage read-reused array {pname} in local/shared "
+                                f"memory at {lh}"
+                            ),
+                            apply_fn=lambda s, a=ah, h=lh: s.cache_local(a, at=h),
+                            category="memory",
+                        )
 
     # 5. Timsort-style checked guarded specializations (divisible tiles)
-    if include_guarded:
+    if include_guarded and not _reached_limit():
         guard_widths = (8, 16)
         seen_guard_pairs: set[tuple[str, str, int]] = set()
-        for lh, inames in active:
-            size_params = sorted(_loop_size_params(base_sched, inames))
+        for idx, (lh, _inames) in enumerate(active):
+            if _reached_limit():
+                return candidates
+            if loop_is_tagged[idx] or loop_const_extent[idx] is not None:
+                continue
+            if is_gpu and (
+                loop_is_reduction[idx]
+                or bool(loop_insns[idx] & g0_insns)
+                or bool(loop_insns[idx] & l0_insns)
+                or (
+                    bool(all_insns)
+                    and not (
+                        all_insns <= (loop_insns[idx] | g0_insns)
+                        and all_insns <= (loop_insns[idx] | l0_insns)
+                    )
+                )
+            ):
+                continue
+            size_params = sorted(loop_size_params[idx])
             for pname in size_params:
                 for w in guard_widths:
+                    if _reached_limit():
+                        return candidates
                     key = (str(lh), pname, w)
                     if key in seen_guard_pairs:
                         continue
