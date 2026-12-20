@@ -45,6 +45,7 @@ import pymbolic.primitives as prim
 from lanky.terms import Abs, Extremum
 from loopy.diagnostic import LoopyIndexError
 
+from loopty._isl_quota import IslQuotaExceeded, isl_quota
 from loopty.lower import LoweringError, walk
 from loopty.names import NamingError, check_names
 from loopty.term import Access, ArrType, Reduction, Stmt, Term, subtracted
@@ -393,20 +394,36 @@ def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
     from loopty.oracle import Empty, Subset
 
     doubtful = []
-    for fact in _access_facts(term):
+    try:
+        with isl_quota(label="refusal.access_check_sizes"):
+            facts = _access_facts(term)
+    except IslQuotaExceeded:
+        return None
+    for fact in facts:
         if fact.rests_on:
             # A type or layout that the term writes can change during this call.
             return None
         if fact.status is Status.DECIDED:
             continue
         if isinstance(fact.term, Subset):
-            outside = fact.term.small.subtract(fact.term.large)
+            objs: tuple[Any, ...] = (fact.term.small, fact.term.large)
+            ctx = fact.term.small.get_ctx()
         elif isinstance(fact.term, Empty):
-            outside = fact.term.obj
+            objs = (fact.term.obj,)
+            ctx = fact.term.obj.get_ctx()
         else:
             return None
-        if not outside.is_empty():
-            doubtful.append(outside.params())
+        try:
+            with isl_quota(ctx, label="refusal.access_check_sizes", objects=objs):
+                outside = (
+                    fact.term.small.subtract(fact.term.large)
+                    if isinstance(fact.term, Subset)
+                    else fact.term.obj
+                )
+                if not outside.is_empty():
+                    doubtful.append(outside.params())
+        except IslQuotaExceeded:
+            return None
     return tuple(doubtful)
 
 
@@ -424,11 +441,23 @@ def _check_access_values(term: Term, sizes: Mapping[str, int]) -> bool:
     if wrapping_spans(term, sizes, first=True):
         return True
     for outside in possible:
-        for position, name in enumerate(outside.get_var_names(isl.dim_type.param)):
-            if name in sizes:
-                value = isl.Val.read_from_str(outside.get_ctx(), str(sizes[name]))
-                outside = outside.fix_val(isl.dim_type.param, position, value)
-        if not outside.is_empty():
+        try:
+            with isl_quota(
+                outside.get_ctx(),
+                label="refusal.check_access_values",
+                objects=(outside,),
+            ):
+                for position, name in enumerate(
+                    outside.get_var_names(isl.dim_type.param)
+                ):
+                    if name in sizes:
+                        value = isl.Val.read_from_str(
+                            outside.get_ctx(), str(sizes[name])
+                        )
+                        outside = outside.fix_val(isl.dim_type.param, position, value)
+                if not outside.is_empty():
+                    return True
+        except IslQuotaExceeded:
             return True
     return False
 
@@ -446,21 +475,41 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
     from loopty.oracle import Empty, Subset
 
     found: list[str] = []
-    for fact in _access_facts(term):
+    try:
+        with isl_quota(label="refusal.undecided_accesses"):
+            facts = _access_facts(term)
+    except IslQuotaExceeded:
+        return found
+    for fact in facts:
         if fact.rests_on or fact.status is Status.DECIDED:
             continue
         if isinstance(fact.term, Subset):
-            outside = fact.term.small.subtract(fact.term.large).params()
+            objs: tuple[Any, ...] = (fact.term.small, fact.term.large)
+            ctx = fact.term.small.get_ctx()
         elif isinstance(fact.term, Empty):
-            outside = fact.term.obj.params()
+            objs = (fact.term.obj,)
+            ctx = fact.term.obj.get_ctx()
         else:
             found.append(fact.statement)
             continue
-        for position, name in enumerate(outside.get_var_names(isl.dim_type.param)):
-            if name in sizes:
-                value = isl.Val.read_from_str(outside.get_ctx(), str(sizes[name]))
-                outside = outside.fix_val(isl.dim_type.param, position, value)
-        if not outside.is_empty():
+        try:
+            with isl_quota(ctx, label="refusal.undecided_accesses", objects=objs):
+                outside = (
+                    fact.term.small.subtract(fact.term.large).params()
+                    if isinstance(fact.term, Subset)
+                    else fact.term.obj.params()
+                )
+                for position, name in enumerate(
+                    outside.get_var_names(isl.dim_type.param)
+                ):
+                    if name in sizes:
+                        value = isl.Val.read_from_str(
+                            outside.get_ctx(), str(sizes[name])
+                        )
+                        outside = outside.fix_val(isl.dim_type.param, position, value)
+                if not outside.is_empty():
+                    found.append(fact.statement)
+        except IslQuotaExceeded:
             found.append(fact.statement)
     return found
 
@@ -650,19 +699,37 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
 
     # Discarded conditions are evaluated by Python even when lowering omits
     # them. Their in-bounds facts also count in mathematical integers.
-    for stmt in (*term.stmts, *term.evaluations):
-        loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
-        # Use the same access domains as the in-bounds facts. In particular,
-        # Fin[cnt[s + 1]] and val.dom[s + 1] read cnt before entering the
-        # loop, even when its body has no points and never mentions cnt.
-        for _array, indices, _kind, _inames, points in statement_accesses(stmt, term):
-            visit(indices, points, stmt, in_subscripts)
-        visit(stmt.expr, stmt.domain, stmt, None)
-        if stmt.path:
-            for condition, points in stmt.path:
-                visit(condition, points, stmt, in_conditions)
-        else:
-            visit(stmt.guard, loops, stmt, in_conditions)
+    try:
+        with isl_quota(label="refusal.subscript_spans"):
+            for stmt in (*term.stmts, *term.evaluations):
+                loops = (
+                    stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
+                )
+                # Use the same access domains as the in-bounds facts. In particular,
+                # Fin[cnt[s + 1]] and val.dom[s + 1] read cnt before entering the
+                # loop, even when its body has no points and never mentions cnt.
+                for _array, indices, _kind, _inames, points in statement_accesses(
+                    stmt, term
+                ):
+                    visit(indices, points, stmt, in_subscripts)
+                visit(stmt.expr, stmt.domain, stmt, None)
+                if stmt.path:
+                    for condition, points in stmt.path:
+                        visit(condition, points, stmt, in_conditions)
+                else:
+                    visit(stmt.guard, loops, stmt, in_conditions)
+    except IslQuotaExceeded:
+        if term.stmts:
+            return (
+                Span(
+                    None,
+                    (),
+                    None,
+                    term.stmts[0],
+                    why="ISL operation quota exceeded while collecting subscript spans",
+                ),
+            )
+        return ()
     if not in_subscripts:
         # No index arithmetic is computed in a numpy integer: the term's
         # conditions are asked as before this check existed.
@@ -946,22 +1013,29 @@ def condition_spans(term: Term) -> tuple[Span, ...]:
         if isinstance(expr, prim.LogicalNot):
             condition(expr.child, points, stmt)
 
-    for stmt in (*term.stmts, *term.evaluations):
-        loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
-        if stmt.path:
-            for asked, points in stmt.path:
-                condition(asked, points, stmt)
-        else:
-            condition(stmt.guard, loops, stmt)
-    guards = len(found)
-    for stmt in (*term.stmts, *term.evaluations):
-        for node in walk(stmt.expr):
-            if isinstance(node, Reduction) and node.clause is not None:
-                summed = (
-                    node.loop_domain if node.loop_domain is not None
-                    else node.domain
+    try:
+        with isl_quota(label="refusal.condition_spans"):
+            for stmt in (*term.stmts, *term.evaluations):
+                loops = (
+                    stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
                 )
-                condition(node.clause, summed, stmt)
+                if stmt.path:
+                    for asked, points in stmt.path:
+                        condition(asked, points, stmt)
+                else:
+                    condition(stmt.guard, loops, stmt)
+            guards = len(found)
+            for stmt in (*term.stmts, *term.evaluations):
+                for node in walk(stmt.expr):
+                    if isinstance(node, Reduction) and node.clause is not None:
+                        summed = (
+                            node.loop_domain
+                            if node.loop_domain is not None
+                            else node.domain
+                        )
+                        condition(node.clause, summed, stmt)
+    except IslQuotaExceeded:
+        return ()
     return (
         *found[:guards],
         *(span._replace(of_sum=True) for span in found[guards:]),
@@ -1095,28 +1169,38 @@ def _loop_ranges(
     if points is None:
         return {}
     index_limits = -(2**31), 2**31 - 1
-    for k, name in reversed(
-        list(enumerate(points.get_var_names(isl.dim_type.param)))
-    ):
-        if name in sizes:
-            value = isl.Val.read_from_str(points.get_ctx(), str(int(sizes[name])))
-            points = points.fix_val(isl.dim_type.param, k, value)
-            continue
-        points = points.lower_bound_val(isl.dim_type.param, k, index_limits[0])
-        points = points.upper_bound_val(isl.dim_type.param, k, index_limits[1])
-        last = points.dim(isl.dim_type.set)
-        points = points.move_dims(isl.dim_type.set, last, isl.dim_type.param, k, 1)
-        points = points.set_dim_name(isl.dim_type.set, last, name)
-    if points.is_empty():
-        return None
-    out: dict[str, tuple[int, int]] = {}
-    for k, name in enumerate(points.get_var_names(isl.dim_type.set)):
-        if name not in names:
-            continue
-        low, high = points.dim_min_val(k), points.dim_max_val(k)
-        if not (low.is_int() and high.is_int()):
-            continue
-        out[name] = low.to_python(), high.to_python()
+    try:
+        with isl_quota(
+            points.get_ctx(), label="refusal.loop_ranges", objects=(points,)
+        ):
+            for k, name in reversed(
+                list(enumerate(points.get_var_names(isl.dim_type.param)))
+            ):
+                if name in sizes:
+                    value = isl.Val.read_from_str(
+                        points.get_ctx(), str(int(sizes[name]))
+                    )
+                    points = points.fix_val(isl.dim_type.param, k, value)
+                    continue
+                points = points.lower_bound_val(isl.dim_type.param, k, index_limits[0])
+                points = points.upper_bound_val(isl.dim_type.param, k, index_limits[1])
+                last = points.dim(isl.dim_type.set)
+                points = points.move_dims(
+                    isl.dim_type.set, last, isl.dim_type.param, k, 1
+                )
+                points = points.set_dim_name(isl.dim_type.set, last, name)
+            if points.is_empty():
+                return None
+            out: dict[str, tuple[int, int]] = {}
+            for k, name in enumerate(points.get_var_names(isl.dim_type.set)):
+                if name not in names:
+                    continue
+                low, high = points.dim_min_val(k), points.dim_max_val(k)
+                if not (low.is_int() and high.is_int()):
+                    continue
+                out[name] = low.to_python(), high.to_python()
+    except IslQuotaExceeded:
+        return {}
     return out
 
 
