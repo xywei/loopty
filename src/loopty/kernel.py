@@ -45,7 +45,7 @@ import sys
 import textwrap
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from types import FunctionType
+from types import FunctionType, ModuleType
 from typing import Any
 
 import numpy as np
@@ -142,15 +142,23 @@ def _annotations(fn: Any) -> dict[str, Any]:
 def _is_annotation_token(value: Any) -> bool:
     """Whether a local variable holds an immutable annotation token value."""
     from lanky.prelude import FinType, LankyType, SumType
-    from lanky.terms import Var
+    from lanky.terms import Dim, Var
 
-    from loopty.arr import RaggedSpec
-    from loopty.domain import Polyhedron, Union
+    from loopty.arr import Ragged, RaggedSpec
+    from loopty.domain import Polyhedron, Union, Where
+    from loopty.idx import Fin
     from loopty.layout import Layout
+    from loopty.specialize import Const
 
+    if any(
+        value is tok
+        for tok in (Arr, Scratch, Fin, Where, Ragged, Const, Dim, DType)
+    ):
+        return True
     if isinstance(
         value,
         (
+            ModuleType,
             Var,
             RaggedSpec,
             DType,
@@ -341,6 +349,13 @@ def _eval_body_arr_specs(
         probe.__annotations__ = {name: expr_str}
         try:
             evaluated = evaluate_annotations(probe)
+        except AttributeError as exc:
+            if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
+                raise TraceError(
+                    f"in {qualname}: failed to evaluate local array annotation "
+                    f"`{name}: {expr_str}`: {exc}"
+                ) from exc
+            continue
         except Exception:
             if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
                 raise

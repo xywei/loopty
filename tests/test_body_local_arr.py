@@ -632,6 +632,76 @@ def test_unresolved_free_dimension_rejected_with_missing_name():
         missing_dim_kernel.trace()
 
 
+def test_nested_kernel_with_lazy_local_imports(tmp_path):
+    """Factory-scoped @kernel with local `import numpy` + `Arr`/`Fin` works cleanly."""
+    import importlib.util
+
+    mod_path = tmp_path / "lazy_factory.py"
+    mod_path.write_text(
+        """
+def make_kernel():
+    import numpy as local_np
+    from lanky.terms import dims
+    from loopty.arr import Arr as LocalArr
+    from loopty.idx import Fin as LocalFin
+    from loopty.kernel import kernel as local_kernel
+
+    (n,) = dims("n")
+
+    @local_kernel
+    def scale_shift(
+        x: LocalArr[LocalFin[n], local_np.float32],
+        out: LocalArr[LocalFin[n], local_np.float32],
+    ):
+        buf: LocalArr[LocalFin[n], local_np.float32]
+        for i in buf.dom:
+            buf[i] = x[i] * local_np.float32(2.0)
+        for i in out.dom:
+            out[i] = buf[i] + local_np.float32(1.0)
+
+    return scale_shift
+""",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("lazy_factory", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        knl = mod.make_kernel()
+        assert list(inspect.signature(knl).parameters) == ["x", "out"]
+        assert list(dict(knl.term.temporaries)) == ["buf"]
+        _assert_zero_refuted(knl)
+
+        x = np.array([1.0, -2.5, 4.0], dtype=np.float32)
+        out_nat = np.zeros_like(x)
+        out_c = np.zeros_like(x)
+        knl(x, out_nat)
+        Schedule(knl, target="c").compiled()(x=x, out=out_c)
+        np.testing.assert_allclose(out_nat, x * 2.0 + 1.0)
+        np.testing.assert_allclose(out_c, out_nat)
+
+
+def test_unresolved_attribute_in_body_local_raises_trace_error_not_recursion():
+    """Malformed attribute in body `name: Arr[...]` raises TraceError cleanly."""
+
+    @kernel
+    def bad_attr_local(
+        x: Arr[Fin[n], np.float32],  # noqa: F821
+        out: Arr[Fin[n], np.float32],  # noqa: F821
+    ):
+        buf: Arr[Fin[n], missing_mod.float32]  # noqa: F821
+        for i in buf.dom:
+            buf[i] = x[i]
+        for i in out.dom:
+            out[i] = buf[i]
+
+    with pytest.raises(TraceError, match="missing_mod"):
+        _ = bad_attr_local.term
+
+
 # }}}
 
 

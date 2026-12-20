@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Composable, verified Pipeline block builders (Pass #5).
 
 Provides orthogonal building blocks that compose cleanly into multi-layer
@@ -925,7 +926,7 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
     import numpy as np
     from lanky.terms import dims
 
-    from loopty.arr import Arr, Scratch
+    from loopty.arr import Arr
     from loopty.idx import Fin
     from loopty.kernel import kernel
     from loopty.math import abs as l_abs
@@ -999,13 +1000,13 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
     @kernel
     def quant_row_i8(
         x: Arr[Fin[nt], Fin[k], np.float32],
-        amax: Scratch[Fin[nt], np.float32],
-        inv_s: Scratch[Fin[nt], np.float32],
         x_q: Arr[Fin[nt], Fin[k], np.int8],
         x_scale: Arr[Fin[nt], np.float32],
         x_sum: Arr[Fin[nt], np.int32],
     ):
         """Per-row dynamic symmetric int8 quantization + int32 row sum."""
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
         for p in x_scale.dom:
             amax[p] = np.float32(0.0)
             for j1 in x.dom[p]:
@@ -1028,16 +1029,16 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
         bias: Arr[Fin[d], np.float32],
         inv_d: np.float32,
         eps: np.float32,
-        mu: Scratch[Fin[nt], np.float32],
-        inv_std: Scratch[Fin[nt], np.float32],
-        amax: Scratch[Fin[nt], np.float32],
-        inv_s: Scratch[Fin[nt], np.float32],
         y_out: Arr[Fin[nt], Fin[d], np.float32],
         x_q: Arr[Fin[nt], Fin[d], np.int8],
         x_scale: Arr[Fin[nt], np.float32],
         x_sum: Arr[Fin[nt], np.int32],
     ):
         """Fused LayerNorm + per-row symmetric int8 quantization + int32 sum."""
+        mu: Arr[Fin[nt], np.float32]
+        inv_std: Arr[Fin[nt], np.float32]
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
         for p in y_out.dom:
             mu[p] = reduce_sum(x[p, i1] for i1 in x.dom[p]) * inv_d
             inv_std[p] = np.float32(1.0) / sqrt(
@@ -1072,17 +1073,17 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
         bias: Arr[Fin[d], np.float32],
         inv_d: np.float32,
         eps: np.float32,
-        res_buf: Scratch[Fin[nt], Fin[d], np.float32],
-        mu: Scratch[Fin[nt], np.float32],
-        inv_std: Scratch[Fin[nt], np.float32],
-        amax: Scratch[Fin[nt], np.float32],
-        inv_s: Scratch[Fin[nt], np.float32],
         y_out: Arr[Fin[nt], Fin[d], np.float32],
         x_q: Arr[Fin[nt], Fin[d], np.int8],
         x_scale: Arr[Fin[nt], np.float32],
         x_sum: Arr[Fin[nt], np.int32],
     ):
         """Fused Residual Add + LayerNorm + per-row int8 quantization + int32 sum."""
+        res_buf: Arr[Fin[nt], Fin[d], np.float32]
+        mu: Arr[Fin[nt], np.float32]
+        inv_std: Arr[Fin[nt], np.float32]
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
         for p in y_out.dom:
             for i0 in res_buf.dom[p]:
                 res_buf[p, i0] = x[p, i0] + residual[p, i0]
@@ -1115,14 +1116,14 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
     @kernel
     def gelu_quant_row(
         x: Arr[Fin[nt], Fin[k], np.float32],
-        tmp: Scratch[Fin[nt], Fin[k], np.float32],
-        amax: Scratch[Fin[nt], np.float32],
-        inv_s: Scratch[Fin[nt], np.float32],
         x_q: Arr[Fin[nt], Fin[k], np.int8],
         x_scale: Arr[Fin[nt], np.float32],
         x_sum: Arr[Fin[nt], np.int32],
     ):
         """Fused tanh-GELU + per-row symmetric int8 quantization + int32 sum."""
+        tmp: Arr[Fin[nt], Fin[k], np.float32]
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
         for p in x_scale.dom:
             amax[p] = np.float32(0.0)
             for j0 in tmp.dom[p]:
@@ -1166,17 +1167,17 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
         ln_b: Arr[Fin[d], np.float32],
         inv_d: np.float32,
         eps: np.float32,
-        emb_tmp: Scratch[Fin[nt], Fin[d], np.float32],
-        mu: Scratch[Fin[nt], np.float32],
-        inv_std: Scratch[Fin[nt], np.float32],
-        amax: Scratch[Fin[nt], np.float32],
-        inv_s: Scratch[Fin[nt], np.float32],
         y_out: Arr[Fin[nt], Fin[d], np.float32],
         x_q: Arr[Fin[nt], Fin[d], np.int8],
         x_scale: Arr[Fin[nt], np.float32],
         x_sum: Arr[Fin[nt], np.int32],
     ):
         """Fused int8 embedding gather + pos/token-type add + LayerNorm + int8 quant."""
+        emb_tmp: Arr[Fin[nt], Fin[d], np.float32]
+        mu: Arr[Fin[nt], np.float32]
+        inv_std: Arr[Fin[nt], np.float32]
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
         for p in y_out.dom:
             for i0 in emb_tmp.dom[p]:
                 emb_tmp[p, i0] = (
@@ -1215,14 +1216,14 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
     def mha_with_importance(
         qkv: Arr[Fin[seq], Fin[3], Fin[nh], Fin[hd], np.float32],
         inv_sqrt_d: np.float32,
-        scores: Scratch[Fin[nh], Fin[seq], Fin[seq], np.float32],
-        m_buf: Scratch[Fin[nh], Fin[seq], np.float32],
-        inv_l: Scratch[Fin[nh], Fin[seq], np.float32],
-        probs: Scratch[Fin[nh], Fin[seq], Fin[seq], np.float32],
         out: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
         tok_imp: Arr[Fin[seq], np.float32],
     ):
         """Bidirectional MHA returning context ``out`` and token mass ``tok_imp``."""
+        scores: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
+        m_buf: Arr[Fin[nh], Fin[seq], np.float32]
+        inv_l: Arr[Fin[nh], Fin[seq], np.float32]
+        probs: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
         for h, i, j in scores.dom:
             scores[h, i, j] = inv_sqrt_d * reduce_sum(
                 qkv[i, 0, h, e] * qkv[j, 1, h, e] for e in qkv.dom[i, 0, h]
@@ -1280,10 +1281,10 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
     def compact_rows_by_mask(
         h_in: Arr[Fin[seq], Fin[d], np.float32],
         keep_mask: Arr[Fin[seq], np.int32],
-        dst_pos: Scratch[Fin[seq], np.int32],
         h_out: Arr[Fin[keep_k], Fin[d], np.float32],
     ):
         """Compact masked rows of ``h_in`` into ``h_out`` preserving ascending order."""
+        dst_pos: Arr[Fin[seq], np.int32]
         for i in dst_pos.dom:
             dst_pos[i] = reduce_sum(
                 where(j < i, keep_mask[j], np.int32(0)) for j in keep_mask.dom
@@ -1302,11 +1303,11 @@ def _wasm_zero_glue_kernels() -> dict[str, Any]:
     def top_k_compact_rows(
         h_in: Arr[Fin[seq], Fin[d], np.float32],
         tok_imp: Arr[Fin[seq], np.float32],
-        keep_mask: Scratch[Fin[seq], np.int32],
-        dst_pos: Scratch[Fin[seq], np.int32],
         h_out: Arr[Fin[keep_k], Fin[d], np.float32],
     ):
         """Preserve token 0 (``[CLS]``) + top ``keep_k - 1`` rows in ascending order."""
+        keep_mask: Arr[Fin[seq], np.int32]
+        dst_pos: Arr[Fin[seq], np.int32]
         for i in keep_mask.dom:
             better = reduce_sum(
                 where(
