@@ -19,6 +19,7 @@ import islpy as isl
 import loopy as lp
 import pymbolic.primitives as prim
 
+from loopty._isl_quota import QUOTA_FIX_HINT, isl_quota
 from loopty.handles import statement_names
 from loopty.lower import HostLanes, HostThreads, _plain, reductions_of
 from loopty.source import Named, as_spelled, instances_text
@@ -324,6 +325,8 @@ def _replaying(
 def _illegal_cast_fix_hint(message: str, fact: Any) -> str:
     """Actionable one-line fix suggestion for an :class:`IllegalCast`."""
     kind = getattr(fact, "kind", "") if fact is not None else ""
+    if "isl_quota_exceeded" in message:
+        return QUOTA_FIX_HINT[0].upper() + QUOTA_FIX_HINT[1:] + "."
     if kind == "exactness" or "reassociates an exact" in message:
         return (
             "Declare the output with Real (which defaults to 'reassoc') or "
@@ -650,16 +653,17 @@ _PAIRS_ASKED = 200
 
 def _at_sizes(relation: isl.Map, sizes: Mapping[str, int]) -> isl.Map:
     """``relation`` with the sizes of one input fixed."""
-    names = relation.get_var_names(isl.dim_type.param)
     ctx = relation.get_ctx()
-    for name, value in sizes.items():
-        if name in names:
-            relation = relation.fix_val(
-                isl.dim_type.param,
-                names.index(name),
-                isl.Val.int_from_si(ctx, int(value)),
-            )
-    return relation
+    with isl_quota(ctx, label="schedule.at_sizes", objects=(relation,)):
+        names = relation.get_var_names(isl.dim_type.param)
+        for name, value in sizes.items():
+            if name in names:
+                relation = relation.fix_val(
+                    isl.dim_type.param,
+                    names.index(name),
+                    isl.Val.int_from_si(ctx, int(value)),
+                )
+        return relation
 
 
 def _subscript_text(dep: _Dep, term: Term | None = None) -> str:

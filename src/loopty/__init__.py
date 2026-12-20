@@ -84,6 +84,7 @@ _EXPORTS = {
     "Int": "lanky.prelude",
     "Int4": "loopty.layout",
     "IslOracle": "loopty.oracle",
+    "IslQuotaExceeded": "loopty._isl_quota",
     "Kernel": "loopty.kernel",
     "LaunchPlan": "loopty.launches",
     "LayoutTransform": "loopty.layout",
@@ -150,6 +151,7 @@ _EXPORTS = {
     "compile_wasm": "loopty.wasm",
     "compile_wasm_module": "loopty.wasm",
     "declare_domain": "loopty.domain",
+    "default_isl_max_ops": "loopty._isl_quota",
     "detect_widening_dots": "loopty.dot_isa",
     "dims": "lanky.terms",
     "domain_product": "loopty.domain",
@@ -176,6 +178,7 @@ _EXPORTS = {
     "fuse_kernels": "loopty.fusion",
     "inspect_compiler_feedback": "loopty.profiler",
     "invalidate_checked": "loopty.device_contract",
+    "isl_quota": "loopty._isl_quota",
     "kernel": "loopty.kernel",
     "launch_plan": "loopty.launches",
     "layout": "loopty.layout",
@@ -252,6 +255,7 @@ __all__ = [
     "Int",
     "Int4",
     "IslOracle",
+    "IslQuotaExceeded",
     "Kernel",
     "LaunchPlan",
     "LayoutTransform",
@@ -319,6 +323,7 @@ __all__ = [
     "compile_wasm",
     "compile_wasm_module",
     "declare_domain",
+    "default_isl_max_ops",
     "detect_widening_dots",
     "dims",
     "domain_product",
@@ -345,6 +350,7 @@ __all__ = [
     "fuse_kernels",
     "inspect_compiler_feedback",
     "invalidate_checked",
+    "isl_quota",
     "kernel",
     "launch_plan",
     "layout",
@@ -433,6 +439,7 @@ if TYPE_CHECKING:
     from lanky.prelude import Bool, Complex, Int, Nat, Real
     from lanky.terms import Dim, dims
 
+    from loopty._isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
     from loopty.arr import (
         Ragged,
         atomic_max,
