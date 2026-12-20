@@ -954,25 +954,48 @@ def _infer_gqa_group_from_isl(
     )
 
 
+@dataclass(frozen=True)
+class _FusedAttnStmtView:
+    """Minimal statement view for ``tcb_gate.verify_template_domain_contract``."""
+
+    id: str
+    domain: Any
+    loop_domain: Any
+    inames: tuple[str, ...]
+    expr: Any = None
+    guard: Any = None
+    path: tuple[Any, ...] = ()
+    unnarrowed: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True)
+class _FusedAttnTermView:
+    """Minimal term view delegating score-domain classification to ``tcb_gate``."""
+
+    name: str
+    stmts: tuple[_FusedAttnStmtView, ...]
+    array_types: Mapping[str, Any] = field(default_factory=dict)
+    reflected: tuple[Any, ...] = ()
+    set_aside: tuple[str, ...] = ()
+
+
 def _classify_fused_attention_domain(
     entry: Any,
     *,
     group: int | None,
 ) -> tuple[str, int | None, int, dict[str, Any]]:
-    """Strictly classify a fused WMMA attention kernel's ``s`` domain via ISL.
+    """Strictly classify a fused WMMA attention kernel's ``s`` domain via ``tcb_gate``.
 
-    Default-deny: returns ``(mask, window, resolved_group, shapes)`` ONLY when
-    the ISL domain of ``s[b, h, i, j]`` is mathematically equal (``is_equal``)
-    to one of the three supported attention masks:
-
-    * ``("dense", None)`` — ``0 <= i < n, 0 <= j < n``
-    * ``("causal", None)`` — ``0 <= i < n, 0 <= j <= i``
-    * ``("sliding_window", W)`` — ``0 <= i < n, i - W < j <= i`` (``W >= 1``)
-
-    Any other ``Where`` predicate, extra runtime guard predicate, non-square
-    sequence length, or mismatched GQA ratio raises ``ValueError``.
+    Delegates exact ISL mask classification (``dense``, ``causal``,
+    ``sliding_window``) and default-deny refusal to
+    :func:`loopty.tcb_gate.verify_template_domain_contract` so there is one
+    single source of truth for template domain contracts.
     """
     from loopty.isl_reading import declining
+    from loopty.tcb_gate import (
+        UnsupportedTemplateLowering,
+        verify_template_domain_contract,
+    )
 
     args_by_name = {a.name: a for a in entry.args}
     for req in ("q", "k", "v", "sink", "o"):
@@ -1096,20 +1119,28 @@ def _classify_fused_attention_domain(
         )
 
         param_str = ", ".join(param_names)
-        dim_str = ", ".join(dim_names)
+        ordered_dims = (b_name, h_name, i_name, j_name)
+        ordered_dim_str = ", ".join(ordered_dims)
         pos_conds = " and ".join(f"{pn} >= 1" for pn in param_names) or "1 = 1"
 
+        if tuple(dim_names) != ordered_dims:
+            src_dims = ", ".join(dim_names)
+            perm = isl.Map(
+                f"[{param_str}] -> {{ [{src_dims}] -> [{ordered_dim_str}] }}"
+            )
+            s_set = s_set.apply(perm)
+
         pos_ctx = isl.Set(
-            f"[{param_str}] -> {{ [{dim_str}] : {pos_conds} }}"
+            f"[{param_str}] -> {{ [{ordered_dim_str}] : {pos_conds} }}"
         )
-        actual = s_set.intersect(pos_ctx)
+        actual = s_set.intersect(pos_ctx).coalesce()
         dense_set = isl.Set(
-            f"[{param_str}] -> {{ [{dim_str}] : {pos_conds} and "
+            f"[{param_str}] -> {{ [{ordered_dim_str}] : {pos_conds} and "
             f"0 <= {b_name} < {nb_expr} and "
             f"0 <= {h_name} < {nh_expr} and "
             f"0 <= {i_name} < {n_expr} and "
             f"0 <= {j_name} < {n_expr} }}"
-        )
+        ).coalesce()
 
         shapes = {
             "nb": nb_expr,
@@ -1120,69 +1151,49 @@ def _classify_fused_attention_domain(
             "params": tuple(param_names),
         }
 
-        if actual.is_equal(dense_set):
-            return ("dense", None, resolved_group, shapes)
-
-        causal_set = dense_set.intersect(
-            isl.Set(
-                f"[{param_str}] -> {{ [{dim_str}] : {j_name} <= {i_name} }}"
-            )
+        term_view = _FusedAttnTermView(
+            name=getattr(entry, "name", "fused_wmma_attn"),
+            stmts=(
+                _FusedAttnStmtView(
+                    id=s_insn.id,
+                    domain=actual,
+                    loop_domain=dense_set,
+                    inames=ordered_dims,
+                ),
+            ),
         )
-        if actual.is_equal(causal_set):
-            return ("causal", None, resolved_group, shapes)
+        try:
+            cert = verify_template_domain_contract(
+                term_view,
+                template_name="cuda_fused_wmma_stages",
+                supported_masks=("dense", "causal", "sliding_window"),
+                reduction_axes=(j_name,),
+            )
+        except UnsupportedTemplateLowering as exc:
+            raise UnsupportedTemplateLowering(
+                "lower_cuda_fused_wmma_stages only supports dense, causal (j <= i), "
+                "or causal sliding-window (i - W < j <= i) attention score domains; "
+                f"refusing unsupported score domain: {s_dom} ({exc})",
+                template_name=exc.template_name,
+                stmt_id=exc.stmt_id,
+                constraint=exc.constraint,
+            ) from exc
 
-        bsets = actual.get_basic_sets()
-        if len(bsets) == 1:
-            b_idx = dim_names.index(b_name)
-            h_idx = dim_names.index(h_name)
-            i_idx = dim_names.index(i_name)
-            j_idx = dim_names.index(j_name)
-            n_params = len(param_names)
-            cand_windows: set[int] = set()
-            for c in bsets[0].get_constraints():
-                n_divs = c.dim(isl.dim_type.div)
-                if any(
-                    c.get_coefficient_val(isl.dim_type.div, d_i).to_python() != 0
-                    for d_i in range(n_divs)
-                ):
-                    continue
-                if any(
-                    c.get_coefficient_val(isl.dim_type.param, p_i).to_python() != 0
-                    for p_i in range(n_params)
-                ):
-                    continue
-                if (
-                    c.get_coefficient_val(isl.dim_type.set, b_idx).to_python() != 0
-                    or c.get_coefficient_val(isl.dim_type.set, h_idx).to_python() != 0
-                ):
-                    continue
-                ci = c.get_coefficient_val(isl.dim_type.set, i_idx).to_python()
-                cj = c.get_coefficient_val(isl.dim_type.set, j_idx).to_python()
-                cc = c.get_constant_val().to_python()
-                if not c.is_equality():
-                    if ci == -1 and cj == 1 and cc >= 0:
-                        cand_windows.add(cc + 1)
-                elif (ci == -1 and cj == 1 and cc == 0) or (
-                    ci == 1 and cj == -1 and cc == 0
-                ):
-                    cand_windows.add(1)
-
-            for w_cand in sorted(cand_windows):
-                win_set = dense_set.intersect(
-                    isl.Set(
-                        f"[{param_str}] -> {{ [{dim_str}] : "
-                        f"{i_name} - {w_cand} < {j_name} and "
-                        f"{j_name} <= {i_name} }}"
-                    )
-                )
-                if actual.is_equal(win_set):
-                    return ("sliding_window", w_cand, resolved_group, shapes)
-
-    raise ValueError(
-        "lower_cuda_fused_wmma_stages only supports dense, causal (j <= i), "
-        "or causal sliding-window (i - W < j <= i) attention score domains; "
-        f"refusing unsupported score domain: {s_dom}"
-    )
+    mask = cert.matched_mask
+    mask_meta = cert.details.get("mask_meta", {})
+    window: int | None = None
+    if mask == "sliding_window":
+        raw_win = mask_meta.get("window")
+        if not isinstance(raw_win, int) or isinstance(raw_win, bool) or raw_win < 1:
+            raise UnsupportedTemplateLowering(
+                "lower_cuda_fused_wmma_stages requires a constant integer "
+                f"sliding-window width; refusing unsupported score domain: {s_dom}",
+                template_name="cuda_fused_wmma_stages",
+                stmt_id=f"statement {s_insn.id}",
+                constraint=str(s_dom),
+            )
+        window = raw_win
+    return (mask, window, resolved_group, shapes)
 
 
 def lower_cuda_fused_wmma_stages(
@@ -1196,14 +1207,15 @@ def lower_cuda_fused_wmma_stages(
     """Lower a verified CUDA streaming online-softmax schedule to fused WMMA.
 
     Validates that ``sched`` targets CUDA with a compatible SM arch, has 0
-    non-derivation refuted obligations, and strictly verifies via ISL set
-    equality that the kernel's score domain matches one of the three explicitly
-    supported attention masks (``dense``, ``causal: j <= i``, or
-    ``sliding_window: i - W < j <= i``), refusing any other ``Where``
-    constraint loudly. Lowers its verified streaming body into a single fused
-    Tensor-Core kernel (``Q@K^T`` WMMA -> masked online softmax ``exp2f`` ->
-    ``P@V`` WMMA) with 128-bit ``float4`` loads, KV tile skipping, and
-    optional ``sm_80+`` ``cp.async.cg.shared.global`` double-buffered staging.
+    non-derivation refuted obligations, and strictly verifies via
+    :func:`loopty.tcb_gate.verify_template_domain_contract` that the kernel's
+    domain matches one of the three explicitly supported attention masks
+    (``dense``, ``causal: j <= i``, or ``sliding_window: i - W < j <= i``),
+    refusing any other ``Where`` constraint loudly. Lowers its verified
+    streaming body into a single fused Tensor-Core kernel (``Q@K^T`` WMMA ->
+    masked online softmax ``exp2f`` -> ``P@V`` WMMA) with 128-bit ``float4``
+    loads, KV tile skipping, and optional ``sm_80+``
+    ``cp.async.cg.shared.global`` double-buffered staging.
     """
     import numpy as np
     from loopy.kernel.data import CInstruction, GroupInameTag, Iname, LocalInameTag
@@ -1213,6 +1225,10 @@ def lower_cuda_fused_wmma_stages(
         wmma_fused_attention_preamble,
     )
     from loopty.isl_reading import declining
+    from loopty.tcb_gate import (
+        UnsupportedTemplateLowering,
+        verify_template_domain_contract,
+    )
 
     if getattr(sched, "target", None) != "cuda":
         raise ValueError("lower_cuda_fused_wmma_stages requires target='cuda'")
@@ -1230,6 +1246,24 @@ def lower_cuda_fused_wmma_stages(
         raise ValueError(
             f"cannot lower schedule with refuted obligations: {non_deriv_refuted[0]}"
         )
+
+    traced_term = getattr(sched, "traced", None)
+    if traced_term is not None:
+        try:
+            verify_template_domain_contract(
+                traced_term,
+                template_name="cuda_fused_wmma_stages",
+                supported_masks=("dense", "causal", "sliding_window"),
+                reduction_axes=("j",),
+            )
+        except UnsupportedTemplateLowering as exc:
+            raise UnsupportedTemplateLowering(
+                "lower_cuda_fused_wmma_stages refusing unsupported score domain: "
+                f"{exc}",
+                template_name=exc.template_name,
+                stmt_id=exc.stmt_id,
+                constraint=exc.constraint,
+            ) from exc
 
     entry = t_unit.default_entrypoint
     mask, window, resolved_group, shapes = _classify_fused_attention_domain(
