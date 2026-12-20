@@ -16233,6 +16233,35 @@ class Schedule:
             self, loop, widths=widths, hoist=hoist, target=self.target, name=name
         )
 
+    def specialize_when(
+        self,
+        guard: Any,
+        transform: Any,
+        fallback_transform: Any = None,
+        *,
+        label: str | None = None,
+        name: str | None = None,
+    ) -> Any:
+        """Create a Timsort-style checked :class:`~loopty.guards.DispatchSchedule`.
+
+        Narrows a specialized copy of this schedule under ``guard`` (applying
+        ISL parameter assumptions and ``gist_params``), applies ``transform``
+        to build the fast path, optionally transforms the general fallback via
+        ``fallback_transform``, and records an ISL-verified 100% domain
+        coverage certificate. Chain ``.specialize_when(...)`` on the returned
+        :class:`~loopty.guards.DispatchSchedule` to add more priority branches.
+        """
+        from loopty.guards import specialize_when
+
+        return specialize_when(
+            self,
+            guard,
+            transform,
+            fallback_transform=fallback_transform,
+            label=label,
+            name=name,
+        )
+
     def roofline(
         self,
         profile: Any = None,
