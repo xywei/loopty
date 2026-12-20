@@ -77,6 +77,7 @@ from lanky.prelude import FinType, SumType
 from lanky.terms import Comparison, Var, init_args, render, structurally_equal
 from lanky.terms import Scope as AnnotationScope
 
+from loopty._isl_quota import isl_quota
 from loopty.description import Description, Disjunct, describe
 from loopty.names import check_names
 
@@ -687,8 +688,9 @@ class Polyhedron:
             assumed = [f"{name} >= 0" for name in names if name in extents]
             negative = " and ".join([f"{text} < 0", *assumed])
             head = f"[{', '.join(names)}] -> " if names else ""
-            below = isl.Set(f"{head}{{ : {negative} }}")
-            out.append(bool(below.is_empty()))
+            with isl_quota(label="domain.extents_never_negative"):
+                below = isl.Set(f"{head}{{ : {negative} }}")
+                out.append(bool(below.is_empty()))
         return tuple(out)
 
     # }}}
@@ -744,9 +746,11 @@ class Polyhedron:
             names = dimension_names(count, self.size_names())
         names = tuple(names)
         pieces, params, sizes = self.constraint_texts(names, upto)
+        with isl_quota(label="domain.polyhedron_isl_set"):
+            built = isl.Set(_assembled(names[:count], [(pieces, sizes)], params))
         return describe(
             check_names(
-                isl.Set(_assembled(names[:count], [(pieces, sizes)], params)),
+                built,
                 f"the points of {self}",
                 meant=sizes,
             ),
@@ -846,12 +850,15 @@ class Polyhedron:
         down = isl.Map(
             f"{space}{{ [{head}{last}] -> [{head}{other}] : {other} <= {last} }}"
         )
-        up = up.align_params(domain.get_space())
-        down = down.align_params(domain.get_space())
-        below = up.intersect_range(domain).domain()
-        above = down.intersect_range(domain).domain()
-        between = below.intersect(above)
-        return bool(between.is_subset(domain))
+        with isl_quota(
+            domain.get_ctx(), label="domain.rows_are_intervals", objects=(domain,)
+        ):
+            up = up.align_params(domain.get_space())
+            down = down.align_params(domain.get_space())
+            below = up.intersect_range(domain).domain()
+            above = down.intersect_range(domain).domain()
+            between = below.intersect(above)
+            return bool(between.is_subset(domain))
 
     # }}}
 
@@ -967,9 +974,11 @@ class Union:
             disjuncts.append(([f"{names[0]} = {position}", *pieces, *padding], extents))
             params |= mentioned
             sizes |= extents
+        with isl_quota(label="domain.union_isl_set"):
+            built = isl.Set(_assembled(names, disjuncts, params))
         return describe(
             check_names(
-                isl.Set(_assembled(names, disjuncts, params)),
+                built,
                 f"the points of {self}",
                 meant=sizes,
             ),
@@ -1238,10 +1247,12 @@ class Fixed:
     @cached_property
     def counts(self) -> list[int]:
         """The cardinality of each piece without materializing its points."""
-        return [
-            fixed_set(piece, self.sizes).count_val().to_python()
-            for piece in self.pieces
-        ]
+        out: list[int] = []
+        for piece in self.pieces:
+            pts = fixed_set(piece, self.sizes)
+            with isl_quota(pts.get_ctx(), label="domain.fixed_counts", objects=(pts,)):
+                out.append(pts.count_val().to_python())
+        return out
 
     @cached_property
     def packed_bases(self) -> list[int]:
@@ -1330,25 +1341,26 @@ class Fixed:
             prefix_set = piece.isl_set(upto=depth)
             self._prefix_sets[cache_key] = _at_sizes(prefix_set, self.sizes)
         cells = self._prefix_sets[cache_key]
-        for axis, index in enumerate(rest):
-            if (
-                not isinstance(index, int | np.integer)
-                or isinstance(index, bool | np.bool_)
-                or not 0 <= index < self.boxes[position][axis]
-            ):
+        with isl_quota(cells.get_ctx(), label="domain.fixed_fiber", objects=(cells,)):
+            for axis, index in enumerate(rest):
+                if (
+                    not isinstance(index, int | np.integer)
+                    or isinstance(index, bool | np.bool_)
+                    or not 0 <= index < self.boxes[position][axis]
+                ):
+                    return range(0)
+                cells = cells.fix_val(isl.dim_type.set, axis, int(index))
+            cells = cells.project_out(isl.dim_type.set, 0, depth)
+            if cells.is_empty():
                 return range(0)
-            cells = cells.fix_val(isl.dim_type.set, axis, int(index))
-        cells = cells.project_out(isl.dim_type.set, 0, depth)
-        if cells.is_empty():
-            return range(0)
-        first = cells.dim_min_val(0).to_python()
-        last = cells.dim_max_val(0).to_python()
-        span = isl.Set.universe(cells.get_space())
-        span = span.lower_bound_val(isl.dim_type.set, 0, first)
-        span = span.upper_bound_val(isl.dim_type.set, 0, last)
-        if cells.is_equal(span):
-            return range(first, last + 1)
-        return [point[0] for point in _points(cells, {})]
+            first = cells.dim_min_val(0).to_python()
+            last = cells.dim_max_val(0).to_python()
+            span = isl.Set.universe(cells.get_space())
+            span = span.lower_bound_val(isl.dim_type.set, 0, first)
+            span = span.upper_bound_val(isl.dim_type.set, 0, last)
+            if cells.is_equal(span):
+                return range(first, last + 1)
+            return [point[0] for point in _points(cells, {})]
 
     def bound(self, prefix: Sequence[int]) -> int:
         """The bound of axis ``len(prefix)`` at ``prefix``: what ``.size`` is."""
@@ -1521,12 +1533,18 @@ class Fixed:
             # of logical points and its bounding box stay the same.
             if self.sizes != other.sizes:
                 return False
-        return (
+        if not (
             self.union == other.union
             and (storage == "packed" or self.boxes == other.boxes)
             and compatible_ranks(self.domain, other.domain)
-            and self.isl_points().is_equal(other.isl_points())
-        )
+        ):
+            return False
+        left = self.isl_points()
+        right = other.isl_points()
+        with isl_quota(
+            left.get_ctx(), label="domain.same_layout", objects=(left, right)
+        ):
+            return bool(left.is_equal(right))
 
     def __repr__(self) -> str:
         return f"{self.domain} at {_sizes_text(self.sizes)}"
@@ -1543,10 +1561,11 @@ def fixed_set(domain: Polyhedron | Union, sizes: Mapping[str, int]) -> isl.Set:
 
 def _at_sizes(points: isl.Set, sizes: Mapping[str, int]) -> isl.Set:
     """Fix the size parameters of a set and remove them from its space."""
-    count = points.dim(isl.dim_type.param)
-    for position, name in enumerate(points.get_var_names(isl.dim_type.param)):
-        points = points.fix_val(isl.dim_type.param, position, int(sizes[name]))
-    return points.project_out(isl.dim_type.param, 0, count)
+    with isl_quota(points.get_ctx(), label="domain.at_sizes", objects=(points,)):
+        count = points.dim(isl.dim_type.param)
+        for position, name in enumerate(points.get_var_names(isl.dim_type.param)):
+            points = points.fix_val(isl.dim_type.param, position, int(sizes[name]))
+        return points.project_out(isl.dim_type.param, 0, count)
 
 
 def same_points(
@@ -1555,13 +1574,17 @@ def same_points(
     """Whether two sets of :func:`fixed_set` are equal, and a point of one only."""
     if left.dim(isl.dim_type.set) != right.dim(isl.dim_type.set):
         return False, None
-    if left.is_equal(right):
-        return True, None
-    point = left.subtract(right).union(right.subtract(left)).sample_point()
-    count = left.dim(isl.dim_type.set)
-    return False, tuple(
-        point.get_coordinate_val(isl.dim_type.set, k).to_python() for k in range(count)
-    )
+    with isl_quota(
+        left.get_ctx(), label="domain.same_points", objects=(left, right)
+    ):
+        if left.is_equal(right):
+            return True, None
+        point = left.subtract(right).union(right.subtract(left)).sample_point()
+        count = left.dim(isl.dim_type.set)
+        return False, tuple(
+            point.get_coordinate_val(isl.dim_type.set, k).to_python()
+            for k in range(count)
+        )
 
 
 def _sizes_text(sizes: Mapping[str, int]) -> str:
@@ -1588,23 +1611,26 @@ def _starts(lengths: Sequence[int]) -> list[int]:
 
 def _points(domain: isl.Set, sizes: Mapping[str, int]) -> list[tuple[int, ...]]:
     """The points of a set with its parameters fixed, in lexicographic order."""
-    for position, name in enumerate(domain.get_var_names(isl.dim_type.param)):
-        domain = domain.fix_val(isl.dim_type.param, position, int(sizes[name]))
-    if domain.is_empty():
-        return []
-    count = domain.dim(isl.dim_type.set)
-    found: list[tuple[int, ...]] = []
+    with isl_quota(
+        domain.get_ctx(), label="domain.enumerate_points", objects=(domain,)
+    ):
+        for position, name in enumerate(domain.get_var_names(isl.dim_type.param)):
+            domain = domain.fix_val(isl.dim_type.param, position, int(sizes[name]))
+        if domain.is_empty():
+            return []
+        count = domain.dim(isl.dim_type.set)
+        found: list[tuple[int, ...]] = []
 
-    def visit(point: Any) -> None:
-        found.append(
-            tuple(
-                point.get_coordinate_val(isl.dim_type.set, k).to_python()
-                for k in range(count)
+        def visit(point: Any) -> None:
+            found.append(
+                tuple(
+                    point.get_coordinate_val(isl.dim_type.set, k).to_python()
+                    for k in range(count)
+                )
             )
-        )
 
-    domain.foreach_point(visit)
-    return sorted(found)
+        domain.foreach_point(visit)
+        return sorted(found)
 
 
 

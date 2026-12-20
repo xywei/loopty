@@ -40,6 +40,8 @@ from typing import Any
 import islpy as isl
 from lanky.ledger import Fact, Status
 
+from loopty._isl_quota import IslQuotaExceeded, isl_quota
+
 __all__ = [
     "TRUST_CLASS",
     "AtSizes",
@@ -86,9 +88,26 @@ class Verdict:
     witness: Any = None
     detail: str = ""
     parameters: dict[str, int] | None = None
+    unproved: bool = False
+    status: str = ""
+    reason: str = ""
 
     def __bool__(self) -> bool:
         return self.ok
+
+
+def _unproved_verdict(exc: IslQuotaExceeded) -> Verdict:
+    """Build an ``UNPROVED`` verdict when a Presburger check hits its quota."""
+    reason = f"isl_quota_exceeded: {exc}"
+    return Verdict(
+        ok=False,
+        witness=None,
+        detail=reason,
+        parameters=None,
+        unproved=True,
+        status="UNPROVED",
+        reason=reason,
+    )
 
 
 def _sample_full(a_set: isl.Set) -> tuple[tuple[int, ...], dict[str, int]] | None:
@@ -98,28 +117,30 @@ def _sample_full(a_set: isl.Set) -> tuple[tuple[int, ...], dict[str, int]] | Non
     valuation, and reading the two from separate samples could report a cell and
     a size that do not belong together.
     """
-    if a_set.is_empty():
-        return None
-    if isinstance(a_set, isl.UnionSet):
-        # a union over several statements' spaces: one of its sets, sampled
-        pieces = a_set.get_set_list()
-        a_set = next(
-            piece
-            for piece in (pieces.get_at(k) for k in range(pieces.n_set()))
-            if not piece.is_empty()
+    with isl_quota(a_set.get_ctx(), label="oracle.sample", objects=(a_set,)):
+        if a_set.is_empty():
+            return None
+        if isinstance(a_set, isl.UnionSet):
+            # a union over several statements' spaces: one of its sets, sampled
+            pieces = a_set.get_set_list()
+            a_set = next(
+                piece
+                for piece in (pieces.get_at(k) for k in range(pieces.n_set()))
+                if not piece.is_empty()
+            )
+        point = a_set.sample_point()
+        n_dims = a_set.dim(isl.dim_type.set)
+        coordinates = tuple(
+            point.get_coordinate_val(isl.dim_type.set, k).to_python()
+            for k in range(n_dims)
         )
-    point = a_set.sample_point()
-    n_dims = a_set.dim(isl.dim_type.set)
-    coordinates = tuple(
-        point.get_coordinate_val(isl.dim_type.set, k).to_python() for k in range(n_dims)
-    )
-    parameters = {}
-    for k in range(a_set.dim(isl.dim_type.param)):
-        name = a_set.get_dim_name(isl.dim_type.param, k) or f"p{k}"
-        parameters[name] = point.get_coordinate_val(
-            isl.dim_type.param, k
-        ).to_python()
-    return coordinates, parameters
+        parameters = {}
+        for k in range(a_set.dim(isl.dim_type.param)):
+            name = a_set.get_dim_name(isl.dim_type.param, k) or f"p{k}"
+            parameters[name] = point.get_coordinate_val(
+                isl.dim_type.param, k
+            ).to_python()
+        return coordinates, parameters
 
 
 def sample_point(a_set: isl.Set) -> tuple[int, ...] | None:
@@ -161,14 +182,15 @@ def _sample_pair_full(
     a_map: isl.Map,
 ) -> tuple[tuple[tuple[int, ...], tuple[int, ...]], dict[str, int]] | None:
     """:func:`sample_pair` and the parameters it holds at, from one sample."""
-    if a_map.is_empty():
-        return None
-    n_in = a_map.dim(isl.dim_type.in_)
-    sampled = _sample_full(a_map.wrap())
-    if sampled is None:  # pragma: no cover - is_empty already ruled this out
-        return None
-    coordinates, parameters = sampled
-    return (coordinates[:n_in], coordinates[n_in:]), parameters
+    with isl_quota(a_map.get_ctx(), label="oracle.sample_pair", objects=(a_map,)):
+        if a_map.is_empty():
+            return None
+        n_in = a_map.dim(isl.dim_type.in_)
+        sampled = _sample_full(a_map.wrap())
+        if sampled is None:  # pragma: no cover - is_empty already ruled this out
+            return None
+        coordinates, parameters = sampled
+        return (coordinates[:n_in], coordinates[n_in:]), parameters
 
 
 def _witness(obj: isl.Set | isl.Map) -> tuple[Any, dict[str, int]]:
@@ -289,7 +311,8 @@ def _reusable(check):
 @_reusable
 def is_empty(a_set: isl.Set | isl.Map) -> bool:
     """Is the set (or map) empty? The base question every other one reduces to."""
-    return bool(a_set.is_empty())
+    with isl_quota(a_set.get_ctx(), label="oracle.is_empty", objects=(a_set,)):
+        return bool(a_set.is_empty())
 
 
 @_reusable
@@ -300,10 +323,16 @@ def is_subset(small: isl.Set, large: isl.Set) -> Verdict:
     produce, ``large`` is the set the array has. The witness is a point that the
     access reaches and the array does not.
     """
-    outside = small.subtract(large)
-    if outside.is_empty():
-        return Verdict(True, None, "subset")
-    point, parameters = _witness(outside)
+    try:
+        with isl_quota(
+            small.get_ctx(), label="oracle.is_subset", objects=(small, large)
+        ):
+            outside = small.subtract(large)
+            if outside.is_empty():
+                return Verdict(True, None, "subset")
+            point, parameters = _witness(outside)
+    except IslQuotaExceeded as exc:
+        return _unproved_verdict(exc)
     at = _at_text(parameters)
     return Verdict(
         False,
@@ -323,32 +352,42 @@ def is_bijective(a_map: isl.Map) -> Verdict:
     instances that would collapse onto one. Not single-valued: one instance sent
     to two places.
     """
-    if a_map.is_bijective():
-        return Verdict(True, None, "bijective")
-    if not a_map.is_injective():
-        collisions = a_map.apply_range(a_map.reverse()).subtract(_identity_like(a_map))
-        pair, parameters = _witness(collisions)
-        return Verdict(
-            False,
-            pair,
-            f"not injective: instances {pair[0]} and {pair[1]} share an image"
-            f"{_at_text(parameters)}"
-            if pair
-            else "not injective",
-            parameters,
-        )
-    inverse = a_map.reverse()
-    splits = inverse.apply_range(inverse.reverse()).subtract(_identity_like(inverse))
-    pair, parameters = _witness(splits)
-    return Verdict(
-        False,
-        pair,
-        f"not single-valued: one instance reaches both {pair[0]} and {pair[1]}"
-        f"{_at_text(parameters)}"
-        if pair
-        else "not single-valued",
-        parameters,
-    )
+    try:
+        with isl_quota(
+            a_map.get_ctx(), label="oracle.is_bijective", objects=(a_map,)
+        ):
+            if a_map.is_bijective():
+                return Verdict(True, None, "bijective")
+            if not a_map.is_injective():
+                collisions = a_map.apply_range(a_map.reverse()).subtract(
+                    _identity_like(a_map)
+                )
+                pair, parameters = _witness(collisions)
+                return Verdict(
+                    False,
+                    pair,
+                    f"not injective: instances {pair[0]} and {pair[1]} share an image"
+                    f"{_at_text(parameters)}"
+                    if pair
+                    else "not injective",
+                    parameters,
+                )
+            inverse = a_map.reverse()
+            splits = inverse.apply_range(inverse.reverse()).subtract(
+                _identity_like(inverse)
+            )
+            pair, parameters = _witness(splits)
+            return Verdict(
+                False,
+                pair,
+                f"not single-valued: one instance reaches both {pair[0]} and {pair[1]}"
+                f"{_at_text(parameters)}"
+                if pair
+                else "not single-valued",
+                parameters,
+            )
+    except IslQuotaExceeded as exc:
+        return _unproved_verdict(exc)
 
 
 @_reusable
@@ -361,16 +400,22 @@ def is_bijection_on(a_map: isl.Map, domain: isl.Set) -> Verdict:
     for one and drops that instance from the program. The witness of the
     first failure is the point the map misses.
     """
-    missing = domain.subtract(a_map.domain())
-    if not missing.is_empty():
-        point, parameters = _witness(missing)
-        return Verdict(
-            False,
-            point,
-            f"not total: instance {point} has no image{_at_text(parameters)}",
-            parameters,
-        )
-    return is_bijective(a_map.intersect_domain(domain))
+    try:
+        with isl_quota(
+            a_map.get_ctx(), label="oracle.is_bijection_on", objects=(a_map, domain)
+        ):
+            missing = domain.subtract(a_map.domain())
+            if not missing.is_empty():
+                point, parameters = _witness(missing)
+                return Verdict(
+                    False,
+                    point,
+                    f"not total: instance {point} has no image{_at_text(parameters)}",
+                    parameters,
+                )
+            return is_bijective(a_map.intersect_domain(domain))
+    except IslQuotaExceeded as exc:
+        return _unproved_verdict(exc)
 
 
 @_reusable
@@ -393,20 +438,30 @@ def is_monotone(schedule: isl.Map, deps: isl.Map) -> Verdict:
     a sequential order. That a dependence joins no two work items of a hardware
     axis is a separate question, which :mod:`loopty.schedule` asks.
     """
-    deps = deps.subtract(_identity_like(deps))
-    if deps.is_empty():
-        return Verdict(True, None, "no dependences to violate")
+    try:
+        with isl_quota(
+            schedule.get_ctx(), label="oracle.is_monotone", objects=(schedule, deps)
+        ):
+            deps = deps.subtract(_identity_like(deps))
+            if deps.is_empty():
+                return Verdict(True, None, "no dependences to violate")
 
-    timed = deps.apply_domain(schedule).apply_range(schedule)
-    before = isl.Map.lex_lt(timed.get_space().domain())
-    violating_times = timed.subtract(before)
-    if violating_times.is_empty():
-        return Verdict(True, None, "schedule is monotone on the dependences")
+            timed = deps.apply_domain(schedule).apply_range(schedule)
+            before = isl.Map.lex_lt(timed.get_space().domain())
+            violating_times = timed.subtract(before)
+            if violating_times.is_empty():
+                return Verdict(True, None, "schedule is monotone on the dependences")
 
-    inverse = schedule.reverse()
-    bad = violating_times.apply_domain(inverse).apply_range(inverse).intersect(deps)
-    sampled = bad if not bad.is_empty() else violating_times
-    pair, parameters = _witness(sampled)
+            inverse = schedule.reverse()
+            bad = (
+                violating_times.apply_domain(inverse)
+                .apply_range(inverse)
+                .intersect(deps)
+            )
+            sampled = bad if not bad.is_empty() else violating_times
+            pair, parameters = _witness(sampled)
+    except IslQuotaExceeded as exc:
+        return _unproved_verdict(exc)
     return Verdict(
         False,
         pair,
@@ -561,10 +616,17 @@ def _decide_at_sizes(question: AtSizes) -> Verdict:
     where = _sampled_words(question.samples)
     verdict = Verdict(True, None, f"decided by isl at {where}")
     for sample in question.samples:
-        asked = question.ask(sample)
+        try:
+            asked = question.ask(sample)
+        except IslQuotaExceeded as exc:
+            verdict = _unproved_verdict(exc)
+            break
         found = decide(asked)
         if found.ok:
             continue
+        if found.unproved:
+            verdict = found
+            break
         parameters = {**sample, **dict(found.parameters or {})}
         verdict = Verdict(
             False,
@@ -614,9 +676,13 @@ def decide(question: IslQuestion) -> Verdict:
         return _decide_at_sizes(question)
     if isinstance(question, Empty):
         obj = question.obj
-        if is_empty(obj):
-            return Verdict(True, None, "empty")
-        witness, parameters = _witness(obj)
+        try:
+            with isl_quota(obj.get_ctx(), label="oracle.empty", objects=(obj,)):
+                if is_empty(obj):
+                    return Verdict(True, None, "empty")
+                witness, parameters = _witness(obj)
+        except IslQuotaExceeded as exc:
+            return _unproved_verdict(exc)
         text = label_witness(witness, question.labels)
         return Verdict(
             False,
@@ -737,6 +803,17 @@ class IslOracle:
         if not isinstance(question, IslQuestion):
             return None
         verdict = decide(question)
+        if verdict.unproved:
+            reason = verdict.reason or verdict.detail
+            return fact.with_status(
+                Status.ASSUMED,
+                declined=[f"{self.name}: {reason}"],
+                reason=reason,
+                detail=verdict.detail,
+                question=type(question).__name__.lower(),
+                unproved=True,
+                quota_exceeded=True,
+            )
         if verdict.ok and isinstance(question, AtSizes):
             # decided at a few sizes is tested at every size
             return fact.with_status(
