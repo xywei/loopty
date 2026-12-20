@@ -5612,11 +5612,351 @@ class Schedule:
         k: int | None = None,
         dtype: Any = "float16",
         trans_b: bool = False,
+        level: str = "wmma",
+        warps: int | None = None,
+        stages: int = 2,
     ) -> Schedule:
-        """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores."""
+        """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores.
+
+        ``level`` selects ``"wmma"`` (default, 16x16x16 FP16/BF16 or 8x8x4 FP64),
+        ``"mma_sync"`` (multi-warp PTX ``mma.sync``), or ``"wgmma"`` (Hopper
+        ``sm_90a`` warpgroup ``wgmma.mma_async``). All levels unconditionally
+        enforce :func:`loopty.tcb_gate.verify_template_domain_contract`.
+        """
         return _apply_mma_tile(
-            self, handle, m=m, n=n, k=k, dtype=dtype, trans_b=trans_b
+            self,
+            handle,
+            m=m,
+            n=n,
+            k=k,
+            dtype=dtype,
+            trans_b=trans_b,
+            level=level,
+            warps=warps,
+            stages=stages,
         )
+
+    def swizzle_local(
+        self,
+        array: Any,
+        *,
+        bits: int = 3,
+        base: int = 3,
+        shift: int = 3,
+        cols: int | None = None,
+        elem_bytes: int | None = None,
+    ) -> Schedule:
+        """Attach a checked CuTe-style XOR shared-memory swizzle layout to ``array``.
+
+        Verifies bijection/involution and 32-bank conflict freedom via
+        :class:`loopty.cuda.swizzle.SwizzleLayout` (and ``lanky.hw_layout``
+        when installed), refusing non-bijective or bank-conflicting layouts
+        loudly, and records a ``swizzle-layout`` fact on the schedule.
+        """
+        from loopty.cuda.swizzle import SwizzleLayout, swizzle_cuda_preamble
+
+        recipe_kw: dict[str, Any] = {"bits": bits, "base": base, "shift": shift}
+        if cols is not None:
+            recipe_kw["cols"] = cols
+        if elem_bytes is not None:
+            recipe_kw["elem_bytes"] = elem_bytes
+        recipe = ("swizzle_local", (array,), recipe_kw)
+        text = _call_text(recipe)
+
+        if isinstance(array, str) and array in self._windows:
+            arr_name = array
+        else:
+            arr_name = self._array(array, text)
+
+        inferred_bytes = elem_bytes
+        if inferred_bytes is None:
+            arr_type = self._term.array_types.get(arr_name)
+            if arr_type is not None:
+                dt = getattr(arr_type, "dtype", None)
+                if dt is not None and hasattr(dt, "itemsize"):
+                    inferred_bytes = int(dt.itemsize)
+                elif dt is not None:
+                    try:
+                        inferred_bytes = int(np.dtype(dt).itemsize)
+                    except TypeError:
+                        inferred_bytes = None
+            if inferred_bytes is None:
+                inferred_bytes = 2
+
+        eff_cols = cols if cols is not None else (1 << (base + bits))
+        layout = SwizzleLayout(
+            bits=bits,
+            base=base,
+            shift=shift,
+            cols=eff_cols,
+            elem_bytes=inferred_bytes,
+        )
+        check_rows = max(8, 1 << bits)
+        if not layout.check_bijection(check_rows):
+            msg = (
+                f"{text} illegal: Swizzle<{bits}, {base}, {shift}> is not a "
+                f"bijection on {check_rows}x{eff_cols}"
+            )
+            raise IllegalCast(
+                msg,
+                witness=None,
+                fact=self._fact(
+                    "swizzle-layout",
+                    f"{self._shown_array(arr_name)} swizzle is bijective",
+                    status="refuted",
+                    witness=None,
+                    detail=msg,
+                    step=recipe,
+                    reason=msg,
+                    about=arr_name,
+                ),
+            )
+        bank_report = layout.check_bank_conflicts(rows=check_rows)
+        if bits > 0 and not bank_report["conflict_free"]:
+            msg = (
+                f"{text} illegal: Swizzle<{bits}, {base}, {shift}> on "
+                f"cols={eff_cols} (elem_bytes={inferred_bytes}) has bank "
+                f"conflicts (row_ways={bank_report['row_ways']}, "
+                f"col_ways={bank_report['col_ways']})"
+            )
+            raise IllegalCast(
+                msg,
+                witness=bank_report,
+                fact=self._fact(
+                    "swizzle-layout",
+                    f"{self._shown_array(arr_name)} swizzle is 32-bank conflict-free",
+                    status="refuted",
+                    witness=bank_report,
+                    detail=msg,
+                    step=recipe,
+                    reason=msg,
+                    about=arr_name,
+                ),
+            )
+        lanky_report = layout.verify_with_lanky(rows=check_rows)
+        if lanky_report is not None and (
+            not lanky_report["is_bijection"]
+            or (bits > 0 and not lanky_report["conflict_free"])
+        ):
+            msg = (
+                f"{text} illegal: lanky.hw_layout refuted Swizzle<{bits}, "
+                f"{base}, {shift}> ({lanky_report})"
+            )
+            raise IllegalCast(
+                msg,
+                witness=lanky_report,
+                fact=self._fact(
+                    "swizzle-layout",
+                    f"{self._shown_array(arr_name)} swizzle verified by lanky",
+                    status="refuted",
+                    witness=lanky_report,
+                    detail=msg,
+                    step=recipe,
+                    reason=msg,
+                    about=arr_name,
+                ),
+            )
+
+        other = self._clone()
+        existing_swz = dict(self.__dict__.get("_swizzle_layouts", {}))
+        existing_swz[arr_name] = layout
+        other._swizzle_layouts = existing_swz
+        if self._target == "cuda" and other._kernel is not None:
+            pre = swizzle_cuda_preamble(layout)
+            for attr in ("_kernel", "_code"):
+                unit = getattr(other, attr, None)
+                if unit is not None and hasattr(unit, "default_entrypoint"):
+                    e = unit.default_entrypoint
+                    pres = list(e.preambles)
+                    if not any(tag == pre[0] for tag, _ in pres):
+                        pres.append(pre)
+                        setattr(
+                            other, attr, unit.with_kernel(e.copy(preambles=tuple(pres)))
+                        )
+        fact = self._fact(
+            "swizzle-layout",
+            f"{self._shown_array(arr_name)} uses verified Swizzle<{bits}, {base}, "
+            f"{shift}> (cols={eff_cols}, elem_bytes={inferred_bytes}, "
+            f"row_ways={bank_report['row_ways']}, col_ways={bank_report['col_ways']})",
+            status="decided",
+            witness=None,
+            detail=(
+                f"bijection=True, conflict_free={bank_report['conflict_free']}, "
+                f"lanky={'verified' if lanky_report is not None else 'builtin'}"
+            ),
+            step=recipe,
+            oracle="lanky.hw_layout" if lanky_report is not None else "swizzle",
+            about=arr_name,
+        )
+        other._history = (*self._history, text)
+        other._steps = (*self._steps, recipe)
+        other._steps_at = (*self._steps_at, _called_at())
+        other._facts = (*self._facts, fact)
+        return other
+
+    def warp_specialize(
+        self,
+        *,
+        producer_warps: int = 1,
+        consumer_warpgroups: int = 1,
+        stages: int = 2,
+        pending_wgmma: int = 0,
+    ) -> Schedule:
+        """Attach and formally verify a producer-consumer ``mbarrier`` ring schedule.
+
+        Verifies zero RAW/WAR hazards and deadlock freedom via
+        :func:`loopty.cuda.tma_wgmma.verify_mbarrier_ring_protocol` (and
+        ``lanky.hw_layout.verify_tma_ring_protocol`` when installed), refusing
+        invalid or deadlocking ring configurations loudly with a counterexample.
+        """
+        from loopty.cuda.tma_wgmma import verify_mbarrier_ring_protocol
+        from loopty.storage import UnsupportedStoragePlan
+
+        recipe = (
+            "warp_specialize",
+            (),
+            {
+                "producer_warps": producer_warps,
+                "consumer_warpgroups": consumer_warpgroups,
+                "stages": stages,
+                "pending_wgmma": pending_wgmma,
+            },
+        )
+        text = _call_text(recipe)
+        if self._target != "cuda":
+            raise UnsupportedStoragePlan(
+                f"{text}: warp_specialize requires target='cuda'"
+            )
+
+        if type(producer_warps) is not int or producer_warps < 1:
+            raise ValueError(
+                f"{text}: producer_warps must be >= 1, got {producer_warps!r}"
+            )
+        if type(consumer_warpgroups) is not int or consumer_warpgroups not in (1, 2):
+            raise ValueError(
+                f"{text}: consumer_warpgroups must be 1 or 2, "
+                f"got {consumer_warpgroups!r}"
+            )
+        if type(stages) is not int or stages < 2 or stages > 3:
+            raise ValueError(
+                f"{text}: circular mbarrier ring requires stages in (2, 3) to "
+                f"avoid producer-consumer stall/deadlock, got stages={stages!r}"
+            )
+        if type(pending_wgmma) is not int or pending_wgmma < 0:
+            raise ValueError(
+                f"{text}: pending_wgmma must be an integer >= 0, got {pending_wgmma!r}"
+            )
+        if pending_wgmma >= stages:
+            counterexample = {
+                "hazard": "WAR",
+                "stages": stages,
+                "pending_wgmma": pending_wgmma,
+                "slot": 0,
+                "reason": (
+                    f"pending_wgmma={pending_wgmma} >= stages={stages} allows "
+                    "producer to overwrite stage slot 0 before in-flight "
+                    "wgmma.wait_group completes"
+                ),
+            }
+            raise IllegalCast(
+                f"{text} illegal: {counterexample['reason']}",
+                witness=counterexample,
+                fact=self._fact(
+                    "warp-specialize",
+                    "warp-specialized circular mbarrier ring is WAR/RAW/deadlock-free",
+                    status="refuted",
+                    witness=counterexample,
+                    detail=counterexample["reason"],
+                    step=recipe,
+                    reason=counterexample["reason"],
+                ),
+            )
+
+        n_blocks = max(8, stages * 4)
+        ring_report = verify_mbarrier_ring_protocol(
+            stages=stages,
+            n_blocks=n_blocks,
+            n_consumer_wg=consumer_warpgroups,
+        )
+
+        # Optional lanky.hw_layout.verify_tma_ring_protocol cross-check.
+        lanky_ring = None
+        try:
+            import importlib
+
+            hw_layout = importlib.import_module("lanky.hw_layout")
+            verify_fn = getattr(hw_layout, "verify_tma_ring_protocol", None)
+            if verify_fn is not None:
+                lanky_ring = verify_fn(
+                    num_stages=stages,
+                    num_tiles=n_blocks,
+                    pending_wgmma=pending_wgmma,
+                )
+                if getattr(lanky_ring, "ok", True) is False:
+                    msg = f"{text} illegal: lanky.hw_layout refuted ring: {lanky_ring}"
+                    raise IllegalCast(
+                        msg,
+                        witness=lanky_ring,
+                        fact=self._fact(
+                            "warp-specialize",
+                            "warp-specialized ring verified by lanky.hw_layout",
+                            status="refuted",
+                            witness=lanky_ring,
+                            detail=msg,
+                            step=recipe,
+                            reason=msg,
+                        ),
+                    )
+        except ImportError:
+            pass
+
+        spec = {
+            "producer_warps": producer_warps,
+            "consumer_warpgroups": consumer_warpgroups,
+            "stages": stages,
+            "pending_wgmma": pending_wgmma,
+            "total_threads": (producer_warps + 4 * consumer_warpgroups) * 32,
+            "verified_blocks": n_blocks,
+            "ring_report": ring_report,
+        }
+        other = self._clone()
+        other._warp_specialization = spec
+        fact = self._fact(
+            "warp-specialize",
+            f"warp-specialized {producer_warps}P/{consumer_warpgroups}WG "
+            f"{stages}-stage mbarrier ring (pending_wgmma={pending_wgmma}) "
+            f"is WAR/RAW/deadlock-free",
+            status="decided",
+            witness=None,
+            detail=(
+                f"total_threads={spec['total_threads']}, "
+                f"verified_blocks={n_blocks}, "
+                f"lanky={'verified' if lanky_ring is not None else 'builtin'}"
+            ),
+            step=recipe,
+            oracle="lanky.hw_layout" if lanky_ring is not None else "mbarrier-sim",
+        )
+        other._history = (*self._history, text)
+        other._steps = (*self._steps, recipe)
+        other._steps_at = (*self._steps_at, _called_at())
+        other._facts = (*self._facts, fact)
+        return other
+
+    @property
+    def swizzle_layouts(self) -> dict[str, Any]:
+        """Checked XOR swizzle layouts attached via :meth:`swizzle_local`."""
+        return dict(self.__dict__.get("_swizzle_layouts", {}))
+
+    @property
+    def warp_specialization(self) -> dict[str, Any] | None:
+        """Checked warp-specialization spec attached via :meth:`warp_specialize`."""
+        spec = self.__dict__.get("_warp_specialization")
+        return None if spec is None else dict(spec)
+
+    @property
+    def mma_specs(self) -> tuple[Any, ...]:
+        """Checked Tensor-Core tile specs attached via :meth:`mma_tile`."""
+        return tuple(self.__dict__.get("_wmma_specs", ()))
     @property
     def cached(self) -> bool:
         """Whether the schedule's start was read back from the build cache.

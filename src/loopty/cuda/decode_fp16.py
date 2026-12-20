@@ -197,7 +197,7 @@ __device__ __forceinline__ void _loopty_ldg_half8_{tag}(
 
 // Stage 1: Split-K KV scan with 128-bit uint4 (half8) loads + register-broadcast GQA.
 // Grid: (n_splits, n_kv_heads, batch), Block: ({n_threads}, 1, 1).
-extern "C" __global__ __launch_bounds__({n_threads}) void {stage1_name}(
+extern "C" __global__ __launch_bounds__({n_threads}, 1) void {stage1_name}(
     float *__restrict__ partial_m,
     float *__restrict__ partial_l,
     float *__restrict__ partial_o,

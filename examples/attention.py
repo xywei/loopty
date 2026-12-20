@@ -910,6 +910,160 @@ def flash_attention_2_wmma_cuda(
     )
 
 
+def flash_attention_gen9_fa2_cuda(
+    attention_kernel=dense,
+    *,
+    b_r: int = 64,
+    b_c: int = 64,
+    n_warps: int = 4,
+    stages: int = 2,
+    head_dim: int = 64,
+    dtype: str = "float16",
+    out_dtype: str = "float32",
+    mask: str | None = None,
+    window: int | None = None,
+    arch: str = "sm_90a",
+    compile_now: bool = False,
+):
+    """Gen-9 multi-warp PTX ``mma.sync`` + ``ldmatrix`` FlashAttention-2 launcher.
+
+    Unconditionally verifies the kernel's ISL domain contract through Loopty's
+    TCB gate (supporting ``dense``, ``causal``, and ``sliding_window``; refusing
+    unsupported ``Where`` predicates loudly), checks the XOR swizzle layout,
+    and returns a :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    """
+    from loopty.cuda.launcher import CompiledCudaKernel
+    from loopty.cuda.mma_ptx import emit_fa2_mma_sync_cuda
+
+    emitted = emit_fa2_mma_sync_cuda(
+        attention_kernel,
+        dtype=dtype,
+        out_dtype=out_dtype,
+        head_dim=head_dim,
+        block_r=b_r,
+        block_c=b_c,
+        n_warps=n_warps,
+        stages=stages,
+        mask=mask,
+        window=window,
+        arch=arch,
+    )
+    return CompiledCudaKernel(emitted, compile_now=compile_now)
+
+
+def flash_attention_gen10_fa3_wgmma_cuda(
+    attention_kernel=dense,
+    *,
+    n_consumer_wg: int = 1,
+    stages: int = 2,
+    head_dim: int = 64,
+    dtype: str = "float16",
+    out_dtype: str = "float32",
+    mask: str | None = None,
+    window: int | None = None,
+    arch: str = "sm_90a",
+    compile_now: bool = False,
+):
+    """Gen-10 Hopper ``sm_90a`` warp-specialized ``WGMMA`` + ``mbarrier`` FA3 launcher.
+
+    Verifies the circular ``mbarrier`` producer-consumer ring protocol and TCB
+    domain contract, emits a ``sm_90a`` ``wgmma.mma_async.m64n64k16`` kernel
+    (automatically falling back to Gen-9 FA2 ``mma.sync`` on non-``sm_90a``
+    targets), and returns a :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    """
+    from loopty.cuda.launcher import CompiledCudaKernel
+    from loopty.cuda.tma_wgmma import emit_fa3_wgmma_cuda
+
+    emitted = emit_fa3_wgmma_cuda(
+        attention_kernel,
+        dtype=dtype,
+        out_dtype=out_dtype,
+        head_dim=head_dim,
+        n_consumer_wg=n_consumer_wg,
+        stages=stages,
+        mask=mask,
+        window=window,
+        arch=arch,
+    )
+    return CompiledCudaKernel(emitted, compile_now=compile_now)
+
+
+def flash_decoding_gen9_fp16_gqa_cuda(
+    decode_kernel=decode,
+    *,
+    group_size: int = 4,
+    parts: int = 64,
+    head_dim: int = 64,
+    n_warps: int = 4,
+    dtype: str = "float16",
+    out_dtype: str = "float32",
+    mask: str | None = None,
+    window: int | None = None,
+    arch: str = "sm_90a",
+    compile_now: bool = False,
+):
+    """Gen-9 FP16/BF16 ``half8`` (128-bit) Split-K + Register-Broadcast GQA launcher.
+
+    Streams each ``K`` and ``V`` token once per KV head group across all
+    ``group_size`` query heads held in registers, combines ``parts`` Split-K
+    partitions with NaN-safe ``sink[h]`` LogSumExp, and returns a
+    :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    """
+    from loopty.cuda.decode_fp16 import emit_decode_fp16_gqa_cuda
+    from loopty.cuda.launcher import CompiledCudaKernel
+
+    emitted = emit_decode_fp16_gqa_cuda(
+        decode_kernel,
+        dtype=dtype,
+        out_dtype=out_dtype,
+        head_dim=head_dim,
+        group_size=group_size,
+        n_warps=n_warps,
+        mask=mask,
+        window=window,
+        arch=arch,
+    )
+    return CompiledCudaKernel(
+        emitted, default_n_splits=parts, compile_now=compile_now
+    )
+
+
+def dmma_gen9_multiwarp_cuda(
+    gemm_kernel,
+    *,
+    cta_m: int = 128,
+    cta_n: int = 64,
+    cta_k: int = 16,
+    n_warps: int = 4,
+    stages: int = 2,
+    trans_b: bool = False,
+    batched: bool = False,
+    arch: str = "sm_90a",
+    compile_now: bool = False,
+):
+    """Gen-9 multi-warp FP64 ``dmma.sync.m8n8k4`` Tensor-Core GEMM launcher.
+
+    Verifies the dense domain contract via Loopty's TCB gate, emits a
+    ``cp.async`` multi-stage ``+2``-padded multi-warp FP64 DMMA kernel, and
+    returns a :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    """
+    from loopty.cuda.launcher import CompiledCudaKernel
+    from loopty.cuda.mma_ptx import emit_dmma_multiwarp_cuda
+
+    emitted = emit_dmma_multiwarp_cuda(
+        gemm_kernel,
+        block_m=cta_m,
+        block_n=cta_n,
+        block_k=cta_k,
+        n_warps=n_warps,
+        stages=stages,
+        trans_b=trans_b,
+        batched=batched,
+        arch=arch,
+    )
+    return CompiledCudaKernel(emitted, compile_now=compile_now)
+
+
 def tune_tiles(
     inputs: Mapping[str, Any] | None = None,
     *,
