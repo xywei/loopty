@@ -10,7 +10,16 @@ from loopty import cli
 
 
 def test_version() -> None:
-    assert loopty.__version__ == "0.11.0"
+    import importlib.metadata
+    import tomllib
+    from pathlib import Path
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
+    assert loopty.__version__ == declared
+    assert loopty.__version__ == importlib.metadata.version("loopty")
 
 
 def test_top_level_names_are_re_exported() -> None:

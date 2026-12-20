@@ -492,34 +492,18 @@ def _coefficients(
     construction, and it is what makes lexicographic comparison of time vectors
     reproduce the order of the source.
     """
-    # Track the most recently opened child at each prefix so non-contiguous
-    # uses of the same loop name (e.g. a loop `e` before and after an expanded
-    # reduction over `j_exp` inside `t`) stay in program order instead of
-    # pulling the later statement backward ahead of the intervening loop.
-    counts: dict[tuple, int] = {}
-    last_key: dict[tuple, tuple] = {}
-    last_idx: dict[tuple, int] = {}
+    counters: dict[tuple, dict[tuple, int]] = {}
     out: dict[str, tuple[int, ...]] = {}
     for stmt_id in stmt_ids:
         prefix: tuple = ()
         coefficients: list[int] = []
         for iname in nests[stmt_id]:
             key = ("loop", iname)
-            if last_key.get(prefix) == key:
-                idx = last_idx[prefix]
-            else:
-                idx = counts.get(prefix, 0)
-                counts[prefix] = idx + 1
-                last_key[prefix] = key
-                last_idx[prefix] = idx
-            coefficients.append(idx)
-            prefix = (*prefix, (idx, key))
-        stmt_key = ("stmt", stmt_id)
-        idx = counts.get(prefix, 0)
-        counts[prefix] = idx + 1
-        last_key[prefix] = stmt_key
-        last_idx[prefix] = idx
-        coefficients.append(idx)
+            table = counters.setdefault(prefix, {})
+            coefficients.append(table.setdefault(key, len(table)))
+            prefix = (*prefix, key)
+        table = counters.setdefault(prefix, {})
+        coefficients.append(table.setdefault(("stmt", stmt_id), len(table)))
         out[stmt_id] = tuple(coefficients)
     return out
 
