@@ -4,7 +4,7 @@
 Covers:
 1. Lazy-import boundary (zero heavy top-level imports for all new CUDA modules).
 2. Checked CuTe XOR swizzle layouts (exact involution/bijection + 32-bank
-   conflict checking + CUDA helper emission + optional ``lanky.hw_layout`` hook).
+   conflict checking + CUDA helper emission + ``loopty.cuda.hw_layout`` proof).
 3. Bit-exact Python hardware simulation against FP64 NumPy references (< 1e-4):
    - Multi-warp ``mma.sync.m16n8k16`` + ``ldmatrix.x4`` + XOR-swizzled SMEM +
      warp-quad online softmax + in-register ``P``-pack + ``ldmatrix.x4.trans``
@@ -29,7 +29,6 @@ import os
 import shutil
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import numpy as np
@@ -268,37 +267,18 @@ def test_swizzle_layout_bijection_and_bank_conflicts() -> None:
     assert "cp_async_load_tile_swizzled_3_3_3" in cp_code
 
 
-def test_swizzle_optional_lanky_hw_layout_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_swizzle_hw_layout_verification() -> None:
     sw = SwizzleLayout.smem_128b_f16(64)
-
-    # Simulate lanky.hw_layout present via monkeypatched sys.modules.
-    fake_mod = types.ModuleType("lanky.hw_layout")
-
-    class _Spec:
-        def __init__(self, *, bits: int, base: int, shift: int) -> None:
-            self.bits, self.base, self.shift = bits, base, shift
-
-    def _bij(spec: _Spec, *, domain_size: int) -> types.SimpleNamespace:
-        assert (spec.bits, spec.base, spec.shift) == (3, 4, 7)
-        assert domain_size == 64 * 64 * 2
-        return types.SimpleNamespace(is_bijection=True, is_involution=True)
-
-    def _banks(
-        spec: _Spec, *, rows: int, cols: int, elem_bytes: int, access_pattern: str
-    ) -> types.SimpleNamespace:
-        assert (rows, cols, elem_bytes, access_pattern) == (64, 64, 2, "ldmatrix_x4")
-        return types.SimpleNamespace(max_ways=1)
-
-    fake_mod.SwizzleSpec = _Spec  # type: ignore[attr-defined]
-    fake_mod.check_swizzle_bijection = _bij  # type: ignore[attr-defined]
-    fake_mod.analyze_bank_conflicts = _banks  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "lanky.hw_layout", fake_mod)
-
-    res = sw.verify_with_lanky(rows=64)
-    assert res is not None
+    res = sw.verify_with_hw_layout(rows=64)
+    assert res["spec"].bits == 3
+    assert res["spec"].base == 4
+    assert res["spec"].shift == 7
     assert res["is_bijection"] is True
     assert res["is_involution"] is True
+    assert res["max_ways"] == 1
     assert res["conflict_free"] is True
+    assert res["bijection_fact"].status.name == "DECIDED"
+    assert res["bank_fact"].status.name == "DECIDED"
 
 
 # }}}
