@@ -4,9 +4,23 @@
 
 **Pythonic HPC**
 
-[Run your first kernel](https://xywei.github.io/loopty/quickstart.html) · [Steps](https://xywei.github.io/loopty/steps.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
+> [!NOTE]
+> **Experimental & actively evolving (pre-1.0).** Loopty is early research software — APIs, syntax, and internals are unstable and anything may change as we sharpen the compiler on real workloads.
+>
+> **What already works today:** formal polyhedral/ISL schedule checking across C, OpenCL, CUDA, and freestanding WebAssembly Relaxed SIMD — already powering FlashAttention kernels on GPUs and AVX-512 CPUs, billion-DOF 3D Fast Multipole volume-potential solvers, and a zero-glue 22.7M-parameter FinBERT classifier running in `6–9 ms` (`13.7 KiB` gz Wasm) on Cloudflare’s Free Plan ([Step 7](https://xywei.github.io/loopty/step-7.html)).
+>
+> **Where it is headed:** a single checked compiler layer spanning scientific PDEs, GPU tensor cores, mixed precision, out-of-core streaming, roofline-guided specialization, and portable hardware calibration.
+>
+> **Feedback is very welcome** — if you have criticisms, rough edges, design ideas, or workloads you want to throw at it, please open an [issue](https://github.com/xywei/loopty/issues) or start a [discussion](https://github.com/xywei/loopty/discussions).
+
+[Run your first kernel](https://xywei.github.io/loopty/quickstart.html) · [Steps](https://xywei.github.io/loopty/steps.html) · [Step 7: Wasm Transformer](https://xywei.github.io/loopty/step-7.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
 
 Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
+
+| | Mathematical specification | Checked execution & memory plan |
+| :--- | :--- | :--- |
+| **Single kernel** | `@kernel` (index-space math; runs on NumPy) | `Schedule` (tiling, fusion, vectorization, GPU/Wasm mapping) |
+| **Multi-kernel** | `@program` (multi-kernel call graph) | `Pipeline` (liveness-colored arena, ISL demand slicing, single C/Wasm binary) |
 
 Run a kernel on NumPy or compile it with Loopy for C, OpenCL, CUDA, or [standalone WebAssembly + SIMD128](docs/wasm.md). If a transformation would make a read run before its write, the diagnostic identifies the two iterations involved.
 
