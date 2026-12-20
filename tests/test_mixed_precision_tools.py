@@ -745,3 +745,137 @@ def test_trace_precision_on_loopty_pipeline() -> None:
 
 
 # }}}
+
+
+# {{{ 8. Exact-Fraction Higham roundoff & dynamic-range decision procedures
+
+
+def test_exact_fraction_roundoff_and_dot_error_bound() -> None:
+    """Exact Fraction unit_roundoff, gamma_n, and mixed vs homogeneous dot bounds."""
+    from fractions import Fraction
+
+    from loopty.precision import dot_error_bound, gamma_n
+
+    fp64 = PRECISION_SPECS["fp64"]
+    fp32 = PRECISION_SPECS["fp32"]
+    fp16 = PRECISION_SPECS["fp16_fp32acc"]
+
+    assert fp64.exact_unit_roundoff == Fraction(1, 1 << 53)
+    assert fp32.exact_unit_roundoff == Fraction(1, 1 << 24)
+    assert fp16.exact_unit_roundoff == Fraction(1, 1 << 11)
+    assert fp16.exact_machine_epsilon == Fraction(1, 1 << 10)
+    assert fp16.exact_max_finite == Fraction(65504, 1)
+    assert fp16.exact_min_normal == Fraction(1, 1 << 14)
+
+    # gamma_n exact identity and divergence refusal
+    assert gamma_n(0, Fraction(1, 16)) == Fraction(0)
+    assert gamma_n(4, Fraction(1, 16)) == Fraction(1, 3)
+    with pytest.raises(ValueError, match="diverges"):
+        gamma_n(2048, fp16.exact_unit_roundoff)
+
+    # Empty dot product has 0 bound
+    assert dot_error_bound(0, "fp16", "fp32") == Fraction(0)
+
+    # Mixed FP16->FP32 accumulation beats homogeneous FP16->FP16 dramatically
+    b_mixed = dot_error_bound(128, "fp16", "fp32")
+    b_homog = dot_error_bound(128, "fp16")
+    assert isinstance(b_mixed, Fraction)
+    assert isinstance(b_homog, Fraction)
+    expected_mixed = Fraction(1, 1 << 11) + gamma_n(128, Fraction(1, 1 << 24))
+    assert b_mixed == expected_mixed
+    assert b_mixed < b_homog / 100
+
+
+def test_dynamic_range_safe_decided_refuted_and_suggested_scale() -> None:
+    """dynamic_range_safe emits exact DECIDED/REFUTED Facts and rescale factors."""
+    from fractions import Fraction
+
+    from loopty.precision import dynamic_range_safe
+
+    # Safe FP16 range
+    f_ok = dynamic_range_safe(1024, Fraction(1, 1024), "fp16", name="qk_scores")
+    assert f_ok.kind == "dynamic-range"
+    assert f_ok.status.name == "DECIDED"
+    assert f_ok.provenance["overflow"] is False
+    assert f_ok.provenance["underflow"] is False
+    assert f_ok.provenance["overflow_headroom"] == Fraction(65504, 1024)
+
+    # Overflow in FP16 -> REFUTED with exact power-of-two suggested_scale that fixes it
+    f_ovf = dynamic_range_safe(100_000, Fraction(1, 10), "fp16", name="big_field")
+    assert f_ovf.status.name == "REFUTED"
+    assert f_ovf.provenance["overflow"] is True
+    assert f_ovf.provenance["rescaling_feasible"] is True
+    s_fix = f_ovf.provenance["suggested_scale"]
+    assert isinstance(s_fix, Fraction) and s_fix > 1
+    f_fixed = dynamic_range_safe(
+        100_000, Fraction(1, 10), "fp16", scale=s_fix, name="big_field"
+    )
+    assert f_fixed.status.name == "DECIDED"
+
+    # Underflow in FP16 -> REFUTED with suggested_scale < 1
+    f_und = dynamic_range_safe(Fraction(1, 100), Fraction(1, 1 << 20), "fp16")
+    assert f_und.status.name == "REFUTED"
+    assert f_und.provenance["underflow"] is True
+    assert f_und.provenance["rescaling_feasible"] is True
+
+    # Impossible dynamic range exceeding FP16's entire normal span -> infeasible witness
+    f_imp = dynamic_range_safe(1e6, 1e-6, "fp16")
+    assert f_imp.status.name == "REFUTED"
+    assert f_imp.provenance["rescaling_feasible"] is False
+    assert f_imp.provenance["suggested_scale"] is None
+
+
+def test_check_precision_budget_and_select_minimal_precision() -> None:
+    """check_precision_budget & select_minimal_precision certify Fraction pairs."""
+    from fractions import Fraction
+
+    from loopty.precision import check_precision_budget, select_minimal_precision
+
+    # Mixed FP16->FP32 passes 1e-3 at n=128; homogeneous FP16->FP16 fails
+    f_pass = check_precision_budget(1e-3, n=128, fmt_in="fp16", fmt_acc="fp32")
+    assert f_pass.kind == "precision-budget"
+    assert f_pass.status.name == "DECIDED"
+    assert isinstance(f_pass.provenance["headroom"], Fraction)
+
+    f_fail = check_precision_budget(1e-3, n=128, fmt_in="fp16", fmt_acc="fp16")
+    assert f_fail.status.name == "REFUTED"
+    assert f_fail.provenance["diverged"] is False
+    assert f_fail.provenance["violation_ratio"] > 1
+
+    # Divergence witness instead of raising when n * u_acc >= 1
+    f_div = check_precision_budget(1e-1, n=4096, fmt_in="fp16", fmt_acc="fp16")
+    assert f_div.status.name == "REFUTED"
+    assert f_div.provenance["diverged"] is True
+
+    # select_minimal_precision picks narrowest safe pair across tolerances
+    in_lo, acc_lo, fact_lo = select_minimal_precision(0.3, n=64)
+    assert (in_lo.name, acc_lo.name) == ("nvfp4_scaled", "fp32")
+    assert fact_lo.status.name == "DECIDED"
+
+    in_fp8, acc_fp8, _ = select_minimal_precision(0.08, n=64)
+    assert (in_fp8.name, acc_fp8.name) == ("fp8_e4m3_scaled", "fp32")
+
+    in_bf16, acc_bf16, _ = select_minimal_precision(1e-2, n=64)
+    assert (in_bf16.name, acc_bf16.name) == ("bf16_fp32acc", "fp32")
+
+    in_fp16, acc_fp16, _ = select_minimal_precision(1e-3, n=64)
+    assert (in_fp16.name, acc_fp16.name) == ("fp16_fp32acc", "fp32")
+
+    in_fp32, acc_fp32, _ = select_minimal_precision(1e-5, n=64)
+    assert (in_fp32.name, acc_fp32.name) == ("fp32", "fp32")
+
+    in_fp64, acc_fp64, _ = select_minimal_precision(1e-12, n=64)
+    assert (in_fp64.name, acc_fp64.name) == ("fp64", "fp64")
+
+    # Custom candidate pair resolution by string alias + impossible budget refusal
+    c_in, c_acc, c_fact = select_minimal_precision(
+        1e-3, n=128, candidates=[("fp16", "fp16"), ("fp16", "fp32")]
+    )
+    assert (c_in.name, c_acc.name) == ("fp16_fp32acc", "fp32")
+    assert c_fact.status.name == "DECIDED"
+
+    with pytest.raises(ValueError, match="no candidate satisfies"):
+        select_minimal_precision(1e-20, n=64)
+
+
+# }}}
