@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import inspect
 import shutil
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -17,7 +19,6 @@ from loopty import (
     Fin,
     IslOracle,
     Schedule,
-    Scratch,
     Where,
     dims,
     facts_for,
@@ -158,6 +159,42 @@ def test_blocks_lazy_import_keeps_heavy_deps_out() -> None:
         ],
         check=True,
     )
+
+
+def test_blocks_zero_deprecation_warnings_and_clean_io_signatures() -> None:
+    """Import loopty.blocks and build all 11 kernels with 0 DeprecationWarnings."""
+    # Cold-interpreter check: `import loopty.blocks` + building & tracing all 11
+    # zero-glue kernels under -Werror::DeprecationWarning.
+    subprocess.run(
+        [
+            sys.executable,
+            "-Werror::DeprecationWarning",
+            "-c",
+            (
+                "import loopty.blocks as b; "
+                "knls = b._wasm_zero_glue_kernels(); "
+                "assert len(knls) == 11, len(knls); "
+                "[k.term for k in knls.values()]"
+            ),
+        ],
+        check=True,
+    )
+
+    # In-process check under warnings.simplefilter("error", DeprecationWarning)
+    # plus verification that body locals are excluded from public signatures.
+    import loopty.blocks as blocks
+
+    blocks._wasm_zero_glue_kernels.cache_clear()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        knls = blocks._wasm_zero_glue_kernels()
+        assert len(knls) == 11
+        for name, knl in knls.items():
+            sig_params = list(inspect.signature(knl).parameters)
+            term = knl.term
+            assert sig_params == list(dict(term.params)), (name, sig_params)
+            for local_name in dict(term.temporaries):
+                assert local_name not in sig_params, (name, local_name, sig_params)
 
 
 @pytest.mark.parametrize(
@@ -411,12 +448,12 @@ def test_tcb_gate_refuses_masked_w7a8_and_epilogue_templates() -> None:
     @kernel
     def _masked_where_quant_row(
         x: Arr[Where[p : Fin[nt], j : Fin[k], p % 2 == 0], np.float32],
-        amax: Scratch[Fin[nt], np.float32],
-        inv_s: Scratch[Fin[nt], np.float32],
         x_q: Arr[Fin[nt], Fin[k], np.int8],
         x_scale: Arr[Fin[nt], np.float32],
         x_sum: Arr[Fin[nt], np.int32],
     ):
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
         for p in x_scale.dom:
             amax[p] = np.float32(0.0)
             for j1 in x.dom[p]:
