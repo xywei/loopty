@@ -1,8 +1,8 @@
 """Checked CuTe-style XOR swizzle layouts and ``cp.async`` CUDA emitters.
 
 Provides :class:`SwizzleLayout` with built-in exact bijection and 32-bank
-shared-memory conflict checking (plus optional ``lanky.hw_layout`` hook when
-installed), and emits inline CUDA C++ swizzle offset and 16-byte coalesced
+shared-memory conflict checking (integrated with :mod:`loopty.cuda.hw_layout`),
+and emits inline CUDA C++ swizzle offset and 16-byte coalesced
 ``cp.async.cg.shared.global`` helpers.
 
 Zero heavy top-level imports: importing this module never pulls in ``numpy``,
@@ -263,32 +263,25 @@ class SwizzleLayout:
             "conflict_free": (max_row_ways == 1 and max_col_ways == 1),
         }
 
-    def verify_with_lanky(self, rows: int = 8) -> dict[str, Any] | None:
-        """Optional ``lanky.hw_layout`` verification hook when ``lanky`` is installed.
+    def verify_with_hw_layout(self, rows: int = 8) -> dict[str, Any]:
+        """Verify bijection & 32-bank conflict freedom via :mod:`loopty.cuda.hw_layout`.
 
-        Converts this element-indexed ``Swizzle<B, M, S>`` layout into
-        ``lanky.hw_layout.SwizzleSpec`` (byte-indexed) and runs
-        ``check_swizzle_bijection`` and ``analyze_bank_conflicts``.
-        Returns ``None`` gracefully when ``lanky.hw_layout`` is unavailable.
+        Converts this element-indexed ``Swizzle<B, M, S>`` layout into a
+        byte-indexed :class:`~loopty.cuda.hw_layout.SwizzleSpec` and runs
+        :func:`~loopty.cuda.hw_layout.check_swizzle_bijection` and
+        :func:`~loopty.cuda.hw_layout.analyze_bank_conflicts`.
         """
-        try:
-            import importlib
+        from loopty.cuda import hw_layout
 
-            hw_layout = importlib.import_module("lanky.hw_layout")
-        except ImportError:
-            return None
-        spec_cls = getattr(hw_layout, "SwizzleSpec", None)
-        bij_fn = getattr(hw_layout, "check_swizzle_bijection", None)
-        bank_fn = getattr(hw_layout, "analyze_bank_conflicts", None)
-        if spec_cls is None or bij_fn is None or bank_fn is None:
-            return None
         log2_eb = self.elem_bytes.bit_length() - 1
         byte_base = self.base + log2_eb
         byte_shift = byte_base + self.shift
-        spec = spec_cls(bits=self.bits, base=byte_base, shift=byte_shift)
-        bij = bij_fn(spec, domain_size=rows * self.cols * self.elem_bytes)
+        spec = hw_layout.SwizzleSpec(bits=self.bits, base=byte_base, shift=byte_shift)
+        bij = hw_layout.check_swizzle_bijection(
+            spec, domain_size=rows * self.cols * self.elem_bytes
+        )
         pattern = "ldmatrix_x4" if self.chunk_bytes == 16 else "row"
-        banks = bank_fn(
+        banks = hw_layout.analyze_bank_conflicts(
             spec,
             rows=rows,
             cols=self.cols,
@@ -297,10 +290,12 @@ class SwizzleLayout:
         )
         return {
             "spec": spec,
-            "is_bijection": bool(getattr(bij, "is_bijection", True)),
-            "is_involution": bool(getattr(bij, "is_involution", True)),
-            "max_ways": int(getattr(banks, "max_ways", 1)),
-            "conflict_free": int(getattr(banks, "max_ways", 1)) == 1,
+            "is_bijection": bool(bij.is_bijection),
+            "is_involution": bool(bij.is_involution),
+            "max_ways": int(banks.max_ways),
+            "conflict_free": int(banks.max_ways) == 1,
+            "bijection_fact": bij.fact,
+            "bank_fact": banks.fact,
         }
 
     def emit_cuda_helper(self) -> str:

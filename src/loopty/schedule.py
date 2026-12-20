@@ -5649,9 +5649,10 @@ class Schedule:
         """Attach a checked CuTe-style XOR shared-memory swizzle layout to ``array``.
 
         Verifies bijection/involution and 32-bank conflict freedom via
-        :class:`loopty.cuda.swizzle.SwizzleLayout` (and ``lanky.hw_layout``
-        when installed), refusing non-bijective or bank-conflicting layouts
-        loudly, and records a ``swizzle-layout`` fact on the schedule.
+        :class:`loopty.cuda.swizzle.SwizzleLayout` and
+        :mod:`loopty.cuda.hw_layout`, refusing non-bijective or
+        bank-conflicting layouts loudly, and records a ``swizzle-layout`` fact
+        on the schedule.
         """
         from loopty.cuda.swizzle import SwizzleLayout, swizzle_cuda_preamble
 
@@ -5733,23 +5734,22 @@ class Schedule:
                     about=arr_name,
                 ),
             )
-        lanky_report = layout.verify_with_lanky(rows=check_rows)
-        if lanky_report is not None and (
-            not lanky_report["is_bijection"]
-            or (bits > 0 and not lanky_report["conflict_free"])
+        hw_report = layout.verify_with_hw_layout(rows=check_rows)
+        if not hw_report["is_bijection"] or (
+            bits > 0 and not hw_report["conflict_free"]
         ):
             msg = (
-                f"{text} illegal: lanky.hw_layout refuted Swizzle<{bits}, "
-                f"{base}, {shift}> ({lanky_report})"
+                f"{text} illegal: loopty.cuda.hw_layout refuted Swizzle<{bits}, "
+                f"{base}, {shift}> ({hw_report})"
             )
             raise IllegalCast(
                 msg,
-                witness=lanky_report,
+                witness=hw_report,
                 fact=self._fact(
                     "swizzle-layout",
-                    f"{self._shown_array(arr_name)} swizzle verified by lanky",
+                    f"{self._shown_array(arr_name)} swizzle verified by hw_layout",
                     status="refuted",
-                    witness=lanky_report,
+                    witness=hw_report,
                     detail=msg,
                     step=recipe,
                     reason=msg,
@@ -5782,10 +5782,10 @@ class Schedule:
             witness=None,
             detail=(
                 f"bijection=True, conflict_free={bank_report['conflict_free']}, "
-                f"lanky={'verified' if lanky_report is not None else 'builtin'}"
+                f"hw_layout_max_ways={hw_report['max_ways']}"
             ),
             step=recipe,
-            oracle="lanky.hw_layout" if lanky_report is not None else "swizzle",
+            oracle="loopty.cuda.hw_layout",
             about=arr_name,
         )
         other._history = (*self._history, text)
@@ -5805,8 +5805,8 @@ class Schedule:
         """Attach and formally verify a producer-consumer ``mbarrier`` ring schedule.
 
         Verifies zero RAW/WAR hazards and deadlock freedom via
-        :func:`loopty.cuda.tma_wgmma.verify_mbarrier_ring_protocol` (and
-        ``lanky.hw_layout.verify_tma_ring_protocol`` when installed), refusing
+        :func:`loopty.cuda.tma_wgmma.verify_mbarrier_ring_protocol` and
+        :func:`loopty.cuda.hw_layout.verify_tma_ring_protocol`, refusing
         invalid or deadlocking ring configurations loudly with a counterexample.
         """
         from loopty.cuda.tma_wgmma import verify_mbarrier_ring_protocol
@@ -5879,36 +5879,35 @@ class Schedule:
             n_consumer_wg=consumer_warpgroups,
         )
 
-        # Optional lanky.hw_layout.verify_tma_ring_protocol cross-check.
-        lanky_ring = None
-        try:
-            import importlib
+        from loopty.cuda import hw_layout
 
-            hw_layout = importlib.import_module("lanky.hw_layout")
-            verify_fn = getattr(hw_layout, "verify_tma_ring_protocol", None)
-            if verify_fn is not None:
-                lanky_ring = verify_fn(
-                    num_stages=stages,
-                    num_tiles=n_blocks,
-                    pending_wgmma=pending_wgmma,
-                )
-                if getattr(lanky_ring, "ok", True) is False:
-                    msg = f"{text} illegal: lanky.hw_layout refuted ring: {lanky_ring}"
-                    raise IllegalCast(
-                        msg,
-                        witness=lanky_ring,
-                        fact=self._fact(
-                            "warp-specialize",
-                            "warp-specialized ring verified by lanky.hw_layout",
-                            status="refuted",
-                            witness=lanky_ring,
-                            detail=msg,
-                            step=recipe,
-                            reason=msg,
-                        ),
-                    )
-        except ImportError:
-            pass
+        hw_ring = hw_layout.verify_tma_ring_protocol(
+            hw_layout.WarpGroupRingSpec(
+                stages=stages,
+                producer_warps=producer_warps,
+                consumer_warps=4 * consumer_warpgroups,
+                pending=pending_wgmma,
+                n_tiles=n_blocks,
+            )
+        )
+        if not hw_ring.safe:
+            msg = (
+                f"{text} illegal: loopty.cuda.hw_layout refuted ring "
+                f"({hw_ring.violation_kind}): {hw_ring.counterexample}"
+            )
+            raise IllegalCast(
+                msg,
+                witness=hw_ring.counterexample,
+                fact=self._fact(
+                    "warp-specialize",
+                    "warp-specialized ring verified by loopty.cuda.hw_layout",
+                    status="refuted",
+                    witness=hw_ring.counterexample,
+                    detail=msg,
+                    step=recipe,
+                    reason=msg,
+                ),
+            )
 
         spec = {
             "producer_warps": producer_warps,
@@ -5918,6 +5917,7 @@ class Schedule:
             "total_threads": (producer_warps + 4 * consumer_warpgroups) * 32,
             "verified_blocks": n_blocks,
             "ring_report": ring_report,
+            "hw_ring_states": hw_ring.states_explored,
         }
         other = self._clone()
         other._warp_specialization = spec
@@ -5931,10 +5931,10 @@ class Schedule:
             detail=(
                 f"total_threads={spec['total_threads']}, "
                 f"verified_blocks={n_blocks}, "
-                f"lanky={'verified' if lanky_ring is not None else 'builtin'}"
+                f"bfs_states={hw_ring.states_explored}"
             ),
             step=recipe,
-            oracle="lanky.hw_layout" if lanky_ring is not None else "mbarrier-sim",
+            oracle="loopty.cuda.hw_layout",
         )
         other._history = (*self._history, text)
         other._steps = (*self._steps, recipe)
