@@ -209,7 +209,12 @@ def test_device_profiles_and_exports() -> None:
     hopper = DeviceProfile.preset("hopper_gpu")
     assert hopper.kind == "gpu"
     assert hopper.local_mem_bytes == 228 * 1024
-    assert hopper.bandwidth_gb_s == pytest.approx(4800.0)
+    assert hopper.bandwidth_gb_s == pytest.approx(3350.0)
+
+    h200 = DeviceProfile.preset("h200_sxm")
+    assert h200.kind == "gpu"
+    assert h200.local_mem_bytes == 228 * 1024
+    assert h200.bandwidth_gb_s == pytest.approx(4800.0)
 
     cpu = DeviceProfile.preset("generic_cpu")
     assert cpu.kind == "cpu"
