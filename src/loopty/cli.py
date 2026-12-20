@@ -119,6 +119,7 @@ from loopty import __version__
 __all__ = [
     "RunVerb",
     "build_parser",
+    "calibrate",
     "check",
     "collect",
     "example_inputs",
@@ -932,10 +933,11 @@ def build_parser() -> argparse.ArgumentParser:
     roofline_parser.add_argument(
         "--profile",
         default=None,
-        metavar="NAME",
+        metavar="NAME_OR_JSON",
         help=(
             "hardware profile preset name (e.g. hopper_gpu, generic_gpu, cpu, "
-            "avx512_cpu, wasm_relaxed_simd, wasm_simd128; default: inferred)"
+            "avx512_cpu, wasm_relaxed_simd, wasm_simd128) or path to a saved "
+            "CalibratedDevice JSON profile (default: inferred)"
         ),
     )
     roofline_parser.add_argument(
@@ -955,6 +957,51 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="OUT",
         help="write the roofline analysis (and suggestions if --suggest) as JSON",
+    )
+
+    calibrate_parser = verbs.add_parser(
+        "calibrate",
+        help=(
+            "run portable hardware microbench probes to measure rooflines, "
+            "cache hierarchy, latency, and topology"
+        ),
+    )
+    calibrate_parser.add_argument(
+        "--target",
+        default="c",
+        choices=("c", "opencl", "cuda", "wasm", "wasm_relaxed_simd"),
+        help="target backend to calibrate (default: c)",
+    )
+    calibrate_parser.add_argument(
+        "--suite",
+        default="full",
+        choices=("standard", "full"),
+        help=(
+            "probe suite: 'standard' (< 1 s core roofline) or 'full' "
+            "(~2-3 s multi-precision, cache sweep, latency, H2D/D2H, topology; "
+            "default: full)"
+        ),
+    )
+    calibrate_parser.add_argument(
+        "--save",
+        default=None,
+        metavar="PATH",
+        help="write the neutral portable CalibratedDevice JSON profile to PATH",
+    )
+    calibrate_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print the neutral CalibratedDevice JSON profile to stdout",
+    )
+    calibrate_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="bypass cached device profile and re-measure live",
+    )
+    calibrate_parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="do not read or write the local profile cache",
     )
     return parser
 
@@ -1249,12 +1296,37 @@ def roofline(args: Any) -> int:
         return 1
 
     profile_arg = getattr(args, "profile", None)
+    resolved_profile: Any = profile_arg
+    profile_label: str | None = profile_arg
     if profile_arg is not None:
-        try:
-            resolve_hardware_profile(profile_arg)
-        except (ValueError, TypeError) as exc:
-            print(f"error: {exc}")
-            return 1
+        profile_path = Path(profile_arg)
+        looks_like_path = (
+            profile_path.suffix.lower() == ".json"
+            or "/" in profile_arg
+            or "\\" in profile_arg
+        )
+        if profile_path.is_file() or looks_like_path:
+            if not profile_path.is_file():
+                print(f"error: calibrated profile file not found: {profile_arg}")
+                return 1
+            try:
+                from loopty.profiler import CalibratedDevice
+
+                cal_dev = CalibratedDevice.load(profile_path)
+                resolved_profile = cal_dev.to_hardware_profile()
+                profile_label = resolved_profile.name
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"error loading calibrated profile {profile_path.name}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                return 1
+        else:
+            try:
+                resolve_hardware_profile(profile_arg)
+            except (ValueError, TypeError) as exc:
+                print(f"error: {exc}")
+                return 1
 
     before = len(registry.objects)
     try:
@@ -1311,7 +1383,9 @@ def roofline(args: Any) -> int:
     for label, obj in selected:
         try:
             target_obj = _specialize_for_roofline(obj, shapes)
-            report = analyze_roofline(target_obj, profile=profile_arg, shapes=shapes)
+            report = analyze_roofline(
+                target_obj, profile=resolved_profile, shapes=shapes
+            )
             opps = (
                 suggest_optimizations(
                     target_obj, profile=report.profile, shapes=shapes
@@ -1375,7 +1449,7 @@ def roofline(args: Any) -> int:
         out_path = Path(json_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "profile": profile_arg,
+            "profile": profile_label,
             "shapes": dict(shapes) if shapes else {},
             "reports": json_reports,
         }
@@ -1384,6 +1458,44 @@ def roofline(args: Any) -> int:
         )
 
     return 1 if failures or not json_reports else 0
+
+
+def calibrate(args: Any) -> int:
+    """Run ``loopty calibrate`` portable hardware microbench probes."""
+    import json
+
+    from loopty.profiler import calibrate_device
+
+    target = getattr(args, "target", "c")
+    suite = getattr(args, "suite", "full")
+    force = bool(getattr(args, "force", False))
+    use_cache = not bool(getattr(args, "no_cache", False))
+    save_path = getattr(args, "save", None)
+    as_json = bool(getattr(args, "json", False))
+
+    try:
+        dev = calibrate_device(
+            target,
+            suite=suite,
+            cache=use_cache,
+            force=force,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"error calibrating {target!r}: {type(exc).__name__}: {exc}")
+        return 1
+
+    if save_path:
+        try:
+            dev.save(save_path)
+        except OSError as exc:
+            print(f"error saving profile to {save_path}: {exc}")
+            return 1
+
+    if as_json:
+        print(json.dumps(dev.to_dict(), indent=2, allow_nan=False))
+    else:
+        print(dev.summary())
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1402,6 +1514,8 @@ def main(argv: list[str] | None = None) -> int:
         return migrate(args)
     if args.verb == "roofline":
         return roofline(args)
+    if args.verb == "calibrate":
+        return calibrate(args)
     return check(args)
 
 
