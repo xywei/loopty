@@ -6894,13 +6894,18 @@ def lower_generic(
         else:
             flags = [*C_FLAGS] if contraction else [*C_FLAGS, NO_CONTRACTION_FLAG]
         kernel = lp.set_options(kernel, build_options=flags)
+    cuda_fast_exp2 = (
+        effective_fast_math and is_cuda_target(target) and "exp2" in called
+    )
     for function, callable_type in (("log2", _RealLog2), ("exp2", _RealExp2)):
         if function in called:
             for name in (function, f"{function}f"):
+                if name == "exp2f" and cuda_fast_exp2:
+                    continue
                 kernel = lp.register_callable(kernel, name, callable_type(name))
     if effective_fast_math and target == "opencl" and "exp2" in called:
         kernel = lp.register_callable(kernel, "native_exp2", _NativeExp2("native_exp2"))
-    if fast_math and is_cuda_target(target) and "exp2" in called:
+    if cuda_fast_exp2:
         kernel = lp.register_callable(kernel, "exp2f", _CudaFastExp2("exp2f"))
     kernel = register_callables(kernel, term, target)
     assumptions = _scalar_assumptions(term, {arg.name for arg in args}, builder)
