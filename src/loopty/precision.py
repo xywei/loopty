@@ -42,7 +42,7 @@ import inspect
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -186,30 +186,63 @@ class PrecisionSpec:
         return math.log10(self.max_val / self.min_normal)
 
     def peak_multiplier(self, target: str = "cuda") -> float:
-        """Estimated compute peak multiplier vs FP64 for ``target``."""
+        """Estimated compute peak multiplier vs FP64 for ``target``.
+
+        Target-aware:
+        - ``"cuda"`` / ``"cuda:*"``: Hopper/Blackwell-class Tensor Core peaks.
+        - ``"opencl"`` / ``"opencl:*"``: realistic scalar/vector/bandwidth-bound
+          multipliers (no Tensor Core WMMA: ``fp32 ~ 2.0x``, ``fp16 ~ 4.0x``).
+        - ``"c"`` / ``"c-source"`` / ``"cpu"`` / ``"generic_cpu"`` / ``"wasm"`` /
+          ``"wasm_simd128"``: host scalar/SIMD multipliers.
+        """
         norm = target.strip().lower()
-        if norm == "cuda":
+        if norm == "cuda" or norm.startswith("cuda:"):
             return self.cuda_peak_multiplier
-        if norm == "opencl":
+        if norm == "opencl" or norm.startswith("opencl:"):
             return self.opencl_peak_multiplier
-        if norm in ("c", "cpu", "wasm"):
+        if norm in ("c", "c-source", "cpu", "generic_cpu", "wasm", "wasm_simd128"):
             return self.cpu_peak_multiplier
         raise ValueError(
             f"unknown target {target!r}; expected one of: cuda, opencl, c, cpu, wasm"
         )
 
-    def error_bound(self, *, n: int = 64, cond_est: float = 1.0) -> float:
-        """Worst-case Higham mixed-precision forward error bound.
+    def error_bound(
+        self,
+        *,
+        n: int = 64,
+        cond_est: float = 1.0,
+        error_model: Literal["worst_case", "rms"] = "worst_case",
+    ) -> float:
+        """Higham mixed-precision forward error bound.
 
-        Uses ``cond_est * (u_operand + gamma_n(u_accum))`` where
-        ``gamma_n(u) = n * u / (1 - n * u)`` for ``n * u < 1`` (and ``inf``
-        otherwise).
+        Parameters
+        ----------
+        n:
+            Reduction length (number of summed terms).
+        cond_est:
+            Estimated condition number of the computation.
+        error_model:
+            - ``"worst_case"`` (default): deterministic bound
+              ``cond_est * (u_operand + gamma_n(u_accum))`` where
+              ``gamma_n(u) = n * u / (1 - n * u)``.
+            - ``"rms"``: probabilistic / RMS bound
+              ``cond_est * (u_operand + gamma_rms(n, u_accum))`` where
+              ``gamma_rms(n, u) = sqrt(n) * u / (1 - sqrt(n) * u)``,
+              matching observed RMS rounding error on scientific / FMM / PDE
+              reductions.
         """
         if n < 1:
             raise ValueError(f"n must be >= 1, got {n}")
         if not math.isfinite(cond_est) or cond_est <= 0.0:
             raise ValueError(f"cond_est must be finite and > 0, got {cond_est}")
-        gamma = _gamma_n(n, self.accum_unit_roundoff)
+        if error_model == "worst_case":
+            gamma = _gamma_n(n, self.accum_unit_roundoff)
+        elif error_model == "rms":
+            gamma = _gamma_rms(n, self.accum_unit_roundoff)
+        else:
+            raise ValueError(
+                f"unknown error_model {error_model!r}; expected 'worst_case' or 'rms'"
+            )
         return float(cond_est * (self.unit_roundoff + gamma))
 
     def to_dict(self) -> dict[str, Any]:
@@ -231,17 +264,28 @@ class PrecisionSpec:
             "is_ieee": self.is_ieee,
             "is_block_scaled": self.is_block_scaled,
             "block_size": self.block_size,
+            "cuda_peak_multiplier": self.cuda_peak_multiplier,
+            "opencl_peak_multiplier": self.opencl_peak_multiplier,
+            "cpu_peak_multiplier": self.cpu_peak_multiplier,
             "vram_savings_vs_fp64": self.vram_savings_vs_fp64,
             "vram_compression_ratio": self.vram_compression_ratio,
         }
 
 
 def _gamma_n(n: int, u: float) -> float:
-    """Higham's ``gamma_n(u) = n * u / (1 - n * u)``."""
+    """Higham's deterministic ``gamma_n(u) = n * u / (1 - n * u)``."""
     nu = n * u
     if nu >= 1.0:
         return math.inf
     return nu / (1.0 - nu)
+
+
+def _gamma_rms(n: int, u: float) -> float:
+    """Higham's probabilistic / RMS ``sqrt(n) * u / (1 - sqrt(n) * u)``."""
+    s = math.sqrt(n) * u
+    if s >= 1.0:
+        return math.inf
+    return s / (1.0 - s)
 
 
 #: Canonical precision specifications indexed by format name.
@@ -484,6 +528,7 @@ def _make_precision_budget_fact(
     per_box_scale: bool,
     target: str,
     passed: bool,
+    error_model: Literal["worst_case", "rms"] = "worst_case",
     detail: str = "",
 ) -> Any:
     """Build a ``lanky.ledger.Fact(kind='precision-budget')`` lazily."""
@@ -491,18 +536,22 @@ def _make_precision_budget_fact(
 
     eps_text = f"{eps:.3e}" if eps is not None else "unconstrained"
     cmp_op = "<=" if passed else ">"
+    gamma_label = (
+        f"gamma_rms_{n}(u_acc)" if error_model == "rms" else f"gamma_{n}(u_acc)"
+    )
     stmt = (
         f"precision {spec.name} (storage={spec.storage_fmt}, "
         f"compute={spec.compute_fmt}, accum={spec.accum_fmt}, "
-        f"per_box_scale={per_box_scale}, target={target}) has Higham error bound "
-        f"cond_est*(u + gamma_{n}(u_acc)) = {estimated_error:.3e} "
+        f"per_box_scale={per_box_scale}, target={target}, "
+        f"error_model={error_model}) has Higham error bound "
+        f"cond_est*(u + {gamma_label}) = {estimated_error:.3e} "
         f"{cmp_op} eps={eps_text} (cond_est={cond_est:.3e}, "
         f"u={spec.unit_roundoff:.3e}, u_acc={spec.accum_unit_roundoff:.3e})"
     )
     fid = fact_id(
         "precision-budget",
         owner,
-        detail=detail or f"{spec.name}:{target}",
+        detail=detail or f"{spec.name}:{target}:{error_model}",
     )
     return Fact(
         id=fid,
@@ -517,6 +566,7 @@ def _make_precision_budget_fact(
             "accum_fmt": spec.accum_fmt,
             "per_box_scale": per_box_scale,
             "target": target,
+            "error_model": error_model,
             "n": n,
             "cond_est": cond_est,
             "eps": eps,
@@ -550,10 +600,16 @@ class PrecisionPlan:
     fits_budget: bool
     fact: Any
     rationale: str
+    error_model: Literal["worst_case", "rms"] = "worst_case"
 
     @property
     def name(self) -> str:
         return self.spec.name
+
+    @property
+    def target_peak_multiplier(self) -> float:
+        """Target-aware peak throughput multiplier vs FP64."""
+        return self.gpu_peak_multiplier
 
     def summary(self) -> str:
         """Render a concise Markdown summary of the recommended precision plan."""
@@ -567,6 +623,7 @@ class PrecisionPlan:
             f"`{self.compute_fmt}` / `{self.accum_fmt}` |",
             f"| Per-Box Scaling | `{self.per_box_scale}` |",
             f"| Target | `{self.target}` |",
+            f"| Error Model | `{self.error_model}` |",
             f"| Error Bound vs Budget | `{self.estimated_error:.3e}` vs "
             f"`{self.eps:.3e}` (n={self.n}, cond_est={self.cond_est:.3e}) |",
             f"| Est. Peak Multiplier vs FP64 | `{self.gpu_peak_multiplier:.1f}x` |",
@@ -589,6 +646,7 @@ class PrecisionPlan:
             "n": self.n,
             "cond_est": _json_float(self.cond_est),
             "target": self.target,
+            "error_model": self.error_model,
             "estimated_error": _json_float(self.estimated_error),
             "gpu_peak_multiplier": _json_float(self.gpu_peak_multiplier),
             "vram_savings_vs_fp64": _json_float(self.vram_savings_vs_fp64),
@@ -610,15 +668,23 @@ def recommend_precision(
     allow_non_ieee: bool = False,
     strict: bool = False,
     owner: str = "recommend_precision",
+    error_model: Literal["worst_case", "rms"] = "worst_case",
 ) -> PrecisionPlan:
     """Recommend the fastest provably safe precision configuration for ``eps``.
 
-    Evaluates the worst-case Higham mixed-precision forward error bound
-    ``cond_est * (u_operand + gamma_n(u_accum)) <= eps`` across candidate
+    Evaluates the Higham mixed-precision forward error bound across candidate
     formats (restricted to IEEE 754 ``fp64``, ``fp32``, ``fp16_fp32acc`` unless
-    ``allow_non_ieee=True``), ranks safe candidates by peak compute throughput
-    and memory footprint on ``target``, and emits a :class:`lanky.ledger.Fact`
-    with ``kind="precision-budget"``.
+    ``allow_non_ieee=True``), ranks safe candidates by target-aware peak
+    compute throughput and memory footprint on ``target``, and emits a
+    :class:`lanky.ledger.Fact` with ``kind="precision-budget"``.
+
+    Parameters
+    ----------
+    error_model:
+        - ``"worst_case"`` (default): Higham's deterministic ``n * u`` bound.
+        - ``"rms"``: Higham's probabilistic ``sqrt(n) * u`` bound, suitable
+          for scientific / FMM / PDE reductions where rounding errors cancel
+          statistically.
     """
     if not math.isfinite(eps) or eps <= 0.0:
         raise ValueError(f"eps must be finite and > 0, got {eps}")
@@ -626,6 +692,10 @@ def recommend_precision(
         raise ValueError(f"n must be >= 1, got {n}")
     if not math.isfinite(cond_est) or cond_est <= 0.0:
         raise ValueError(f"cond_est must be finite and > 0, got {cond_est}")
+    if error_model not in ("worst_case", "rms"):
+        raise ValueError(
+            f"unknown error_model {error_model!r}; expected 'worst_case' or 'rms'"
+        )
     norm_target = target.strip().lower()
     # Validate target early
     PRECISION_SPECS["fp64"].peak_multiplier(norm_target)
@@ -638,15 +708,16 @@ def recommend_precision(
 
     safe: list[tuple[PrecisionSpec, float]] = []
     for spec in candidates:
-        bound = spec.error_bound(n=n, cond_est=cond_est)
+        bound = spec.error_bound(n=n, cond_est=cond_est, error_model=error_model)
         if bound <= eps:
             safe.append((spec, bound))
 
+    model_label = "RMS" if error_model == "rms" else "worst-case"
     if safe:
-        # Pick fastest safe format: maximize peak throughput, then VRAM
-        # compression, then prefer formats that avoid dynamic-range rescaling
-        # overhead (e.g. bf16 over fp16 at equal throughput when non-IEEE is
-        # enabled), then wider exponent range.
+        # Pick fastest safe format: maximize target-aware peak throughput, then
+        # VRAM compression, then prefer formats that avoid dynamic-range
+        # rescaling overhead (e.g. bf16 over fp16 at equal throughput on CUDA
+        # when non-IEEE is enabled), then wider exponent range.
         best_spec, best_err = max(
             safe,
             key=lambda item: (
@@ -661,15 +732,17 @@ def recommend_precision(
             f"Selected {best_spec.name}: fastest safe format on {norm_target} "
             f"({best_spec.peak_multiplier(norm_target):.1f}x FP64 peak, "
             f"{best_spec.vram_savings_vs_fp64 * 100.0:.1f}% VRAM savings) with "
-            f"error bound {best_err:.3e} <= eps={eps:.3e}."
+            f"{model_label} error bound {best_err:.3e} <= eps={eps:.3e}."
         )
     else:
         best_spec = PRECISION_SPECS["fp64"]
-        best_err = best_spec.error_bound(n=n, cond_est=cond_est)
+        best_err = best_spec.error_bound(
+            n=n, cond_est=cond_est, error_model=error_model
+        )
         fits_budget = False
         rationale = (
             f"No format satisfies eps={eps:.3e} at n={n}, cond_est={cond_est:.3e}; "
-            f"even fp64 has worst-case bound {best_err:.3e}. Consider extended "
+            f"even fp64 has {model_label} bound {best_err:.3e}. Consider extended "
             f"precision or preconditioning."
         )
 
@@ -684,6 +757,7 @@ def recommend_precision(
         per_box_scale=per_box_scale,
         target=norm_target,
         passed=fits_budget,
+        error_model=error_model,
     )
     if not fits_budget and strict:
         raise PrecisionBudgetError(
@@ -711,6 +785,7 @@ def recommend_precision(
         fits_budget=fits_budget,
         fact=fact,
         rationale=rationale,
+        error_model=error_model,
     )
 
 
@@ -1023,27 +1098,57 @@ def decode_nvfp4(block: NVFP4Block) -> np.ndarray:
     return np.ascontiguousarray(trimmed.reshape(block.orig_shape), dtype=np.float32)
 
 
+def _normalize_rescale_axes(
+    axis: int | tuple[int, ...] | None,
+    ndim: int,
+) -> tuple[int, ...] | None:
+    """Validate and normalize ``axis`` into sorted non-negative indices."""
+    if axis is None:
+        return None
+    raw = (axis,) if isinstance(axis, int) else tuple(axis)
+    norm: list[int] = []
+    for ax in raw:
+        if isinstance(ax, bool) or not isinstance(ax, int):
+            raise TypeError(f"axis entries must be ints, got {ax!r}")
+        idx = ax + ndim if ax < 0 else ax
+        if idx < 0 or idx >= ndim:
+            raise ValueError(
+                f"axis {ax} is out of bounds for array of dimension {ndim}"
+            )
+        if idx in norm:
+            raise ValueError(f"duplicate axis {ax} in axis={axis!r}")
+        norm.append(idx)
+    return tuple(sorted(norm))
+
+
 def per_box_rescale(
     x: Any,
     axis: int | tuple[int, ...] | None = -1,
     target_fmt: str | PrecisionSpec = "fp16",
     *,
     target_peak: float = 1.0,
+    keepdims: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Rescale each box/slice of ``x`` along ``axis`` to fit ``target_fmt``.
+    """Rescale each box/slice of ``x`` along any ``axis`` to fit ``target_fmt``.
 
     Computes ``scales = max(|x|, axis=axis, keepdims=True) / target_peak``
     (replacing zero scales with ``1.0`` to avoid ``0/0``), divides ``x`` by
     ``scales``, and quantizes the rescaled tensor into ``target_fmt``.
-    Use :func:`per_box_unscale` to recover the original dynamic range.
+    Pass ``axis=0`` for per-column rescaling of operator matrices whose columns
+    span wide dynamic ranges, ``axis=-1`` (default) for per-row / per-box
+    rescaling, a tuple of axes for multi-axis slices, or ``axis=None`` for
+    global tensor rescaling.
+    Use :func:`per_box_unscale` (passing the same ``axis``) to recover the
+    original dynamic range.
 
     Returns
     -------
     tuple[np.ndarray, np.ndarray]
         ``(x_scaled, scales)`` where ``x_scaled`` is quantized to ``target_fmt``
         (``np.float16`` for FP16, ``np.float32`` for FP32/TF32/BF16/FP8/NVFP4,
-        ``np.float64`` for FP64) and ``scales`` is ``float64`` (or ``float32``
-        for FP32 inputs) with ``keepdims=True`` for direct broadcasting.
+        ``np.float64`` for FP64) and ``scales`` is ``float64`` (with
+        ``keepdims=True`` by default for direct broadcasting, or squeezed when
+        ``keepdims=False``).
     """
     if not math.isfinite(target_peak) or target_peak <= 0.0:
         raise ValueError(f"target_peak must be finite and > 0, got {target_peak}")
@@ -1056,12 +1161,31 @@ def per_box_rescale(
         scale_val = (
             float(amax / target_peak) if (np.isfinite(amax) and amax > 0) else 1.0
         )
-        scales = np.asarray(scale_val, dtype=np.float64)
+        scales_keep = np.asarray(scale_val, dtype=np.float64)
+        scales_out = scales_keep
     else:
-        finite_abs = np.where(np.isfinite(work), np.abs(work), 0.0)
-        amax = np.max(finite_abs, axis=axis, keepdims=True)
-        scales = np.where(amax > 0.0, amax / target_peak, 1.0).astype(np.float64)
-    normalized = work / scales
+        norm_axes = _normalize_rescale_axes(axis, arr.ndim)
+        if arr.size == 0:
+            if norm_axes is None:
+                scale_shape: tuple[int, ...] = (1,) * arr.ndim
+            else:
+                scale_shape = tuple(
+                    1 if i in norm_axes else dim for i, dim in enumerate(arr.shape)
+                )
+            scales_keep = np.ones(scale_shape, dtype=np.float64)
+        else:
+            finite_abs = np.where(np.isfinite(work), np.abs(work), 0.0)
+            amax = np.max(finite_abs, axis=norm_axes, keepdims=True)
+            scales_keep = np.where(amax > 0.0, amax / target_peak, 1.0).astype(
+                np.float64
+            )
+        if keepdims:
+            scales_out = scales_keep
+        elif norm_axes is None:
+            scales_out = np.asarray(scales_keep.reshape(()), dtype=np.float64)
+        else:
+            scales_out = np.squeeze(scales_keep, axis=norm_axes)
+    normalized = work / scales_keep
     if is_complex:
         re = quantize_tensor(normalized.real, spec, preserve_storage_dtype=True)
         im = quantize_tensor(normalized.imag, spec, preserve_storage_dtype=True)
@@ -1069,18 +1193,28 @@ def per_box_rescale(
         x_scaled = (re.astype(np.float64) + 1j * im.astype(np.float64)).astype(out_dt)
     else:
         x_scaled = quantize_tensor(normalized, spec, preserve_storage_dtype=True)
-    return x_scaled, scales
+    return x_scaled, scales_out
 
 
 def per_box_unscale(
     x_scaled: Any,
     scales: Any,
+    axis: int | tuple[int, ...] | None = -1,
     *,
     dtype: Any = np.float64,
 ) -> np.ndarray:
-    """Restore a tensor rescaled by :func:`per_box_rescale` to original units."""
+    """Restore a tensor rescaled by :func:`per_box_rescale` to original units.
+
+    Supports both ``keepdims=True`` scale arrays returned directly by
+    :func:`per_box_rescale` and squeezed scale arrays aligned with ``axis``.
+    """
     xs = np.asarray(x_scaled)
     sc = np.asarray(scales)
+    if xs.ndim > 0 and axis is not None:
+        norm_axes = _normalize_rescale_axes(axis, xs.ndim)
+        if norm_axes is not None and 0 < sc.ndim < xs.ndim:
+            if sc.ndim + len(norm_axes) == xs.ndim:
+                sc = np.expand_dims(sc, axis=norm_axes)
     if np.iscomplexobj(xs):
         out_dt = (
             np.complex128
@@ -1153,7 +1287,7 @@ def quantize_tensor(
             return decode_fp8_e4m3(blk)
         x_s, scales = per_box_rescale(arr, axis=axis, target_fmt=spec)
         out_dt = np.float64 if spec.accum_fmt == "fp64" else np.float32
-        return per_box_unscale(x_s, scales, dtype=out_dt)
+        return per_box_unscale(x_s, scales, axis=axis, dtype=out_dt)
 
     if spec.compute_fmt == "fp64":
         return np.asarray(arr, dtype=np.float64)
@@ -1477,6 +1611,7 @@ def cast_precision(
     strict: bool = True,
     target: str | None = None,
     max_abs_est: float | None = None,
+    error_model: Literal["worst_case", "rms"] = "worst_case",
 ) -> MixedPrecisionSchedule:
     """Transform a Loopty ``@kernel`` or ``Schedule`` into a checked
     :class:`MixedPrecisionSchedule`.
@@ -1557,7 +1692,9 @@ def cast_precision(
     )
 
     # 1. Precision-budget & static overflow check
-    estimated_error = effective_spec.error_bound(n=n, cond_est=cond_est)
+    estimated_error = effective_spec.error_bound(
+        n=n, cond_est=cond_est, error_model=error_model
+    )
     warnings_list: list[str] = []
     budget_ok = True
     violation_reasons: list[str] = []
@@ -1566,13 +1703,17 @@ def cast_precision(
         if cond_est * effective_spec.unit_roundoff > eps or estimated_error > eps:
             budget_ok = False
             rec = recommend_precision(
-                eps, n=n, cond_est=cond_est, target=resolved_target
+                eps,
+                n=n,
+                cond_est=cond_est,
+                target=resolved_target,
+                error_model=error_model,
             )
             violation_reasons.append(
                 f"precision {effective_spec.name} violates budget eps={eps:.3e}: "
                 f"cond_est*u={cond_est * effective_spec.unit_roundoff:.3e}, "
-                f"Higham bound={estimated_error:.3e} (n={n}, cond_est={cond_est:.3e}); "
-                f"recommended: {rec.name}"
+                f"Higham bound ({error_model})={estimated_error:.3e} "
+                f"(n={n}, cond_est={cond_est:.3e}); recommended: {rec.name}"
             )
 
     if (
@@ -1597,7 +1738,8 @@ def cast_precision(
         per_box_scale=resolved_scale,
         target=resolved_target,
         passed=budget_ok,
-        detail=f"cast:{effective_spec.name}:{resolved_target}",
+        error_model=error_model,
+        detail=f"cast:{effective_spec.name}:{resolved_target}:{error_model}",
     )
 
     if not budget_ok:
