@@ -105,6 +105,7 @@ class DeviceProfile:
     def preset(cls, name: str) -> DeviceProfile:
         """Return a built-in portable device profile by preset name."""
         key = name.strip().lower()
+        key = _DEVICE_PRESET_ALIASES.get(key, key)
         if key not in _DEVICE_PRESETS:
             known = ", ".join(sorted(_DEVICE_PRESETS))
             raise ValueError(
@@ -203,7 +204,37 @@ _DEVICE_PRESETS: dict[str, DeviceProfile] = {
         max_wg_size=1024,
         warp_size=32,
         compute_units=132,
+        bandwidth_gb_s=3350.0,
+        peak_fp64_gflops=34000.0,
+        peak_fp32_gflops=67000.0,
+    ),
+    "h200_sxm": DeviceProfile(
+        name="h200_sxm",
+        kind="gpu",
+        local_mem_bytes=228 * 1024,
+        registers_per_sm=65536,
+        max_registers_per_item=255,
+        max_threads_per_sm=2048,
+        max_wgs_per_sm=32,
+        max_wg_size=1024,
+        warp_size=32,
+        compute_units=132,
         bandwidth_gb_s=4800.0,
+        peak_fp64_gflops=34000.0,
+        peak_fp32_gflops=67000.0,
+    ),
+    "full_fp64_141g_gpu": DeviceProfile(
+        name="full_fp64_141g_gpu",
+        kind="gpu",
+        local_mem_bytes=228 * 1024,
+        registers_per_sm=65536,
+        max_registers_per_item=255,
+        max_threads_per_sm=2048,
+        max_wgs_per_sm=32,
+        max_wg_size=1024,
+        warp_size=32,
+        compute_units=132,
+        bandwidth_gb_s=3030.0,
         peak_fp64_gflops=34000.0,
         peak_fp32_gflops=67000.0,
     ),
@@ -268,6 +299,13 @@ _DEVICE_PRESETS: dict[str, DeviceProfile] = {
         has_relaxed_fma=True,
         has_i8x16_dot=True,
     ),
+}
+
+_DEVICE_PRESET_ALIASES: dict[str, str] = {
+    "h100": "hopper_gpu",
+    "hopper": "hopper_gpu",
+    "h200": "h200_sxm",
+    "hopper_h200": "h200_sxm",
 }
 
 
@@ -347,6 +385,7 @@ class CostModelReport:
     estimated_memory_mb: float | None = None
     vectorized_loops: int = 0
     unvectorized_reductions: int = 0
+    warp_tail_waste_pct: float | None = None
 
     @property
     def high_warnings(self) -> tuple[PerfDiagnostic, ...]:
@@ -459,10 +498,15 @@ class CostModelReport:
             else "n/a"
         )
         wg_s = str(self.wg_size) if self.wg_size is not None else "symbolic"
+        waste_s = (
+            f" | Warp tail waste: {self.warp_tail_waste_pct:.1f}%"
+            if (self.warp_tail_waste_pct is not None and self.warp_tail_waste_pct > 0.0)
+            else ""
+        )
         lines = [
             f"CostModelReport({self.kernel_name}, target={self.target}, "
             f"device={self.device.name})",
-            f"  Work-group size: {wg_s} | Occupancy: {occ_s} | "
+            f"  Work-group size: {wg_s} | Occupancy: {occ_s}{waste_s} | "
             f"Score: {self.score:.1f}",
             f"  Memory: __local={self.local_mem_bytes} B, "
             f"__private={self.private_mem_bytes} B, "
@@ -2080,9 +2124,10 @@ def analyze_tunit(
     else:
         wg_size = max(wg_sizes)
 
-    # 4. Occupancy model (GPU only)
+    # 4. Occupancy model & warp-tail lane waste (GPU only)
     est_wgs_per_sm: int | None = None
     est_occ_pct: float | None = None
+    warp_tail_waste_pct: float | None = None
     limit_local: int | None = None
     limit_non_local: int | None = None
 
@@ -2095,13 +2140,14 @@ def analyze_tunit(
             limit_local = profile.max_wgs_per_sm
 
         if wg_size is not None and wg_size > 0:
+            warps_per_wg = math.ceil(wg_size / profile.warp_size)
+            eff_threads = warps_per_wg * profile.warp_size
+            warp_tail_waste_pct = 100.0 * (1.0 - wg_size / eff_threads)
             if wg_size > profile.max_wg_size:
                 est_wgs_per_sm = 0
                 est_occ_pct = 0.0
                 limit_non_local = 0
             else:
-                warps_per_wg = math.ceil(wg_size / profile.warp_size)
-                eff_threads = warps_per_wg * profile.warp_size
                 limit_threads = profile.max_threads_per_sm // eff_threads
                 limit_slots = profile.max_wgs_per_sm
                 if profile.registers_per_sm > 0 and est_regs > 0:
@@ -2209,6 +2255,44 @@ def analyze_tunit(
                         f"Map a loop of extent >= {profile.warp_size} onto l.0 "
                         f"(e.g. split(..., {max(64, profile.warp_size)}) + "
                         f"on_items(...)) or pack a second dimension onto l.1."
+                    ),
+                )
+            )
+        # WARP_TAIL_WASTE
+        elif (
+            wg_size is not None
+            and wg_size > profile.warp_size
+            and warp_tail_waste_pct is not None
+            and warp_tail_waste_pct >= 10.0
+        ):
+            warps_issued = math.ceil(wg_size / profile.warp_size)
+            issued_lanes = warps_issued * profile.warp_size
+            wasted_lanes = issued_lanes - wg_size
+            sev = "high" if warp_tail_waste_pct >= 25.0 else "medium"
+            lower_mult = max(
+                profile.warp_size, (wg_size // profile.warp_size) * profile.warp_size
+            )
+            diags.append(
+                PerfDiagnostic(
+                    code="WARP_TAIL_WASTE",
+                    severity=sev,
+                    summary=(
+                        f"Work-group size {wg_size} wastes "
+                        f"{warp_tail_waste_pct:.1f}% warp lanes "
+                        f"({wasted_lanes}/{issued_lanes} idle across "
+                        f"{warps_issued} warps)"
+                    ),
+                    detail=(
+                        f"On {profile.name} (warp_size={profile.warp_size}), "
+                        f"WG={wg_size} occupies {warps_issued} warp(s) "
+                        f"({issued_lanes} lanes) leaving {wasted_lanes} lanes "
+                        f"({warp_tail_waste_pct:.1f}%) permanently masked off "
+                        f"in the tail warp."
+                    ),
+                    suggestion=(
+                        f"Choose a work-group size that is a multiple of "
+                        f"{profile.warp_size} (e.g. {lower_mult} or {issued_lanes}) "
+                        f"via split/coarsening or multi-box work-group packing."
                     ),
                 )
             )
@@ -2408,6 +2492,7 @@ def analyze_tunit(
         estimated_memory_mb=est_memory_mb,
         vectorized_loops=vec_loops,
         unvectorized_reductions=unvec_reductions,
+        warp_tail_waste_pct=warp_tail_waste_pct,
     )
 
 
@@ -2747,6 +2832,11 @@ def _aggregate_phase_reports(
         for r in reports
         if r.estimated_memory_mb is not None
     ]
+    waste_vals = [
+        r.warp_tail_waste_pct
+        for r in reports
+        if r.warp_tail_waste_pct is not None
+    ]
 
     return CostModelReport(
         kernel_name=kernel_name,
@@ -2776,6 +2866,7 @@ def _aggregate_phase_reports(
         estimated_memory_mb=max(mem_vals) if mem_vals else None,
         vectorized_loops=sum(r.vectorized_loops for r in reports),
         unvectorized_reductions=sum(r.unvectorized_reductions for r in reports),
+        warp_tail_waste_pct=max(waste_vals) if waste_vals else None,
     )
 
 

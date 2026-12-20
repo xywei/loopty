@@ -209,11 +209,15 @@ def assert_min_roofline_fraction(
     profile: Any | None = None,
     shapes: Mapping[str, int] | None = None,
     against: str = "best_pipe",
+    allow_mixed_precision: bool = False,
 ) -> PerformanceContract:
     """Assert scheduled ceiling reaches >= ``min_fraction`` of the roofline.
 
-    ``against`` may be ``"best_pipe"`` (default, absolute hardware-pipe peak)
-    or ``"emitted_pipe"`` (ceiling of the currently emitted ISA pipe).
+    ``against`` may be ``"best_pipe"`` (default, best dtype- and target-eligible
+    hardware pipe — e.g. FP32 FMA for OpenCL FP32, FP64 DMMA for CUDA FP64,
+    FP16 Tensor Core for CUDA FP16) or ``"emitted_pipe"`` (ceiling of the
+    currently emitted ISA pipe). Pass ``allow_mixed_precision=True`` to opt
+    into comparing FP32/FP64 kernels against FP16 Tensor Core peak.
     """
     if (
         not isinstance(min_fraction, int | float)
@@ -237,6 +241,7 @@ def assert_min_roofline_fraction(
             "profile": profile,
             "shapes": dict(shapes) if shapes is not None else None,
             "against": against,
+            "allow_mixed_precision": bool(allow_mixed_precision),
         },
     )
 
@@ -667,11 +672,16 @@ def check_contracts(
             )
         return _cache["cm"]
 
-    def _get_roof(prof_override: Any = None, shapes_override: Any = None) -> Any:
+    def _get_roof(
+        prof_override: Any = None,
+        shapes_override: Any = None,
+        allow_mixed_precision: bool = False,
+    ) -> Any:
         rk = (
             "roof",
             getattr(prof_override, "name", prof_override),
             tuple(sorted((shapes_override or {}).items())) if shapes_override else None,
+            bool(allow_mixed_precision),
         )
         if rk not in _cache:
             _cache[rk] = analyze_roofline(
@@ -679,6 +689,7 @@ def check_contracts(
                 profile=prof_override if prof_override is not None else hw,
                 shapes=shapes_override if shapes_override is not None else shapes,
                 code=code,
+                allow_mixed_precision=bool(allow_mixed_precision),
             )
         return _cache[rk]
 
@@ -829,6 +840,9 @@ def check_contracts(
             roof = _get_roof(
                 prof_override=c.params.get("profile"),
                 shapes_override=c.params.get("shapes"),
+                allow_mixed_precision=bool(
+                    c.params.get("allow_mixed_precision", False)
+                ),
             )
             obs_frac = (
                 roof.scheduled_ceiling.emitted_roofline_fraction

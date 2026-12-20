@@ -254,7 +254,20 @@ def test_scalar_matmul_flagged_for_tensor_core_and_summary() -> None:
         .on_items(spec.j.inner)
     )
     shapes = {"M": 1024, "N": 1024, "K": 1024}
-    rep = analyze_roofline(sched, profile="hopper_gpu", shapes=shapes)
+
+    # Default OpenCL FP32 stays on native FP32 FMA (never compares against FP16 TC)
+    rep_native = analyze_roofline(sched, profile="hopper_gpu", shapes=shapes)
+    assert rep_native.isa_pipe_ceiling.emitted_pipe == "scalar_fp32"
+    assert rep_native.isa_pipe_ceiling.best_eligible_pipe == "scalar_fp32"
+    assert rep_native.isa_pipe_ceiling.pipe_gap_ratio == pytest.approx(1.0)
+
+    # Explicit mixed-precision opt-in (or CUDA FP16) compares against FP16 Tensor Core
+    rep = analyze_roofline(
+        sched,
+        profile="hopper_gpu",
+        shapes=shapes,
+        allow_mixed_precision=True,
+    )
 
     # Layer 1: exact algorithmic 2*M*N*K FLOPs and compulsory 4*(MK+KN+MN) bytes
     assert rep.algorithmic_min.flops == pytest.approx(2.0 * 1024**3)
@@ -353,11 +366,15 @@ def test_decode_split_k_littles_law_and_opportunity_discovery() -> None:
 
 def test_suggest_optimizations_contraction_and_reuse_tiling() -> None:
     spec = _gemm_f32.specialize(F32=np.float32)
-    sched_untiled = Schedule(spec, target="opencl")
+    sched_untiled = Schedule(spec, target="cuda")
     shapes = {"M": 512, "N": 512, "K": 512}
 
+    # Opting into mixed precision discovers FP16 Tensor Core contraction opportunity
     opps = suggest_optimizations(
-        sched_untiled, profile="hopper_gpu", shapes=shapes
+        sched_untiled,
+        profile="hopper_gpu",
+        shapes=shapes,
+        allow_mixed_precision=True,
     )
     kinds = {o.kind for o in opps}
     assert "contraction_pipe" in kinds
@@ -373,12 +390,15 @@ def test_suggest_optimizations_contraction_and_reuse_tiling() -> None:
 
     # Once both output axes are split/tiled, reuse_tiling opportunity disappears
     sched_tiled = (
-        Schedule(spec, target="opencl")
+        Schedule(spec, target="cuda")
         .split(spec.i, 32)
         .split(spec.j, 32)
     )
     opps_tiled = suggest_optimizations(
-        sched_tiled, profile="hopper_gpu", shapes=shapes
+        sched_tiled,
+        profile="hopper_gpu",
+        shapes=shapes,
+        allow_mixed_precision=True,
     )
     assert not any(
         o.kind == "reuse_tiling" and o.metadata["axis"] in ("i", "j")
@@ -555,12 +575,12 @@ def test_vector_width_isa_spills_barriers_and_roofline_contracts() -> None:
     # --- Min roofline fraction ---
     spec_gemm = _gemm_f32.specialize(F32=np.float32)
     sched_gemm = (
-        Schedule(spec_gemm, target="opencl")
+        Schedule(spec_gemm, target="cuda")
         .on_groups(spec_gemm.i)
         .split(spec_gemm.j, 64)
         .on_items(spec_gemm.j.inner)
     )
-    # Scalar FP32 GEMM achieves < 10% of Hopper Tensor Core roofline
+    # Scalar FP32 GEMM achieves < 10% of Hopper Tensor Core roofline when opted in
     with pytest.raises(PerformanceContractError, match="min_roofline_fraction"):
         enforce_contracts(
             sched_gemm,
@@ -569,6 +589,7 @@ def test_vector_width_isa_spills_barriers_and_roofline_contracts() -> None:
                     0.50,
                     profile="hopper_gpu",
                     shapes={"M": 1024, "N": 1024, "K": 1024},
+                    allow_mixed_precision=True,
                 )
             ],
         )
@@ -618,9 +639,9 @@ def test_schedule_convenience_methods_end_to_end() -> None:
     """Verify all 5 Schedule.* Roofline Navigator convenience forwarders."""
     from loopty import CalibratedDevice, ProfileReport
 
-    spec_gemm = _gemm_f32.specialize(F32=np.float32)
+    spec_gemm = _gemm_f32.specialize(F32=np.float16)
     sched_gemm = (
-        Schedule(spec_gemm, target="opencl")
+        Schedule(spec_gemm, target="cuda")
         .on_groups(spec_gemm.i)
         .split(spec_gemm.j, 64)
         .on_items(spec_gemm.j.inner)

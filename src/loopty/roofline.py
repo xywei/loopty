@@ -38,7 +38,11 @@ __all__ = [
     "OptimizationOpportunity",
     "RooflineReport",
     "ScheduledLayer",
+    "SolverRooflineReport",
+    "SolverStage",
+    "SolverStageAnalysis",
     "analyze_roofline",
+    "analyze_solver_roofline",
     "resolve_hardware_profile",
     "suggest_optimizations",
 ]
@@ -74,6 +78,7 @@ class HardwareProfile:
     supports_dp4a: bool = True
     native_simd_bits: int = 128
     l1_bw_gb_s: float | None = None
+    tensor_fp64_gflops: float = 0.0
 
     @property
     def bandwidth_delay_product_bytes(self) -> float:
@@ -108,6 +113,57 @@ HARDWARE_PROFILES: dict[str, HardwareProfile] = {
         supports_tensor_core=True,
         supports_dp4a=True,
         native_simd_bits=128,
+        tensor_fp64_gflops=67000.0,  # Hopper FP64 DMMA (~2.0x scalar FP64)
+    ),
+    "h200_sxm": HardwareProfile(
+        name="h200_sxm",
+        kind="gpu",
+        cost_model_device="h200_sxm",
+        num_sms=132,
+        warp_size=32,
+        max_warps_per_sm=64,
+        peak_bw_gb_s=4800.0,
+        dram_latency_ns=600.0,  # BDP ≈ 2.88 MB
+        cache_line_bytes=128,
+        vector_load_max_bytes=16,
+        barrier_latency_us=0.05,
+        launch_latency_us=6.0,
+        scalar_fp64_gflops=34000.0,
+        scalar_fp32_gflops=67000.0,
+        simd_fp32_gflops=67000.0,
+        tensor_fp16_gflops=989000.0,
+        dp4a_gops=268000.0,
+        int8_dot_gops=1979000.0,
+        local_mem_bytes=228 * 1024,
+        supports_tensor_core=True,
+        supports_dp4a=True,
+        native_simd_bits=128,
+        tensor_fp64_gflops=67000.0,
+    ),
+    "full_fp64_141g_gpu": HardwareProfile(
+        name="full_fp64_141g_gpu",
+        kind="gpu",
+        cost_model_device="full_fp64_141g_gpu",
+        num_sms=132,
+        warp_size=32,
+        max_warps_per_sm=64,
+        peak_bw_gb_s=3030.0,  # empirically calibrated sustained HBM3e STREAM BW
+        dram_latency_ns=600.0,
+        cache_line_bytes=128,
+        vector_load_max_bytes=16,
+        barrier_latency_us=0.05,
+        launch_latency_us=6.0,
+        scalar_fp64_gflops=34000.0,
+        scalar_fp32_gflops=67000.0,
+        simd_fp32_gflops=67000.0,
+        tensor_fp16_gflops=989000.0,
+        dp4a_gops=268000.0,
+        int8_dot_gops=1979000.0,
+        local_mem_bytes=228 * 1024,
+        supports_tensor_core=True,
+        supports_dp4a=True,
+        native_simd_bits=128,
+        tensor_fp64_gflops=67000.0,
     ),
     "generic_gpu": HardwareProfile(
         name="generic_gpu",
@@ -132,6 +188,7 @@ HARDWARE_PROFILES: dict[str, HardwareProfile] = {
         supports_tensor_core=True,
         supports_dp4a=True,
         native_simd_bits=128,
+        tensor_fp64_gflops=19500.0,
     ),
     "cpu": HardwareProfile(
         name="cpu",
@@ -239,6 +296,8 @@ _PROFILE_ALIASES: dict[str, str] = {
     "wasm_relaxed": "wasm_relaxed_simd",
     "hopper": "hopper_gpu",
     "h100": "hopper_gpu",
+    "h200": "h200_sxm",
+    "hopper_h200": "h200_sxm",
     "gpu": "generic_gpu",
     "cuda": "hopper_gpu",
     "opencl": "generic_gpu",
@@ -330,6 +389,7 @@ def _hardware_profile_from_calibrated(
         scalar_fp32 = base.scalar_fp32_gflops * scale
         scalar_fp64 = base.scalar_fp64_gflops * scale
         tensor_fp16 = base.tensor_fp16_gflops * scale
+        tensor_fp64 = base.tensor_fp64_gflops * scale
         dp4a_gops = base.dp4a_gops * scale
         int8_dot_gops = base.int8_dot_gops * scale
     else:
@@ -337,6 +397,7 @@ def _hardware_profile_from_calibrated(
         scalar_fp32 = base.scalar_fp32_gflops
         scalar_fp64 = base.scalar_fp64_gflops
         tensor_fp16 = base.tensor_fp16_gflops
+        tensor_fp64 = base.tensor_fp64_gflops
         dp4a_gops = base.dp4a_gops
         int8_dot_gops = base.int8_dot_gops
 
@@ -364,6 +425,7 @@ def _hardware_profile_from_calibrated(
         supports_dp4a=base.supports_dp4a,
         native_simd_bits=native_simd_bits,
         l1_bw_gb_s=l1_bw_gb_s,
+        tensor_fp64_gflops=tensor_fp64,
     )
 
 
@@ -405,7 +467,11 @@ def resolve_hardware_profile(
     # Duck-type a loopty.cost_model.DeviceProfile
     if hasattr(profile, "bandwidth_gb_s") and hasattr(profile, "compute_units"):
         kind = str(getattr(profile, "kind", "gpu"))
-        base = HARDWARE_PROFILES["cpu" if kind == "cpu" else "generic_gpu"]
+        pname = str(getattr(profile, "name", "") or "").strip().lower()
+        base = HARDWARE_PROFILES.get(
+            _PROFILE_ALIASES.get(pname, pname),
+            HARDWARE_PROFILES["cpu" if kind == "cpu" else "generic_gpu"],
+        )
         return HardwareProfile(
             name=str(getattr(profile, "name", base.name)),
             kind=kind,
@@ -437,6 +503,7 @@ def resolve_hardware_profile(
             supports_tensor_core=base.supports_tensor_core,
             supports_dp4a=base.supports_dp4a,
             native_simd_bits=base.native_simd_bits,
+            tensor_fp64_gflops=base.tensor_fp64_gflops,
         )
     raise TypeError(
         "profile must be a HardwareProfile, CalibratedDevice, DeviceProfile, "
@@ -531,6 +598,7 @@ class RooflineReport:
     littles_law: LittlesLawAnalysis
     defaulted_shapes: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    warp_tail_waste_pct: float | None = None
 
     @property
     def arithmetic_intensity(self) -> float:
@@ -617,6 +685,14 @@ class RooflineReport:
                     f"`active_warps/lanes={ll.active_warps_or_lanes}`, "
                     f"`load={ll.load_width_bits}-bit`, `ILP={ll.ilp:.1f}`, "
                     f"`coalescing={100.0 * ll.coalescing_efficiency:.0f}%`"
+                    + (
+                        f", `warp_tail_waste={self.warp_tail_waste_pct:.1f}%`"
+                        if (
+                            self.warp_tail_waste_pct is not None
+                            and self.warp_tail_waste_pct > 0.0
+                        )
+                        else ""
+                    )
                 ),
                 (
                     f"- **Barrier & launch floor**: "
@@ -1021,7 +1097,7 @@ def _count_term_expr_flops(
     cls = type(expr).__name__
     if cls in ("Var", "Variable", "Subscript"):
         return 0.0
-    if cls == "Reduction":
+    if cls == "Reduction" or (hasattr(expr, "domain") and hasattr(expr, "body")):
         red_set = _fix_isl_set(
             expr.domain, shape_map, defaulted, assumptions=assumptions
         )
@@ -1036,7 +1112,7 @@ def _count_term_expr_flops(
         )
         # red_card already includes outer stmt dimensions in Loopty Reduction.domain!
         return float(red_card) * (inner_flops + 1.0)
-    if cls in ("Add", "Sum", "Product", "Difference"):
+    if cls in ("Add", "Sum", "Product", "ExplicitProduct", "Difference"):
         children = expr.children
         ops = float(max(0, len(children) - 1)) * float(outer_card)
         for c in children:
@@ -1097,7 +1173,9 @@ def _count_term_expr_flops(
                 p, shape_map, defaulted, assumptions=assumptions, outer_card=outer_card
             )
         return total
-    if cls == "If":
+    if cls in ("If", "Select", "Masked", "Chosen", "FiberSelector") or (
+        hasattr(expr, "then") and hasattr(expr, "else_")
+    ):
         t = _count_term_expr_flops(
             expr.then,
             shape_map,
@@ -1121,6 +1199,16 @@ def _count_term_expr_flops(
             assumptions=assumptions,
             outer_card=outer_card,
         )
+    if hasattr(expr, "child") or hasattr(expr, "expr"):
+        inner = getattr(expr, "child", getattr(expr, "expr", None))
+        if inner is not None and inner is not expr:
+            return _count_term_expr_flops(
+                inner,
+                shape_map,
+                defaulted,
+                assumptions=assumptions,
+                outer_card=outer_card,
+            )
     return 0.0
 
 
@@ -1144,6 +1232,37 @@ class _ContractionInfo:
     is_widening_int: bool
 
 
+def _temp_enclosing_inames(
+    term: Any, arr_types: Mapping[str, Any]
+) -> dict[str, set[str]]:
+    """Map each scratch/temp array to its enclosing parallel (non-reduction) inames.
+
+    In Loopty, a scratch accumulator like ``acc[0] = 0.0; for r: acc[0] += ...;
+    out[i, j] = acc[0]`` has init/read statements whose ``inames`` are the
+    enclosing parallel axes ``{i, j}``, while the accumulate statement adds the
+    reduction axis ``r``.
+    """
+    enclosing: dict[str, set[str]] = {}
+    for st in term.stmts:
+        w = st.assignee.array
+        if w not in arr_types and getattr(st, "kind", "assign") == "assign":
+            cur = set(st.inames)
+            # Exclude synthetic zero-init axis names like acc_zero_0
+            cur = {n for n in cur if not n.startswith(f"{w}_zero_")}
+            if w not in enclosing:
+                enclosing[w] = cur
+            else:
+                enclosing[w] &= cur
+        for aname, _ in _collect_subscripts_generic(st.expr):
+            if aname not in arr_types and st.assignee.array != aname:
+                cur = set(st.inames)
+                if aname not in enclosing:
+                    enclosing[aname] = cur
+                else:
+                    enclosing[aname] &= cur
+    return enclosing
+
+
 def _detect_contractions(term: Any) -> list[_ContractionInfo]:
     """Detect matrix-multiply / batched GEMM / dot-product contractions in ``Term``."""
     from loopty.term import ArrType
@@ -1151,13 +1270,18 @@ def _detect_contractions(term: Any) -> list[_ContractionInfo]:
     arr_types: dict[str, Any] = {
         name: typ for name, typ in term.params if isinstance(typ, ArrType)
     }
+    temp_enclosing = _temp_enclosing_inames(term, arr_types)
     found: list[_ContractionInfo] = []
 
     for stmt in term.stmts:
         out_arr = stmt.assignee.array
-        out_vars = set().union(
-            *(_expr_vars_generic(idx) for idx in stmt.assignee.indices)
-        ) if stmt.assignee.indices else set()
+        out_vars = (
+            set().union(*(_expr_vars_generic(idx) for idx in stmt.assignee.indices))
+            if stmt.assignee.indices
+            else set()
+        )
+        if out_arr not in arr_types and out_arr in temp_enclosing:
+            out_vars |= temp_enclosing[out_arr] & set(stmt.inames)
 
         # Check Reduction nodes inside stmt.expr OR accumulation stmt.kind == "add"
         reds = _collect_reductions_generic(stmt.expr)
@@ -1270,7 +1394,9 @@ def _detect_emitted_and_best_pipe(
     profile: HardwareProfile,
     contractions: list[_ContractionInfo],
     *,
+    target: str = "opencl",
     code: str | None = None,
+    allow_mixed_precision: bool = False,
 ) -> tuple[str, float, str, float, str | None]:
     """Return ``(emitted_pipe, emitted_peak, best_pipe, best_peak, warning)``."""
     from loopty.term import ArrType
@@ -1278,6 +1404,8 @@ def _detect_emitted_and_best_pipe(
     steps = _schedule_step_names_and_kwargs(sched) if sched is not None else []
     step_names = {m for m, _, _ in steps}
     code_s = code or ""
+    t_low = (target or "opencl").strip().lower()
+    is_cuda_target = t_low == "cuda" or t_low.startswith("cuda:")
 
     # Determine dominant precision of Term
     sizes_kinds = [
@@ -1295,6 +1423,16 @@ def _detect_emitted_and_best_pipe(
         "mma_tile" in step_names
         or "wmma::mma_sync" in code_s
         or "wgmma.mma_async" in code_s
+    )
+    used_dmma_fp64 = used_wmma and (
+        "8, 8, 4, double" in code_s
+        or "_loopty_wmma_f64_" in code_s
+        or any(
+            m == "mma_tile"
+            and _dtype_itemsize_and_kind(kw.get("dtype")) == (8, "f")
+            for m, _, kw in steps
+        )
+        or (has_fp64 and not has_fp16 and not has_fp32)
     )
     used_dot_isa = (
         any(
@@ -1329,8 +1467,12 @@ def _detect_emitted_and_best_pipe(
             pass
 
     if used_wmma and profile.supports_tensor_core:
-        emitted_pipe = "tensor_fp16"
-        emitted_peak = profile.tensor_fp16_gflops
+        if used_dmma_fp64 and profile.tensor_fp64_gflops > 0:
+            emitted_pipe = "tensor_fp64"
+            emitted_peak = profile.tensor_fp64_gflops
+        else:
+            emitted_pipe = "tensor_fp16"
+            emitted_peak = profile.tensor_fp16_gflops
     elif used_dot_isa and profile.supports_dp4a:
         emitted_pipe = (
             "wasm_relaxed_dot"
@@ -1359,26 +1501,48 @@ def _detect_emitted_and_best_pipe(
             emitted_pipe = "scalar_fp32"
             emitted_peak = profile.scalar_fp32_gflops
 
-    # 2. Detect best eligible pipe for this Term on profile
+    # 2. Detect best dtype- and target-eligible pipe for this Term on profile
     has_2d_contraction = any(c.is_2d_matmul for c in contractions)
     has_widening_dot = any(c.is_widening_int for c in contractions) or (
         bool(contractions) and has_int8
     )
+    target_supports_tc = is_cuda_target and profile.supports_tensor_core
 
     if has_widening_dot and profile.supports_dp4a:
         best_pipe = (
             "wasm_relaxed_dot"
             if "wasm_relaxed_simd" in (profile.name, profile.cost_model_device)
-            else ("int8_tensor" if profile.supports_tensor_core else "dp4a")
+            else ("int8_tensor" if target_supports_tc else "dp4a")
         )
-        best_peak = max(emitted_peak, profile.int8_dot_gops)
-    elif (
-        has_2d_contraction
-        and profile.supports_tensor_core
-        and profile.tensor_fp16_gflops > 0
-    ):
-        best_pipe = "tensor_fp16"
-        best_peak = max(emitted_peak, profile.tensor_fp16_gflops)
+        best_peak = max(
+            emitted_peak,
+            profile.int8_dot_gops
+            if best_pipe in ("wasm_relaxed_dot", "int8_tensor")
+            else profile.dp4a_gops,
+        )
+    elif has_2d_contraction and profile.supports_tensor_core:
+        if has_fp16 and target_supports_tc and profile.tensor_fp16_gflops > 0:
+            best_pipe = "tensor_fp16"
+            best_peak = max(emitted_peak, profile.tensor_fp16_gflops)
+        elif (
+            allow_mixed_precision
+            and profile.kind == "gpu"
+            and profile.tensor_fp16_gflops > 0
+        ):
+            best_pipe = "tensor_fp16"
+            best_peak = max(emitted_peak, profile.tensor_fp16_gflops)
+        elif (
+            has_fp64
+            and not has_fp32
+            and not has_fp16
+            and target_supports_tc
+            and profile.tensor_fp64_gflops > 0
+        ):
+            best_pipe = "tensor_fp64"
+            best_peak = max(emitted_peak, profile.tensor_fp64_gflops)
+        else:
+            best_pipe = emitted_pipe
+            best_peak = emitted_peak
     elif profile.kind in ("cpu", "wasm"):
         if has_fp64 and not has_fp32:
             best_pipe = "simd_fp64"
@@ -1396,13 +1560,21 @@ def _detect_emitted_and_best_pipe(
 
     gap = best_peak / max(1e-9, emitted_peak)
     warning: str | None = None
-    if gap >= 2.0:
+    min_warn_gap = 1.5 if best_pipe == "tensor_fp64" else 2.0
+    if gap >= min_warn_gap:
         if best_pipe == "tensor_fp16":
             warning = (
                 f"Scalar {emitted_pipe.upper()} contraction leaves ~{gap:.1f}x "
                 f"Tensor Core pipe ceiling unused "
                 f"({emitted_peak / 1e3:.1f} vs {best_peak / 1e3:.1f} TFLOP/s); "
                 f"consider mma_tile / mixed-precision FP16/BF16."
+            )
+        elif best_pipe == "tensor_fp64":
+            warning = (
+                f"Scalar {emitted_pipe.upper()} contraction leaves ~{gap:.1f}x "
+                f"FP64 DMMA Tensor Core pipe ceiling unused "
+                f"({emitted_peak / 1e3:.1f} vs {best_peak / 1e3:.1f} TFLOP/s); "
+                f"consider mma_tile(..., m=8, n=8, k=4, dtype=np.float64)."
             )
         elif best_pipe in ("wasm_relaxed_dot", "dp4a", "int8_tensor"):
             warning = (
@@ -1576,7 +1748,8 @@ def _compute_algorithmic_metrics(
             assumptions=assumptions,
             outer_card=stmt_card,
         )
-        if getattr(stmt, "kind", "assign") in ("add", "accumulate"):
+        stmt_kind = getattr(stmt, "kind", "assign")
+        if stmt_kind == "add" or (stmt_kind == "accumulate" and stmt_flops == 0.0):
             stmt_flops += float(stmt_card)
         total_flops += stmt_flops
 
@@ -1671,6 +1844,7 @@ def _estimate_grid_and_barriers(
     private_mem_bytes = cm.private_mem_bytes if cm is not None else 0
     est_wgs_per_sm = cm.estimated_wgs_per_sm if cm is not None else None
     est_occ_pct = cm.estimated_occupancy_pct if cm is not None else None
+    warp_tail_waste_pct = cm.warp_tail_waste_pct if cm is not None else None
     coal_reads = cm.coalesced_global_reads if cm is not None else 0
     strided_reads = cm.strided_global_reads if cm is not None else 0
     coal_writes = cm.coalesced_global_writes if cm is not None else 0
@@ -1680,7 +1854,9 @@ def _estimate_grid_and_barriers(
     # Compute grid_workgroups and dynamic barriers from Loopy IR if sched is built
     grid_workgroups = 1
     dynamic_barriers = static_barriers
-    unroll_ilp_factor = 1.0
+    unroll_prod = 1
+    unroll_factors: dict[str, int] = {}
+    mapped_hw_inames: set[str] = set()
     vec_lanes = 1
 
     if sched is not None and getattr(sched, "buildable", (False, ""))[0]:
@@ -1719,16 +1895,46 @@ def _estimate_grid_and_barriers(
                 cset = _fix_isl_set(dom, shape_map, defaulted)
                 iname_extents.update(_isl_dim_extents(cset))
 
-            # Track unroll/ILP and vectorization factors
+            # Track unroll/ILP, hardware mappings, and vectorization factors
             for name, iname in sub.inames.items():
                 ext = iname_extents.get(name, 1)
                 for tag in iname.tags:
+                    if isinstance(tag, GroupInameTag | LocalInameTag):
+                        mapped_hw_inames.add(name)
                     if isinstance(tag, VectorizeTag):
                         vec_lanes = max(vec_lanes, max(1, ext))
                     elif isinstance(tag, UnrollTag | IlpBaseTag):
-                        unroll_ilp_factor = min(
-                            8.0, max(unroll_ilp_factor, float(max(1, min(ext, 8))))
-                        )
+                        eff_ext = max(1, min(ext, 16))
+                        unroll_factors[name] = max(unroll_factors.get(name, 1), eff_ext)
+                        # Also map split inner iname (e.g. j_inner -> j)
+                        base_ax = re.sub(r"(?:_\d+)?_inner$", "", name)
+                        if base_ax and base_ax != name:
+                            unroll_factors[base_ax] = max(
+                                unroll_factors.get(base_ax, 1), eff_ext
+                            )
+                        unroll_prod = min(16, unroll_prod * eff_ext)
+
+            # Register-promoted private accumulator arrays (no dynamic-index spills)
+            # also indicate independent register accumulators / ILP per thread.
+            dyn_priv_names: set[str] = set()
+            if cm is not None:
+                for w in cm.warnings:
+                    if w.code == "DYNAMIC_PRIVATE_ARRAY_INDEX":
+                        m_arr = re.search(r"'([^']+)'", w.summary)
+                        if m_arr:
+                            dyn_priv_names.add(m_arr.group(1))
+            for tv_name, tv in sub.temporary_variables.items():
+                if (
+                    getattr(tv, "address_space", None) == lp.AddressSpace.PRIVATE
+                    and tv_name not in dyn_priv_names
+                ):
+                    tv_shape = getattr(tv, "shape", ())
+                    if isinstance(tv_shape, tuple) and tv_shape:
+                        dims = [_eval_symbolic_int(d, shape_map) for d in tv_shape]
+                        if all(d is not None and d > 0 for d in dims):
+                            n_acc = math.prod(d for d in dims if d is not None)
+                            if n_acc >= 2:
+                                unroll_prod = max(unroll_prod, min(16, int(n_acc)))
 
             # Dynamic barriers = sum over barriers of product of enclosing seq loops
             def _is_seq(iname_name: str) -> bool:
@@ -1875,6 +2081,20 @@ def _estimate_grid_and_barriers(
                 if isinstance(f, int):
                     ax = _h_ax(h)
                     split_factors[ax] = max(split_factors.get(ax, 1), int(f))
+        elif m == "unroll" and len(a) >= 1:
+            ax = _h_ax(a[0])
+            uf = kw.get("factor")
+            if isinstance(uf, int) and uf > 1:
+                unroll_factors[ax] = max(unroll_factors.get(ax, 1), uf)
+                unroll_prod = max(unroll_prod, min(16, uf))
+            elif ax in split_factors and split_factors[ax] > 1:
+                unroll_factors[ax] = max(unroll_factors.get(ax, 1), split_factors[ax])
+                unroll_prod = max(unroll_prod, min(16, split_factors[ax]))
+        elif m == "ilp" and len(a) >= 1:
+            ax = _h_ax(a[0])
+            if ax in split_factors and split_factors[ax] > 1:
+                unroll_factors[ax] = max(unroll_factors.get(ax, 1), split_factors[ax])
+                unroll_prod = max(unroll_prod, min(16, split_factors[ax]))
         elif m == "mma_tile":
             split_factors["_mma_m"] = int(kw.get("m", 16))
             split_factors["_mma_n"] = int(kw.get("n", 16))
@@ -1884,6 +2104,22 @@ def _estimate_grid_and_barriers(
             if isinstance(widths, Sequence) and widths:
                 split_factors["_waterfall"] = max(int(w) for w in widths)
 
+    if code_s:
+        for m_unr in re.finditer(r"#pragma\s+unroll\s+(\d+)", code_s):
+            unroll_prod = max(unroll_prod, min(16, int(m_unr.group(1))))
+
+    unroll_ilp_factor = min(4.0, float(max(1, unroll_prod)))
+
+    if (
+        warp_tail_waste_pct is None
+        and profile.kind == "gpu"
+        and wg_size is not None
+        and wg_size > 0
+        and profile.warp_size > 0
+    ):
+        eff_lanes = math.ceil(wg_size / profile.warp_size) * profile.warp_size
+        warp_tail_waste_pct = 100.0 * (1.0 - wg_size / eff_lanes)
+
     return {
         "cm": cm,
         "wg_size": wg_size,
@@ -1891,6 +2127,7 @@ def _estimate_grid_and_barriers(
         "private_mem_bytes": private_mem_bytes,
         "est_wgs_per_sm": est_wgs_per_sm,
         "est_occ_pct": est_occ_pct,
+        "warp_tail_waste_pct": warp_tail_waste_pct,
         "coal_reads": coal_reads,
         "strided_reads": strided_reads,
         "coal_writes": coal_writes,
@@ -1901,6 +2138,8 @@ def _estimate_grid_and_barriers(
         "load_bytes": load_bytes,
         "ilp": unroll_ilp_factor,
         "split_factors": split_factors,
+        "unroll_factors": unroll_factors,
+        "mapped_hw_inames": mapped_hw_inames,
     }
 
 
@@ -2057,6 +2296,41 @@ def _compute_littles_law(
     )
 
 
+def _projected_access_elements(
+    dom_concrete: Any,
+    idx_tuple: tuple[Any, ...],
+) -> int:
+    """Volume of unique ``dom_concrete`` points projected onto vars in ``idx_tuple``.
+
+    Unlike :func:`_access_footprint_elements`, this does NOT cap at the target
+    array's total size, so scattered indirect gathers (``src[sbox_idx[p], r]``)
+    scale with the number of gathered rows across work-groups/pairs.
+    """
+    import islpy as isl
+
+    dim_extents = _isl_dim_extents(dom_concrete)
+    if not idx_tuple:
+        return 1
+    used_vars: set[str] = set()
+    for ix in idx_tuple:
+        used_vars |= _expr_vars_generic(ix)
+    in_dom_vars = [v for v in dim_extents if v in used_vars]
+    if not in_dom_vars:
+        return 1
+    try:
+        all_names = list(dom_concrete.get_var_names(isl.dim_type.set))
+        keep = set(in_dom_vars)
+        if len(keep) == len(all_names):
+            return max(1, _isl_set_cardinality(dom_concrete))
+        proj = dom_concrete
+        for d in range(len(all_names) - 1, -1, -1):
+            if all_names[d] not in keep:
+                proj = proj.project_out(isl.dim_type.set, d, 1)
+        return max(1, _isl_set_cardinality(proj))
+    except Exception:  # noqa: BLE001
+        return max(1, math.prod(dim_extents[v] for v in in_dom_vars))
+
+
 def _estimate_scheduled_global_bytes(
     term: Any,
     compulsory_bytes: float,
@@ -2065,24 +2339,22 @@ def _estimate_scheduled_global_bytes(
     shape_map: dict[str, int],
     defaulted: set[str],
     *,
+    read_bytes: Mapping[str, int] | None = None,
+    write_bytes: Mapping[str, int] | None = None,
     assumptions: Any = None,
 ) -> float:
-    """Estimate scheduled global bytes moved, accounting for tiling reuse."""
-    if not contractions:
-        return compulsory_bytes
-
-    # For contractions C[i,j] += A[i,k]*B[k,j], an untiled schedule reloads A and B
-    # for every (i, j) output point; tiling by (Tm, Tn) in local/registers cuts
-    # reloads by ~Tn for A and ~Tm for B (never below compulsory_bytes).
+    """Estimate scheduled global bytes moved, accounting for tiling reuse & gathers."""
     from loopty.term import ArrType
 
     arr_types = {
         name: typ for name, typ in term.params if isinstance(typ, ArrType)
     }
     split_factors: Mapping[str, int] = sched_info["split_factors"]
+    unroll_factors: Mapping[str, int] = sched_info.get("unroll_factors", {})
     local_mem = int(sched_info["local_mem_bytes"])
     extra_bytes = 0.0
 
+    # 1. Contraction reload traffic (accounting for both split/local & unroll reuse)
     for c in contractions:
         if not c.is_2d_matmul:
             continue
@@ -2090,34 +2362,26 @@ def _estimate_scheduled_global_bytes(
         reds = _collect_reductions_generic(stmt.expr)
         dom = reds[0].domain if reds else stmt.domain
         cset = _fix_isl_set(dom, shape_map, defaulted, assumptions=assumptions)
-        extents = _isl_dim_extents(cset)
         iter_vol = float(_isl_set_cardinality(cset))
         if iter_vol <= 0:
             continue
 
-        # Determine effective tile reuse factor
+        # Effective tile reuse combines split tiling and register unrolling on outputs
+        axis_reuse = [
+            max(split_factors.get(ax, 1), unroll_factors.get(ax, 1))
+            for ax in c.output_axes
+        ]
+        max_tile = max(axis_reuse) if axis_reuse else 1
         if "_mma_m" in split_factors:
             tile_reuse = float(max(16, split_factors["_mma_m"]))
         elif local_mem > 0:
-            # Shared-memory tiled contraction: reuse scales with sqrt(local tile)
-            tile_reuse = max(
-                8.0,
-                float(
-                    max(
-                        (split_factors.get(ax, 1) for ax in c.output_axes),
-                        default=16,
-                    )
-                ),
-            )
+            tile_reuse = max(8.0, float(max_tile if max_tile > 1 else 16))
+        elif max_tile > 1:
+            # Register-unrolled/split contraction reuses shared operand across tile
+            tile_reuse = 4.0 * float(max_tile) if unroll_factors else float(max_tile)
         else:
-            # Register/L1 tiling only
-            tile_factors = [split_factors.get(ax, 1) for ax in c.output_axes]
-            max_tile = max(tile_factors) if tile_factors else 1
-            if max_tile > 1:
-                tile_reuse = float(max_tile)
-            else:
-                # Untiled: only modest L2 cache reuse (~4x)
-                tile_reuse = 4.0
+            # Untiled: only modest L2 cache reuse (~4x)
+            tile_reuse = 4.0
 
         lhs_sz = _dtype_itemsize_and_kind(
             getattr(arr_types.get(c.lhs_array), "dtype", None)
@@ -2125,10 +2389,69 @@ def _estimate_scheduled_global_bytes(
         rhs_sz = _dtype_itemsize_and_kind(
             getattr(arr_types.get(c.rhs_array), "dtype", None)
         )[0]
-        # Total operand reads divided by tile reuse
         raw_reads = iter_vol * float(lhs_sz + rhs_sz) / max(1.0, tile_reuse)
         extra_bytes += max(0.0, raw_reads - compulsory_bytes)
-        _ = extents
+
+    # 2. Scattered indirect-gather reads & indirect-scatter writes:
+    # When a WG gathers rows via an index table like `src[sbox_idx[pair], r]`,
+    # per-WG traffic scales with accesses (e.g. `n_pairs * n_q`), not just the
+    # unique array footprint counted once in Layer 1 compulsory bytes.
+    gather_read_bytes: dict[str, float] = {}
+    scatter_write_bytes: dict[str, float] = {}
+    for stmt in term.stmts:
+        stmt_set = _fix_isl_set(
+            stmt.domain, shape_map, defaulted, assumptions=assumptions
+        )
+        # Check indirect scatter writes (e.g. dst[tbox_idx[p], q] += ...)
+        w_arr = stmt.assignee.array
+        if w_arr in arr_types and any(
+            _collect_subscripts_generic(ix) for ix in stmt.assignee.indices
+        ):
+            w_sz, _ = _dtype_itemsize_and_kind(arr_types[w_arr].dtype)
+            vol = float(_projected_access_elements(stmt_set, stmt.assignee.indices))
+            rw_mult = (
+                2.0
+                if getattr(stmt, "kind", "assign") in ("add", "accumulate")
+                else 1.0
+            )
+            scatter_write_bytes[w_arr] = (
+                scatter_write_bytes.get(w_arr, 0.0) + rw_mult * vol * float(w_sz)
+            )
+
+        # Check indirect gather reads (inside Reductions or top-level expr)
+        reds = _collect_reductions_generic(stmt.expr)
+        sites: list[tuple[Any, Any]] = [
+            (
+                _fix_isl_set(
+                    red.domain, shape_map, defaulted, assumptions=assumptions
+                ),
+                red.body,
+            )
+            for red in reds
+        ]
+        if not sites:
+            sites.append((stmt_set, stmt.expr))
+        for dom_c, expr_body in sites:
+            for aname, idx_t in _collect_subscripts_generic(expr_body):
+                if aname not in arr_types:
+                    continue
+                if any(_collect_subscripts_generic(ix) for ix in idx_t):
+                    r_sz, _ = _dtype_itemsize_and_kind(arr_types[aname].dtype)
+                    vol = float(_projected_access_elements(dom_c, idx_t))
+                    gather_read_bytes[aname] = (
+                        gather_read_bytes.get(aname, 0.0) + vol * float(r_sz)
+                    )
+
+    r_comp = read_bytes or {}
+    w_comp = write_bytes or {}
+    for aname, g_bytes in gather_read_bytes.items():
+        base_b = float(r_comp.get(aname, 0))
+        if g_bytes > base_b:
+            extra_bytes += g_bytes - base_b
+    for aname, s_bytes in scatter_write_bytes.items():
+        base_b = float(w_comp.get(aname, 0))
+        if s_bytes > base_b:
+            extra_bytes += s_bytes - base_b
 
     return max(compulsory_bytes, compulsory_bytes + extra_bytes)
 
@@ -2145,6 +2468,7 @@ def analyze_roofline(
     *,
     shapes: Mapping[str, int] | None = None,
     code: str | None = None,
+    allow_mixed_precision: bool = False,
 ) -> RooflineReport:
     """Compute a 3-layer hardware-pipe roofline + Little's-Law report.
 
@@ -2154,7 +2478,8 @@ def analyze_roofline(
         A :class:`~loopty.schedule.Schedule`, ``@kernel``, :class:`~loopty.term.Term`,
         :class:`~loopty.compiled.Compiled`, or :class:`~loopty.launches.LaunchPlan`.
     profile:
-        Hardware profile name (``"hopper_gpu"``, ``"generic_gpu"``, ``"cpu"``,
+        Hardware profile name (``"hopper_gpu"``, ``"h200_sxm"``,
+        ``"full_fp64_141g_gpu"``, ``"generic_gpu"``, ``"cpu"``,
         ``"avx512_cpu"``, ``"wasm_relaxed_simd"``, ``"wasm_simd128"``),
         :class:`HardwareProfile`, :class:`~loopty.profiler.CalibratedDevice`,
         :class:`~loopty.cost_model.DeviceProfile`, or ``None`` (inferred from
@@ -2167,6 +2492,13 @@ def analyze_roofline(
     code:
         Optional emitted C/CUDA/OpenCL/Wasm source string for exact ISA and
         vector-load-width inspection.
+    allow_mixed_precision:
+        When ``False`` (default), ``best_eligible_pipe`` stays strictly within
+        the kernel's native precision and target ISA capabilities (e.g. OpenCL
+        FP32/FP64 kernels compare against FP32/FP64 FMA, CUDA FP64 GEMMs compare
+        against FP64 DMMA, and CUDA FP16 GEMMs compare against FP16 Tensor
+        Cores). Set ``True`` to explicitly compare against cross-precision FP16
+        Tensor Core peak.
     """
     term, sched, target, kname = _unwrap_term_and_sched(term_or_sched)
     hw = resolve_hardware_profile(profile, target=target)
@@ -2184,17 +2516,41 @@ def analyze_roofline(
     assumptions = getattr(sched, "_assumptions", None) if sched is not None else None
 
     # 1. Layer 1: Algorithmic minimum FLOPs & compulsory global bytes
-    flops, compulsory_bytes, _iter_vols, _r_bytes, _w_bytes = (
+    flops, compulsory_bytes, _iter_vols, r_bytes, w_bytes = (
         _compute_algorithmic_metrics(
             term, shape_map, defaulted, assumptions=assumptions
         )
     )
+
+    # Inspect schedule early so cost_model FLOPs fallback can rescue FLOPs=0
+    # on scratch-accumulated / lowered reduction loops.
+    sched_info = _estimate_grid_and_barriers(
+        term, sched, hw, shape_map, defaulted, code=code
+    )
+    cm = sched_info["cm"]
+    if (
+        flops <= 0.0
+        and cm is not None
+        and cm.estimated_flops_per_wg is not None
+        and cm.estimated_flops_per_wg > 0.0
+    ):
+        grid_wgs_cm = max(1, int(sched_info["grid_workgroups"]))
+        flops = float(cm.estimated_flops_per_wg) * float(grid_wgs_cm)
+
     alg_ai = flops / max(1.0, compulsory_bytes)
 
-    # 2. Layer 2: ISA pipe ceiling (emitted vs best eligible pipe)
+    # 2. Layer 2: ISA pipe ceiling (emitted vs best dtype/target-eligible pipe)
     contractions = _detect_contractions(term)
     emitted_pipe, emitted_peak, best_pipe, best_peak, pipe_warn = (
-        _detect_emitted_and_best_pipe(term, sched, hw, contractions, code=code)
+        _detect_emitted_and_best_pipe(
+            term,
+            sched,
+            hw,
+            contractions,
+            target=target,
+            code=code,
+            allow_mixed_precision=allow_mixed_precision,
+        )
     )
     pipe_gap = best_peak / max(1e-9, emitted_peak)
 
@@ -2231,9 +2587,6 @@ def analyze_roofline(
     )
 
     # 3. Layer 3: Scheduled traffic, occupancy, and Little's Law
-    sched_info = _estimate_grid_and_barriers(
-        term, sched, hw, shape_map, defaulted, code=code
-    )
     scheduled_bytes = _estimate_scheduled_global_bytes(
         term,
         compulsory_bytes,
@@ -2241,6 +2594,8 @@ def analyze_roofline(
         sched_info,
         shape_map,
         defaulted,
+        read_bytes=r_bytes,
+        write_bytes=w_bytes,
         assumptions=assumptions,
     )
     sched_ai = flops / max(1.0, scheduled_bytes)
@@ -2311,6 +2666,22 @@ def analyze_roofline(
             + ". Pass shapes={...} for exact problem dimensions."
         )
 
+    warp_tail_waste_pct = sched_info["warp_tail_waste_pct"]
+    wg_sz = sched_info["wg_size"]
+    if (
+        hw.kind == "gpu"
+        and wg_sz is not None
+        and wg_sz > hw.warp_size
+        and warp_tail_waste_pct is not None
+        and warp_tail_waste_pct >= 10.0
+    ):
+        sev = "HIGH" if warp_tail_waste_pct >= 25.0 else "MEDIUM"
+        notes.append(
+            f"[{sev}] WARP_TAIL_WASTE: work-group size {wg_sz} wastes "
+            f"{warp_tail_waste_pct:.1f}% lanes on {hw.warp_size}-thread warps; "
+            f"choose a multiple of {hw.warp_size}."
+        )
+
     return RooflineReport(
         kernel_name=kname,
         target=target,
@@ -2322,6 +2693,7 @@ def analyze_roofline(
         littles_law=ll,
         defaulted_shapes=tuple(sorted(defaulted)),
         notes=tuple(notes),
+        warp_tail_waste_pct=warp_tail_waste_pct,
     )
 
 
@@ -2456,6 +2828,7 @@ def suggest_optimizations(
     profile: HardwareProfile | str | Any = "hopper_gpu",
     *,
     shapes: Mapping[str, int] | None = None,
+    allow_mixed_precision: bool = False,
 ) -> list[OptimizationOpportunity]:
     """Discover polyhedral and hardware-pipe optimization opportunities from IR/ISL.
 
@@ -2482,7 +2855,12 @@ def suggest_optimizations(
                 continue
             seen_terms.add(id(st_obj))
             try:
-                sub_opps = suggest_optimizations(st_obj, hw, shapes=merged_shapes)
+                sub_opps = suggest_optimizations(
+                    st_obj,
+                    hw,
+                    shapes=merged_shapes,
+                    allow_mixed_precision=allow_mixed_precision,
+                )
                 st_label = flat.stage.name or flat.term.name
                 for o in sub_opps:
                     if o.kind != "kernel_fusion":
@@ -2504,20 +2882,33 @@ def suggest_optimizations(
 
     term, sched, target, _kname = _unwrap_term_and_sched(term_or_sched_or_pipeline)
     hw = resolve_hardware_profile(profile, target=target)
-    report = analyze_roofline(term_or_sched_or_pipeline, hw, shapes=shapes)
+    report = analyze_roofline(
+        term_or_sched_or_pipeline,
+        hw,
+        shapes=shapes,
+        allow_mixed_precision=allow_mixed_precision,
+    )
     shape_map = dict(report.resolved_shapes)
     defaulted = set(report.defaulted_shapes)
     assumptions = getattr(sched, "_assumptions", None) if sched is not None else None
     steps = _schedule_step_names_and_kwargs(sched) if sched is not None else []
 
+    from loopty.term import ArrType
+
+    arr_types = {
+        name: typ for name, typ in term.params if isinstance(typ, ArrType)
+    }
+    temp_enclosing = _temp_enclosing_inames(term, arr_types)
+
     opps: list[OptimizationOpportunity] = []
     contractions = _detect_contractions(term)
 
     # --- Detector 1: Contraction → MMA / 2D-local / dot_isa ---
-    if contractions and report.isa_pipe_ceiling.pipe_gap_ratio >= 2.0:
+    isa_c = report.isa_pipe_ceiling
+    min_pipe_gap = 1.5 if isa_c.best_eligible_pipe == "tensor_fp64" else 2.0
+    if contractions and isa_c.pipe_gap_ratio >= min_pipe_gap:
         c0 = contractions[0]
-        gap = report.isa_pipe_ceiling.pipe_gap_ratio
-        isa_c = report.isa_pipe_ceiling
+        gap = isa_c.pipe_gap_ratio
         if c0.is_widening_int:
             isa_hint = (
                 "wasm_relaxed_simd"
@@ -2543,10 +2934,51 @@ def suggest_optimizations(
                         f"sched.vectorize(kernel.{k_ax}, pattern={isa_hint!r})"
                     ),
                     priority=1,
-                    metadata={"stmt_id": c0.stmt_id, "pipe_gap": gap},
+                    metadata={
+                        "stmt_id": c0.stmt_id,
+                        "pipe_gap": gap,
+                        "best_pipe": isa_c.best_eligible_pipe,
+                    },
                 )
             )
-        elif c0.is_2d_matmul and hw.supports_tensor_core:
+        elif (
+            c0.is_2d_matmul
+            and hw.supports_tensor_core
+            and isa_c.best_eligible_pipe == "tensor_fp64"
+        ):
+            em_tf = isa_c.emitted_pipe_peak_gflops / 1e3
+            best_tf = isa_c.best_eligible_pipe_peak_gflops / 1e3
+            opps.append(
+                OptimizationOpportunity(
+                    kind="contraction_pipe",
+                    title=(
+                        f"Map FP64 contraction ({c0.out_array}) onto FP64 DMMA "
+                        f"Tensor Cores (8x8x4)"
+                    ),
+                    estimated_speedup=round(gap, 1),
+                    rationale=(
+                        f"2D FP64 contraction {c0.out_array} += {c0.lhs_array} * "
+                        f"{c0.rhs_array} runs on '{isa_c.emitted_pipe}' "
+                        f"({em_tf:.1f} TFLOP/s) vs FP64 DMMA peak "
+                        f"({best_tf:.1f} TFLOP/s, ~{gap:.1f}x headroom)."
+                    ),
+                    suggested_api=(
+                        f"sched.mma_tile(kernel.{c0.out_array}, m=8, n=8, k=4, "
+                        f"dtype=np.float64)"
+                    ),
+                    priority=1,
+                    metadata={
+                        "stmt_id": c0.stmt_id,
+                        "pipe_gap": gap,
+                        "best_pipe": isa_c.best_eligible_pipe,
+                    },
+                )
+            )
+        elif (
+            c0.is_2d_matmul
+            and hw.supports_tensor_core
+            and isa_c.best_eligible_pipe == "tensor_fp16"
+        ):
             em_tf = isa_c.emitted_pipe_peak_gflops / 1e3
             best_tf = isa_c.best_eligible_pipe_peak_gflops / 1e3
             opps.append(
@@ -2564,14 +2996,17 @@ def suggest_optimizations(
                         f"({best_tf:.1f} TFLOP/s, ~{gap:.1f}x headroom)."
                     ),
                     suggested_api=(
-                        f"sched.mma_tile(kernel.{c0.out_array}, m=16, n=16, k=16)  "
-                        f"# or tile_2d_local for FP32/FP64"
+                        f"sched.mma_tile(kernel.{c0.out_array}, m=16, n=16, k=16)"
                     ),
                     priority=1,
-                    metadata={"stmt_id": c0.stmt_id, "pipe_gap": gap},
+                    metadata={
+                        "stmt_id": c0.stmt_id,
+                        "pipe_gap": gap,
+                        "best_pipe": isa_c.best_eligible_pipe,
+                    },
                 )
             )
-        else:
+        elif isa_c.best_eligible_pipe not in ("scalar_fp32", "scalar_fp64"):
             ax = (
                 c0.output_axes[-1]
                 if c0.output_axes
@@ -2595,15 +3030,45 @@ def suggest_optimizations(
                         f"# or sched.vectorize(kernel.{ax})"
                     ),
                     priority=1,
-                    metadata={"stmt_id": c0.stmt_id, "pipe_gap": gap},
+                    metadata={
+                        "stmt_id": c0.stmt_id,
+                        "pipe_gap": gap,
+                        "best_pipe": isa_c.best_eligible_pipe,
+                    },
                 )
             )
 
-    # --- Detector 2: Low Grid Parallelism → Split-K (launch_plan) ---
+    # --- Detector 2: Low Grid Parallelism → Split-K (reduction axes ONLY!) ---
     if hw.kind == "gpu":
         grid_wgs = report.littles_law.grid_workgroups
         if grid_wgs < 2 * hw.num_sms:
-            # Find the longest reduction axis across all statements
+            # Collect parallel output & hardware-mapped axes so Split-K NEVER
+            # recommends splitting a parallel output axis.
+            output_parallel_axes: set[str] = set()
+            for st in term.stmts:
+                if st.assignee.array in arr_types and st.assignee.indices:
+                    for ix in st.assignee.indices:
+                        output_parallel_axes |= _expr_vars_generic(ix)
+            for enc in temp_enclosing.values():
+                output_parallel_axes |= enc
+            if sched is not None and getattr(sched, "buildable", (False, ""))[0]:
+                try:
+                    from loopy.kernel.data import GroupInameTag, LocalInameTag
+
+                    sub_k = sched.kernel.default_entrypoint
+                    for nm, ino in sub_k.inames.items():
+                        if any(
+                            isinstance(t, GroupInameTag | LocalInameTag)
+                            for t in ino.tags
+                        ):
+                            output_parallel_axes.add(nm)
+                            base_nm = re.sub(r"(?:_\d+)?_(?:outer|inner)$", "", nm)
+                            if base_nm:
+                                output_parallel_axes.add(base_nm)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            # Find the longest genuine reduction axis across all statements
             best_red_ax: tuple[str, int] | None = None
             for stmt in term.stmts:
                 out_vars = (
@@ -2620,19 +3085,26 @@ def suggest_optimizations(
                     )
                     exts = _isl_dim_extents(rset)
                     for rax in red.inames:
+                        if rax in output_parallel_axes:
+                            continue
                         ext = exts.get(rax, 0)
                         if best_red_ax is None or ext > best_red_ax[1]:
                             best_red_ax = (rax, ext)
                 if getattr(stmt, "kind", "assign") in ("add", "accumulate"):
+                    w_arr = stmt.assignee.array
+                    non_red = set(out_vars) | output_parallel_axes
+                    if w_arr not in arr_types:
+                        non_red |= temp_enclosing.get(w_arr, set())
                     cset = _fix_isl_set(
                         stmt.domain, shape_map, defaulted, assumptions=assumptions
                     )
                     exts = _isl_dim_extents(cset)
                     for ax in stmt.inames:
-                        if ax not in out_vars:
-                            ext = exts.get(ax, 0)
-                            if best_red_ax is None or ext > best_red_ax[1]:
-                                best_red_ax = (ax, ext)
+                        if ax in non_red:
+                            continue
+                        ext = exts.get(ax, 0)
+                        if best_red_ax is None or ext > best_red_ax[1]:
+                            best_red_ax = (ax, ext)
 
             if best_red_ax is not None:
                 rax, k_ext = best_red_ax
@@ -2678,11 +3150,6 @@ def suggest_optimizations(
 
     # --- Detector 3: High Intermediate HBM Traffic in multi-statement Term ---
     if len(term.stmts) >= 2:
-        from loopty.term import ArrType
-
-        arr_types = {
-            name: typ for name, typ in term.params if isinstance(typ, ArrType)
-        }
         stmt_writes: dict[str, set[str]] = {}
         stmt_reads: dict[str, set[str]] = {}
         for st in term.stmts:
@@ -2758,11 +3225,19 @@ def suggest_optimizations(
             already_tiled_axes.add("__all__")
 
     if "__all__" not in already_tiled_axes:
-        from loopty.term import ArrType
+        # Collect arrays used inside subscript index expressions (indirect
+        # indirection/CSR tables like `sbox_idx[p]` inside `src[sbox_idx[p], r]`).
+        indirect_index_arrays: set[str] = set()
+        for st in term.stmts:
+            for ix in st.assignee.indices:
+                for sub_arr, _ in _collect_subscripts_generic(ix):
+                    indirect_index_arrays.add(sub_arr)
+            for _arr, idx_t in _collect_subscripts_generic(st.expr):
+                for ix in idx_t:
+                    for sub_arr, _ in _collect_subscripts_generic(ix):
+                        indirect_index_arrays.add(sub_arr)
 
-        arr_types = {
-            name: typ for name, typ in term.params if isinstance(typ, ArrType)
-        }
+        min_reuse_array_bytes = 4096  # skip tiny tables (< 4 KiB) that sit in L1/const
         best_reuse: tuple[float, str, str, int, int] | None = None
         for stmt in term.stmts:
             reds = _collect_reductions_generic(stmt.expr)
@@ -2776,9 +3251,23 @@ def suggest_optimizations(
             for aname, idx_t in _collect_subscripts_generic(body_expr):
                 if aname not in arr_types:
                     continue
-                arr_elems = _array_shape_elements(
-                    arr_types[aname], shape_map, defaulted
-                )
+                if aname in indirect_index_arrays:
+                    continue
+                atyp = arr_types[aname]
+                dt_sz, dt_kind = _dtype_itemsize_and_kind(atyp.dtype)
+                # Skip int32/int64/uint32/uint64/bool index & offset tables
+                # while keeping int8/int16 quantized weight matrices eligible.
+                if dt_kind == "b" or (dt_kind in ("i", "u") and dt_sz >= 4):
+                    continue
+                # Skip arrays whose shape relies on unbound defaulted symbolic dims
+                if defaulted and any(
+                    _expr_vars_generic(ax_expr) & defaulted
+                    for ax_expr in (getattr(atyp, "axes", ()) or ())
+                ):
+                    continue
+                arr_elems = _array_shape_elements(atyp, shape_map, defaulted)
+                if arr_elems * dt_sz < min_reuse_array_bytes:
+                    continue
                 data_vol = _access_footprint_elements(cset, idx_t, arr_elems)
                 reuse_ratio = float(iter_vol) / max(1.0, float(data_vol))
                 if reuse_ratio < 4.0:
@@ -2788,11 +3277,15 @@ def suggest_optimizations(
                     idx_vars |= _expr_vars_generic(ix)
                 # Find invariant axes (reusing this array) that are not yet tiled
                 for ax, ext in extents.items():
-                    if ax in idx_vars or ax in already_tiled_axes or ext < 16:
+                    if ax in idx_vars or ax in already_tiled_axes or ext <= 16:
                         continue
-                    tile_sz = 64 if (hw.kind == "gpu" and ext >= 64) else (
-                        32 if ext >= 32 else 16
+                    tile_sz = (
+                        64
+                        if (hw.kind == "gpu" and ext > 64)
+                        else (32 if ext > 32 else 16)
                     )
+                    if tile_sz >= ext:
+                        continue
                     cand = (reuse_ratio, ax, aname, tile_sz, ext)
                     if best_reuse is None or cand[0] > best_reuse[0]:
                         best_reuse = cand
@@ -2827,6 +3320,399 @@ def suggest_optimizations(
 
     opps.sort(key=lambda o: (o.priority, -o.estimated_speedup))
     return opps
+
+
+# }}}
+
+
+# {{{ Whole-Solver / Multi-Kernel Amdahl Roofline
+
+
+@dataclass(frozen=True)
+class SolverStage:
+    """One kernel stage in a multi-kernel solver for whole-solver Amdahl analysis."""
+
+    name: str
+    schedule: Any
+    shapes: Mapping[str, int] | None = None
+    n_launches: int = 1
+    weight: float = 1.0
+    code: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"SolverStage.name must be non-empty, got {self.name!r}")
+        if (
+            isinstance(self.n_launches, bool)
+            or not isinstance(self.n_launches, int)
+            or self.n_launches < 0
+        ):
+            raise ValueError(
+                f"SolverStage.n_launches must be an int >= 0, got {self.n_launches!r}"
+            )
+        if isinstance(self.weight, bool) or float(self.weight) < 0.0:
+            raise ValueError(
+                f"SolverStage.weight must be >= 0.0, got {self.weight!r}"
+            )
+
+
+@dataclass(frozen=True)
+class SolverStageAnalysis:
+    """Per-stage roofline, launch overhead, Amdahl share, and speedup projection."""
+
+    name: str
+    n_launches: int
+    weight: float
+    report: RooflineReport
+    kernel_body_time_us: float
+    total_kernel_time_us: float
+    total_launch_overhead_us: float
+    total_stage_time_us: float
+    amdahl_fraction_pct: float
+    launch_overhead_pct: float
+    launch_dominated: bool
+    stage_potential_speedup: float
+    projected_solver_speedup: float
+    bottleneck: str
+    recommendation: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a neutral, JSON-serializable dictionary for this stage."""
+        return {
+            "name": self.name,
+            "kernel_name": self.report.kernel_name,
+            "n_launches": self.n_launches,
+            "weight": float(self.weight),
+            "kernel_body_time_us": round(self.kernel_body_time_us, 4),
+            "total_kernel_time_us": round(self.total_kernel_time_us, 4),
+            "total_launch_overhead_us": round(self.total_launch_overhead_us, 4),
+            "total_stage_time_us": round(self.total_stage_time_us, 4),
+            "amdahl_fraction_pct": round(self.amdahl_fraction_pct, 3),
+            "launch_overhead_pct": round(self.launch_overhead_pct, 3),
+            "launch_dominated": self.launch_dominated,
+            "roofline_fraction": round(self.report.roofline_fraction, 4),
+            "warp_tail_waste_pct": (
+                round(self.report.warp_tail_waste_pct, 3)
+                if self.report.warp_tail_waste_pct is not None
+                else None
+            ),
+            "stage_potential_speedup": round(self.stage_potential_speedup, 3),
+            "projected_solver_speedup": round(self.projected_solver_speedup, 4),
+            "bottleneck": self.bottleneck,
+            "recommendation": self.recommendation,
+        }
+
+
+@dataclass(frozen=True)
+class SolverRooflineReport:
+    """Whole-solver multi-kernel Amdahl roofline and launch-overhead report."""
+
+    target: str
+    profile: HardwareProfile
+    launch_overhead_us: float
+    stages: tuple[SolverStageAnalysis, ...]
+    total_kernel_time_us: float
+    total_launch_overhead_us: float
+    total_time_us: float
+    total_launches: int
+    launch_overhead_fraction_pct: float
+    launch_dominated_stages: tuple[str, ...]
+    optimization_ranking: tuple[SolverStageAnalysis, ...]
+    projected_combined_speedup: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a neutral, JSON-serializable summary of the whole-solver report."""
+        return {
+            "target": self.target,
+            "profile": self.profile.name,
+            "launch_overhead_us": float(self.launch_overhead_us),
+            "total_kernel_time_us": round(self.total_kernel_time_us, 4),
+            "total_launch_overhead_us": round(self.total_launch_overhead_us, 4),
+            "total_time_us": round(self.total_time_us, 4),
+            "total_launches": self.total_launches,
+            "launch_overhead_fraction_pct": round(
+                self.launch_overhead_fraction_pct, 3
+            ),
+            "launch_dominated_stages": list(self.launch_dominated_stages),
+            "projected_combined_speedup": round(self.projected_combined_speedup, 4),
+            "stages": [s.to_dict() for s in self.stages],
+            "optimization_ranking": [
+                {
+                    "rank": idx + 1,
+                    "name": s.name,
+                    "amdahl_fraction_pct": round(s.amdahl_fraction_pct, 3),
+                    "stage_potential_speedup": round(s.stage_potential_speedup, 3),
+                    "projected_solver_speedup": round(s.projected_solver_speedup, 4),
+                    "bottleneck": s.bottleneck,
+                    "recommendation": s.recommendation,
+                }
+                for idx, s in enumerate(self.optimization_ranking)
+            ],
+        }
+
+    def summary(self) -> str:
+        """Render a Markdown table of whole-solver Amdahl shares and priorities."""
+        lines = [
+            f"### SolverRooflineReport on `{self.profile.name}` "
+            f"(target=`{self.target}`)",
+            (
+                f"- **Total predicted wall time**: `{self.total_time_us:,.2f} us` "
+                f"(kernel: `{self.total_kernel_time_us:,.2f} us`, "
+                f"launch overhead: `{self.total_launch_overhead_us:,.2f} us` = "
+                f"**{self.launch_overhead_fraction_pct:.1f}%** across "
+                f"`{self.total_launches}` launches @ "
+                f"`{self.launch_overhead_us:.1f} us/launch`)"
+            ),
+            (
+                f"- **Projected combined speedup**: "
+                f"**{self.projected_combined_speedup:.2f}x**"
+            ),
+            "",
+            (
+                "| Stage | Launches | Kernel (us) | Launch (us) | Total (us) | "
+                "Amdahl % | Launch % | Bottleneck | Est. Solver Speedup |"
+            ),
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | ---: |",
+        ]
+        for s in self.stages:
+            flag = " [LAUNCH-DOM]" if s.launch_dominated else ""
+            lines.append(
+                f"| `{s.name}` | {s.n_launches} | {s.total_kernel_time_us:,.2f} | "
+                f"{s.total_launch_overhead_us:,.2f} | "
+                f"{s.total_stage_time_us:,.2f} | "
+                f"{s.amdahl_fraction_pct:.1f}% | {s.launch_overhead_pct:.1f}% | "
+                f"`{s.bottleneck}`{flag} | {s.projected_solver_speedup:.2f}x |"
+            )
+
+        if self.launch_dominated_stages:
+            dom_s = ", ".join(f"`{n}`" for n in self.launch_dominated_stages)
+            lines.extend(
+                [
+                    "",
+                    f"> **Launch-Overhead Dominated Stages**: {dom_s} "
+                    f"(>= 50% of stage time spent in kernel launch overhead; "
+                    f"batch across levels/pairs or fuse launches).",
+                ]
+            )
+
+        lines.extend(["", "#### Top Whole-Solver Optimization Targets"])
+        for rank, s in enumerate(self.optimization_ranking[:5], start=1):
+            lines.append(
+                f"{rank}. **`{s.name}`** (`{s.amdahl_fraction_pct:.1f}%` of solver, "
+                f"up to `{s.stage_potential_speedup:.2f}x` stage -> "
+                f"**{s.projected_solver_speedup:.2f}x** end-to-end): "
+                f"{s.recommendation}"
+            )
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.summary()
+
+
+def analyze_solver_roofline(
+    stages: Sequence[SolverStage],
+    *,
+    target: str = "opencl",
+    profile: HardwareProfile | str | Any | None = None,
+    launch_overhead_us: float = 5.0,
+    allow_mixed_precision: bool = False,
+) -> SolverRooflineReport:
+    """Evaluate a multi-kernel solver and rank stages by whole-solver Amdahl impact.
+
+    Parameters
+    ----------
+    stages:
+        Non-empty sequence of :class:`SolverStage` entries describing each
+        kernel stage, its problem ``shapes``, ``n_launches`` per solve, and
+        optional ``weight``.
+    target:
+        Default target used when resolving ``profile`` if ``profile is None``.
+    profile:
+        Hardware profile name, :class:`HardwareProfile`,
+        :class:`~loopty.profiler.CalibratedDevice`,
+        :class:`~loopty.cost_model.DeviceProfile`, or ``None``.
+    launch_overhead_us:
+        Per-launch host/driver dispatch overhead in microseconds (default ``5.0``).
+    allow_mixed_precision:
+        Forwarded to :func:`analyze_roofline` for each stage.
+    """
+    if not stages:
+        raise ValueError("stages must be a non-empty sequence of SolverStage")
+    if isinstance(launch_overhead_us, bool) or float(launch_overhead_us) < 0.0:
+        raise ValueError(
+            f"launch_overhead_us must be >= 0.0, got {launch_overhead_us!r}"
+        )
+
+    hw = resolve_hardware_profile(profile, target=target)
+    launch_us = float(launch_overhead_us)
+
+    raw_items: list[
+        tuple[SolverStage, RooflineReport, float, float, float, float, float]
+    ] = []
+    for st in stages:
+        if not isinstance(st, SolverStage):
+            raise TypeError(
+                f"Expected SolverStage instances in stages, got {type(st).__name__}"
+            )
+        if isinstance(st.schedule, RooflineReport):
+            rep = st.schedule
+        else:
+            rep = analyze_roofline(
+                st.schedule,
+                profile=hw,
+                shapes=st.shapes,
+                code=st.code,
+                allow_mixed_precision=allow_mixed_precision,
+            )
+        eff_launches = float(st.n_launches) * float(st.weight)
+        # Single-launch kernel execution body (compute/memory + barriers, excluding
+        # launch latency so launch_overhead_us is never double-counted).
+        body_us = (
+            max(
+                rep.scheduled_ceiling.compute_time_us,
+                rep.scheduled_ceiling.memory_time_us,
+            )
+            + rep.littles_law.barrier_overhead_us
+        )
+        tot_kernel_us = eff_launches * body_us
+        tot_launch_us = eff_launches * launch_us
+        tot_stage_us = tot_kernel_us + tot_launch_us
+        # Idealized stage time: body approaches algorithmic min, and multi-launch
+        # sequences collapse into a single batched launch (1 * weight * launch_us).
+        ideal_body_us = eff_launches * min(body_us, rep.algorithmic_min.min_time_us)
+        ideal_launch_us = (
+            float(st.weight) * launch_us if st.n_launches > 1 else tot_launch_us
+        )
+        ideal_stage_us = min(tot_stage_us, ideal_body_us + ideal_launch_us)
+        raw_items.append(
+            (
+                st,
+                rep,
+                body_us,
+                tot_kernel_us,
+                tot_launch_us,
+                tot_stage_us,
+                ideal_stage_us,
+            )
+        )
+
+    total_kernel_us = sum(x[3] for x in raw_items)
+    total_launch_us = sum(x[4] for x in raw_items)
+    total_solver_us = sum(x[5] for x in raw_items)
+    total_ideal_us = sum(x[6] for x in raw_items)
+    total_launches = sum(x[0].n_launches for x in raw_items)
+
+    stage_analyses: list[SolverStageAnalysis] = []
+    for (
+        st,
+        rep,
+        body_us,
+        tot_kernel_us,
+        tot_launch_us,
+        tot_stage_us,
+        ideal_stage_us,
+    ) in raw_items:
+        amdahl_pct = (
+            100.0 * tot_stage_us / total_solver_us if total_solver_us > 0.0 else 0.0
+        )
+        launch_pct = (
+            100.0 * tot_launch_us / tot_stage_us if tot_stage_us > 0.0 else 0.0
+        )
+        launch_dom = tot_launch_us > 0.0 and launch_pct >= 50.0
+        stage_speedup = (
+            tot_stage_us / ideal_stage_us
+            if (ideal_stage_us > 0.0 and tot_stage_us > ideal_stage_us)
+            else 1.0
+        )
+        frac = tot_stage_us / total_solver_us if total_solver_us > 0.0 else 0.0
+        solver_speedup = (
+            1.0 / ((1.0 - frac) + frac / max(1.0, stage_speedup))
+            if frac > 0.0
+            else 1.0
+        )
+        bottleneck = "launch_overhead" if launch_dom else rep.bottleneck
+        if launch_dom:
+            rec = (
+                f"Batch or fuse {st.n_launches} launches ({launch_pct:.1f}% launch "
+                f"overhead = {tot_launch_us:,.1f} us) into a single batched "
+                f"mega-kernel dispatch."
+            )
+        elif rep.bottleneck == "latency_bound":
+            ll_u = 100.0 * rep.littles_law.littles_law_utilization
+            rec = (
+                f"Increase grid concurrency / ILP or apply Split-K "
+                f"(Little's-Law util {ll_u:.1f}%, "
+                f"roofline {100.0 * rep.roofline_fraction:.1f}%)."
+            )
+        elif rep.bottleneck == "bandwidth_bound":
+            sch_ai = rep.scheduled_ceiling.scheduled_arithmetic_intensity
+            rec = (
+                f"Improve data reuse / local-memory tiling or vector load width "
+                f"(scheduled AI {sch_ai:.2f} FLOP/B, "
+                f"roofline {100.0 * rep.roofline_fraction:.1f}%)."
+            )
+        elif rep.bottleneck == "barrier_launch_bound":
+            rec = (
+                f"Reduce dynamic barriers ({rep.littles_law.dynamic_barriers}) "
+                f"or coarsen work per barrier."
+            )
+        else:
+            rec = (
+                f"Optimize compute pipe '{rep.isa_pipe_ceiling.emitted_pipe}' "
+                f"(best eligible '{rep.isa_pipe_ceiling.best_eligible_pipe}', "
+                f"roofline {100.0 * rep.roofline_fraction:.1f}%)."
+            )
+
+        stage_analyses.append(
+            SolverStageAnalysis(
+                name=st.name,
+                n_launches=st.n_launches,
+                weight=float(st.weight),
+                report=rep,
+                kernel_body_time_us=body_us,
+                total_kernel_time_us=tot_kernel_us,
+                total_launch_overhead_us=tot_launch_us,
+                total_stage_time_us=tot_stage_us,
+                amdahl_fraction_pct=amdahl_pct,
+                launch_overhead_pct=launch_pct,
+                launch_dominated=launch_dom,
+                stage_potential_speedup=stage_speedup,
+                projected_solver_speedup=solver_speedup,
+                bottleneck=bottleneck,
+                recommendation=rec,
+            )
+        )
+
+    launch_dom_names = tuple(s.name for s in stage_analyses if s.launch_dominated)
+    ranking = tuple(
+        sorted(
+            stage_analyses,
+            key=lambda s: (-s.projected_solver_speedup, -s.amdahl_fraction_pct, s.name),
+        )
+    )
+    launch_frac_pct = (
+        100.0 * total_launch_us / total_solver_us if total_solver_us > 0.0 else 0.0
+    )
+    combined_speedup = (
+        total_solver_us / total_ideal_us
+        if (total_ideal_us > 0.0 and total_solver_us > total_ideal_us)
+        else 1.0
+    )
+
+    return SolverRooflineReport(
+        target=target,
+        profile=hw,
+        launch_overhead_us=launch_us,
+        stages=tuple(stage_analyses),
+        total_kernel_time_us=total_kernel_us,
+        total_launch_overhead_us=total_launch_us,
+        total_time_us=total_solver_us,
+        total_launches=total_launches,
+        launch_overhead_fraction_pct=launch_frac_pct,
+        launch_dominated_stages=launch_dom_names,
+        optimization_ranking=ranking,
+        projected_combined_speedup=combined_speedup,
+    )
 
 
 # }}}
