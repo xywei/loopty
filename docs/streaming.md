@@ -153,11 +153,12 @@ states' bounds and distinct writes, and the no-clobber of a contraction.
 
 ## The scores, the kernel's own
 
-`s: Scratch[...]` declares the scores the kernel's scratch: the body writes
-and reads them, and no caller passes them. A native call makes the array; the
-term keeps it with the arrays the kernel makes, so a compiled schedule
+A body-level declaration `s: Arr[...]` declares the scores the kernel's own
+local array (the older parameter form `s: Scratch[...]` is deprecated): the body
+writes and reads them, and no caller passes them. A native call makes the array;
+the term keeps it with the arrays the kernel makes, so a compiled schedule
 declares it and the run compares the output alone; and the kernel owes that
-every cell it reads was written before (a read of a scratch that no earlier
+every cell it reads was written before (a read of a local array that no earlier
 write precedes is refuted, with the read). With the scores the kernel's own,
 two existing casts keep them one row at a time:
 
