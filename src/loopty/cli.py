@@ -124,6 +124,7 @@ __all__ = [
     "example_inputs",
     "main",
     "migrate",
+    "roofline",
     "select_inputs",
     "version_line",
 ]
@@ -910,6 +911,51 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="write the JSON MigrationCertificate to this path (implies --verify)",
     )
+
+    roofline_parser = verbs.add_parser(
+        "roofline",
+        help=(
+            "run offline 3-layer hardware-pipe roofline analysis on a "
+            "Loopty kernel file"
+        ),
+    )
+    roofline_parser.add_argument(
+        "file",
+        help="the Python file containing Loopty kernels or schedules",
+    )
+    roofline_parser.add_argument(
+        "--kernel",
+        default=None,
+        metavar="NAME",
+        help="analyze only the named kernel or schedule",
+    )
+    roofline_parser.add_argument(
+        "--profile",
+        default=None,
+        metavar="NAME",
+        help=(
+            "hardware profile preset name (e.g. hopper_gpu, generic_gpu, cpu, "
+            "avx512_cpu, wasm_relaxed_simd, wasm_simd128; default: inferred)"
+        ),
+    )
+    roofline_parser.add_argument(
+        "--shapes",
+        default=None,
+        metavar="K=V,...",
+        help="comma-separated symbolic dimension bindings, e.g. M=1024,N=1024,K=1024",
+    )
+    roofline_parser.add_argument(
+        "--suggest",
+        action="store_true",
+        help="also discover and report polyhedral/hardware optimization opportunities",
+    )
+    roofline_parser.add_argument(
+        "--json",
+        dest="json_out",
+        default=None,
+        metavar="OUT",
+        help="write the roofline analysis (and suggestions if --suggest) as JSON",
+    )
     return parser
 
 
@@ -1108,6 +1154,238 @@ def migrate(args: Any) -> int:
     return 0 if cert.passed else 1
 
 
+def _parse_shapes_arg(raw: str | None) -> dict[str, int] | None:
+    """Parse ``--shapes K=V,...`` into a dict of positive integer bindings."""
+    if raw is None or not raw.strip():
+        return None
+    out: dict[str, int] = {}
+    for item in raw.split(","):
+        part = item.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(
+                f"invalid --shapes entry {part!r}; expected K=V (e.g. M=1024,N=1024)"
+            )
+        key, val_s = part.split("=", 1)
+        key = key.strip()
+        val_s = val_s.strip()
+        if not key:
+            raise ValueError(f"empty dimension name in --shapes entry {part!r}")
+        try:
+            val = int(val_s)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid integer value for {key!r} in --shapes: {val_s!r}"
+            ) from exc
+        if val <= 0:
+            raise ValueError(
+                f"shape binding for {key!r} must be positive; got {val}"
+            )
+        out[key] = val
+    return out or None
+
+
+def _roofline_json_safe(value: Any) -> Any:
+    """Convert dataclasses/NumPy values into clean JSON-serializable primitives."""
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if hasattr(value, "item") and callable(value.item):
+        return value.item()
+    if isinstance(value, dict):
+        return {str(k): _roofline_json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_roofline_json_safe(v) for v in value]
+    return str(value)
+
+
+def _specialize_for_roofline(obj: Any, shapes: dict[str, int] | None) -> Any:
+    """Bind defaulted ``DType`` / ``Const`` parameters on a generic target."""
+    if not hasattr(obj, "specialize"):
+        return obj
+    src = _kernel_of(obj) if hasattr(obj, "source") else obj
+    if not getattr(src, "is_generic", False):
+        return obj
+    origin = getattr(src, "_origin", None) or src
+    bindings: dict[str, Any] = {}
+    bound_types = getattr(src, "_type_bindings", {}) or {}
+    for dt in getattr(origin, "type_params", ()):
+        if dt not in bound_types and getattr(dt, "default", None) is not None:
+            bindings[dt.name] = dt.default
+    bound_consts = getattr(src, "_const_values", {}) or {}
+    for cname, (_spec, default) in (getattr(origin, "const_params", {}) or {}).items():
+        if cname not in bound_consts:
+            if shapes and cname in shapes:
+                bindings[cname] = shapes[cname]
+            elif default is not None:
+                bindings[cname] = default
+    if not bindings:
+        return obj
+    return obj.specialize(**bindings)
+
+
+def roofline(args: Any) -> int:
+    """Run offline 3-layer roofline analysis (and optional suggestions) on a file."""
+    import json
+
+    from lanky.check import import_path
+    from lanky.plugins import registry
+
+    from loopty.roofline import (
+        analyze_roofline,
+        resolve_hardware_profile,
+        suggest_optimizations,
+    )
+
+    path = Path(args.file)
+    if not path.is_file():
+        print(f"error: file not found: {path}")
+        return 1
+
+    try:
+        shapes = _parse_shapes_arg(getattr(args, "shapes", None))
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return 1
+
+    profile_arg = getattr(args, "profile", None)
+    if profile_arg is not None:
+        try:
+            resolve_hardware_profile(profile_arg)
+        except (ValueError, TypeError) as exc:
+            print(f"error: {exc}")
+            return 1
+
+    before = len(registry.objects)
+    try:
+        module = import_path(args.file)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error importing {path.name}: {type(exc).__name__}: {exc}")
+        return 1
+
+    schedules, kernels = collect(module, registry.objects[before:])
+    var_names_by_id: dict[int, list[str]] = {}
+    for attr_name, attr_val in getattr(module, "__dict__", {}).items():
+        if not attr_name.startswith("_"):
+            var_names_by_id.setdefault(id(attr_val), []).append(attr_name)
+
+    scheduled = {id(_kernel_of(schedule)) for schedule in schedules}
+    targets: list[tuple[str, Any, set[str]]] = []
+    for schedule in schedules:
+        base_name = _name_of(schedule)
+        aliases = {base_name, *var_names_by_id.get(id(schedule), ())}
+        targets.append((base_name, schedule, aliases))
+    for kernel in kernels:
+        if id(kernel) in scheduled:
+            continue
+        if _function_parameter(kernel) is not None:
+            continue
+        base_name = _name_of(kernel)
+        aliases = {base_name, *var_names_by_id.get(id(kernel), ())}
+        targets.append((base_name, kernel, aliases))
+
+    if not targets:
+        print(f"error: no Loopty kernels or schedules found in {path.name}")
+        return 1
+
+    kernel_filter = getattr(args, "kernel", None)
+    if kernel_filter is not None:
+        selected = [
+            (label, obj) for label, obj, aliases in targets if kernel_filter in aliases
+        ]
+        if not selected:
+            available = ", ".join(sorted({a for _, _, al in targets for a in al}))
+            print(
+                f"error: kernel or schedule {kernel_filter!r} not found "
+                f"(available: {available})"
+            )
+            return 1
+    else:
+        selected = [(label, obj) for label, obj, _aliases in targets]
+
+    do_suggest = bool(getattr(args, "suggest", False))
+    md_blocks: list[str] = []
+    json_reports: list[dict[str, Any]] = []
+    failures = 0
+
+    for label, obj in selected:
+        try:
+            target_obj = _specialize_for_roofline(obj, shapes)
+            report = analyze_roofline(target_obj, profile=profile_arg, shapes=shapes)
+            opps = (
+                suggest_optimizations(
+                    target_obj, profile=report.profile, shapes=shapes
+                )
+                if do_suggest
+                else []
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"error analyzing {label}: {type(exc).__name__}: {exc}")
+            failures += 1
+            continue
+
+        block_lines = [report.summary()]
+        if do_suggest:
+            block_lines.append("")
+            block_lines.append("#### Optimization Opportunities")
+            if opps:
+                for opp in opps:
+                    block_lines.append(f"- {opp}")
+            else:
+                block_lines.append(
+                    "- None detected for the current schedule and hardware profile."
+                )
+        md_blocks.append("\n".join(block_lines))
+
+        entry: dict[str, Any] = {
+            "name": label,
+            "kernel_name": report.kernel_name,
+            "target": report.target,
+            "profile": _roofline_json_safe(dataclasses.asdict(report.profile)),
+            "resolved_shapes": dict(report.resolved_shapes),
+            "defaulted_shapes": list(report.defaulted_shapes),
+            "arithmetic_intensity": float(report.arithmetic_intensity),
+            "roofline_fraction": float(report.roofline_fraction),
+            "bottleneck": report.bottleneck,
+            "algorithmic_min": _roofline_json_safe(
+                dataclasses.asdict(report.algorithmic_min)
+            ),
+            "isa_pipe_ceiling": _roofline_json_safe(
+                dataclasses.asdict(report.isa_pipe_ceiling)
+            ),
+            "scheduled_ceiling": _roofline_json_safe(
+                dataclasses.asdict(report.scheduled_ceiling)
+            ),
+            "littles_law": _roofline_json_safe(
+                dataclasses.asdict(report.littles_law)
+            ),
+            "notes": list(report.notes),
+        }
+        if do_suggest:
+            entry["suggestions"] = [
+                _roofline_json_safe(dataclasses.asdict(opp)) for opp in opps
+            ]
+        json_reports.append(entry)
+
+    if md_blocks:
+        print("\n\n".join(md_blocks))
+
+    json_out = getattr(args, "json_out", None)
+    if json_out:
+        out_path = Path(json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "profile": profile_arg,
+            "shapes": dict(shapes) if shapes else {},
+            "reports": json_reports,
+        }
+        out_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+    return 1 if failures or not json_reports else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``loopty`` console script."""
     parser = build_parser()
@@ -1122,6 +1400,8 @@ def main(argv: list[str] | None = None) -> int:
         return RunVerb().run(args)
     if args.verb == "migrate":
         return migrate(args)
+    if args.verb == "roofline":
+        return roofline(args)
     return check(args)
 
 
