@@ -69,6 +69,7 @@ GROUPS = {
         "studies": "Optimization studies",
         "resources": "Hardware limits",
         "observations": "Compare results",
+        "roofline": "Roofline, profiler & contracts",
         "contracts": "Transform contracts",
         "symbolic-groups": "Symbolic group checks",
         "inspect": "Schedule inspector",
@@ -95,6 +96,7 @@ GROUPS = {
         "storage-plans": "Storage plans",
         "implementation": "Target implementations",
         "streaming": "Streaming, derived",
+        "pipelines-and-quantization": "Pipelines & quantization",
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",

@@ -6,6 +6,107 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-19
+
+- **CI, caching, and schedule fixes** (#644):
+  - Made `MathPolicy` pickleable for build-cache serialization by replacing
+    unpickleable mapping wrappers cleanly on pickling.
+  - Restored classical `_coefficients` scattering handling in `Schedule`,
+    added OpenCL CPU fallback coverage in `loopty.migrate` verification, and
+    switched the version smoke test to read `pyproject.toml` dynamically.
+
+## [0.14.0] - 2026-12-18
+
+- **Roofline Navigator, empirical profiler, compiler feedback, and verified autotuner** (#639, #642, #643):
+  - Added pure-core `loopty.roofline` with 3-layer hardware-pipe roofline
+    analysis (`AlgorithmicLayer`, `ISAPipeLayer`, `ScheduledLayer`), Little's
+    Law latency/bandwidth/barrier modeling (`LittlesLawAnalysis`), and
+    polyhedral optimization discovery (`suggest_optimizations`).
+  - Added declarative CI performance contracts (`loopty.contracts`:
+    `assert_tiled`, `assert_vector_width`, `assert_isa`, `assert_zero_spills`,
+    `assert_max_barriers`, `assert_min_roofline_fraction`, `check_contracts`,
+    `enforce_contracts`).
+  - Added self-calibrating empirical profiler (`loopty.profiler`:
+    `calibrate_device`, `profile_kernel` with dtype-width ablation bottleneck
+    diagnosis) and real compiler feedback ingestion (`inspect_compiler_feedback`,
+    `parse_ptxas_output`, `parse_clang_rpass`).
+  - Added cost-model-pruned verified autotuning (`loopty.autotune`:
+    `AutotuneSpace`, `autotune`, `AutotuneResult`) with static `IllegalCast` /
+    `UnbuildableSchedule` rejection and roofline/plateau early stopping.
+  - Added `Schedule` Roofline Navigator forwarders (`Schedule.roofline`,
+    `Schedule.suggest_optimizations`, `Schedule.check_contracts`,
+    `Schedule.enforce_contracts`, `Schedule.profile`) and preserved `Fin[n]`
+    loop names on CPython 3.12.12+ `FOR_ITER_GEN` bytecode offsets.
+- **Gen-8 CUDA lowering & CUDA ergonomics** (#637, #641, #642):
+  - Added `vector_load_preamble` (128-bit `float4`/`uint4` loads),
+    `cp_async_preamble` (`sm_80+` `cp.async.cg.shared.global` double-buffer
+    helpers), fused WMMA attention preambles (`wmma_fused_attention_preamble`),
+    CUDA `exp2f` fast-math registration, float scalar marshaling,
+    `detect_cuda_arch()`, and decoupled CUDA partitioning from `pyopencl`.
+- **Declarative quantization, waterfall tiling, demand slicing, budget advisor, and composable blocks** (#636, #638, #640):
+  - Added `Schedule.quantize` / `loopty.quantize` mixed-precision block
+    quantization (`BlockQuant` for `Q8_0`, `Q4_0`, and zero-hsum per-row
+    `W7A8`) backed by ISL bijections and `dot_isa` non-overflow proofs.
+  - Added `Schedule.tile_waterfall` / `loopty.waterfall` decomposing arbitrary
+    dynamic trip counts into ISL-proved disjoint, exhaustive greedy strips.
+  - Added `Pipeline.prune_dead_slices` (ISL demand slicing with `SliceReport`),
+    `loopty.budget.fit_budget` / `Pipeline.fit_budget` hardware-budget advisor,
+    and composable `loopty.blocks` (`linear_block`, `residual_norm_block`,
+    `mlp_block`, `attention_block`, `encoder_stack`).
+- **Wasm k-batch GEMM fusion & core modularization** (#635, #641):
+  - Added auto-fused k-batch Wasm GEMM and the verified 12-layer FinBERT
+    Cloudflare Workers showcase (`examples/wasm_finbert_worker.py`).
+  - Extracted `loopty._schedule` submodules (`helpers`, `mma`, `private_axes`,
+    `transforms`) out of `schedule.py` (-3,465 LOC) and routed Wasm math
+    preambles/flags through `loopty.fast_math`.
+
+## [0.13.0] - 2026-12-18
+
+- **Gen-7 CUDA target, Split-K GQA/par-j, and FlashInfer benchmark harness** (#633, #634):
+  - Added direct `Schedule(..., target="cuda")` lowering with warp-shuffle
+    butterfly reductions (`__shfl_xor_sync`), checked WMMA tensor-core tiling
+    (`Schedule.mma_tile`, `loopty.cuda.wmma`), Split-K GQA/parallel-j lowering,
+    banded 2D FlashAttention-2, full OpenCL FP16 support, CPU `B_r=4` row-tile
+    blocking, and FlashInfer integration in `examples/bench_attention.py`.
+- **Whole-pipeline arena lowering, checked fusion, layout repacking, `dot_isa`, and shared `fast_math`** (#628, #629, #631):
+  - Added `loopty.pipeline` whole-pipeline arena lowering (`Pipeline`,
+    `Stage`, `LoopStage`, `ArenaPlan`, `emit_pipeline_c`, `compile_pipeline`,
+    `pipeline_from_program`), checked kernel fusion (`loopty.fusion`:
+    `fuse_kernels`, `fuse_chain`), and ISL-verified layout repacking with
+    sub-byte `UInt4`/`Int4` (`loopty.layout`: `RowBlockLayout`,
+    `TilePackLayout`, `QuantBlockLayout`).
+  - Added first-class widening dot-product ISA detection, `lanky`
+    range/non-overflow proofs, and multi-ISA lowering (`loopty.dot_isa`: Wasm
+    SIMD128/Relaxed-SIMD, x86 AVX2/AVX-VNNI/AVX-512 VNNI, ARM NEON, CUDA
+    `__dp4a`).
+  - Added shared exactness-driven `loopty.fast_math` (`MathPolicy`,
+    `c_compiler_flags`, `freestanding_math_preamble`, `fast_math_facts`) and
+    Wasm SIMD128/Relaxed-SIMD cost profiles in `loopty.cost_model`.
+- **Wasm Relaxed-SIMD Gen-3/4/5 & verified edge showcases** (#627, #630, #632):
+  - Added Relaxed-SIMD (`0x113` `i32x4.relaxed_dot_i8x16_i7x16_add_s`,
+    `f32x4.relaxed_madd`), 4-row packed dot lowering, single-call in-Wasm
+    `entry_glue`, Batch-4 prefill GEMMs, and the verified `all-MiniLM-L6-v2` +
+    Jev-API showcase (`examples/wasm_jev_decision.py`).
+
+## [0.12.0] - 2026-12-18
+
+- **WebAssembly + SIMD128 backend (`target="wasm"`)** (#622, #623, #625, #626):
+  - Added `loopty.wasm` (`compile_wasm`, `compile_wasm_module`, `emit_wasm_c`,
+    `WasmCompiled`, `WasmModule`) targeting standalone `wasm32-freestanding`
+    with SIMD128 (`i32x4.dot_i16x8_s`), Cloudflare Workers `CompiledWasm`
+    support, and the verified Edge-LLM showcase (`examples/wasm_edge_llm.py`,
+    `examples/bench_wasm_llm.py`, `docs/wasm.md`).
+- **9-frontend verified migration toolkit (`loopty.migrate`)** (#620, #621):
+  - Added automatic lifters and proof-backed `MigrationCertificate`
+    verification for Loopy, OpenCL C, CUDA C, NumPy, SciPy, JAX, Numba,
+    Cython, and Julia (`from_loopy`, `from_opencl`, `from_cuda`, `from_numpy`,
+    `from_scipy`, `from_jax`, `from_numba`, `from_cython`, `from_julia`,
+    `verify_migration`, `loopty migrate` CLI verb, `docs/migrate.md`).
+- **Gen-6 compiler upgrades, async H2D streaming, and GPU onboarding docs** (#618, #619, #624):
+  - Added `DoubleBufferedStream` / `stream_batches`, `tile_2d_local`,
+    warp-coalesced Split-K, 2D register tiling, CPU OpenMP SIMD, portable
+    OpenCL FP16, and the GPU onboarding guide (`docs/for-gpu-experts.md`).
+
 ## [0.11.0] - 2026-12-18
 
 - **Strict package-layer restoration (`loopty.tools`) & core slimming** (#608, #611):

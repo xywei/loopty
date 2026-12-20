@@ -1,9 +1,85 @@
-# The CUDA target (experimental)
+# The CUDA target
 
 For a side-by-side mapping of OpenCL and CUDA, see [GPU schedules and
-generated code](gpu.md). Both source inspection examples run on a CPU host.
+generated code](gpu.md). All source inspection, contract checks, and roofline
+analysis examples run offline on a CPU host.
 
-In the first example, neighboring workers swap numbers. CUDA calls each
+Loopty supports two complementary CUDA workflows:
+
+1. **Direct `Schedule(..., target="cuda")` lowering (v0.13+):** Schedule an
+   ordinary `@kernel` or `@program` for NVIDIA GPUs with automatic SM
+   detection (`detect_cuda_arch()`), warp-shuffle reductions, checked WMMA
+   tensor-core tiles (`Schedule.mma_tile`), 128-bit vector loads
+   (`vector_load_preamble`), `sm_80+` `cp.async` double-buffering helpers
+   (`cp_async_preamble`), and real `ptxas` register/spill inspection
+   (`inspect_compiler_feedback`).
+2. **Explicit `loopty.cuda.CudaTarget(arch)` + `@collective` calls:** Bind
+   custom C++/CuTe device functions (such as warp shuffles or Hopper
+   warpgroup MMAs) with checked thread-group, alignment, and layout contracts
+   on top of Loopy's CUDA code generator.
+
+## Direct `target="cuda"` schedules
+
+Pass `target="cuda"` (auto-detecting the active GPU's compute capability via
+`detect_cuda_arch()`, falling back to `"sm_80"` offline) or an explicit
+architecture string such as `target="cuda:sm_80"` or `target="cuda:sm_90a"`:
+
+```python
+import numpy as np
+from loopty import Arr, Schedule, dims, kernel, reduce_sum
+from loopty.cuda import detect_cuda_arch
+from loopty.executor import emit_code
+
+M, K, N = dims("M K N")
+
+@kernel
+def gemm(
+    A: Arr[M, K, np.float16],
+    B: Arr[K, N, np.float16],
+    C: Arr[M, N, np.float32],
+):
+    for m, n in C.dom:
+        C[m, n] = reduce_sum(A[m, k] * B[k, n] for k in A.dom[m])
+
+print("Detected CUDA arch:", detect_cuda_arch())
+sched = (
+    Schedule(gemm, target="cuda:sm_80")
+    .tile(gemm.m, gemm.n, 16, 16)
+    .tag({
+        gemm.n.outer: "g.0",
+        gemm.m.outer: "g.1",
+        gemm.n.inner: "l.0",
+        gemm.m.inner: "l.1",
+    })
+)
+cuda_src = emit_code(sched)
+```
+
+Key capabilities wired into `target="cuda"` schedules:
+
+- **Warp-shuffle reductions (`_loopty_shfl_xor`):** `Schedule.parallel_reduce`
+  and Split-K reductions lower warp-level butterfly reductions via
+  `__shfl_xor_sync(0xffffffffu, val, offset)` without extra shared-memory
+  round trips.
+- **Checked WMMA tensor-core lowering (`Schedule.mma_tile`):** Validates tile
+  dimensions `(m, n, k)`, operand/accumulator dtypes (`float16`/`bfloat16`
+  and `float32`), and SM architecture via `loopty.cuda.wmma.check_wmma_contract`
+  before emitting `nvcuda::wmma` helpers (`wmma_helper_preamble`,
+  `wmma_fused_attention_preamble`).
+- **128-bit vector loads & `cp.async` double-buffering:** `loopty.cuda`
+  provides aligned `float4`/`uint4` load helpers (`vector_load_preamble`) and
+  `sm_80+` `cp.async.cg.shared.global` / `commit_group` / `wait_group` helpers
+  (`cp_async_preamble`), emitted on demand by `CudaTarget`'s AST builder.
+- **Fast `exp2f` & `ptxas` feedback:** Under `realize(..., exactness="approx")`
+  or `MathPolicy(fast_transcendentals=True)`, `exp2` lowers to fast CUDA
+  `exp2f`. Use `inspect_compiler_feedback(sched, target="cuda")` (or
+  `parse_ptxas_output`) to read exact register counts, spill bytes, and shared
+  memory directly from `nvcc -Xptxas -v` — see [Roofline, profiler &
+  contracts](roofline.md).
+
+## Low-level `CudaTarget` and `@collective`
+
+In the first collective example, neighboring workers swap numbers. CUDA calls each
 worker a thread and groups 32 threads into a warp. Within a warp, a
 shuffle lets one thread read a value supplied by another. See the
 [worker diagram](glossary.md#workers) for how threads fit into a launch.
