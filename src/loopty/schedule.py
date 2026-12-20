@@ -3500,16 +3500,81 @@ def _privatized_reason(draft: _Draft) -> str | None:
                 "unroll it (unr) instead"
             )
         if vectorized and draft.target in _GPU_TARGETS and insn.reduction_inames():
+            from loopy.kernel.array import VectorArrayDimTag
             from loopy.symbolic import Reduction as LoopyReduction
             from loopy.symbolic import get_dependencies
 
-            from loopty.lower import walk
+            from loopty.lower import lower_opencl_vector_axes, walk
+
+            # On OpenCL, if lower_opencl_vector_axes promotes every array
+            # subscript referencing the vec iname inside the summand to
+            # VectorArrayDimTag, Loopy lowers the reduction directly into
+            # native vector registers (e.g. float4 / double2) without leaving
+            # the vec iname undeclared.
+            promoted_entry = None
+            if draft.target == "opencl":
+                promoted_unit = lower_opencl_vector_axes(draft.kernel)
+                if promoted_unit is not draft.kernel:
+                    promoted_entry = promoted_unit.default_entrypoint
+
+            def _vec_cleanly_promoted(vname: str, expr: Any) -> bool:
+                if promoted_entry is None:
+                    return False
+                prom_insn = promoted_entry.id_to_insn.get(insn.id)
+                if prom_insn is None:
+                    return False
+                vec_arrs = {
+                    a.name
+                    for a in (
+                        *promoted_entry.args,
+                        *promoted_entry.temporary_variables.values(),
+                    )
+                    if getattr(a, "dim_tags", None)
+                    and isinstance(a.dim_tags[-1], VectorArrayDimTag)
+                }
+                if not vec_arrs:
+                    return False
+                # Every reference to vname in the promoted summand must be the
+                # trailing vector-lane index of a VectorArrayDimTag array.
+                for pnode in walk(prom_insn.expression):
+                    if not isinstance(pnode, LoopyReduction):
+                        continue
+                    stack = [pnode.expr]
+                    while stack:
+                        cur = stack.pop()
+                        if isinstance(cur, prim.Variable):
+                            if cur.name == vname:
+                                return False
+                        elif isinstance(cur, prim.Subscript):
+                            agg = cur.aggregate
+                            idx = cur.index_tuple
+                            if (
+                                isinstance(agg, prim.Variable)
+                                and agg.name in vec_arrs
+                                and len(idx) >= 1
+                                and isinstance(idx[-1], prim.Variable)
+                                and idx[-1].name == vname
+                            ):
+                                stack.extend(idx[:-1])
+                            else:
+                                stack.append(agg)
+                                stack.extend(idx)
+                        elif hasattr(cur, "children"):
+                            stack.extend(cur.children)
+                        elif hasattr(cur, "parameters"):
+                            stack.extend(cur.parameters)
+                        elif hasattr(cur, "expr"):
+                            stack.append(cur.expr)
+                return True
 
             for node in walk(insn.expression):
                 if not isinstance(node, LoopyReduction):
                     continue
                 for name in vectorized:
-                    if name in get_dependencies(node.expr):
+                    if (
+                        name in get_dependencies(node.expr)
+                        and not _vec_cleanly_promoted(name, node.expr)
+                    ):
                         return (
                             f"the sum in {_instruction_text(draft, insn.id)} "
                             f"reads the vec loop {draft.show(name)} in its summand. "
@@ -13873,6 +13938,17 @@ class Schedule:
         other._history = (*self._history, f"assume({shown})")
         if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             other._refresh_scoped_buildability(f"assume({shown})", recipe)
+        if (
+            self._target == "opencl"
+            and other._unbuildable
+            and "reads the vec loop" in other._unbuildable
+        ):
+            if _privatized_reason(other._draft()) is None:
+                other._unbuildable = None
+                other._unbuildable_step = None
+                other._facts = tuple(
+                    f for f in other._facts if f.kind != "buildable"
+                )
         other._bind_exchange(unchanged_order_from=self)
         return other
 

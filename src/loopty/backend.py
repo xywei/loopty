@@ -863,8 +863,8 @@ def lower_vectorized_global_loads(
     ``vload4`` helper preamble. Works on either a :class:`~loopty.Schedule`
     or a Loopy ``TranslationUnit``.
     """
-    if width not in (4, 8):
-        raise ValueError(f"vector load width must be 4 or 8, got {width}")
+    if width not in (2, 4, 8):
+        raise ValueError(f"vector load width must be 2, 4, or 8, got {width}")
     is_sched = hasattr(sched_or_tunit, "_code")
     t_unit = sched_or_tunit._code if is_sched else sched_or_tunit
     eff_target = target or getattr(sched_or_tunit, "target", "cuda")
@@ -874,11 +874,22 @@ def lower_vectorized_global_loads(
         preamble = vector_load_preamble()
         new_unit = _attach_preamble(t_unit, preamble)
     elif eff_target == "opencl":
-        preamble = (
-            "03_loopty_ocl_vec_load",
-            "static inline float4 _loopty_ldg_f4(const __global float *p)\n"
-            "{ return vload4(0, p); }",
-        )
+        if width == 2:
+            preamble = (
+                "03_loopty_ocl_vec_load_d2",
+                "static inline double2 _loopty_ldg_d2(const __global double *p)\n"
+                "{ return vload2(0, p); }\n"
+                "static inline void _loopty_stg_d2(double2 v, __global double *p)\n"
+                "{ vstore2(v, 0, p); }",
+            )
+        else:
+            preamble = (
+                "03_loopty_ocl_vec_load",
+                "static inline float4 _loopty_ldg_f4(const __global float *p)\n"
+                "{ return vload4(0, p); }\n"
+                "static inline void _loopty_stg_f4(float4 v, __global float *p)\n"
+                "{ vstore4(v, 0, p); }",
+            )
         new_unit = _attach_preamble(t_unit, preamble)
     else:
         return sched_or_tunit

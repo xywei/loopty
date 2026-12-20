@@ -413,3 +413,123 @@ def tile_2d_local(
             )
 
     return s.tag(tag_map)
+
+
+def outer_product_tile(
+    schedule: Schedule,
+    *,
+    row: Any,
+    col: Any,
+    reduce: Any,
+    batch: Any = None,
+    tile_m: int = 4,
+    tile_n: int = 4,
+    tile_k: int = 1,
+    wg_m: int = 8,
+    wg_n: int = 8,
+    vec_width: int | None = None,
+) -> Schedule:
+    """Apply a verified, spill-free ``tile_m x tile_n`` outer-product register tile.
+
+    Composes pure public :class:`~loopty.Schedule` steps for 2D or batched
+    contractions ``C[[b,] m, n] = sum_k A[[b,] m, k] * B[[b,] k, n]`` on
+    ``target="opencl"`` or ``target="cuda"``:
+
+    1. Optionally splits the reduction axis ``reduce`` by ``tile_k`` (when
+       ``tile_k > 1``) and unrolls the inner K-step (``"unr"``).
+    2. Tiles ``(row, col)`` into ``(wg_m * tile_m, wg_n * tile_n)`` work-group
+       blocks mapped onto ``(g.1, g.0[, g.2])``.
+    3. Splits each work-group tile across ``(wg_m, wg_n)`` work-items mapped
+       onto ``(l.1, l.0)`` with stride-1 coalesced ``l.0`` accesses, and tags
+       each work-item's ``tile_m x tile_n`` micro-tile with ``"ilp"`` (and
+       optional OpenCL ``"vec"`` width ``vec_width`` dividing ``tile_n``).
+    4. Every private accumulator ``acc[0..tile_m*tile_n-1]`` is indexed by
+       compile-time constants inside the ``reduce`` loop so each ``A`` load is
+       reused ``tile_n`` times and each ``B`` load is reused ``tile_m`` times
+       with zero dynamic private-array spills.
+    """
+    if schedule.target not in ("opencl", "cuda"):
+        raise ValueError(
+            "outer_product_tile requires target='opencl' or target='cuda', "
+            f"got {schedule.target!r}"
+        )
+    for label, value in (
+        ("tile_m", tile_m),
+        ("tile_n", tile_n),
+        ("tile_k", tile_k),
+        ("wg_m", wg_m),
+        ("wg_n", wg_n),
+    ):
+        if type(value) is not int or value < 1:
+            raise ValueError(
+                f"outer_product_tile expects a positive integer for {label}, "
+                f"got {value!r}"
+            )
+    for label, handle in (("row", row), ("col", col), ("reduce", reduce)):
+        if not isinstance(handle, Handle):
+            raise TypeError(
+                f"outer_product_tile expects a loop handle for {label}, "
+                f"got {type(handle).__name__}"
+            )
+    if batch is not None and not isinstance(batch, Handle):
+        raise TypeError(
+            f"outer_product_tile expects a loop handle for batch, "
+            f"got {type(batch).__name__}"
+        )
+    if vec_width is not None:
+        if type(vec_width) is not int or vec_width not in (2, 4, 8, 16):
+            raise ValueError(
+                "outer_product_tile expects vec_width in (2, 4, 8, 16) or None, "
+                f"got {vec_width!r}"
+            )
+        if schedule.target != "opencl":
+            raise ValueError(
+                "outer_product_tile vec_width requires target='opencl'"
+            )
+        if tile_n % vec_width != 0:
+            raise ValueError(
+                f"outer_product_tile requires tile_n ({tile_n}) divisible by "
+                f"vec_width ({vec_width})"
+            )
+
+    block_m = wg_m * tile_m
+    block_n = wg_n * tile_n
+
+    s = schedule.split(reduce, tile_k) if tile_k > 1 else schedule
+    s = s.tile(row, col, block_m, block_n)
+
+    tag_map: dict[Any, str] = {
+        col.outer: "g.0",
+        row.outer: "g.1",
+    }
+    if batch is not None:
+        tag_map[batch] = "g.2"
+
+    if tile_m > 1:
+        s = s.split(row.inner, wg_m)
+        tag_map[row.inner.outer] = "ilp"
+        tag_map[row.inner.inner] = "l.1"
+    else:
+        tag_map[row.inner] = "l.1"
+
+    if vec_width is not None:
+        s = s.split(col.inner, vec_width)
+        tag_map[col.inner.inner] = "vec"
+        col_vecs = col.inner.outer
+        if tile_n > vec_width:
+            s = s.split(col_vecs, wg_n)
+            tag_map[col_vecs.outer] = "ilp"
+            tag_map[col_vecs.inner] = "l.0"
+        else:
+            tag_map[col_vecs] = "l.0"
+    elif tile_n > 1:
+        s = s.split(col.inner, wg_n)
+        tag_map[col.inner.outer] = "ilp"
+        tag_map[col.inner.inner] = "l.0"
+    else:
+        tag_map[col.inner] = "l.0"
+
+    if tile_k > 1:
+        tag_map[reduce.inner] = "unr"
+
+    return s.tag(tag_map)

@@ -1850,7 +1850,14 @@ class Compiled:
         effective_wait = _dedup_events(launch_wait)
         with declining(), naming_the_fix(lowering), _quiet_parameter_finder():
             if self._context is not None:
-                event, _out = executor(run_q, wait_for=effective_wait, **call)
+                from loopty.executor import _adapt_vectorized_opencl_call
+
+                adapted_call, _orig_shapes = _adapt_vectorized_opencl_call(
+                    base_kernel, call, sizes=sizes
+                )
+                event, _out = executor(
+                    run_q, wait_for=effective_wait, **adapted_call
+                )
                 if run_q is not q and q is not None and event is not None:
                     import pyopencl as cl
 
