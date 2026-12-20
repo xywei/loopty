@@ -635,7 +635,7 @@ def encoder_stack(
     """
     import numpy as np
 
-    from loopty.pipeline import BufferSpec, LoopStage, Pipeline, ScratchBuffer, Stage
+    from loopty.pipeline import BufferSpec, LoopStage, Pipeline, Stage
 
     if d_model <= 0 or d_ff <= 0:
         raise ValueError(f"d_model and d_ff must be positive, got ({d_model}, {d_ff})")
@@ -831,32 +831,6 @@ def encoder_stack(
         "H_out": BufferSpec("H_out", shape=(t_dim, d_model), dtype=np.float32),
     }
 
-    scratch: dict[str, ScratchBuffer] = {
-        "cur": ScratchBuffer("cur", shape=(t_dim, d_model), dtype=np.float32),
-        "mid_buf": ScratchBuffer("mid_buf", shape=(t_dim, d_model), dtype=np.float32),
-        "q_buf": ScratchBuffer("q_buf", shape=(t_dim, d_model), dtype=np.float32),
-        "k_buf": ScratchBuffer("k_buf", shape=(t_dim, d_model), dtype=np.float32),
-        "v_buf": ScratchBuffer("v_buf", shape=(t_dim, d_model), dtype=np.float32),
-        "scores_buf": ScratchBuffer(
-            "scores_buf", shape=(t_dim, t_dim), dtype=np.float32
-        ),
-        "probs_buf": ScratchBuffer(
-            "probs_buf", shape=(t_dim, t_dim), dtype=np.float32
-        ),
-        "sv_buf": ScratchBuffer("sv_buf", shape=(t_dim, d_model), dtype=np.float32),
-        "attn_out": ScratchBuffer("attn_out", shape=(t_dim, d_model), dtype=np.float32),
-        "ffn_hid": ScratchBuffer("ffn_hid", shape=(t_dim, d_ff), dtype=np.float32),
-        "ffn_act": ScratchBuffer("ffn_act", shape=(t_dim, d_ff), dtype=np.float32),
-        "ffn_out": ScratchBuffer("ffn_out", shape=(t_dim, d_model), dtype=np.float32),
-    }
-    if pre_norm:
-        scratch["norm_buf"] = ScratchBuffer(
-            "norm_buf", shape=(t_dim, d_model), dtype=np.float32
-        )
-        scratch["norm2_buf"] = ScratchBuffer(
-            "norm2_buf", shape=(t_dim, d_model), dtype=np.float32
-        )
-
     hints: dict[str, int] = {"D": d_model}
     if seq_len is not None:
         hints["T"] = int(seq_len)
@@ -868,7 +842,6 @@ def encoder_stack(
         stages,
         inputs=inputs,
         outputs=outputs,
-        scratch=scratch,
         alignment=alignment,
         size_hints=hints,
     )

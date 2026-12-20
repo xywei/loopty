@@ -29,7 +29,7 @@ from loopty.fast_math import c_compiler_flags
 from loopty.isl_reading import declining
 from loopty.lower import _CudaFastExp2, _RealExp2, lower_generic
 from loopty.math import exp, exp2
-from loopty.pipeline import BufferSpec, ScratchBuffer, _host_c_math_flags
+from loopty.pipeline import BufferSpec, _host_c_math_flags
 
 lp = pytest.importorskip("loopy")
 
@@ -209,10 +209,6 @@ def _make_softmax_pipeline(name: str = "softmax_pipe") -> Pipeline:
         ],
         inputs=[BufferSpec("x", ("M", "K"), np.float32)],
         outputs=[BufferSpec("out", ("M", "K"), np.float32)],
-        scratch=[
-            ScratchBuffer("m", ("M",), np.float32),
-            ScratchBuffer("e", ("M", "K"), np.float32),
-        ],
     )
 
 
@@ -338,18 +334,25 @@ def test_compile_pipeline_host_c_fast_math_preserves_inf_and_nan(
 def test_pipeline_modularization_and_facade_identity() -> None:
     import loopty._pipeline.arena as arena_mod
     import loopty._pipeline.protocol as protocol_mod
+    import loopty._pipeline.wasm_driver as wasm_driver_mod
     import loopty.pipeline as facade
 
-    # Clean subsystem split: all facade __all__ symbols come from protocol or arena
+    # Clean subsystem split: all facade __all__ symbols come from protocol,
+    # arena, or wasm_driver
     proto_all = set(protocol_mod.__all__)
     arena_all = set(arena_mod.__all__)
+    wasm_all = set(wasm_driver_mod.__all__)
     assert proto_all.isdisjoint(arena_all)
-    assert set(facade.__all__) == proto_all | arena_all
+    assert proto_all.isdisjoint(wasm_all)
+    assert arena_all.isdisjoint(wasm_all)
+    assert set(facade.__all__) == proto_all | arena_all | wasm_all
 
     for name in proto_all:
         assert getattr(facade, name) is getattr(protocol_mod, name)
     for name in arena_all:
         assert getattr(facade, name) is getattr(arena_mod, name)
+    for name in wasm_all:
+        assert getattr(facade, name) is getattr(wasm_driver_mod, name)
 
     # Private helpers imported by budget.py and internal callers remain re-exported
     for private_name in (

@@ -29,7 +29,7 @@ from loopty import (
     reduce_sum,
     residual_norm_block,
 )
-from loopty.pipeline import BufferSpec, ScratchBuffer, SliceRef
+from loopty.pipeline import BufferSpec, SliceRef
 
 T, D, D_OUT = Dim("T"), Dim("D"), Dim("D_OUT")
 
@@ -265,10 +265,6 @@ def test_prune_dead_slices_3_stage_exact_parity_and_isl_fact() -> None:
             "W": BufferSpec("W", shape=(6, 8), dtype=np.float32),
         },
         outputs={"H_out": BufferSpec("H_out", shape=("T", 6), dtype=np.float32)},
-        scratch={
-            "t1": ScratchBuffer("t1", shape=("T", 8), dtype=np.float32),
-            "t2": ScratchBuffer("t2", shape=("T", 8), dtype=np.float32),
-        },
         size_hints={"T": 16},
     )
 
@@ -396,10 +392,6 @@ def test_prune_dead_slices_narrows_entire_elementwise_loop_stage() -> None:
             "W": BufferSpec("W", shape=(3, 8, 8), dtype=np.float32),
         },
         outputs={"H_out": BufferSpec("H_out", shape=("T", 8), dtype=np.float32)},
-        scratch={
-            "cur": ScratchBuffer("cur", shape=("T", 8), dtype=np.float32),
-            "tmp": ScratchBuffer("tmp", shape=("T", 8), dtype=np.float32),
-        },
         size_hints={"T": 8},
     )
 
@@ -651,20 +643,6 @@ def test_standalone_block_helpers_compose_custom_pipeline() -> None:
             "w_head": BufferSpec("w_head", shape=(4, 8), dtype=np.float32),
         },
         outputs={"H_out": BufferSpec("H_out", shape=("T", 4), dtype=np.float32)},
-        scratch={
-            "h_norm": ScratchBuffer("h_norm", shape=("T", 8), dtype=np.float32),
-            "q": ScratchBuffer("q", shape=("T", 8), dtype=np.float32),
-            "k": ScratchBuffer("k", shape=("T", 8), dtype=np.float32),
-            "v": ScratchBuffer("v", shape=("T", 8), dtype=np.float32),
-            "sc": ScratchBuffer("sc", shape=("T", "T"), dtype=np.float32),
-            "pr": ScratchBuffer("pr", shape=("T", "T"), dtype=np.float32),
-            "sv": ScratchBuffer("sv", shape=("T", 8), dtype=np.float32),
-            "h_attn": ScratchBuffer("h_attn", shape=("T", 8), dtype=np.float32),
-            "up_buf": ScratchBuffer("up_buf", shape=("T", 16), dtype=np.float32),
-            "gate_buf": ScratchBuffer("gate_buf", shape=("T", 16), dtype=np.float32),
-            "act_buf": ScratchBuffer("act_buf", shape=("T", 16), dtype=np.float32),
-            "h_mlp": ScratchBuffer("h_mlp", shape=("T", 8), dtype=np.float32),
-        },
         size_hints={"T": 6},
     )
 

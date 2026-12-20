@@ -896,13 +896,17 @@ def plan_wasm_arena(
         )
         cursor = _align_up(offset + max(nbytes, 1), align)
 
-    # 4. Scratch slots packed via liveness-colored ArenaPlan.
-    scratch_base = _align_up(cursor, align)
+    # 4. Internal arena buffer slots packed via liveness-colored ArenaPlan.
+    max_scratch_align = align
+    for sspec in pipeline._scratch_specs.values():
+        if sspec.alignment is not None:
+            max_scratch_align = max(max_scratch_align, int(sspec.alignment))
+    scratch_base = _align_up(cursor, max_scratch_align)
     arena_plan: ArenaPlan = pipeline.plan_arena(
         sizes=merged_sizes, alignment=align
     )
     scratch_slots: list[WasmBufferSlot] = []
-    for name in pipeline.scratch_buffers:
+    for name in pipeline.internal_buffers:
         alloc = arena_plan.allocations[name]
         dt_name = _dtype_name(alloc.dtype if alloc.dtype is not None else "uint8")
         scratch_slots.append(

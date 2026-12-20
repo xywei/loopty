@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+import warnings
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -131,19 +132,57 @@ class SliceRef:
     offset: str | int = 0
 
 
+_SCRATCH_DEPRECATION_MSG = (
+    "`ScratchBuffer` and `Pipeline(..., scratch=...)` are deprecated; "
+    "internal buffers wired between stages are now inferred automatically "
+    "(use `buffers=` with `BufferSpec` only when explicit overrides are needed)."
+)
+
+
 @dataclass(frozen=True)
 class BufferSpec:
-    """Descriptor for an input or output argument of a :class:`Pipeline`."""
+    """Unified descriptor for an input, output, or internal ``Pipeline`` buffer."""
 
-    name: str
+    name: str = ""
     shape: tuple[Any, ...] = ()
     dtype: Any = None
     is_scalar: bool = False
+    nbytes: int | None = None
+    alignment: int | None = None
+    zero_init: bool = False
+
+    def __post_init__(self) -> None:
+        if self.alignment is not None:
+            if (
+                isinstance(self.alignment, bool)
+                or not isinstance(self.alignment, int)
+                or self.alignment <= 0
+                or (self.alignment & (self.alignment - 1)) != 0
+            ):
+                raise ValueError(
+                    "alignment must be a positive power of two, "
+                    f"got {self.alignment!r}"
+                )
+        if self.nbytes is not None:
+            if (
+                isinstance(self.nbytes, bool)
+                or not isinstance(self.nbytes, int)
+                or self.nbytes < 0
+            ):
+                raise ValueError(
+                    f"nbytes must be a non-negative integer, got {self.nbytes!r}"
+                )
 
 
 @dataclass(frozen=True)
 class ScratchBuffer:
-    """Descriptor for an intermediate scratch buffer packed into the arena."""
+    """Deprecated descriptor for an intermediate scratch buffer packed into the arena.
+
+    .. deprecated::
+        Internal buffers wired between stages are now inferred automatically.
+        Use ``buffers=`` with :class:`BufferSpec` only when explicit overrides
+        are needed.
+    """
 
     name: str
     shape: tuple[Any, ...] = ()
@@ -151,6 +190,23 @@ class ScratchBuffer:
     nbytes: int | None = None
     alignment: int | None = None
     zero_init: bool = False
+
+    def __init__(
+        self,
+        name: str,
+        shape: tuple[Any, ...] = (),
+        dtype: Any = None,
+        nbytes: int | None = None,
+        alignment: int | None = None,
+        zero_init: bool = False,
+    ) -> None:
+        warnings.warn(_SCRATCH_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "shape", shape)
+        object.__setattr__(self, "dtype", dtype)
+        object.__setattr__(self, "nbytes", nbytes)
+        object.__setattr__(self, "alignment", alignment)
+        object.__setattr__(self, "zero_init", zero_init)
 
 
 @dataclass(frozen=True)
@@ -404,17 +460,42 @@ def _stage_rw_params(term: Any) -> tuple[set[str], set[str]]:
     return reads, writes
 
 
+def _scratch_to_buffer_spec(spec: ScratchBuffer, name: str | None = None) -> BufferSpec:
+    """Convert a legacy :class:`ScratchBuffer` into a unified :class:`BufferSpec`."""
+    return BufferSpec(
+        name=name if name is not None else spec.name,
+        shape=tuple(spec.shape),
+        dtype=spec.dtype,
+        is_scalar=False,
+        nbytes=spec.nbytes,
+        alignment=spec.alignment,
+        zero_init=spec.zero_init,
+    )
+
+
 def _normalize_buffer_specs(
     raw: Any,
+    *,
+    allow_nbytes: bool = False,
 ) -> dict[str, BufferSpec]:
-    """Normalize user-supplied ``inputs`` or ``outputs`` into ``BufferSpec``s."""
+    """Normalize ``inputs``, ``outputs``, or ``buffers`` into ``BufferSpec``s."""
+    import numbers
+
     out: dict[str, BufferSpec] = {}
     if raw is None:
         return out
     if isinstance(raw, Mapping):
         for name, spec in raw.items():
             if isinstance(spec, BufferSpec):
-                out[name] = spec
+                out[name] = spec if spec.name == name else replace(spec, name=name)
+            elif isinstance(spec, ScratchBuffer):
+                out[name] = _scratch_to_buffer_spec(spec, name=name)
+            elif (
+                allow_nbytes
+                and isinstance(spec, numbers.Integral)
+                and not isinstance(spec, bool)
+            ):
+                out[name] = BufferSpec(name=name, nbytes=int(spec))
             elif isinstance(spec, tuple) and len(spec) == 2:
                 shape_raw, dtype = spec
                 shape = (
@@ -432,7 +513,13 @@ def _normalize_buffer_specs(
     if isinstance(raw, Sequence) and not isinstance(raw, str | bytes):
         for item in raw:
             if isinstance(item, BufferSpec):
+                if not item.name:
+                    raise ValueError(
+                        "BufferSpec passed in a sequence must specify a non-empty name"
+                    )
                 out[item.name] = item
+            elif isinstance(item, ScratchBuffer):
+                out[item.name] = _scratch_to_buffer_spec(item)
             elif isinstance(item, str):
                 out[item] = BufferSpec(name=item)
             else:
@@ -443,42 +530,59 @@ def _normalize_buffer_specs(
 
 def _normalize_scratch_specs(
     raw: Any,
-) -> dict[str, ScratchBuffer]:
-    """Normalize user-supplied ``scratch`` into :class:`ScratchBuffer`s."""
+) -> dict[str, BufferSpec]:
+    """Normalize legacy ``scratch`` specs into unified :class:`BufferSpec`s."""
+    return _normalize_buffer_specs(raw, allow_nbytes=True)
+
+
+def _is_concrete_dim(ax: Any) -> int | None:
+    """Return concrete integer extent if ``ax`` is an integer or digit string."""
     import numbers
 
-    out: dict[str, ScratchBuffer] = {}
-    if raw is None:
-        return out
-    if isinstance(raw, Mapping):
-        for name, spec in raw.items():
-            if isinstance(spec, ScratchBuffer):
-                out[name] = spec
-            elif isinstance(spec, numbers.Integral):
-                out[name] = ScratchBuffer(name=name, nbytes=int(spec))
-            elif isinstance(spec, tuple) and len(spec) == 2:
-                shape_raw, dtype = spec
-                shape = (
-                    tuple(shape_raw)
-                    if isinstance(shape_raw, tuple | list)
-                    else (shape_raw,)
-                )
-                out[name] = ScratchBuffer(name=name, shape=shape, dtype=dtype)
-            elif spec is None:
-                out[name] = ScratchBuffer(name=name)
-            else:
-                out[name] = ScratchBuffer(name=name, dtype=spec)
-        return out
-    if isinstance(raw, Sequence) and not isinstance(raw, str | bytes):
-        for item in raw:
-            if isinstance(item, ScratchBuffer):
-                out[item.name] = item
-            elif isinstance(item, str):
-                out[item] = ScratchBuffer(name=item)
-            else:
-                raise TypeError(f"unsupported scratch spec: {item!r}")
-        return out
-    raise TypeError(f"expected mapping or sequence of scratch specs, got {raw!r}")
+    if isinstance(ax, numbers.Integral) and not isinstance(ax, bool):
+        return int(ax)
+    if isinstance(ax, str):
+        s = ax.strip()
+        if s.isdigit():
+            return int(s)
+    return None
+
+
+def _subst_axis(ax: Any, stage_smap: Mapping[str, str]) -> Any:
+    """Substitute stage-local symbolic dimensions using ``stage_smap``."""
+    import numbers
+
+    if isinstance(ax, numbers.Integral) and not isinstance(ax, bool):
+        return int(ax)
+    if isinstance(ax, prim.Variable):
+        mapped = stage_smap.get(ax.name)
+        if mapped is None:
+            return ax
+        if mapped.isdigit():
+            return int(mapped)
+        if mapped.isidentifier():
+            return prim.Variable(mapped)
+        return mapped
+    if isinstance(ax, str):
+        s = ax.strip()
+        if s.isdigit():
+            return int(s)
+        mapped = stage_smap.get(s)
+        if mapped is None:
+            return ax
+        return int(mapped) if mapped.isdigit() else mapped
+    if stage_smap:
+        repl = {
+            k: (int(v) if v.isdigit() else prim.Variable(v))
+            for k, v in stage_smap.items()
+            if v.isdigit() or v.isidentifier()
+        }
+        if repl:
+            try:
+                return substitute(ax, repl)
+            except Exception:  # noqa: BLE001
+                pass
+    return ax
 
 
 @dataclass
@@ -515,10 +619,13 @@ class Pipeline:
         *,
         inputs: Any = (),
         outputs: Any = (),
+        buffers: Any = (),
         scratch: Any = (),
         alignment: int = 64,
         size_hints: Mapping[str, int] | None = None,
     ) -> None:
+        if scratch:
+            warnings.warn(_SCRATCH_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
         if not name.isidentifier():
             raise ValueError(f"pipeline name must be a valid identifier, got {name!r}")
         if alignment <= 0 or (alignment & (alignment - 1)) != 0:
@@ -536,7 +643,27 @@ class Pipeline:
 
         self._input_specs = _normalize_buffer_specs(inputs)
         self._output_specs = _normalize_buffer_specs(outputs)
-        self._scratch_specs = _normalize_scratch_specs(scratch)
+        explicit_buffers = _normalize_buffer_specs(buffers, allow_nbytes=True)
+        legacy_scratch = _normalize_scratch_specs(scratch)
+
+        overlap_bs = set(explicit_buffers) & set(legacy_scratch)
+        if overlap_bs:
+            raise ValueError(
+                f"internal buffer(s) {sorted(overlap_bs)} specified in both "
+                "buffers= and scratch="
+            )
+        io_overlap = set(explicit_buffers) & (
+            set(self._input_specs) | set(self._output_specs)
+        )
+        if io_overlap:
+            raise ValueError(
+                f"buffer(s) {sorted(io_overlap)} are already declared in "
+                "inputs=/outputs=; use buffers= only for internal arena buffers"
+            )
+        self._scratch_specs: dict[str, BufferSpec] = {
+            **legacy_scratch,
+            **explicit_buffers,
+        }
 
         self._flat_stages: list[_FlatStage] = []
         self._loop_spans: dict[int, tuple[int, int]] = {}
@@ -550,7 +677,7 @@ class Pipeline:
         self._analyze()
 
     def _analyze(self) -> None:
-        """Flatten stages, unify buffer types/shapes/sizes, and discover scratch."""
+        """Flatten stages, infer internal buffers, and unify dtypes/shapes/sizes."""
         from loopty.term import ArrType
 
         def flatten(
@@ -616,36 +743,35 @@ class Pipeline:
 
         flatten(self.stages, ())
 
+        dtype_source: dict[str, str] = {}
+        shape_source: dict[str, str] = {}
+
         # Seed dtypes and shapes from explicit specs first
-        for spec_map in (self._input_specs, self._output_specs):
+        for role_label, spec_map in (
+            ("inputs", self._input_specs),
+            ("outputs", self._output_specs),
+            ("buffers", self._scratch_specs),
+        ):
             for name, spec in spec_map.items():
                 if spec.dtype is not None:
                     self._buffer_dtypes[name] = _resolve_numpy_dtype(spec.dtype)
+                    dtype_source[name] = f"{role_label} spec"
                 if spec.shape:
                     self._buffer_shapes[name] = tuple(spec.shape)
-                if spec.is_scalar:
+                    shape_source[name] = f"{role_label} spec"
+                if role_label == "buffers":
+                    self._buffer_is_scalar[name] = False
+                elif spec.is_scalar:
                     self._buffer_is_scalar[name] = True
-        for name, sspec in self._scratch_specs.items():
-            if sspec.dtype is not None:
-                self._buffer_dtypes[name] = _resolve_numpy_dtype(sspec.dtype)
-            if sspec.shape:
-                self._buffer_shapes[name] = tuple(sspec.shape)
-            self._buffer_is_scalar[name] = False
 
-        # Infer shapes, dtypes, and unified size parameters from stage terms
-        canonical_sizes: list[str] = []
-
-        def register_size(sname: str) -> None:
-            if sname not in canonical_sizes:
-                canonical_sizes.append(sname)
-
+        # Pass 1: discover internal buffers, infer & validate dtypes, classify scalars
         for flat in self._flat_stages:
             term = flat.term
-            stage_smap: dict[str, str] = {}
+            stage_label = flat.stage.name or term.name
             loop_vars = {lp.var for lp in flat.loop_stack}
             for pname, ptype in term.params:
                 binding = flat.resolved_args[pname]
-                target, off, lit = _binding_target(binding)
+                target, _off, lit = _binding_target(binding)
                 if target is None and lit is not None:
                     continue
                 assert target is not None
@@ -653,47 +779,30 @@ class Pipeline:
                     continue
                 if isinstance(ptype, ArrType):
                     dt = _resolve_numpy_dtype(ptype.dtype)
-                    self._buffer_dtypes.setdefault(target, dt)
+                    if target in self._buffer_dtypes:
+                        if self._buffer_dtypes[target] != dt:
+                            raise ValueError(
+                                f"dtype mismatch for buffer {target!r}: "
+                                f"{self._buffer_dtypes[target]} "
+                                f"(from {dtype_source.get(target, 'spec')}) vs "
+                                f"{dt} (from stage {stage_label!r} param {pname!r})"
+                            )
+                    else:
+                        self._buffer_dtypes[target] = dt
+                        dtype_source[target] = (
+                            f"stage {stage_label!r} param {pname!r}"
+                        )
                     self._buffer_is_scalar[target] = False
-                    # Auto-classify any unnamed intermediate buffer as scratch
+                    # Auto-discover any internal buffer not in inputs/outputs
                     if (
                         target not in self._input_specs
                         and target not in self._output_specs
                         and target not in self._scratch_specs
                     ):
-                        self._scratch_specs[target] = ScratchBuffer(
+                        self._scratch_specs[target] = BufferSpec(
                             name=target,
-                            shape=tuple(ptype.axes),
                             dtype=dt,
                         )
-                    # Unify symbolic sizes via shared buffer shapes
-                    if off is None:
-                        if target not in self._buffer_shapes and ptype.axes:
-                            self._buffer_shapes[target] = tuple(ptype.axes)
-                            for ax in ptype.axes:
-                                if isinstance(ax, prim.Variable):
-                                    register_size(ax.name)
-                        elif target in self._buffer_shapes and ptype.axes:
-                            existing_shape = self._buffer_shapes[target]
-                            if len(existing_shape) == len(ptype.axes):
-                                for ex_ax, st_ax in zip(
-                                    existing_shape, ptype.axes, strict=True
-                                ):
-                                    if not isinstance(st_ax, prim.Variable):
-                                        continue
-                                    if isinstance(ex_ax, prim.Variable):
-                                        stage_smap.setdefault(
-                                            st_ax.name, ex_ax.name
-                                        )
-                                        register_size(ex_ax.name)
-                                    elif isinstance(ex_ax, int):
-                                        stage_smap.setdefault(
-                                            st_ax.name, str(ex_ax)
-                                        )
-                                    elif isinstance(ex_ax, str):
-                                        stage_smap.setdefault(st_ax.name, ex_ax)
-                                        if ex_ax.isidentifier():
-                                            register_size(ex_ax)
                 else:
                     dt = _resolve_numpy_dtype(ptype)
                     self._buffer_dtypes.setdefault(target, dt)
@@ -704,27 +813,195 @@ class Pipeline:
                             name=target, dtype=dt, is_scalar=True
                         )
 
+        # Pass 2: fixed-point shape & symbolic-size unification across all stages
+        stage_smaps: dict[int, dict[str, str]] = {
+            flat.index: {} for flat in self._flat_stages
+        }
+        max_iters = max(4, len(self._flat_stages) * 2 + 2)
+        for _ in range(max_iters):
+            changed = False
+            for flat in self._flat_stages:
+                term = flat.term
+                stage_label = flat.stage.name or term.name
+                stage_smap = stage_smaps[flat.index]
+                loop_vars = {lp.var for lp in flat.loop_stack}
+
+                # 2a. Pull dim constraints from known buffer shapes into stage_smap
+                for pname, ptype in term.params:
+                    if not isinstance(ptype, ArrType) or not ptype.axes:
+                        continue
+                    binding = flat.resolved_args[pname]
+                    target, off, lit = _binding_target(binding)
+                    if target is None or target in loop_vars:
+                        continue
+                    if target not in self._buffer_shapes:
+                        continue
+                    existing_shape = self._buffer_shapes[target]
+                    if off is None:
+                        if len(existing_shape) != len(ptype.axes):
+                            raise ValueError(
+                                f"incompatible shape rank for buffer {target!r}: "
+                                f"{existing_shape!r} "
+                                f"(from {shape_source.get(target, 'spec')}) vs "
+                                f"{tuple(ptype.axes)!r} "
+                                f"(from stage {stage_label!r} param {pname!r})"
+                            )
+                        aligned_existing: tuple[Any, ...] | None = existing_shape
+                    elif len(existing_shape) > len(ptype.axes):
+                        # Stacked higher-rank buffer sliced along leading axis/axes
+                        aligned_existing = existing_shape[-len(ptype.axes) :]
+                    else:
+                        aligned_existing = None
+
+                    if aligned_existing is None:
+                        continue
+
+                    for ex_ax, st_ax in zip(
+                        aligned_existing, ptype.axes, strict=True
+                    ):
+                        ex_c = _is_concrete_dim(ex_ax)
+                        st_c = _is_concrete_dim(st_ax)
+                        if ex_c is not None and st_c is not None:
+                            if ex_c != st_c:
+                                raise ValueError(
+                                    f"incompatible shape for buffer {target!r}: "
+                                    f"{existing_shape!r} "
+                                    f"(from {shape_source.get(target, 'spec')}) vs "
+                                    f"{tuple(ptype.axes)!r} "
+                                    f"(from stage {stage_label!r} param {pname!r})"
+                                )
+                            continue
+                        if not isinstance(st_ax, prim.Variable):
+                            continue
+                        cand: str | None = None
+                        if ex_c is not None:
+                            cand = str(ex_c)
+                        elif isinstance(ex_ax, prim.Variable):
+                            cand = ex_ax.name
+                        elif isinstance(ex_ax, str):
+                            cand = ex_ax.strip()
+                        if cand is None:
+                            continue
+                        prev = stage_smap.get(st_ax.name)
+                        if prev is None:
+                            stage_smap[st_ax.name] = cand
+                            changed = True
+                        elif prev.isdigit() and cand.isdigit():
+                            if int(prev) != int(cand):
+                                raise ValueError(
+                                    f"incompatible shape for buffer {target!r}: "
+                                    f"dimension {st_ax.name!r} resolves to both "
+                                    f"{prev} and {cand} in stage {stage_label!r} "
+                                    f"param {pname!r}"
+                                )
+                        elif not prev.isdigit() and cand.isdigit():
+                            stage_smap[st_ax.name] = cand
+                            changed = True
+
+                # 2b. Propagate resolved stage_smap to infer/refine buffer shapes
+                for pname, ptype in term.params:
+                    if not isinstance(ptype, ArrType) or not ptype.axes:
+                        continue
+                    binding = flat.resolved_args[pname]
+                    target, off, lit = _binding_target(binding)
+                    if target is None or target in loop_vars or off is not None:
+                        continue
+                    inferred_shape = tuple(
+                        _subst_axis(ax, stage_smap) for ax in ptype.axes
+                    )
+                    if target not in self._buffer_shapes:
+                        self._buffer_shapes[target] = inferred_shape
+                        shape_source[target] = (
+                            f"stage {stage_label!r} param {pname!r}"
+                        )
+                        changed = True
+                    else:
+                        existing_shape = self._buffer_shapes[target]
+                        if len(existing_shape) != len(inferred_shape):
+                            raise ValueError(
+                                f"incompatible shape rank for buffer {target!r}: "
+                                f"{existing_shape!r} "
+                                f"(from {shape_source.get(target, 'spec')}) vs "
+                                f"{inferred_shape!r} "
+                                f"(from stage {stage_label!r} param {pname!r})"
+                            )
+                        refined: list[Any] = []
+                        did_refine = False
+                        for ex_ax, inf_ax in zip(
+                            existing_shape, inferred_shape, strict=True
+                        ):
+                            ex_c = _is_concrete_dim(ex_ax)
+                            inf_c = _is_concrete_dim(inf_ax)
+                            if ex_c is not None and inf_c is not None:
+                                if ex_c != inf_c:
+                                    raise ValueError(
+                                        f"incompatible shape for buffer {target!r}: "
+                                        f"{existing_shape!r} "
+                                        f"(from {shape_source.get(target, 'spec')}) vs "
+                                        f"{inferred_shape!r} "
+                                        f"(from stage {stage_label!r} param {pname!r})"
+                                    )
+                                refined.append(ex_ax)
+                            elif ex_c is None and inf_c is not None:
+                                refined.append(inf_c)
+                                did_refine = True
+                            else:
+                                refined.append(ex_ax)
+                        if did_refine:
+                            self._buffer_shapes[target] = tuple(refined)
+                            changed = True
+            if not changed:
+                break
+
+        # Pass 3: register canonical size parameters deterministically
+        canonical_sizes: list[str] = []
+
+        def register_size(sname: str) -> None:
+            if sname not in canonical_sizes:
+                canonical_sizes.append(sname)
+
+        for flat in self._flat_stages:
+            term = flat.term
+            stage_smap = stage_smaps[flat.index]
+            loop_vars = {lp.var for lp in flat.loop_stack}
+            for pname, ptype in term.params:
+                if not isinstance(ptype, ArrType):
+                    continue
+                binding = flat.resolved_args[pname]
+                target, off, lit = _binding_target(binding)
+                if target is None or target in loop_vars or off is not None:
+                    continue
+                if target in self._buffer_shapes:
+                    for ax in self._buffer_shapes[target]:
+                        if isinstance(ax, prim.Variable):
+                            register_size(ax.name)
+                        elif isinstance(ax, str) and ax.strip().isidentifier():
+                            register_size(ax.strip())
             for sname in term.sizes:
                 if sname not in stage_smap:
                     stage_smap[sname] = sname
                     register_size(sname)
+                else:
+                    mapped = stage_smap[sname]
+                    if mapped.isidentifier():
+                        register_size(mapped)
             self._stage_size_maps[flat.index] = stage_smap
 
-        # Also include loop count parameters as size parameters (int64)
         self._size_params = canonical_sizes
 
-        # Backfill scratch shapes/dtypes into _scratch_specs
+        # Backfill inferred shapes/dtypes into _scratch_specs as unified BufferSpecs
         for name, sspec in list(self._scratch_specs.items()):
-            shape = sspec.shape or self._buffer_shapes.get(name, ())
+            shape = self._buffer_shapes.get(name, sspec.shape) or sspec.shape
             dtype = (
                 _resolve_numpy_dtype(sspec.dtype)
                 if sspec.dtype is not None
                 else self._buffer_dtypes.get(name)
             )
-            self._scratch_specs[name] = ScratchBuffer(
+            self._scratch_specs[name] = BufferSpec(
                 name=name,
                 shape=shape,
                 dtype=dtype,
+                is_scalar=False,
                 nbytes=sspec.nbytes,
                 alignment=sspec.alignment,
                 zero_init=sspec.zero_init,
@@ -739,8 +1016,42 @@ class Pipeline:
         return tuple(self._output_specs.keys())
 
     @property
-    def scratch_buffers(self) -> tuple[str, ...]:
+    def internal_buffers(self) -> tuple[str, ...]:
+        """Names of internal arena buffers (auto-inferred and explicit)."""
         return tuple(self._scratch_specs.keys())
+
+    @property
+    def scratch_buffers(self) -> tuple[str, ...]:
+        """Alias for :attr:`internal_buffers`."""
+        return tuple(self._scratch_specs.keys())
+
+    @property
+    def buffer_specs(self) -> dict[str, BufferSpec]:
+        """Unified mapping of all pipeline buffers (inputs, outputs, internal)."""
+        out: dict[str, BufferSpec] = {}
+        for name, spec in self._input_specs.items():
+            out[name] = BufferSpec(
+                name=name,
+                shape=self._buffer_shapes.get(name, spec.shape),
+                dtype=self._buffer_dtypes.get(name, spec.dtype),
+                is_scalar=self._buffer_is_scalar.get(name, spec.is_scalar),
+                nbytes=spec.nbytes,
+                alignment=spec.alignment,
+                zero_init=spec.zero_init,
+            )
+        for name, spec in self._output_specs.items():
+            out[name] = BufferSpec(
+                name=name,
+                shape=self._buffer_shapes.get(name, spec.shape),
+                dtype=self._buffer_dtypes.get(name, spec.dtype),
+                is_scalar=self._buffer_is_scalar.get(name, spec.is_scalar),
+                nbytes=spec.nbytes,
+                alignment=spec.alignment,
+                zero_init=spec.zero_init,
+            )
+        for name, spec in self._scratch_specs.items():
+            out[name] = spec
+        return out
 
     @property
     def stage_count(self) -> int:
@@ -830,17 +1141,17 @@ class Pipeline:
         return intervals
 
     def _scratch_nbytes(
-        self, spec: ScratchBuffer, sizes: Mapping[str, int]
+        self, spec: BufferSpec, sizes: Mapping[str, int]
     ) -> tuple[int, tuple[int, ...]]:
-        """Evaluate concrete byte size and shape for a scratch buffer."""
+        """Evaluate concrete byte size and shape for an internal buffer."""
         if spec.nbytes is not None:
             return int(spec.nbytes), ()
         if not spec.shape:
             raise ValueError(
-                f"scratch buffer {spec.name!r} has neither nbytes nor shape"
+                f"internal buffer {spec.name!r} has neither nbytes nor shape"
             )
         if spec.dtype is None:
-            raise ValueError(f"scratch buffer {spec.name!r} has unknown dtype")
+            raise ValueError(f"internal buffer {spec.name!r} has unknown dtype")
         dt = _resolve_numpy_dtype(spec.dtype)
         dims_concrete = tuple(_eval_dim_expr(ax, sizes) for ax in spec.shape)
         numel = 1
@@ -848,13 +1159,13 @@ class Pipeline:
             numel *= d
         return numel * int(dt.itemsize), dims_concrete
 
-    def _scratch_nbytes_c(self, spec: ScratchBuffer) -> str:
+    def _scratch_nbytes_c(self, spec: BufferSpec) -> str:
         """Return a C99 ``size_t`` expression for the byte size of ``spec``."""
         if spec.nbytes is not None:
             return f"((size_t){int(spec.nbytes)}ULL)"
         if not spec.shape or spec.dtype is None:
             raise ValueError(
-                f"scratch buffer {spec.name!r} needs shape+dtype or nbytes"
+                f"internal buffer {spec.name!r} needs shape+dtype or nbytes"
             )
         dt = _resolve_numpy_dtype(spec.dtype)
         factors = [
@@ -871,7 +1182,7 @@ class Pipeline:
     ) -> ArenaPlan:
         """Run greedy interval-graph coloring & aligned offset packing.
 
-        Packs all scratch buffers into a single flat ``uint8_t`` byte arena so
+        Packs all internal buffers into a single flat ``uint8_t`` byte arena so
         that buffers with non-overlapping liveness intervals reuse the same
         memory offsets. Formally verifies pairwise disjointness for every live
         pair via :meth:`ArenaPlan.verify_disjoint`.
@@ -882,8 +1193,8 @@ class Pipeline:
         merged_sizes = {**self.size_hints, **(sizes or {})}
         intervals = self.liveness_intervals()
 
-        # Evaluate sizes for every scratch buffer
-        entries: list[tuple[str, int, int, int, int, tuple[int, ...], Any]] = []
+        # Evaluate sizes for every internal buffer
+        entries: list[tuple[str, int, int, int, int, int, tuple[int, ...], Any]] = []
         naive_bytes = 0
         for name, spec in self._scratch_specs.items():
             nbytes, concrete_shape = self._scratch_nbytes(spec, merged_sizes)
@@ -892,7 +1203,16 @@ class Pipeline:
             naive_bytes += aligned_nbytes
             fw, lr = intervals[name]
             entries.append(
-                (name, fw, lr, nbytes, aligned_nbytes, concrete_shape, spec.dtype)
+                (
+                    name,
+                    fw,
+                    lr,
+                    nbytes,
+                    aligned_nbytes,
+                    buf_align,
+                    concrete_shape,
+                    spec.dtype,
+                )
             )
 
         # Sort by (first_write, -aligned_nbytes, name) for tight interval packing
@@ -902,7 +1222,7 @@ class Pipeline:
         allocs: dict[str, ArenaAllocation] = {}
         arena_bytes = 0
 
-        for name, fw, lr, nbytes, aligned_nbytes, shape, dtype in entries:
+        for name, fw, lr, nbytes, aligned_nbytes, buf_align, shape, dtype in entries:
             active = [
                 other
                 for other in allocs.values()
@@ -924,7 +1244,7 @@ class Pipeline:
                 if candidate + aligned_nbytes <= start_b:
                     break
                 if candidate < end_b:
-                    candidate = _align_up_bytes(end_b, align)
+                    candidate = _align_up_bytes(end_b, buf_align)
 
             allocs[name] = ArenaAllocation(
                 name=name,
@@ -1850,9 +2170,9 @@ def pipeline_from_program(
                 is_scalar=True,
             )
 
-    scratch: dict[str, ScratchBuffer] = {}
+    buffers: dict[str, BufferSpec] = {}
     for tname, ttype in temp_types.items():
-        scratch[tname] = ScratchBuffer(
+        buffers[tname] = BufferSpec(
             name=tname,
             shape=tuple(ttype.axes),
             dtype=_resolve_numpy_dtype(ttype.dtype),
@@ -1864,7 +2184,7 @@ def pipeline_from_program(
         stages,
         inputs=inputs,
         outputs=outputs,
-        scratch=scratch,
+        buffers=buffers,
         alignment=alignment,
         size_hints=size_hints,
     )
@@ -2864,13 +3184,13 @@ def _prune_dead_slices(
 
     new_stages, _final_demands = _walk_seq(pipeline.stages, demands)
 
-    # Preserve input, output, and scratch declarations on the sliced pipeline
+    # Preserve input, output, and internal buffer declarations on the sliced pipeline
     pruned_pipeline = Pipeline(
         f"{pipeline.name}_sliced",
         new_stages,
         inputs=dict(pipeline._input_specs),
         outputs=dict(pipeline._output_specs),
-        scratch=dict(pipeline._scratch_specs),
+        buffers=dict(pipeline._scratch_specs),
         alignment=pipeline.alignment,
         size_hints=dict(hints),
     )

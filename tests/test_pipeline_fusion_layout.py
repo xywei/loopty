@@ -145,7 +145,6 @@ def test_pipeline_4_stage_arena_coloring_and_single_entrypoint_c() -> None:
         ],
         inputs=["x", "a", "b", "w"],
         outputs=["out"],
-        scratch=["t1", "t2", "t3"],
         alignment=64,
         size_hints={"n": 128},
     )
@@ -233,7 +232,6 @@ def test_pipeline_symbolic_sizes_and_multi_layer_loop_stage() -> None:
         ],
         inputs=["x", "weights", "biases"],
         outputs=["out"],
-        scratch=["cur", "tmp"],
     )
 
     c_src = emit_pipeline_c(pipe, target="c")
@@ -300,7 +298,6 @@ def test_pipeline_live_wasm_execution() -> None:
         ],
         inputs=["x", "a", "b"],
         outputs=["out"],
-        scratch=["t1"],
         size_hints={"n": 32},
     )
     compiled = compile_pipeline(pipe, target="wasm")
