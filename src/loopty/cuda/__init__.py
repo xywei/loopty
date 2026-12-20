@@ -48,6 +48,10 @@ _NAMES = {
     "supports_wgmma_arch": "loopty.cuda.tma_wgmma",
     "emit_fa3_wgmma_cuda": "loopty.cuda.tma_wgmma",
     "emit_decode_fp16_gqa_cuda": "loopty.cuda.decode_fp16",
+    "CompiledCudaKernel": "loopty.cuda.launcher",
+    "PtxasStats": "loopty.cuda.launcher",
+    "compile_emitted_cuda": "loopty.cuda.launcher",
+    "parse_cubin_ptxas_stats": "loopty.cuda.launcher",
 }
 
 __all__ = list(_NAMES)

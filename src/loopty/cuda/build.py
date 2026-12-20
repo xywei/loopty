@@ -153,11 +153,8 @@ def _select_host_compiler(nvcc_path: str) -> tuple[str, tuple[str, ...]]:
     ccbin = host_compiler()
     gcc_major = _gcc_major_version(ccbin)
     nvcc_major = _nvcc_major_version(nvcc_path)
-    if (
-        gcc_major is not None
-        and gcc_major > 15
-        and (nvcc_major is None or nvcc_major >= 13)
-    ):
+    max_gcc = 14 if (nvcc_major is not None and nvcc_major <= 12) else 15
+    if gcc_major is not None and gcc_major > max_gcc:
         return ccbin, ("-allow-unsupported-compiler",)
     return ccbin, ()
 
@@ -263,11 +260,21 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
         log = done.stdout + done.stderr
         if done.returncode != 0:
             raise RuntimeError(f"nvcc failed (exit {done.returncode}):\n{log}")
-        sass = subprocess.run(
-            [str(Path(nvcc_path).with_name("cuobjdump")), "-sass",
-             str(staging / "kernel.cubin")],
-            check=True, capture_output=True, text=True,
-        ).stdout
+        cuobjdump_cand = Path(nvcc_path).with_name("cuobjdump")
+        cuobjdump_bin = (
+            str(cuobjdump_cand)
+            if cuobjdump_cand.is_file()
+            else shutil.which("cuobjdump")
+        )
+        if cuobjdump_bin is not None:
+            sass = subprocess.run(
+                [cuobjdump_bin, "-sass", str(staging / "kernel.cubin")],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        else:
+            sass = ""
         cubin = (staging / "kernel.cubin").read_bytes()
         final = root / name if root is not None else None
         command = tuple(part.replace(str(staging), str(final or staging))

@@ -116,6 +116,9 @@ class WMMATileSpec:
     dtype: str
     arch: str
     trans_b: bool = False
+    level: str = "wmma"
+    warps: int | None = None
+    stages: int = 2
 
 
 def _wmma_fp64_helper_preamble(*, trans_b: bool = False) -> tuple[str, str]:

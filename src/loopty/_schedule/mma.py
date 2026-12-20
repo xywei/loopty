@@ -24,14 +24,28 @@ def apply_mma_tile(
     k: int | None = None,
     dtype: Any = "float16",
     trans_b: bool = False,
+    level: str = "wmma",
+    warps: int | None = None,
+    stages: int = 2,
 ) -> Any:
-    """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores."""
+    """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores.
+
+    Supports three Tensor-Core lowering levels:
+
+    * ``"wmma"`` (default): Warp-level ``nvcuda::wmma`` (``16x16x16`` FP16/BF16,
+      ``8x8x4`` FP64).
+    * ``"mma_sync"``: Multi-warp PTX ``mma.sync.aligned`` (``m16n8k16``
+      FP16/BF16 or ``m8n8k4`` FP64 on ``sm_80+``).
+    * ``"wgmma"``: Hopper ``sm_90a`` warpgroup ``wgmma.mma_async.sync.aligned``
+      (``m64n64k16`` FP16/BF16 with verified ``mbarrier`` circular ring).
+    """
     from loopty._schedule.helpers import IllegalCast, _call_text, _called_at
     from loopty.cuda.wmma import (
         WMMA_DEFAULT_SHAPE,
         WMMATileSpec,
         check_wmma_contract,
         normalize_wmma_dtype,
+        parse_cuda_sm,
         wmma_function_name,
         wmma_helper_preamble,
     )
@@ -39,18 +53,43 @@ def apply_mma_tile(
     from loopty.storage import UnsupportedStoragePlan
     from loopty.term import Reduction
 
+    if level not in ("wmma", "mma_sync", "wgmma"):
+        raise ValueError(
+            f"mma_tile level must be 'wmma', 'mma_sync', or 'wgmma', got {level!r}"
+        )
+    if type(stages) is not int or stages not in (2, 3):
+        raise ValueError(f"mma_tile stages must be 2 or 3, got {stages!r}")
+    if warps is not None and (type(warps) is not int or warps not in (1, 4, 8)):
+        raise ValueError(
+            f"mma_tile warps must be None or one of (1, 4, 8), got {warps!r}"
+        )
+
     norm_dtype = normalize_wmma_dtype(dtype)
-    def_m, def_n, def_k = WMMA_DEFAULT_SHAPE.get(norm_dtype, (16, 16, 16))
+    if level == "wgmma":
+        def_m, def_n, def_k = (64, 64, 16)
+    elif level == "mma_sync":
+        def_m, def_n, def_k = (8, 8, 4) if norm_dtype == "float64" else (16, 8, 16)
+    else:
+        def_m, def_n, def_k = WMMA_DEFAULT_SHAPE.get(norm_dtype, (16, 16, 16))
     m_val = def_m if m is None else int(m)
     n_val = def_n if n is None else int(n)
     k_val = def_k if k is None else int(k)
     m, n, k = m_val, n_val, k_val
 
-    recipe = (
-        "mma_tile",
-        (handle,),
-        {"m": m, "n": n, "k": k, "dtype": norm_dtype, "trans_b": trans_b},
-    )
+    recipe_kw: dict[str, Any] = {
+        "m": m,
+        "n": n,
+        "k": k,
+        "dtype": norm_dtype,
+        "trans_b": trans_b,
+    }
+    if level != "wmma":
+        recipe_kw["level"] = level
+    if warps is not None:
+        recipe_kw["warps"] = warps
+    if stages != 2:
+        recipe_kw["stages"] = stages
+    recipe = ("mma_tile", (handle,), recipe_kw)
     text = _call_text(recipe)
     if schedule._target != "cuda":
         raise UnsupportedStoragePlan(
@@ -108,18 +147,81 @@ def apply_mma_tile(
     if acc_dtype is None and out_arr_type is not None:
         acc_dtype = getattr(out_arr_type.dtype, "numpy_dtype", None)
 
-    check_wmma_contract(
-        m=m, n=n, k=k, dtype=norm_dtype, arch=arch, acc_dtype=acc_dtype
-    )
+    if level == "wmma":
+        check_wmma_contract(
+            m=m, n=n, k=k, dtype=norm_dtype, arch=arch, acc_dtype=acc_dtype
+        )
+    elif level == "mma_sync":
+        sm = parse_cuda_sm(arch)
+        if sm < 80:
+            raise ValueError(
+                f"mma_tile(level='mma_sync') requires sm_80 or newer, got {arch!r}"
+            )
+        if norm_dtype in ("float16", "bfloat16"):
+            if (m, n, k) not in ((16, 8, 16), (16, 16, 16)):
+                raise ValueError(
+                    f"mma_sync {norm_dtype} requires (m, n, k) in "
+                    f"((16, 8, 16), (16, 16, 16)), got {(m, n, k)}"
+                )
+            expected_acc = np.dtype(np.float32)
+        elif norm_dtype == "float64":
+            if (m, n, k) != (8, 8, 4):
+                raise ValueError(
+                    f"mma_sync float64 requires (m, n, k) == (8, 8, 4), got {(m, n, k)}"
+                )
+            expected_acc = np.dtype(np.float64)
+        else:
+            raise ValueError(
+                f"unsupported mma_sync dtype {norm_dtype!r}; expected "
+                "'float16', 'bfloat16', or 'float64'"
+            )
+        if acc_dtype is not None and np.dtype(acc_dtype) != expected_acc:
+            raise ValueError(
+                f"mma_sync {norm_dtype} accumulator must be {expected_acc}, "
+                f"got {np.dtype(acc_dtype)}"
+            )
+    else:
+        from loopty.cuda.tma_wgmma import (
+            supports_wgmma_arch,
+            verify_mbarrier_ring_protocol,
+        )
 
-    # Permanent TCB default-deny domain-contract gate: Tensor-Core WMMA/DMMA
+        if not supports_wgmma_arch(arch):
+            raise ValueError(
+                f"mma_tile(level='wgmma') requires Hopper sm_90a, got {arch!r}"
+            )
+        if norm_dtype not in ("float16", "bfloat16"):
+            raise ValueError(
+                f"mma_tile(level='wgmma') supports 'float16' or 'bfloat16', "
+                f"got {norm_dtype!r}"
+            )
+        if (m, n, k) != (64, 64, 16):
+            raise ValueError(
+                f"wgmma {norm_dtype} requires (m, n, k) == (64, 64, 16), "
+                f"got {(m, n, k)}"
+            )
+        if acc_dtype is not None and np.dtype(acc_dtype) != np.dtype(np.float32):
+            raise ValueError(
+                f"wgmma {norm_dtype} accumulator must be float32, "
+                f"got {np.dtype(acc_dtype)}"
+            )
+        n_cons_wg = 2 if (warps or 4) >= 8 else 1
+        verify_mbarrier_ring_protocol(
+            stages=stages, n_blocks=max(8, stages * 4), n_consumer_wg=n_cons_wg
+        )
+
+    # Permanent TCB default-deny domain-contract gate: Tensor-Core WMMA/DMMA/WGMMA
     # templates compute dense rectangular tiles only; refuse any Where mask,
     # ragged Sigma bound, or statement/reduction guard before lowering.
     from loopty.tcb_gate import verify_template_domain_contract
 
     verify_template_domain_contract(
         schedule,
-        template_name=f"mma_tile:{norm_dtype}_{m}x{n}x{k}",
+        template_name=(
+            f"mma_tile:{norm_dtype}_{m}x{n}x{k}"
+            if level == "wmma"
+            else f"mma_tile:{level}:{norm_dtype}_{m}x{n}x{k}"
+        ),
         supported_masks=("dense",),
         reduction_axes=(red_node.inames[0],),
         allow_guards=False,
@@ -217,9 +319,14 @@ def apply_mma_tile(
         else:
             k_ext_expr = ext_val
 
-    # Attach WMMA/DMMA preamble and lower standalone 2D or batched 3D GEMM directly.
+    # Attach Tensor-Core preamble and lower standalone 2D or batched 3D GEMM directly.
     draft = schedule._draft()
     draft.reassoc.add(out_array)
+    eff_warps = (
+        warps
+        if warps is not None
+        else (1 if level == "wmma" else 4)
+    )
     spec = WMMATileSpec(
         stmt_id=stmt.id,
         array=out_array,
@@ -229,8 +336,16 @@ def apply_mma_tile(
         dtype=norm_dtype,
         arch=arch,
         trans_b=trans_b,
+        level=level,
+        warps=eff_warps,
+        stages=stages,
     )
-    preamble = wmma_helper_preamble(norm_dtype, trans_b=trans_b)
+    if level == "wgmma":
+        from loopty.cuda.tma_wgmma import wgmma_ptx_preamble
+
+        preamble = wgmma_ptx_preamble(dtype=norm_dtype)
+    else:
+        preamble = wmma_helper_preamble(norm_dtype, trans_b=trans_b)
     if draft.kernel is not None:
         entry = draft.kernel.default_entrypoint
         existing_pre = list(entry.preambles)
@@ -256,7 +371,8 @@ def apply_mma_tile(
 
                     batch_ext_expr = pw_aff_to_expr(b_size)
         if (
-            len(schedule._term.stmts) == 1
+            level == "wmma"
+            and len(schedule._term.stmts) == 1
             and (len(stmt.inames) == 2 or (is_batched and batch_ext_expr is not None))
             and isinstance(red_node.body, prim.Product)
             and len(red_node.body.children) == 2
@@ -514,15 +630,20 @@ def apply_mma_tile(
             )
 
     acc_label = "float64" if norm_dtype == "float64" else "float32"
+    fact_kind = (
+        "wmma-contract"
+        if level == "wmma"
+        else ("mma-contract" if level == "mma_sync" else "wgmma-contract")
+    )
     wmma_fact = schedule._fact(
-        "wmma-contract",
-        f"{schedule._shown_array(out_array)} satisfies CUDA WMMA "
+        fact_kind,
+        f"{schedule._shown_array(out_array)} satisfies CUDA {level.upper()} "
         f"{m}x{n}x{k} ({norm_dtype}->{acc_label} on {arch})",
         status="decided",
         witness=None,
         detail=(
             f"M%{m}==0, N%{n}==0, K%{k}==0 verified on {arch} "
-            f"(trans_b={trans_b})"
+            f"(level={level}, warps={eff_warps}, stages={stages}, trans_b={trans_b})"
         ),
         step=recipe,
         oracle="isl",
