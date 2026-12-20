@@ -19,17 +19,19 @@ def apply_mma_tile(
     schedule: Any,
     handle: Any,
     *,
-    m: int = 16,
-    n: int = 16,
-    k: int = 16,
-    dtype: str = "float16",
+    m: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+    dtype: Any = "float16",
     trans_b: bool = False,
 ) -> Any:
-    """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores (WMMA)."""
+    """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores."""
     from loopty._schedule.helpers import IllegalCast, _call_text, _called_at
     from loopty.cuda.wmma import (
+        WMMA_DEFAULT_SHAPE,
         WMMATileSpec,
         check_wmma_contract,
+        normalize_wmma_dtype,
         wmma_function_name,
         wmma_helper_preamble,
     )
@@ -37,10 +39,17 @@ def apply_mma_tile(
     from loopty.storage import UnsupportedStoragePlan
     from loopty.term import Reduction
 
+    norm_dtype = normalize_wmma_dtype(dtype)
+    def_m, def_n, def_k = WMMA_DEFAULT_SHAPE.get(norm_dtype, (16, 16, 16))
+    m_val = def_m if m is None else int(m)
+    n_val = def_n if n is None else int(n)
+    k_val = def_k if k is None else int(k)
+    m, n, k = m_val, n_val, k_val
+
     recipe = (
         "mma_tile",
         (handle,),
-        {"m": m, "n": n, "k": k, "dtype": dtype, "trans_b": trans_b},
+        {"m": m, "n": n, "k": k, "dtype": norm_dtype, "trans_b": trans_b},
     )
     text = _call_text(recipe)
     if schedule._target != "cuda":
@@ -100,7 +109,7 @@ def apply_mma_tile(
         acc_dtype = getattr(out_arr_type.dtype, "numpy_dtype", None)
 
     check_wmma_contract(
-        m=m, n=n, k=k, dtype=dtype, arch=arch, acc_dtype=acc_dtype
+        m=m, n=n, k=k, dtype=norm_dtype, arch=arch, acc_dtype=acc_dtype
     )
 
     # Exactness gate: Tensor-Core accumulation reassociates floating sums.
@@ -195,7 +204,7 @@ def apply_mma_tile(
         else:
             k_ext_expr = ext_val
 
-    # Attach WMMA preamble and lower standalone 2D GEMM directly to WMMA CInsn.
+    # Attach WMMA/DMMA preamble and lower standalone 2D or batched 3D GEMM directly.
     draft = schedule._draft()
     draft.reassoc.add(out_array)
     spec = WMMATileSpec(
@@ -204,20 +213,38 @@ def apply_mma_tile(
         m=m,
         n=n,
         k=k,
-        dtype=dtype,
+        dtype=norm_dtype,
         arch=arch,
         trans_b=trans_b,
     )
-    preamble = wmma_helper_preamble(dtype, trans_b=trans_b)
+    preamble = wmma_helper_preamble(norm_dtype, trans_b=trans_b)
     if draft.kernel is not None:
         entry = draft.kernel.default_entrypoint
         existing_pre = list(entry.preambles)
         if not any(tag == preamble[0] for tag, _ in existing_pre):
             existing_pre.append(preamble)
         lowered_direct = False
+        is_batched = len(stmt.inames) == 3
+        batch_ext_expr: Any = None
+        if is_batched:
+            b_iname = stmt.inames[0]
+            b_dset = as_isl_set(stmt.domain)
+            b_pos = b_dset.find_dim_by_name(isl.dim_type.set, b_iname)
+            if b_pos >= 0:
+                b_dset, b_assm = isl.align_two(b_dset, check_assumptions)
+                b_dset = b_dset.intersect_params(b_assm).coalesce()
+                b_size = (
+                    b_dset.dim_max(b_pos)
+                    .sub(b_dset.dim_min(b_pos))
+                    .add_constant_val(1)
+                )
+                if b_size.n_piece() == 1:
+                    from loopy.symbolic import pw_aff_to_expr
+
+                    batch_ext_expr = pw_aff_to_expr(b_size)
         if (
             len(schedule._term.stmts) == 1
-            and len(stmt.inames) == 2
+            and (len(stmt.inames) == 2 or (is_batched and batch_ext_expr is not None))
             and isinstance(red_node.body, prim.Product)
             and len(red_node.body.children) == 2
             and m_ext_expr is not None
@@ -236,123 +263,248 @@ def apply_mma_tile(
                 if a_name in entry.arg_dict and b_name in entry.arg_dict:
                     a_dt = entry.arg_dict[a_name].dtype.numpy_dtype
                     b_dt = entry.arg_dict[b_name].dtype.numpy_dtype
-                    fn_name = wmma_function_name(dtype, trans_b=trans_b)
-                    needs_cast = a_dt == np.float32 or b_dt == np.float32
+                    fn_name = wmma_function_name(norm_dtype, trans_b=trans_b)
                     m_str = str(m_ext_expr)
                     n_str = str(n_ext_expr)
                     k_str = str(k_ext_expr)
-                    b_ptr = (
-                        f"{b_name} + (wmma_bn * {n}) * {k_str} + (wmma_bk * {k})"
-                        if trans_b
-                        else (
-                            f"{b_name} + (wmma_bk * {k}) * {n_str} "
-                            f"+ (wmma_bn * {n})"
-                        )
-                    )
                     ldb = k_str if trans_b else n_str
-                    c_ptr = (
-                        f"{out_array} + (wmma_bm * {m}) * {n_str} "
-                        f"+ (wmma_bn * {n})"
-                    )
-                    a_ptr = (
-                        f"{a_name} + (wmma_bm * {m}) * {k_str} "
-                        f"+ (wmma_bk * {k})"
-                    )
                     new_temps = dict(entry.temporary_variables)
                     read_vars = frozenset({a_name, b_name, out_array})
-                    if needs_cast:
-                        elem_np = np.float16 if dtype == "float16" else a_dt
-                        new_temps["_wmma_a"] = lp.TemporaryVariable(
-                            "_wmma_a",
-                            dtype=elem_np,
-                            shape=(256,),
-                            address_space=lp.AddressSpace.LOCAL,
+
+                    if norm_dtype == "float64":
+                        # Register-resident double-buffered cp.async FP64 DMMA K-loop.
+                        a_has_b = is_batched and len(lhs_a.index_tuple) == 3
+                        b_has_b = is_batched and len(lhs_b.index_tuple) == 3
+                        c_b_off = (
+                            f"(wmma_batch * ({m_str}) * ({n_str})) + "
+                            if is_batched
+                            else ""
                         )
-                        new_temps["_wmma_b"] = lp.TemporaryVariable(
-                            "_wmma_b",
-                            dtype=elem_np,
-                            shape=(256,),
-                            address_space=lp.AddressSpace.LOCAL,
+                        a_b_off = (
+                            f"(wmma_batch * ({m_str}) * ({k_str})) + "
+                            if a_has_b
+                            else ""
+                        )
+                        b_b_off = (
+                            f"(wmma_batch * ({k_str}) * ({n_str})) + "
+                            if b_has_b
+                            else ""
+                        )
+                        c_ptr = (
+                            f"{out_array} + {c_b_off}"
+                            f"(wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
+                        )
+                        a_ptr = f"{a_name} + {a_b_off}(wmma_bm * {m}) * ({k_str})"
+                        b_ptr = (
+                            f"{b_name} + {b_b_off}(wmma_bn * {n}) * ({k_str})"
+                            if trans_b
+                            else f"{b_name} + {b_b_off}(wmma_bn * {n})"
                         )
                         c_code = (
-                            f"{fn_name}_f32cast("
-                            f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, {b_ptr}, {ldb}, "
-                            "_wmma_a, _wmma_b, wmma_lane, wmma_bk > 0);"
-                        )
-                        read_vars = read_vars | frozenset({"_wmma_a", "_wmma_b"})
-                    else:
-                        c_code = (
-                            f"{fn_name}("
+                            f"{fn_name}_kloop("
                             f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, "
-                            f"{b_ptr}, {ldb}, wmma_bk > 0);"
+                            f"{b_ptr}, {ldb}, {k_str}, wmma_lane);"
                         )
-                    params_decl = ", ".join(
-                        sorted(
-                            {
-                                v.name
-                                for expr_p in (m_ext_expr, n_ext_expr, k_ext_expr)
-                                for v in [expr_p]
-                                if isinstance(v, prim.Variable)
+                        dim_exprs = [m_ext_expr, n_ext_expr, k_ext_expr]
+                        if is_batched:
+                            dim_exprs.append(batch_ext_expr)
+                        params_decl = ", ".join(
+                            sorted(
+                                {
+                                    expr_p.name
+                                    for expr_p in dim_exprs
+                                    if isinstance(expr_p, prim.Variable)
+                                }
+                            )
+                        )
+                        p_prefix = f"[{params_decl}] -> " if params_decl else ""
+                        if is_batched:
+                            b_str = str(batch_ext_expr)
+                            dom_outer = isl.BasicSet(
+                                f"{p_prefix}{{ "
+                                "[wmma_batch, wmma_bm, wmma_bn, wmma_lane] : "
+                                f"0 <= wmma_batch < {b_str} and "
+                                f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
+                                f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
+                                "0 <= wmma_lane < 32 }"
+                            )
+                            iname_exprs = (
+                                ("wmma_batch", prim.Variable("wmma_batch")),
+                                ("wmma_bm", prim.Variable("wmma_bm")),
+                                ("wmma_bn", prim.Variable("wmma_bn")),
+                                ("wmma_lane", prim.Variable("wmma_lane")),
+                            )
+                            within = frozenset(
+                                {"wmma_batch", "wmma_bm", "wmma_bn", "wmma_lane"}
+                            )
+                            tag_map = {
+                                "wmma_batch": "g.2",
+                                "wmma_bm": "g.1",
+                                "wmma_bn": "g.0",
+                                "wmma_lane": "l.0",
                             }
+                        else:
+                            dom_outer = isl.BasicSet(
+                                f"{p_prefix}{{ [wmma_bm, wmma_bn, wmma_lane] : "
+                                f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
+                                f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
+                                "0 <= wmma_lane < 32 }"
+                            )
+                            iname_exprs = (
+                                ("wmma_bm", prim.Variable("wmma_bm")),
+                                ("wmma_bn", prim.Variable("wmma_bn")),
+                                ("wmma_lane", prim.Variable("wmma_lane")),
+                            )
+                            within = frozenset({"wmma_bm", "wmma_bn", "wmma_lane"})
+                            tag_map = {
+                                "wmma_bm": "g.1",
+                                "wmma_bn": "g.0",
+                                "wmma_lane": "l.0",
+                            }
+                        # Ensure K size variable is listed as read if symbolic.
+                        if isinstance(k_ext_expr, prim.Variable):
+                            read_vars = read_vars | frozenset({k_ext_expr.name})
+                        if isinstance(n_ext_expr, prim.Variable):
+                            read_vars = read_vars | frozenset({n_ext_expr.name})
+                        if isinstance(m_ext_expr, prim.Variable) and is_batched:
+                            read_vars = read_vars | frozenset({m_ext_expr.name})
+                        wmma_insn = lp.CInstruction(
+                            iname_exprs=iname_exprs,
+                            code=c_code,
+                            read_variables=read_vars,
+                            assignees=(prim.Variable(out_array),),
+                            id=f"{stmt.id}_wmma",
+                            within_inames=within,
+                            within_inames_is_final=True,
+                            depends_on=frozenset(),
+                            depends_on_is_final=True,
                         )
-                    )
-                    p_prefix = f"[{params_decl}] -> " if params_decl else ""
-                    dom_outer = isl.BasicSet(
-                        f"{p_prefix}{{ [wmma_bm, wmma_bn, wmma_lane] : "
-                        f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
-                        f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
-                        "0 <= wmma_lane < 32 }"
-                    )
-                    dom_k = isl.BasicSet(
-                        f"{p_prefix}{{ [wmma_bk] : "
-                        f"0 <= wmma_bk and {k}*wmma_bk < {k_str} }}"
-                    )
-                    wmma_insn = lp.CInstruction(
-                        iname_exprs=(
-                            ("wmma_bm", prim.Variable("wmma_bm")),
-                            ("wmma_bn", prim.Variable("wmma_bn")),
-                            ("wmma_lane", prim.Variable("wmma_lane")),
-                            ("wmma_bk", prim.Variable("wmma_bk")),
-                        ),
-                        code=c_code,
-                        read_variables=read_vars,
-                        assignees=(prim.Variable(out_array),),
-                        id=f"{stmt.id}_wmma",
-                        within_inames=frozenset(
-                            {"wmma_bm", "wmma_bn", "wmma_lane", "wmma_bk"}
-                        ),
-                        within_inames_is_final=True,
-                        depends_on=frozenset(),
-                        depends_on_is_final=True,
-                    )
-                    new_entry = with_domains(
-                        entry,
-                        [dom_outer, dom_k],
-                        instructions=[wmma_insn],
-                        temporary_variables=new_temps,
-                        preambles=tuple(existing_pre),
-                        loop_priority=frozenset(),
-                        silenced_warnings=entry.silenced_warnings
-                        | frozenset({f"write_race({wmma_insn.id})"}),
-                    )
-                    draft.kernel = lp.tag_inames(
-                        draft.kernel.with_kernel(new_entry),
-                        {
-                            "wmma_bm": "g.1",
-                            "wmma_bn": "g.0",
-                            "wmma_lane": "l.0",
-                        },
-                    )
-                    lowered_direct = True
+                        new_entry = with_domains(
+                            entry,
+                            [dom_outer],
+                            instructions=[wmma_insn],
+                            temporary_variables=new_temps,
+                            preambles=tuple(existing_pre),
+                            loop_priority=frozenset(),
+                            silenced_warnings=entry.silenced_warnings
+                            | frozenset({f"write_race({wmma_insn.id})"}),
+                        )
+                        draft.kernel = lp.tag_inames(
+                            draft.kernel.with_kernel(new_entry), tag_map
+                        )
+                        lowered_direct = True
+                    elif not is_batched:
+                        needs_cast = a_dt == np.float32 or b_dt == np.float32
+                        b_ptr = (
+                            f"{b_name} + (wmma_bn * {n}) * {k_str} + (wmma_bk * {k})"
+                            if trans_b
+                            else (
+                                f"{b_name} + (wmma_bk * {k}) * {n_str} "
+                                f"+ (wmma_bn * {n})"
+                            )
+                        )
+                        c_ptr = (
+                            f"{out_array} + (wmma_bm * {m}) * {n_str} "
+                            f"+ (wmma_bn * {n})"
+                        )
+                        a_ptr = (
+                            f"{a_name} + (wmma_bm * {m}) * {k_str} "
+                            f"+ (wmma_bk * {k})"
+                        )
+                        if needs_cast:
+                            elem_np = np.float16 if norm_dtype == "float16" else a_dt
+                            new_temps["_wmma_a"] = lp.TemporaryVariable(
+                                "_wmma_a",
+                                dtype=elem_np,
+                                shape=(256,),
+                                address_space=lp.AddressSpace.LOCAL,
+                            )
+                            new_temps["_wmma_b"] = lp.TemporaryVariable(
+                                "_wmma_b",
+                                dtype=elem_np,
+                                shape=(256,),
+                                address_space=lp.AddressSpace.LOCAL,
+                            )
+                            c_code = (
+                                f"{fn_name}_f32cast("
+                                f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, {b_ptr}, {ldb}, "
+                                "_wmma_a, _wmma_b, wmma_lane, wmma_bk > 0);"
+                            )
+                            read_vars = read_vars | frozenset({"_wmma_a", "_wmma_b"})
+                        else:
+                            c_code = (
+                                f"{fn_name}("
+                                f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, "
+                                f"{b_ptr}, {ldb}, wmma_bk > 0);"
+                            )
+                        params_decl = ", ".join(
+                            sorted(
+                                {
+                                    v.name
+                                    for expr_p in (m_ext_expr, n_ext_expr, k_ext_expr)
+                                    for v in [expr_p]
+                                    if isinstance(v, prim.Variable)
+                                }
+                            )
+                        )
+                        p_prefix = f"[{params_decl}] -> " if params_decl else ""
+                        dom_outer = isl.BasicSet(
+                            f"{p_prefix}{{ [wmma_bm, wmma_bn, wmma_lane] : "
+                            f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
+                            f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
+                            "0 <= wmma_lane < 32 }"
+                        )
+                        dom_k = isl.BasicSet(
+                            f"{p_prefix}{{ [wmma_bk] : "
+                            f"0 <= wmma_bk and {k}*wmma_bk < {k_str} }}"
+                        )
+                        wmma_insn = lp.CInstruction(
+                            iname_exprs=(
+                                ("wmma_bm", prim.Variable("wmma_bm")),
+                                ("wmma_bn", prim.Variable("wmma_bn")),
+                                ("wmma_lane", prim.Variable("wmma_lane")),
+                                ("wmma_bk", prim.Variable("wmma_bk")),
+                            ),
+                            code=c_code,
+                            read_variables=read_vars,
+                            assignees=(prim.Variable(out_array),),
+                            id=f"{stmt.id}_wmma",
+                            within_inames=frozenset(
+                                {"wmma_bm", "wmma_bn", "wmma_lane", "wmma_bk"}
+                            ),
+                            within_inames_is_final=True,
+                            depends_on=frozenset(),
+                            depends_on_is_final=True,
+                        )
+                        new_entry = with_domains(
+                            entry,
+                            [dom_outer, dom_k],
+                            instructions=[wmma_insn],
+                            temporary_variables=new_temps,
+                            preambles=tuple(existing_pre),
+                            loop_priority=frozenset(),
+                            silenced_warnings=entry.silenced_warnings
+                            | frozenset({f"write_race({wmma_insn.id})"}),
+                        )
+                        draft.kernel = lp.tag_inames(
+                            draft.kernel.with_kernel(new_entry),
+                            {
+                                "wmma_bm": "g.1",
+                                "wmma_bn": "g.0",
+                                "wmma_lane": "l.0",
+                            },
+                        )
+                        lowered_direct = True
         if not lowered_direct:
             draft.kernel = draft.kernel.with_kernel(
                 entry.copy(preambles=tuple(existing_pre))
             )
 
+    acc_label = "float64" if norm_dtype == "float64" else "float32"
     wmma_fact = schedule._fact(
         "wmma-contract",
         f"{schedule._shown_array(out_array)} satisfies CUDA WMMA "
-        f"{m}x{n}x{k} ({dtype}->float32 on {arch})",
+        f"{m}x{n}x{k} ({norm_dtype}->{acc_label} on {arch})",
         status="decided",
         witness=None,
         detail=(

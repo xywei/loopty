@@ -84,11 +84,13 @@ def _half_type_headers(preamble_info: Any) -> Any:
 
 
 def vector_load_preamble() -> tuple[str, str]:
-    """CUDA 128-bit aligned global vector load helpers (``float4`` / ``uint4``)."""
+    """CUDA 128-bit aligned global vector loads (``float4``/``double2``/``uint4``)."""
     return (
         "03_loopty_cuda_vec_load",
         "__device__ __forceinline__ float4 _loopty_ldg_f4(const float *p)\n"
         "{ return *reinterpret_cast<const float4 *>(p); }\n"
+        "__device__ __forceinline__ double2 _loopty_ldg_d2(const double *p)\n"
+        "{ return *reinterpret_cast<const double2 *>(p); }\n"
         "__device__ __forceinline__ uint4 _loopty_ldg_u4(const void *p)\n"
         "{ return *reinterpret_cast<const uint4 *>(p); }",
     )
@@ -134,7 +136,11 @@ def _vector_load_preamble_gen(preamble_info: Any) -> Any:
         getattr(f, "name", "")
         for f in getattr(preamble_info, "seen_functions", ())
     }
-    if "_loopty_ldg_f4" in seen or "_loopty_ldg_u4" in seen:
+    if (
+        "_loopty_ldg_f4" in seen
+        or "_loopty_ldg_d2" in seen
+        or "_loopty_ldg_u4" in seen
+    ):
         yield vector_load_preamble()
 
 

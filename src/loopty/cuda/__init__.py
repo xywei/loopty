@@ -26,6 +26,7 @@ _NAMES = {
     "CudaKernel": "loopty.cuda.executor",
     "compiled": "loopty.cuda.executor",
     "WMMATileSpec": "loopty.cuda.wmma",
+    "fp64_dmma_gemm_schedule": "loopty.cuda.dmma",
     "wmma_helper_preamble": "loopty.cuda.wmma",
 }
 
