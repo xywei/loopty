@@ -139,9 +139,9 @@ def test_run_reports_an_oracle_error_on_an_otherwise_settled_cast(
     assert "  lean raised ValueError: bad term" in out
 
 
-def test_check_names_the_missing_constructor_in_a_postponed_annotation(
+def test_check_accepts_factory_scoped_arr_in_a_postponed_annotation(
     tmp_path, capsys
-):
+) -> None:
     path = write_fixture(
         tmp_path,
         """
@@ -157,10 +157,34 @@ def make():
 copy = make()
 """,
     )
+    assert main(["check", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "make.<locals>.copy" in out
+    assert "REFUTED" not in out
+
+
+def test_check_names_the_missing_constructor_in_a_postponed_annotation(
+    tmp_path, capsys
+) -> None:
+    path = write_fixture(
+        tmp_path,
+        """
+from __future__ import annotations
+def make():
+    from lanky.prelude import Fin, Real
+    from loopty import kernel
+    @kernel
+    def copy(x: MissingArr[Fin[4], Real], y: MissingArr[Fin[4], Real]):
+        for i in y.dom:
+            y[i] = x[i]
+    return copy
+copy = make()
+""",
+    )
     assert main(["check", str(path)]) == 1
     out = capsys.readouterr().out
-    assert "the annotation of x in make.<locals>.copy uses Arr" in out
-    assert "Import Arr at module level" in out
+    assert "the annotation of x in make.<locals>.copy uses MissingArr" in out
+    assert "Import MissingArr at module level" in out
     assert "RecursionError" not in out
 
 

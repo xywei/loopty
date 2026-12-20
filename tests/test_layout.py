@@ -11,6 +11,7 @@ where Lean is installed.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -146,6 +147,38 @@ def reasons(obj) -> list[tuple[str, str | None]]:
     return out
 
 
+def _assert_collision_reason(
+    result: tuple[str, str | None],
+    *,
+    name: str,
+    fn,
+    bounds: dict[str, int],
+) -> None:
+    """Check that a one-for-one refutation names two distinct colliding cells."""
+    status, reason = result
+    assert status == "refuted"
+    assert reason is not None
+    match = re.fullmatch(
+        rf"{re.escape(name)} stores \(([^)]+)\) and \(([^)]+)\) both at (-?\d+)",
+        reason,
+    )
+    assert match is not None, reason
+    cells = []
+    for raw in (match.group(1), match.group(2)):
+        coords = {}
+        for part in raw.split(", "):
+            axis, value = part.split("=", 1)
+            coords[axis] = int(value)
+        assert tuple(coords) == tuple(bounds), reason
+        for axis, bound in bounds.items():
+            assert 0 <= coords[axis] < bound, reason
+        cells.append(coords)
+    assert cells[0] != cells[1], reason
+    address = int(match.group(3))
+    assert fn(**cells[0]) == address, reason
+    assert fn(**cells[1]) == address, reason
+
+
 def test_a_refuted_layout_names_the_cells_and_the_address() -> None:
     def fold(a: Fin[4], b: Fin[4]) -> Fin[16]:  # noqa: F821
         return a + 2 * b
@@ -156,15 +189,21 @@ def test_a_refuted_layout_names_the_cells_and_the_address() -> None:
     def even(i: Fin[n]) -> Fin[2 * n]:  # noqa: F821
         return 2 * i
 
-    assert reasons(layout(fold)) == [
-        ("decided", None),
-        ("refuted", "fold stores (a=1, b=3) and (a=3, b=2) both at 7"),
-        ("refuted", "fold stores no cell at 15 of Fin(16)"),
-    ]
-    assert reasons(layout(wide))[:2] == [
-        ("refuted", "wide stores (a=3, b=4) at 16, outside Fin(16)"),
-        ("refuted", "wide stores (a=2, b=4) and (a=3, b=0) both at 12"),
-    ]
+    fold_reasons = reasons(layout(fold))
+    assert fold_reasons[0] == ("decided", None)
+    _assert_collision_reason(
+        fold_reasons[1], name="fold", fn=fold, bounds={"a": 4, "b": 4}
+    )
+    assert fold_reasons[2] == ("refuted", "fold stores no cell at 15 of Fin(16)")
+
+    wide_reasons = reasons(layout(wide))
+    assert wide_reasons[0] == (
+        "refuted",
+        "wide stores (a=3, b=4) at 16, outside Fin(16)",
+    )
+    _assert_collision_reason(
+        wide_reasons[1], name="wide", fn=wide, bounds={"a": 4, "b": 5}
+    )
     assert reasons(layout(even))[2] == (
         "refuted",
         "even stores no cell at 1 of Fin(2*n) (at n=1)",
@@ -194,9 +233,8 @@ def test_a_quasi_affine_layout_is_decided_one_for_one_or_refuted() -> None:
         return (i % 2) * 4 + i // 4
 
     assert [status for status, _ in reasons(layout(interleave))] == ["decided"] * 3
-    assert reasons(layout(halves))[1] == (
-        "refuted",
-        "halves stores (i=2) and (i=0) both at 0",
+    _assert_collision_reason(
+        reasons(layout(halves))[1], name="halves", fn=halves, bounds={"i": 8}
     )
 
 
