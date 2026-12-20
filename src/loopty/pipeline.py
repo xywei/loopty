@@ -14,6 +14,8 @@ This module is the public compatibility facade over two modular subsystems:
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from loopty._pipeline.arena import (
     ArenaAllocation,
     ArenaPlan,
@@ -277,6 +279,71 @@ from loopty._pipeline.protocol import (
 from loopty._pipeline.protocol import (
     _with_consequence as _with_consequence,
 )
+from loopty._pipeline.wasm_driver import (
+    DynamicDimHook,
+    WasmArenaLayout,
+    WasmBufferSlot,
+    WasmPipelineModule,
+    compile_pipeline_wasm,
+    emit_wasm_pipeline_driver,
+    plan_wasm_arena,
+)
+
+
+def _pipeline_wasm_arena_layout(
+    self: Pipeline,
+    *,
+    shape_hints: Mapping[str, int] | None = None,
+    alignment: int = 16,
+    weights: Sequence[str] | None = None,
+) -> WasmArenaLayout:
+    """Plan a static 16-byte-aligned Wasm linear-memory workspace layout."""
+    return plan_wasm_arena(
+        self,
+        shape_hints=shape_hints,
+        alignment=alignment,
+        weights=weights,
+    )
+
+
+def _pipeline_compile_wasm(
+    self: Pipeline,
+    *,
+    entry_name: str = "run_pipeline",
+    shape_hints: Mapping[str, int] | None = None,
+    alignment: int = 16,
+    weights: Sequence[str] | None = None,
+    weight_table_arg: bool = True,
+    deduplicate_layers: bool = True,
+    dim_hooks: Sequence[DynamicDimHook] = (),
+    simd128: bool = True,
+    relaxed_simd: bool = True,
+    relaxed_dot_mode: str = "auto",
+    opt_level: int = 3,
+    fast_math: bool = True,
+    stack_size: int = 65536,
+) -> WasmPipelineModule:
+    """Compile this pipeline into a freestanding WebAssembly module."""
+    return compile_pipeline_wasm(
+        self,
+        entry_name=entry_name,
+        shape_hints=shape_hints,
+        alignment=alignment,
+        weights=weights,
+        weight_table_arg=weight_table_arg,
+        deduplicate_layers=deduplicate_layers,
+        dim_hooks=dim_hooks,
+        simd128=simd128,
+        relaxed_simd=relaxed_simd,
+        relaxed_dot_mode=relaxed_dot_mode,
+        opt_level=opt_level,
+        fast_math=fast_math,
+        stack_size=stack_size,
+    )
+
+
+Pipeline.wasm_arena_layout = _pipeline_wasm_arena_layout  # type: ignore[attr-defined]
+Pipeline.compile_wasm = _pipeline_compile_wasm  # type: ignore[attr-defined]
 
 __all__ = [
     "ArenaAllocation",
@@ -284,6 +351,7 @@ __all__ = [
     "Buffer",
     "BufferSpec",
     "CompiledPipeline",
+    "DynamicDimHook",
     "LoopStage",
     "Pipeline",
     "PipelineError",
@@ -294,13 +362,19 @@ __all__ = [
     "SliceReport",
     "Stage",
     "Step",
+    "WasmArenaLayout",
+    "WasmBufferSlot",
+    "WasmPipelineModule",
     "acquire",
     "buffer",
     "check",
     "compile_pipeline",
+    "compile_pipeline_wasm",
     "copy",
     "emit_pipeline_c",
+    "emit_wasm_pipeline_driver",
     "pipeline_from_program",
+    "plan_wasm_arena",
     "proved_by_lean",
     "read",
     "release",
