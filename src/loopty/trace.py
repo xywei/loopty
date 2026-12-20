@@ -7284,7 +7284,15 @@ def lower_reductions(
         spelled = f"the domain of the reduction over {', '.join(binders)}"
         texts = _domain_texts(fibers, tracer, bound, spelled)
         guards = (*outer_guards, expr.guard, *fibers)
-        body = lower_reductions(expr.body, tracer, inner, guards, where)
+        body = lower_reductions(
+            expr.body,
+            tracer,
+            inner,
+            guards,
+            where,
+            captured_lets=captured_lets,
+            seen_lets=seen_lets,
+        )
         if unstated:
             body = _masked(body, [part for part, _why in unstated], tracer)
         domain = domain_set(

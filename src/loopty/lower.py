@@ -1922,13 +1922,13 @@ class _Keys:
     """
 
     def __init__(self) -> None:
-        self._of: dict[int, int] = {}
+        self._of: dict[int, tuple[Any, int]] = {}
         self._table: dict[Any, int] = {}
 
     def __call__(self, expr: Any) -> int:
         known = self._of.get(id(expr))
         if known is not None:
-            return known
+            return known[1]
         stack: list[tuple[Any, bool]] = [(expr, False)]
         while stack:
             node, ready = stack.pop()
@@ -1949,7 +1949,7 @@ class _Keys:
                 shape = (
                     Access,
                     node.array,
-                    tuple(self._of[id(child)] for child in children),
+                    tuple(self._of[id(child)][1] for child in children),
                 )
             elif isinstance(node, Reduction):
                 shape = (
@@ -1958,18 +1958,27 @@ class _Keys:
                     node.inames,
                     node.exactness,
                     node.unnarrowed,
-                    self._of[id(node.body)],
+                    str(node.domain),
+                    repr(node.dtype),
+                    repr(node.clause),
+                    self._of[id(node.body)][1],
                 )
             elif children or isinstance(node, prim.ExpressionNode | tuple | list):
-                shape = (type(node), tuple(self._of[id(child)] for child in children))
+                shape = (
+                    type(node),
+                    tuple(self._of[id(child)][1] for child in children),
+                )
             else:
                 try:
                     hash(node)
                     shape = ("leaf", type(node), node)
                 except TypeError:
                     shape = ("leaf", type(node), repr(node))
-            self._of[id(node)] = self._table.setdefault(shape, len(self._table))
-        return self._of[id(expr)]
+            # Retain a strong reference to ``node`` alongside its key so CPython
+            # cannot free intermediate AST nodes and reuse their ``id()`` for
+            # newly allocated nodes during rewriting passes such as ``_hoist_lets``.
+            self._of[id(node)] = (node, self._table.setdefault(shape, len(self._table)))
+        return self._of[id(expr)][1]
 
 
 def _read_where(paths: Sequence[_Path], key: _Keys) -> Any | None:
@@ -2132,6 +2141,15 @@ def _shared_sums(
     )
 
 
+def _loopy_reduction_inames(expr: Any) -> frozenset[str]:
+    """All reduction binder inames occurring inside ``expr``."""
+    found: set[str] = set()
+    for node in walk(expr):
+        if isinstance(node, LoopyReduction):
+            found.update(node.inames)
+    return frozenset(found)
+
+
 def _expr_paths(body: Any, target_key: int, key: _Keys) -> list[_Path]:
     """Paths in ``body`` to every subexpression matching ``target_key``."""
     found: list[_Path] = []
@@ -2142,6 +2160,7 @@ def _expr_paths(body: Any, target_key: int, key: _Keys) -> list[_Path]:
             found.append(path)
             continue
         if isinstance(node, LoopyReduction):
+            stack.append((node.expr, path))
             continue
         if isinstance(node, prim.If):
             stack.append((node.else_, (*path, (node.condition, False))))
@@ -2273,18 +2292,24 @@ def _hoist_lets(
         applied: list[tuple[int, str]] = []
         let_index = 0
 
+        red_inames = _loopy_reduction_inames(current_body)
         for raw_let in builder.statement_lets.get(insn.id, ()):
             candidate = raw_let
             for prev_key, prev_name in applied:
                 candidate = _ReplaceExprByKey(prev_key, prev_name, key)(candidate)
             if _is_trivial_let(candidate) or _outermost_loopy_sums(candidate):
                 continue
+            if red_inames and (_names_in(candidate) & red_inames):
+                continue
             cand_key = key(candidate)
             paths = _expr_paths(current_body, cand_key, key)
             if not paths:
                 continue
             where = _read_where(paths, key)
-            if where is not None and _outermost_loopy_sums(where):
+            if where is not None and (
+                _outermost_loopy_sums(where)
+                or (red_inames and (_names_in(where) & red_inames))
+            ):
                 continue
 
             reused: _ActiveLet | None = None
@@ -2688,6 +2713,7 @@ class ExpressionLowerer(Mapper):
         outer = self._widened_index
         domains = getattr(self.lowering, "extra_domains", None)
         recorded = None if domains is None else len(domains)
+        captured_before = dict(self._captured_lets) if self._let_keys else None
         left_out = self._left_out
         self._subscripts += 1
         try:
@@ -2700,6 +2726,8 @@ class ExpressionLowerer(Mapper):
                 return narrow
             if domains is not None:
                 del domains[recorded:]
+            if captured_before is not None:
+                self._captured_lets = captured_before
             self._widened_index = True
             return self.rec(index)
         finally:
@@ -6482,7 +6510,9 @@ def lower_generic(
             assignee = expr(stmt.assignee)
         if stmt.lets:
             let_term_key = _Keys()
-            let_keys = {let_term_key(item): idx for idx, item in enumerate(stmt.lets)}
+            let_keys: dict[int, int] = {}
+            for idx, item in enumerate(stmt.lets):
+                let_keys.setdefault(let_term_key(item), idx)
             expr.start_lets(let_term_key, let_keys)
             try:
                 body = expr(stmt.expr)

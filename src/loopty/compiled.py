@@ -1322,18 +1322,27 @@ class Compiled:
         which the first call made otherwise. One that raises is left to the
         call, which raises it where it did.
         """
+        from loopty._isl_quota import IslQuotaExceeded, isl_quota
         from loopty.isl_reading import declining
         from loopty.refusal import walk_of
 
         term = self._term
         with declining():
-            walk_of(term).find_probes()
             try:
-                term.access_check_sizes  # noqa: B018 - a cached property, made now
-                term.subscript_spans  # noqa: B018 - a cached property, made now
-                term.condition_spans  # noqa: B018 - a cached property, made now
-            except Exception:  # noqa: BLE001 - raised again where a call asks it
+                with isl_quota(label="compiled.find_probes"):
+                    walk_of(term).find_probes()
+            except IslQuotaExceeded:
                 pass
+            for attr, label in (
+                ("access_check_sizes", "compiled.find_probes.access_check_sizes"),
+                ("subscript_spans", "compiled.find_probes.subscript_spans"),
+                ("condition_spans", "compiled.find_probes.condition_spans"),
+            ):
+                try:
+                    with isl_quota(label=label):
+                        getattr(term, attr)
+                except Exception:  # noqa: BLE001 - raised again where a call asks it
+                    pass
 
     def _copy(self, **changes: Any) -> Compiled:
         """This call, sharing its build, with ``changes`` to its attributes."""

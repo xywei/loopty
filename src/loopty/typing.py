@@ -576,29 +576,38 @@ def in_bounds_facts(
             if offset is not None:
                 facts.append(offset)
                 continue
+            from loopty._isl_quota import isl_quota
+
             try:
-                widened = False
-                reached = None
-                described = flow.cell_set(arrtype, indices, reflections=reflections)
-                for place_indices, inames, domain in places:
-                    relation = flow.access_relation(inames, domain, place_indices)
-                    if selectors and arrtype.domain is not None and _is_widened(
-                        relation, place_indices
-                    ):
-                        matched = _fiber_access(
-                            inames, domain, place_indices, described, selectors
+                with isl_quota(label="typing.in_bounds_facts"):
+                    widened = False
+                    reached = None
+                    described = flow.cell_set(
+                        arrtype, indices, reflections=reflections
+                    )
+                    for place_indices, inames, domain in places:
+                        relation = flow.access_relation(
+                            inames, domain, place_indices
                         )
-                        if matched is not None:
-                            relation = matched
-                    widened = widened or _is_widened(relation, place_indices)
-                    part = relation.range()
-                    if reached is not None:
-                        reached, part = _align_both(reached, part)
-                        part = reached.union(part).coalesce()
-                    reached = part
-                reached, cells = _align_both(reached, described)
-                reached = flow.assume_sizes(reached, sizes)
-                cells = flow.assume_sizes(cells, sizes)
+                        if (
+                            selectors
+                            and arrtype.domain is not None
+                            and _is_widened(relation, place_indices)
+                        ):
+                            matched = _fiber_access(
+                                inames, domain, place_indices, described, selectors
+                            )
+                            if matched is not None:
+                                relation = matched
+                        widened = widened or _is_widened(relation, place_indices)
+                        part = relation.range()
+                        if reached is not None:
+                            reached, part = _align_both(reached, part)
+                            part = reached.union(part).coalesce()
+                        reached = part
+                    reached, cells = _align_both(reached, described)
+                    reached = flow.assume_sizes(reached, sizes)
+                    cells = flow.assume_sizes(cells, sizes)
             except Exception as exc:  # noqa: BLE001 - an unstatable rule is ASSUMED
                 facts.append(
                     Fact(
