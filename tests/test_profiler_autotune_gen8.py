@@ -26,6 +26,7 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from loopty import (
     Arr,
@@ -33,6 +34,8 @@ from loopty import (
     CalibratedDevice,
     Fin,
     Schedule,
+    Scratch,
+    Where,
     autotune,
     calibrate_device,
     emit_code,
@@ -44,6 +47,7 @@ from loopty import (
     reduce_sum,
 )
 from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
+from loopty.math import exp
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -381,11 +385,188 @@ def test_gen8_fused_wmma_attention_cuda_codegen():
     assert "reinterpret_cast<const float4 *>" in code
     assert "cp.async.cg.shared.global" in code
     assert "#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)" in code
+    assert "_dense(" in code
+    assert "-INFINITY" not in code
+
+
+def test_gen8_fused_wmma_causal_and_sliding_window_masks():
+    """Causal and sliding-window fused WMMA emit real masks + tile skipping."""
+    from examples.attention import causal, flash_attention_2_wmma_cuda
+
+    # 1. Causal (j <= i)
+    sched_causal = flash_attention_2_wmma_cuda(
+        causal, B_r=16, B_c=16, d=64, dtype="float16", use_cp_async=True, arch="sm_90a"
+    )
+    assert sched_causal.buildable[0], sched_causal.buildable[1]
+    assert Counter(f.status.value for f in sched_causal.facts()).get("refuted", 0) == 0
+    c_causal = emit_code(sched_causal)
+    assert "_causal(" in c_causal
+    assert "int blk_end = (q_row_base + 15) / 16 + 1;" in c_causal
+    assert "bool valid = (c_global <= r_global);" in c_causal
+    assert "(-INFINITY)" in c_causal
+    assert "(blk - blk_start) & 1" in c_causal
+    assert "_q_row_base" in c_causal
+
+    # 2. gpt-oss style 4:1 GQA sliding window (i - 128 < j <= i, d=128)
+    @kernel
+    def _gpt_oss_win128(
+        q: Arr[Fin[nb], Fin[4 * nkv], Fin[n], Fin[d], np.float32],
+        k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        sink: Arr[Fin[4 * nkv], np.float32],
+        scale: np.float32,
+        s: Scratch[
+            Where[
+                b : Fin[nb],
+                h : Fin[4 * nkv],
+                i : Fin[n],
+                j : Fin[n],
+                i - 128 < j,
+                j <= i,
+            ],
+            np.float32,
+        ],
+        o: Arr[Fin[nb], Fin[4 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+            ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
+
+    sched_win = flash_attention_2_wmma_cuda(
+        _gpt_oss_win128,
+        B_r=16,
+        B_c=16,
+        d=64,
+        dtype="float16",
+        use_cp_async=True,
+        arch="sm_90a",
+    )
+    assert sched_win.buildable[0], sched_win.buildable[1]
+    assert Counter(f.status.value for f in sched_win.facts()).get("refuted", 0) == 0
+    c_win = emit_code(sched_win)
+    assert "_win128(" in c_win
+    assert "constexpr int WINDOW = 128;" in c_win
+    assert "int min_col = q_row_base - WINDOW + 1;" in c_win
+    assert "int blk_start = (min_col > 0) ? (min_col / 16) : 0;" in c_win
+    assert "int blk_end = (q_row_base + 15) / 16 + 1;" in c_win
+    assert "(c_global <= r_global) && (c_global > r_global - WINDOW)" in c_win
+    assert "(-INFINITY)" in c_win
+    assert "const int _kv_h = wmma_h / 4;" in c_win
+    assert "(blk - blk_start) & 1" in c_win
+
+    # Wrong explicit GQA group must be refused loudly.
+    with pytest.raises(ValueError, match="GQA group=2 does not match"):
+        flash_attention_2_wmma_cuda(_gpt_oss_win128, group=2, d=64, arch="sm_90a")
+
+
+def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
+    """Default-deny ISL check refuses any unsupported Where predicate loudly."""
+    from examples.attention import flash_attention_2_wmma_cuda
+
+    @kernel
+    def _upper_tri_attn(
+        q: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+        k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        sink: Arr[Fin[2 * nkv], np.float32],
+        scale: np.float32,
+        s: Scratch[
+            Where[b : Fin[nb], h : Fin[2 * nkv], i : Fin[n], j : Fin[n], j >= i],
+            np.float32,
+        ],
+        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v[b, h // 2, j, e] for j in s.dom[b, h, i]
+            ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
+
+    @kernel
+    def _even_keys_attn(
+        q: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+        k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        sink: Arr[Fin[2 * nkv], np.float32],
+        scale: np.float32,
+        s: Scratch[
+            Where[
+                b : Fin[nb],
+                h : Fin[2 * nkv],
+                i : Fin[n],
+                j : Fin[n],
+                j % 2 == 0,
+            ],
+            np.float32,
+        ],
+        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v[b, h // 2, j, e] for j in s.dom[b, h, i]
+            ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
+
+    @kernel
+    def _bidir_window_attn(
+        q: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+        k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
+        sink: Arr[Fin[2 * nkv], np.float32],
+        scale: np.float32,
+        s: Scratch[
+            Where[
+                b : Fin[nb],
+                h : Fin[2 * nkv],
+                i : Fin[n],
+                j : Fin[n],
+                i - 16 < j,
+                j <= i + 4,
+            ],
+            np.float32,
+        ],
+        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v[b, h // 2, j, e] for j in s.dom[b, h, i]
+            ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
+
+    from loopty.backend import lower_cuda_fused_wmma_stages
+
+    for bad_kernel in (_upper_tri_attn, _even_keys_attn, _bidir_window_attn):
+        with pytest.raises(ValueError, match="refusing unsupported score domain"):
+            flash_attention_2_wmma_cuda(bad_kernel, d=64, arch="sm_90a")
+        with pytest.raises(ValueError, match="refusing unsupported score domain"):
+            lower_cuda_fused_wmma_stages(
+                Schedule(bad_kernel, target="cuda:sm_90a"), head_dim=64
+            )
 
 
 def test_gen8_splitk_flashdecoding_cuda_codegen():
     """Gen-8 Split-K FlashDecoding emits float4 loads, __shfl_xor_sync, 0 REFUTED."""
-    from examples.attention import decode, flash_decoding_splitk_gen8
+    from examples.attention import (
+        decode,
+        flash_decoding_splitk_gen8,
+        recommended_splitk_parts,
+    )
+
+    from loopty.cost_model import analyze_schedule
 
     _sr, plan = flash_decoding_splitk_gen8(
         decode, B_c=8, parts=4, d=64, vec_width=4, k_unroll=4, target="cuda"
@@ -404,6 +585,65 @@ def test_gen8_splitk_flashdecoding_cuda_codegen():
     assert "cp.async.cg.shared.global" in c0
     assert "reinterpret_cast<const float4 *>" in c1
     assert c1.count("__syncthreads") == 0
+
+    # GQA 4:1 Split-K parts auto-scaling keeps Hopper CTA grid saturated.
+    assert (
+        recommended_splitk_parts(
+            batch=8, n_kv_heads=32, group=1, gqa_tile=1, n_kv=65536
+        )
+        == 64
+    )
+    assert (
+        recommended_splitk_parts(
+            batch=8, n_kv_heads=8, group=4, gqa_tile=2, n_kv=65536
+        )
+        == 128
+    )
+    assert (
+        recommended_splitk_parts(
+            batch=8, n_kv_heads=8, group=4, gqa_tile=4, n_kv=65536
+        )
+        == 256
+    )
+
+    # 4:1 GQA at d=128 defaults to max_wg=256 (gqa_tile=2, wg=256 instead of 512)
+    # and auto-scales parts up when batch/n_kv_heads/n_kv are provided.
+    @kernel
+    def _decode_gqa4(
+        q: Arr[Fin[nb], Fin[4 * nkv], Fin[nq], Fin[d], np.float32],
+        k: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], np.float32],
+        v: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], np.float32],
+        sink: Arr[Fin[4 * nkv], np.float32],
+        scale: np.float32,
+        s: Scratch[Fin[nb], Fin[4 * nkv], Fin[nq], Fin[nk], np.float32],
+        o: Arr[Fin[nb], Fin[4 * nkv], Fin[nq], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+            ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
+
+    _sr4, plan4 = flash_decoding_splitk_gen8(
+        _decode_gqa4,
+        B_c=8,
+        d=128,
+        group=4,
+        batch=8,
+        n_kv_heads=8,
+        n_kv=65536,
+        target="cuda",
+    )
+    p0_gqa4, p1_gqa4 = plan4._phase_schedules
+    assert p0_gqa4.buildable[0], p0_gqa4.buildable[1]
+    assert p1_gqa4.buildable[0], p1_gqa4.buildable[1]
+    assert Counter(f.status.value for f in p0_gqa4.facts()).get("refuted", 0) == 0
+    rep_gqa4 = analyze_schedule(p0_gqa4)
+    assert rep_gqa4.wg_size == 256
+    assert "__shfl_xor_sync" in emit_code(p0_gqa4)
 
 
 def test_lazy_top_level_exports_no_eager_loopy():

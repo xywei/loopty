@@ -444,6 +444,8 @@ def wmma_fused_attention_preamble(
     *,
     head_dim: int = 64,
     use_cp_async: bool = True,
+    mask: str = "dense",
+    window: int | None = None,
 ) -> tuple[str, str]:
     """Return a Loopy ``(key, source)`` preamble for fused WMMA FlashAttention.
 
@@ -451,6 +453,15 @@ def wmma_fused_attention_preamble(
     ``P @ V`` (16x16x16 WMMA) inside a single fused warp-level CUDA helper
     with 128-bit ``float4`` vectorized global loads and optional ``sm_80+``
     ``cp.async.cg.shared.global`` double-buffered shared-memory staging.
+
+    Parameters
+    ----------
+    mask:
+        Explicitly verified attention domain mask: ``"dense"``, ``"causal"``
+        (``j <= i``), or ``"sliding_window"`` (``i - window < j <= i``).
+    window:
+        Positive integer sliding-window width required when
+        ``mask == "sliding_window"`` and forbidden otherwise.
     """
     if head_dim % 16 != 0 or head_dim < 16 or head_dim > 256:
         raise ValueError(
@@ -472,16 +483,139 @@ def wmma_fused_attention_preamble(
             f"unsupported WMMA dtype {dtype!r}; expected 'float16' or 'bfloat16'"
         )
 
+    if mask == "dense":
+        if window is not None:
+            raise ValueError(f"mask='dense' does not accept window={window!r}")
+        mask_tag = "dense"
+    elif mask == "causal":
+        if window is not None:
+            raise ValueError(f"mask='causal' does not accept window={window!r}")
+        mask_tag = "causal"
+    elif mask == "sliding_window":
+        if not isinstance(window, int) or isinstance(window, bool) or window < 1:
+            raise ValueError(
+                f"mask='sliding_window' requires a positive integer window, "
+                f"got {window!r}"
+            )
+        mask_tag = f"win{window}"
+    else:
+        raise ValueError(
+            f"unsupported fused WMMA attention mask {mask!r}; expected "
+            "'dense', 'causal', or 'sliding_window'"
+        )
+
     from loopty.cuda.target import cp_async_preamble, vector_load_preamble
 
     d_tiles = head_dim // 16
     vec_code = vector_load_preamble()[1]
     cp_code = cp_async_preamble()[1] if use_cp_async else ""
-    fn_name = f"_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}"
-    key = f"06_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}"
+    fn_name = f"_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}_{mask_tag}"
+    key = f"06_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}_{mask_tag}"
     # Keep total static __shared__ strictly below 48 KB for all d <= 128.
     dbuf = use_cp_async and head_dim <= 64
     n_stages = 2 if dbuf else 1
+
+    if mask == "dense":
+        blk_bounds = """    int n_blocks = n_kv / 16;
+    int blk_start = 0;
+    int blk_end = n_blocks;"""
+        softmax_phase = f"""        // Phase 2: Online softmax (dense)
+        if (lane < 16) {{
+            int r = lane;
+            float m_old = m_row[r];
+            float m_new = m_old;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {{
+                float sc = s_smem[r * 16 + c] * scale;
+                s_smem[r * 16 + c] = sc;
+                m_new = fmaxf(m_new, sc);
+            }}
+            float alpha = (m_new > m_old) ? exp2f((m_old - m_new) * LOG2E) : 1.0f;
+            float l_sum = 0.0f;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {{
+                float pv = exp2f((s_smem[r * 16 + c] - m_new) * LOG2E);
+                p_smem[r * 16 + c] = {to_elem}(pv);
+                l_sum += pv;
+            }}
+            m_row[r] = m_new;
+            l_row[r] = l_row[r] * alpha + l_sum;
+            alpha_row[r] = alpha;
+        }}"""
+    elif mask == "causal":
+        blk_bounds = """    int n_blocks = n_kv / 16;
+    int blk_start = 0;
+    int blk_end = (q_row_base + 15) / 16 + 1;
+    if (blk_end > n_blocks) blk_end = n_blocks;"""
+        softmax_phase = f"""        // Phase 2: Online softmax (causal: c <= r)
+        if (lane < 16) {{
+            int r = lane;
+            int r_global = q_row_base + r;
+            int kv_start = blk * 16;
+            float m_old = m_row[r];
+            float m_new = m_old;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {{
+                int c_global = kv_start + c;
+                bool valid = (c_global <= r_global);
+                float sc = valid ? (s_smem[r * 16 + c] * scale) : (-INFINITY);
+                s_smem[r * 16 + c] = sc;
+                if (valid) {{
+                    m_new = fmaxf(m_new, sc);
+                }}
+            }}
+            float alpha = (m_new > m_old) ? exp2f((m_old - m_new) * LOG2E) : 1.0f;
+            float l_sum = 0.0f;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {{
+                int c_global = kv_start + c;
+                bool valid = (c_global <= r_global);
+                float pv = valid ? exp2f((s_smem[r * 16 + c] - m_new) * LOG2E) : 0.0f;
+                p_smem[r * 16 + c] = {to_elem}(pv);
+                l_sum += pv;
+            }}
+            m_row[r] = m_new;
+            l_row[r] = l_row[r] * alpha + l_sum;
+            alpha_row[r] = alpha;
+        }}"""
+    else:
+        blk_bounds = f"""    constexpr int WINDOW = {window};
+    int n_blocks = n_kv / 16;
+    int min_col = q_row_base - WINDOW + 1;
+    int blk_start = (min_col > 0) ? (min_col / 16) : 0;
+    int blk_end = (q_row_base + 15) / 16 + 1;
+    if (blk_end > n_blocks) blk_end = n_blocks;"""
+        softmax_phase = f"""        // Phase 2: Online softmax (sliding window)
+        if (lane < 16) {{
+            int r = lane;
+            int r_global = q_row_base + r;
+            int kv_start = blk * 16;
+            float m_old = m_row[r];
+            float m_new = m_old;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {{
+                int c_global = kv_start + c;
+                bool valid = (c_global <= r_global) && (c_global > r_global - WINDOW);
+                float sc = valid ? (s_smem[r * 16 + c] * scale) : (-INFINITY);
+                s_smem[r * 16 + c] = sc;
+                if (valid) {{
+                    m_new = fmaxf(m_new, sc);
+                }}
+            }}
+            float alpha = (m_new > m_old) ? exp2f((m_old - m_new) * LOG2E) : 1.0f;
+            float l_sum = 0.0f;
+            #pragma unroll
+            for (int c = 0; c < 16; ++c) {{
+                int c_global = kv_start + c;
+                bool valid = (c_global <= r_global) && (c_global > r_global - WINDOW);
+                float pv = valid ? exp2f((s_smem[r * 16 + c] - m_new) * LOG2E) : 0.0f;
+                p_smem[r * 16 + c] = {to_elem}(pv);
+                l_sum += pv;
+            }}
+            m_row[r] = m_new;
+            l_row[r] = l_row[r] * alpha + l_sum;
+            alpha_row[r] = alpha;
+        }}"""
 
     if use_cp_async:
         stage_kv_decl = f"""
@@ -499,13 +633,17 @@ __device__ __forceinline__ void {fn_name}_stage_kv(
 }}"""
         if dbuf:
             prefetch_init = f"""
-    if (n_blocks > 0) {{
-        {fn_name}_stage_kv(k_f32_buf[0], v_f32_buf[0], k_base, v_base, lane);
+    if (blk_start < blk_end) {{
+        {fn_name}_stage_kv(
+            k_f32_buf[0], v_f32_buf[0],
+            k_base + blk_start * 16 * D,
+            v_base + blk_start * 16 * D,
+            lane);
     }}"""
             prefetch_next = f"""
-        int cur = blk & 1;
+        int cur = (blk - blk_start) & 1;
         int nxt = cur ^ 1;
-        if (blk + 1 < n_blocks) {{
+        if (blk + 1 < blk_end) {{
             {fn_name}_stage_kv(
                 k_f32_buf[nxt], v_f32_buf[nxt],
                 k_base + (blk + 1) * 16 * {head_dim},
@@ -564,6 +702,7 @@ __device__ __forceinline__ void {fn_name}(
     float sink_val,
     float scale,
     int n_kv,
+    int q_row_base,
     int lane)
 {{
     using namespace nvcuda;
@@ -595,12 +734,12 @@ __device__ __forceinline__ void {fn_name}(
     }}
     if (lane < 16) {{
         m_row[lane] = sink_val;
-        l_row[lane] = 1.0f;
+        l_row[lane] = (isinf(sink_val) && sink_val < 0.0f) ? 0.0f : 1.0f;
     }}
     __syncwarp();
 
-    int n_blocks = n_kv / 16;{prefetch_init}
-    for (int blk = 0; blk < n_blocks; ++blk) {{{prefetch_next}
+{blk_bounds}{prefetch_init}
+    for (int blk = blk_start; blk < blk_end; ++blk) {{{prefetch_next}
         // Cast staged K tile to {elem_type} for Q @ K^T Tensor-Core WMMA
         for (int idx = lane; idx < 16 * D; idx += 32) {{
             kv_smem[idx] = {to_elem}(k_f32_buf[cur][idx]);
@@ -623,29 +762,7 @@ __device__ __forceinline__ void {fn_name}(
         wmma::store_matrix_sync(s_smem, s_frag, 16, wmma::mem_row_major);
         __syncwarp();
 
-        // Phase 2: Online softmax (m_new, alpha, P -> {elem_type}, l_new)
-        if (lane < 16) {{
-            int r = lane;
-            float m_old = m_row[r];
-            float m_new = m_old;
-            #pragma unroll
-            for (int c = 0; c < 16; ++c) {{
-                float sc = s_smem[r * 16 + c] * scale;
-                s_smem[r * 16 + c] = sc;
-                m_new = fmaxf(m_new, sc);
-            }}
-            float alpha = exp2f((m_old - m_new) * LOG2E);
-            float l_sum = 0.0f;
-            #pragma unroll
-            for (int c = 0; c < 16; ++c) {{
-                float pv = exp2f((s_smem[r * 16 + c] - m_new) * LOG2E);
-                p_smem[r * 16 + c] = {to_elem}(pv);
-                l_sum += pv;
-            }}
-            m_row[r] = m_new;
-            l_row[r] = l_row[r] * alpha + l_sum;
-            alpha_row[r] = alpha;
-        }}
+{softmax_phase}
         __syncwarp();
 
         // Cast staged V tile into shared kv_smem & rescale O tile by alpha[r]
