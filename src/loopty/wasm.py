@@ -2071,7 +2071,13 @@ def _fuse_simd128_dot4_kbatch_loops(c_body: str) -> str:
     return _DOT4_KBATCH_I8_LOOP_RE.sub(_repl_i8, c_body)
 
 
-def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
+def _lower_simd128_dot_idioms(
+    c_body: str,
+    *,
+    simd128: bool = True,
+    term: Any = None,
+    export_name: str | None = None,
+) -> str:
     """Lower exact 32/64-element int8 / packed-4-bit dot loops to Wasm SIMD128 helpers.
 
     Rewrites single-row 32/64-element dot idioms and fuses contiguous 4-row packed
@@ -2080,10 +2086,14 @@ def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
     + ``f32x4.relaxed_madd`` when ``relaxed_simd=True`` or portable
     ``i32x4.dot_i16x8_s`` when ``relaxed_simd=False``). Scalar builds
     (``simd128=False``) are untouched.
+
+    Enforces the permanent TCB domain-contract gate whenever any dense Wasm SIMD
+    dot / batch / kbatch template fires so masked ``Where`` domains or guards
+    are refused loudly instead of silently emitting unmasked dense matmul/dot code.
     """
     if not simd128:
         return c_body
-    c_body = _DOT_I8_32_RE.sub(
+    rewritten = _DOT_I8_32_RE.sub(
         lambda m: (
             f"{m.group('indent')}{m.group('acc')} = loopty_wasm_dot_i8_32("
             f"&({m.group('a')}[{m.group('abase')}]), "
@@ -2091,6 +2101,7 @@ def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
         ),
         c_body,
     )
+
     def _sub_nibble(fn: str, half_stride: int):
         def _repl(m: re.Match[str]) -> str:
             if _index_offset(m.group("xbase"), m.group("xbase2")) != half_stride:
@@ -2103,12 +2114,43 @@ def _lower_simd128_dot_idioms(c_body: str, *, simd128: bool = True) -> str:
 
         return _repl
 
-    c_body = _DOT_Q4_I8_32_RE.sub(_sub_nibble("loopty_wasm_dot_q4_i8_32", 16), c_body)
-    c_body = _DOT_U4_I8_32_RE.sub(_sub_nibble("loopty_wasm_dot_u4_i8_32", 16), c_body)
-    c_body = _DOT_U4_I8_64_RE.sub(_sub_nibble("loopty_wasm_dot_u4_i8_64", 32), c_body)
-    return _fuse_simd128_dot4_kbatch_loops(
-        _fuse_simd128_dot4_batch_loops(_fuse_simd128_dot4_groups(c_body))
+    rewritten = _DOT_Q4_I8_32_RE.sub(
+        _sub_nibble("loopty_wasm_dot_q4_i8_32", 16), rewritten
     )
+    rewritten = _DOT_U4_I8_32_RE.sub(
+        _sub_nibble("loopty_wasm_dot_u4_i8_32", 16), rewritten
+    )
+    rewritten = _DOT_U4_I8_64_RE.sub(
+        _sub_nibble("loopty_wasm_dot_u4_i8_64", 32), rewritten
+    )
+    rewritten = _fuse_simd128_dot4_kbatch_loops(
+        _fuse_simd128_dot4_batch_loops(_fuse_simd128_dot4_groups(rewritten))
+    )
+    if rewritten != c_body and term is not None:
+        from loopty.tcb_gate import verify_template_domain_contract
+
+        if (
+            "loopty_wasm_dot4_u4_i8_32_kbatch(" in rewritten
+            or "loopty_wasm_dot4_i8_32_kbatch(" in rewritten
+        ):
+            tpl_kind = "wasm_kbatch"
+        elif (
+            "loopty_wasm_dot4_u4_i8_32_batch(" in rewritten
+            or "loopty_wasm_dot4_i8_32_batch(" in rewritten
+        ):
+            tpl_kind = "wasm_simd_dot4_batch"
+        elif "loopty_wasm_dot4_" in rewritten:
+            tpl_kind = "wasm_simd_dot4"
+        else:
+            tpl_kind = "wasm_simd_dot"
+        tpl_name = f"{tpl_kind}:{export_name}" if export_name else tpl_kind
+        verify_template_domain_contract(
+            term,
+            template_name=tpl_name,
+            supported_masks=("dense",),
+            allow_guards=False,
+        )
+    return rewritten
 
 
 def _build_math_preamble(
@@ -2467,6 +2509,7 @@ def postprocess_wasm_c(
     *,
     kernel: Any = None,
     lowering: Any = None,
+    term: Any = None,
     export_name: str | None = None,
     simd128: bool = True,
     relaxed_simd: bool = False,
@@ -2484,10 +2527,13 @@ def postprocess_wasm_c(
         m = re.search(r"(?m)^void\s+([A-Za-z_]\w*)\s*\(", c_source)
         fn_name = m.group(1) if m else "kernel"
     exp_name = export_name or fn_name
+    eff_term = term if term is not None else getattr(lowering, "term", None)
 
     body = _strip_headers_and_pragmas(c_source, simd128=simd128)
     body = _annotate_entrypoint(body, fn_name, exp_name)
-    body = _lower_simd128_dot_idioms(body, simd128=simd128)
+    body = _lower_simd128_dot_idioms(
+        body, simd128=simd128, term=eff_term, export_name=exp_name
+    )
     preamble = _build_math_preamble(
         body, relaxed_simd=relaxed_simd, relaxed_dot_mode=relaxed_dot_mode
     )
@@ -2613,7 +2659,13 @@ def _generate_bundle_c(
             annotated = _annotate_entrypoint(
                 main_fn, fn_name, export_name, noinline=bool(entry_glue)
             )
-            kernel_bodies.append(annotated)
+            lowered_body = _lower_simd128_dot_idioms(
+                annotated,
+                simd128=simd128,
+                term=term,
+                export_name=export_name,
+            )
+            kernel_bodies.append(lowered_body)
 
             exports[export_name] = _extract_signature(
                 lp_kernel, term, lowering, export_name
@@ -2623,7 +2675,6 @@ def _generate_bundle_c(
             kernels[export_name] = lp_kernel
 
     combined_body = "\n\n".join([*seen_helpers.values(), *kernel_bodies])
-    combined_body = _lower_simd128_dot_idioms(combined_body, simd128=simd128)
     if entry_glue:
         glue_clean = entry_glue.strip()
         if glue_clean:

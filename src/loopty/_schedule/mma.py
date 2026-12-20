@@ -112,6 +112,19 @@ def apply_mma_tile(
         m=m, n=n, k=k, dtype=norm_dtype, arch=arch, acc_dtype=acc_dtype
     )
 
+    # Permanent TCB default-deny domain-contract gate: Tensor-Core WMMA/DMMA
+    # templates compute dense rectangular tiles only; refuse any Where mask,
+    # ragged Sigma bound, or statement/reduction guard before lowering.
+    from loopty.tcb_gate import verify_template_domain_contract
+
+    verify_template_domain_contract(
+        schedule,
+        template_name=f"mma_tile:{norm_dtype}_{m}x{n}x{k}",
+        supported_masks=("dense",),
+        reduction_axes=(red_node.inames[0],),
+        allow_guards=False,
+    )
+
     # Exactness gate: Tensor-Core accumulation reassociates floating sums.
     red_key = f"{stmt.id}:0"
     if (
