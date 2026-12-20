@@ -892,6 +892,15 @@ def detect_widening_dots(
             f"got {type(source).__name__}"
         )
 
+    from loopty.tcb_gate import verify_template_domain_contract
+
+    verify_template_domain_contract(
+        source,
+        template_name=f"dot_isa:{norm_isa}",
+        supported_masks=("dense",),
+        allow_guards=False,
+    )
+
     array_types = dict(term.array_types)
     detected: list[DetectedDot] = []
 
@@ -1845,8 +1854,16 @@ def lower_widening_dot(
     """
     from lanky.ledger import Status
 
+    from loopty.tcb_gate import verify_template_domain_contract
+
     eff_isa = (
         _default_isa_for_source(source) if isa == "auto" else _normalize_isa(isa)
+    )
+    verify_template_domain_contract(
+        source,
+        template_name=f"dot_isa:{eff_isa}",
+        supported_masks=("dense",),
+        allow_guards=False,
     )
     dots = detect_widening_dots(source, isa=eff_isa)
     if relaxed_dot_mode != "auto":
