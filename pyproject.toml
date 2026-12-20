@@ -202,6 +202,7 @@ filterwarnings = [
     "ignore:'GCCToolchain.copy' is deprecated:DeprecationWarning",
     "ignore:Aff.is_equal with implicit conversion:DeprecationWarning",
     "ignore:BasicSet.find_dim_by_name with implicit conversion:DeprecationWarning",
+    "ignore:.*Scratch\\[\\.\\.\\.\\] in kernel parameters is deprecated:DeprecationWarning",
 ]
 markers = [
     "lean: a test of what Lean proves, with Lean left on (tests/conftest.py)",

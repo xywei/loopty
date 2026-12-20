@@ -34,8 +34,11 @@ does not depend on which.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import keyword
 import sys
+import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -276,8 +279,57 @@ class ArrSpec:
         return f"{'Scratch' if self.scratch else 'Arr'}[{inner}]"
 
 
+#: Deprecation message emitted whenever parameter-level ``Scratch[...]`` is used.
+SCRATCH_DEPRECATION_MESSAGE = (
+    "Scratch[...] in kernel parameters is deprecated; declare kernel-local "
+    "arrays in the body instead as `name: Arr[...]`."
+)
+
+_SUPPRESS_SCRATCH_DEPRECATION: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "loopty_suppress_scratch_deprecation", default=False
+)
+
+
+@contextlib.contextmanager
+def _suppress_scratch_deprecation() -> Iterator[None]:
+    """Suppress duplicate ``Scratch[...]`` warnings during postponed annotation eval."""
+    token = _SUPPRESS_SCRATCH_DEPRECATION.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_SCRATCH_DEPRECATION.reset(token)
+
+
+def _user_warning_stacklevel() -> int:
+    """Stacklevel pointing at the first user frame outside loopty/lanky internals."""
+    frame = sys._getframe(1)
+    level = 1
+    while frame is not None:
+        module = frame.f_globals.get("__name__", "")
+        filename = frame.f_code.co_filename
+        if (
+            not isinstance(module, str)
+            or (
+                not module.startswith("loopty.")
+                and module != "loopty"
+                and not module.startswith("lanky.")
+                and module != "lanky"
+                and filename != "<string>"
+            )
+        ):
+            return level
+        frame = frame.f_back
+        level += 1
+    return 2
+
+
 class Scratch:
-    """``s: Scratch[Where[...], Real]``: an array the kernel writes and reads, its own.
+    """Deprecated parameter-level scratch annotation: ``s: Scratch[Where[...], Real]``.
+
+    .. deprecated::
+        ``Scratch[...]`` in kernel parameters is deprecated; declare
+        kernel-local arrays directly in the kernel body instead as
+        ``s: Arr[Where[...], Real]`` (keeping the function signature I/O-only).
 
     Read: "s is the kernel's scratch". It is written as an array parameter is,
     and the body stores and reads it as any array; no caller passes it. A
@@ -291,6 +343,12 @@ class Scratch:
         """``Scratch[Fin[n], ..., Real]``, as ``Arr[...]`` is written."""
         from dataclasses import replace
 
+        if not _SUPPRESS_SCRATCH_DEPRECATION.get():
+            warnings.warn(
+                SCRATCH_DEPRECATION_MESSAGE,
+                DeprecationWarning,
+                stacklevel=_user_warning_stacklevel(),
+            )
         return replace(Arr[item], scratch=True)
 
 
@@ -1215,6 +1273,12 @@ def scratch(
     dense array without adding dummy global arguments to the kernel signature.
     Distinct iterations of enclosing loops carry zero dependence through the
     scratch array, so outer loops can be parallelized immediately.
+
+    For top-level kernel-local arrays whose lifetime spans the whole kernel
+    (including polyhedral ``Where[...]`` domains, ragged axes, ``Layout``, and
+    schedules like ``Schedule.contract``), prefer a body-level declaration
+    ``name: Arr[...]`` at the top of the kernel body instead; use
+    ``scratch(...)`` inside loops for per-iteration scoped temporaries.
 
     Args:
         shape: Dense shape as an ``int``, symbolic extent (e.g.

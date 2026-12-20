@@ -38,7 +38,29 @@ A value named in an outer loop and used in an inner one, such as a quadrature no
 
 ## An array for each invocation
 
-When a later loop needs values from an earlier one, use the ordinary `Arr` constructors. This kernel makes a row of squares, then adds each entry to its left neighbour.
+When a later loop needs values from an earlier one, declare a kernel-local array at the top of the `@kernel` body using the same `Arr[...]` type syntax as parameters (preferred over the deprecated parameter-level `Scratch[...]`):
+
+```python
+from __future__ import annotations
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, kernel
+
+@kernel
+def adjacent_typed(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    squares: Arr[Fin[n], Real]
+    for i in x.dom:
+        squares[i] = x[i] * x[i]
+    for j in y.dom:
+        if j > 0:
+            y[j] = squares[j] + squares[j - 1]
+        else:
+            y[j] = squares[j]
+```
+
+Body-level `name: Arr[...]` declarations keep the function signature I/O-only and support the full `Arr[...]` type language (`Fin[...]`, `Where[...]` polyhedral domains, ragged `Fin[cnt]` axes, `Layout`, and `DType` polymorphism). Calling `adjacent_typed(x, y)` natively in Python allocates `squares` automatically from the argument sizes, while tracing registers it as a kernel temporary exposed on `adjacent_typed.squares` for `Schedule.contract`, `Schedule.cache_local`, and `Schedule.fuse` (with definedness checking that every read follows a write).
+
+You can also allocate a zero-initialized dense temporary with the ordinary `Arr` constructors. This kernel makes a row of squares, then adds each entry to its left neighbour.
 
 ```python
 from __future__ import annotations

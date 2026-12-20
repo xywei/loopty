@@ -8859,6 +8859,7 @@ def trace(
     from loopty.specialize import ConstSpec
 
     function = getattr(kernel, "fn", kernel)
+    exec_fn = kernel._exec_function() if hasattr(kernel, "_exec_function") else function
     name = getattr(kernel, "__name__", getattr(function, "__name__", "kernel"))
     types = dict(arg_types)
     post_annotation = types.pop("return", None)
@@ -8876,26 +8877,55 @@ def trace(
                         f"specialize it with .specialize({pname}=...)"
                     )
                 consts[pname] = spec.check(sparam.default, pname)
-    explicit_offsets = explicit_ragged_offsets(types)
-    tracer = Tracer(name, types)
-    tracer.own = _own_of(function)
-    outside = _outside(function, tracer._owned(), tracer.own)
+    body_specs = dict(getattr(kernel, "body_annotations", None) or {})
+    all_specs = {**types, **body_specs}
+    explicit_offsets = explicit_ragged_offsets(all_specs)
+    tracer = Tracer(name, all_specs)
+    tracer.own = _own_of(exec_fn)
+    outside = _outside(exec_fn, tracer._owned(), tracer.own)
     arguments: list[Any] = []
     kwarguments: dict[str, Any] = {}
     params: list[tuple[str, Any]] = []
     sym_by_name: dict[str, Any] = {}
     for parameter, annotation in types.items():
         if isinstance(annotation, ArrSpec):
-            arrtype = array_type(annotation, types, parameter)
+            arrtype = array_type(annotation, all_specs, parameter)
             params.append((parameter, arrtype))
             tracer.array_types[parameter] = arrtype
             # A size a shape mentions is a name the isl spaces already use, so
             # no reflected parameter may be called that; see Reflections.
-            tracer.reflections.reserve(_free_size_names(arrtype.axes))
+            tracer.reflections.reserve(_free_size_names(arrtype.shape_terms))
             sym_by_name[parameter] = SymArr(parameter, arrtype, tracer)
         else:
             params.append((parameter, annotation))
             sym_by_name[parameter] = Var(parameter)
+    body_local_types: list[tuple[str, ArrType]] = []
+    body_sym: dict[str, SymArr] = {}
+    if body_specs:
+        param_scratch_names = set(getattr(kernel, "_param_scratch", ()) or ())
+        public_sizes: set[str] = set()
+        for pname, ptyp in params:
+            if pname in param_scratch_names:
+                continue
+            if isinstance(ptyp, ArrType):
+                public_sizes |= _free_size_names(ptyp.shape_terms)
+            else:
+                public_sizes.add(pname)
+        for local_name, annotation in body_specs.items():
+            arrtype = array_type(annotation, all_specs, local_name)
+            needed_sizes = _free_size_names(arrtype.shape_terms)
+            missing = sorted(needed_sizes - public_sizes)
+            if missing:
+                missing_str = ", ".join(missing)
+                raise TraceError(
+                    f"local array {local_name!r} in {name} uses unresolved size "
+                    f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
+                    "every dimension must come from a constant or a kernel parameter"
+                )
+            body_local_types.append((local_name, arrtype))
+            tracer.array_types[local_name] = arrtype
+            tracer.reflections.reserve(needed_sizes)
+            body_sym[local_name] = SymArr(local_name, arrtype, tracer)
     if consts or any(
         p.kind is inspect.Parameter.KEYWORD_ONLY for p in sig.parameters.values()
     ):
@@ -8912,14 +8942,14 @@ def trace(
                 arguments.append(val)
     else:
         arguments = [sym_by_name[p] for p in types]
-    tracer.integers |= _integer_names(params)
+    tracer.integers |= _integer_names([*params, *body_local_types])
     keywords = sorted(n for n in tracer.integers if is_isl_keyword(n))
     if keywords:
         raise TraceError(_isl_keyword_message(name, keywords))
     result: SymArr | None = None
     post = _proposition_of(post_annotation)
     if returns is not None:
-        written = result_name(dict(params))
+        written = result_name({**dict(params), **dict(body_local_types)})
         if post is not None:
             from loopty.hypotheses import substitute
             from loopty.math import as_traced
@@ -8939,13 +8969,18 @@ def trace(
             for name, values in annotation_tables.items()
         }
         post_annotation = substitute(post_annotation, renames)
+    body_ctx: Any = contextlib.nullcontext()
+    if body_sym:
+        from loopty.kernel import _push_body_locals
+
+        body_ctx = _push_body_locals(body_sym)
     _TRACERS.append(tracer)
     watching = _CallWatch.start()
     try:
-        with _writing_differences(), _answering_branches():
+        with _writing_differences(), _answering_branches(), body_ctx:
             tracer.root = sys._getframe()
             _run_every_path(
-                tracer, name, function, arguments, result, post_annotation, kwarguments
+                tracer, name, exec_fn, arguments, result, post_annotation, kwarguments
             )
             stmts, calls = tracer.joined()
     except SymbolicBoolError as exc:
@@ -8972,26 +9007,33 @@ def trace(
         raise TraceError(_outside_message(name, changes))
 
     sizes: set[str] = set()
-    for _, arrtype in params:
+    for _, arrtype in (*params, *body_local_types):
         if isinstance(arrtype, ArrType):
             sizes |= _free_size_names(arrtype.shape_terms)
     if returns is not None:
         sizes |= _free_size_names([_fin_bound_of(returns)])
     if result is not None:
         params.append((result.name, result.type))
-    # a parameter written Scratch[...] is the kernel's own array: no caller
-    # passes it, and the term keeps it with the arrays a kernel makes
-    scratch = set(getattr(kernel, "scratch", ()) or ())
-    made = tuple((pname, typ) for pname, typ in params if pname in scratch)
-    params = [(pname, typ) for pname, typ in params if pname not in scratch]
+    # Parameters written Scratch[...] and body-level `name: Arr[...]` are the
+    # kernel's own arrays: no caller passes them, and the term keeps them with
+    # the arrays a kernel makes.
+    if hasattr(kernel, "_param_scratch"):
+        param_scratch = set(kernel._param_scratch)
+    else:
+        param_scratch = set(getattr(kernel, "scratch", ()) or ())
+    made = (
+        *((pname, typ) for pname, typ in params if pname in param_scratch),
+        *body_local_types,
+    )
+    params = [(pname, typ) for pname, typ in params if pname not in param_scratch]
     term = Term(
         name=name,
         params=tuple(params),
-        # the kernel's scratch, then the temporaries its body declares
+        # the kernel's scratch/body-locals, then the temporaries its body declares
         temporaries=(*made, *tracer.temporaries.items()),
         scratch=tuple(pname for pname, _ in made),
         scoped_temporaries=tuple(tracer.scoped_temporaries.values()),
-        sizes=tuple(sorted(sizes - set(types))),
+        sizes=tuple(sorted(sizes - set(all_specs))),
         stmts=tuple(tracer.stmts),
         post=post,
         reflected=tracer.reflections.items(),

@@ -33,12 +33,18 @@ a kernel of the same name defined somewhere else has an id of its own.
 
 from __future__ import annotations
 
+import ast
+import contextlib
+import contextvars
+import copy
 import dataclasses
 import functools
 import inspect
 import os
 import sys
-from collections.abc import Iterable, Iterator
+import textwrap
+import warnings
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import FunctionType
 from typing import Any
 
@@ -50,7 +56,14 @@ from lanky.plugins import registry
 from lanky.terms import evaluate_annotations, render
 
 from loopty import typing as rules
-from loopty.arr import Arr, ArrSpec
+from loopty.arr import (
+    SCRATCH_DEPRECATION_MESSAGE,
+    Arr,
+    ArrSpec,
+    Scratch,
+    _suppress_scratch_deprecation,
+    _user_warning_stacklevel,
+)
 from loopty.compose import current_recorder, trace_program
 from loopty.contract import (
     check_arguments,
@@ -192,6 +205,406 @@ def _annotation_view(fn: Any, extra_locals: dict[str, Any]) -> Any:
     return view
 
 
+# {{{ body-level local array declarations (name: Arr[...])
+
+
+_BODY_LOCALS: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
+    "loopty_body_locals", default=None
+)
+
+
+def _resolve_body_local(name: str) -> Any:
+    """Return the active native or symbolic local array bound to ``name``."""
+    locals_map = _BODY_LOCALS.get()
+    if locals_map is None or name not in locals_map:
+        raise RuntimeError(
+            f"loopty internal error: body-local array {name!r} is not bound"
+        )
+    return locals_map[name]
+
+
+@contextlib.contextmanager
+def _push_body_locals(locals_map: Mapping[str, Any]) -> Iterator[None]:
+    """Bind ``locals_map`` for top-level ``name: Arr[...]`` body declarations."""
+    if not locals_map:
+        yield
+        return
+    token = _BODY_LOCALS.set(locals_map)
+    try:
+        yield
+    finally:
+        _BODY_LOCALS.reset(token)
+
+
+def _make_cell(value: Any) -> Any:
+    """Create a CPython closure cell holding ``value``."""
+    closure = (lambda: value).__closure__
+    assert closure is not None
+    return closure[0]
+
+
+def _has_postponed_scratch(fn: Any) -> bool:
+    """Whether ``fn`` has a postponed string parameter annotation naming ``Scratch``."""
+    raw = inspect.get_annotations(fn, eval_str=False)
+    for name, ann in raw.items():
+        if name == "return" or not isinstance(ann, str) or "Scratch" not in ann:
+            continue
+        try:
+            tree = ast.parse(ann.lstrip(" \t"), mode="eval")
+        except SyntaxError:
+            continue
+        if any(
+            isinstance(node, ast.Name) and node.id == "Scratch"
+            for node in ast.walk(tree)
+        ):
+            return True
+    return False
+
+
+def _parse_body_ann_assigns(
+    fn: Any,
+) -> tuple[ast.FunctionDef, int, int, list[tuple[str, ast.AnnAssign]]] | None:
+    """Parse ``fn`` and collect top-level bare ``name: T`` annotations in its body."""
+    try:
+        lines, start_lineno = inspect.getsourcelines(fn)
+    except (OSError, TypeError):
+        return None
+    raw_source = "".join(lines)
+    dedented = textwrap.dedent(raw_source)
+    indent = 0
+    for raw_line, ded_line in zip(
+        lines, dedented.splitlines(keepends=True), strict=False
+    ):
+        if raw_line.strip():
+            indent = len(raw_line) - len(ded_line)
+            break
+    try:
+        tree = ast.parse(dedented, filename=fn.__code__.co_filename)
+    except (SyntaxError, IndentationError):
+        return None
+    if not tree.body or not isinstance(tree.body[0], ast.FunctionDef):
+        return None
+    func_node = tree.body[0]
+    candidates = [
+        (stmt.target.id, stmt)
+        for stmt in func_node.body
+        if isinstance(stmt, ast.AnnAssign)
+        and stmt.value is None
+        and stmt.simple
+        and isinstance(stmt.target, ast.Name)
+    ]
+    if not candidates:
+        return None
+    return func_node, start_lineno, indent, candidates
+
+
+def _annotation_uses_arr_or_scratch(
+    node: ast.expr, namespace: Mapping[str, Any]
+) -> bool:
+    """Whether ``node`` syntactically references ``Arr`` or ``Scratch``."""
+    if isinstance(node, ast.Name) and isinstance(namespace.get(node.id), ArrSpec):
+        return True
+    for child in ast.walk(node):
+        if isinstance(child, ast.Subscript) and isinstance(child.value, ast.Name):
+            base_name = child.value.id
+            if base_name in ("Arr", "Scratch") or namespace.get(base_name) in (
+                Arr,
+                Scratch,
+            ):
+                return True
+    return False
+
+
+def _eval_body_arr_specs(
+    fn: Any, extra_locals: Mapping[str, Any], qualname: str
+) -> tuple[dict[str, ArrSpec], tuple[ast.FunctionDef, int, int] | None]:
+    """Evaluate top-level bare ``name: Arr[...]`` declarations in ``fn``'s body."""
+    parsed = _parse_body_ann_assigns(fn)
+    if parsed is None:
+        return {}, None
+    func_node, start_lineno, indent, candidates = parsed
+    sig_params = set(inspect.signature(fn).parameters)
+    eval_fn = _annotation_view(fn, dict(extra_locals))
+    merged_ns = {**getattr(fn, "__globals__", {}), **extra_locals}
+    specs: dict[str, ArrSpec] = {}
+    for name, stmt in candidates:
+        expr_str = ast.unparse(stmt.annotation)
+        probe = FunctionType(
+            eval_fn.__code__,
+            eval_fn.__globals__,
+            eval_fn.__name__,
+            eval_fn.__defaults__,
+            eval_fn.__closure__,
+        )
+        probe.__qualname__ = eval_fn.__qualname__
+        probe.__kwdefaults__ = eval_fn.__kwdefaults__
+        probe.__annotations__ = {name: expr_str}
+        try:
+            evaluated = evaluate_annotations(probe)
+        except Exception:
+            if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
+                raise
+            continue
+        val = evaluated.get(name)
+        if not isinstance(val, ArrSpec):
+            if (
+                isinstance(val, prim.Subscript)
+                and isinstance(val.aggregate, prim.Variable)
+                and val.aggregate.name in ("Arr", "Scratch")
+                and val.aggregate.name not in merged_ns
+            ):
+                raise TraceError(
+                    f"the annotation of {name} in {qualname} uses "
+                    f"{val.aggregate.name}, which is undefined in the module. "
+                    f"Import {val.aggregate.name} at module level"
+                )
+            continue
+        if name in sig_params:
+            raise TypeError(
+                f"local array {name!r} in {qualname} shadows parameter {name!r}; "
+                "choose a different name for the local array"
+            )
+        if name in specs:
+            raise TypeError(
+                f"local array {name!r} is declared more than once in {qualname}"
+            )
+        specs[name] = dataclasses.replace(val, scratch=True)
+    if not specs:
+        return {}, None
+    return specs, (func_node, start_lineno, indent)
+
+
+def _compile_body_locals_fn(
+    fn: Any,
+    parsed: tuple[ast.FunctionDef, int, int],
+    local_names: frozenset[str],
+) -> FunctionType:
+    """Compile a clone of ``fn`` that binds top-level ``name: Arr[...]`` locals."""
+    func_node, start_lineno, indent = parsed
+    func_copy = copy.deepcopy(func_node)
+    ast.increment_lineno(func_copy, start_lineno - 1)
+    if indent:
+        for child in ast.walk(func_copy):
+            if getattr(child, "col_offset", None) is not None:
+                child.col_offset += indent
+            if getattr(child, "end_col_offset", None) is not None:
+                child.end_col_offset += indent
+
+    orig_freevars = fn.__code__.co_freevars
+    used_ids = (
+        {node.id for node in ast.walk(func_copy) if isinstance(node, ast.Name)}
+        | set(orig_freevars)
+        | {
+            arg.arg
+            for arg in ast.walk(func_copy.args)
+            if isinstance(arg, ast.arg)
+        }
+    )
+    helper_name = "__loopty_local__"
+    suffix = 0
+    while helper_name in used_ids:
+        helper_name = f"__loopty_local_{suffix}__"
+        suffix += 1
+
+    # Strip decorators, annotations, and default expressions; runtime defaults
+    # and closures are re-attached directly from ``fn`` below.
+    func_copy.decorator_list = []
+    func_copy.returns = None
+    for arg in (
+        *func_copy.args.posonlyargs,
+        *func_copy.args.args,
+        *func_copy.args.kwonlyargs,
+    ):
+        arg.annotation = None
+    if func_copy.args.vararg is not None:
+        func_copy.args.vararg.annotation = None
+    if func_copy.args.kwarg is not None:
+        func_copy.args.kwarg.annotation = None
+    func_copy.args.defaults = []
+    func_copy.args.kw_defaults = [None] * len(func_copy.args.kwonlyargs)
+
+    new_body: list[ast.stmt] = []
+    for stmt in func_copy.body:
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and stmt.value is None
+            and stmt.simple
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id in local_names
+        ):
+            assign = ast.Assign(
+                targets=[ast.Name(id=stmt.target.id, ctx=ast.Store())],
+                value=ast.Call(
+                    func=ast.Name(id=helper_name, ctx=ast.Load()),
+                    args=[ast.Constant(value=stmt.target.id)],
+                    keywords=[],
+                ),
+            )
+            ast.copy_location(assign, stmt)
+            ast.fix_missing_locations(assign)
+            new_body.append(assign)
+        else:
+            new_body.append(stmt)
+    func_copy.body = new_body
+
+    builder_args = [
+        ast.arg(
+            arg=name,
+            lineno=func_copy.lineno,
+            end_lineno=func_copy.lineno,
+            col_offset=0,
+            end_col_offset=0,
+        )
+        for name in (helper_name, *orig_freevars)
+    ]
+    ret_line = func_copy.end_lineno or func_copy.lineno
+    ret_node = ast.Return(
+        value=ast.Name(
+            id=func_copy.name,
+            ctx=ast.Load(),
+            lineno=ret_line,
+            end_lineno=ret_line,
+            col_offset=0,
+            end_col_offset=0,
+        ),
+        lineno=ret_line,
+        end_lineno=ret_line,
+        col_offset=0,
+        end_col_offset=0,
+    )
+    builder = ast.FunctionDef(
+        name="__loopty_body_builder__",
+        args=ast.arguments(
+            posonlyargs=[],
+            args=builder_args,
+            vararg=None,
+            kwonlyargs=[],
+            kw_defaults=[],
+            kwarg=None,
+            defaults=[],
+        ),
+        body=[func_copy, ret_node],
+        decorator_list=[],
+        returns=None,
+        lineno=func_copy.lineno,
+        end_lineno=ret_line,
+        col_offset=0,
+        end_col_offset=0,
+    )
+    module = ast.Module(body=[builder], type_ignores=[])
+    ast.fix_missing_locations(module)
+    compiled = compile(module, fn.__code__.co_filename, "exec")
+    ns: dict[str, Any] = {}
+    exec(compiled, ns)
+    built_fn = ns["__loopty_body_builder__"](
+        _resolve_body_local, *(None for _ in orig_freevars)
+    )
+    new_code = built_fn.__code__
+    orig_cells = dict(zip(orig_freevars, fn.__closure__ or (), strict=True))
+    helper_cell = _make_cell(_resolve_body_local)
+    new_closure = tuple(
+        helper_cell if fv == helper_name else orig_cells[fv]
+        for fv in new_code.co_freevars
+    )
+    exec_fn = FunctionType(
+        new_code,
+        fn.__globals__,
+        fn.__name__,
+        fn.__defaults__,
+        new_closure,
+    )
+    exec_fn.__kwdefaults__ = fn.__kwdefaults__
+    exec_fn.__qualname__ = fn.__qualname__
+    exec_fn.__module__ = fn.__module__
+    return exec_fn
+
+
+def _allocate_scratch_array(
+    name: str,
+    typ: ArrType,
+    sizes: Mapping[str, int],
+    bound: Mapping[str, Any],
+    param_types: Mapping[str, Any],
+    explicit_offsets: Sequence[tuple[str, str]],
+    qualname: str,
+) -> Arr:
+    """Allocate a concrete native ``Arr`` for a kernel-local or scratch array."""
+    from lanky.terms import evaluate
+
+    from loopty.contract import native_storage
+    from loopty.trace import _free_size_names
+
+    dtype = native_storage(typ.dtype) or typ.dtype
+    if typ.domain is not None:
+        needed_names = sorted(typ.domain.size_names())
+        missing = [s for s in needed_names if s not in sizes]
+        if missing:
+            missing_str = ", ".join(missing)
+            raise TypeError(
+                f"local array {name!r} in {qualname} uses unresolved size "
+                f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
+                "every dimension must come from a constant or a kernel parameter"
+            )
+        needed = {size: sizes[size] for size in needed_names}
+        return Arr.zeros(typ.domain, dtype, storage=typ.layout or "box", **needed)
+    if any(typ.ragged):
+        missing = sorted(_free_size_names(typ.shape_terms) - set(sizes))
+        if missing:
+            missing_str = ", ".join(missing)
+            raise TypeError(
+                f"local array {name!r} in {qualname} uses unresolved size "
+                f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
+                "every dimension must come from a constant or a kernel parameter"
+            )
+        rag_axis = typ.axes[1]
+        rag_name = getattr(rag_axis, "name", None)
+        offsets_map = dict(explicit_offsets)
+        if isinstance(rag_name, str) and rag_name in bound:
+            cnt_val = bound[rag_name]
+            cnt_arr = (
+                cnt_val.numpy() if isinstance(cnt_val, Arr) else np.asarray(cnt_val)
+            )
+            return Arr.ragged(cnt_arr, dtype=dtype)
+        if isinstance(rag_name, str) and rag_name in offsets_map:
+            off_param = offsets_map[rag_name]
+            if off_param in bound:
+                off_val = bound[off_param]
+                off_arr = (
+                    off_val.numpy()
+                    if isinstance(off_val, Arr)
+                    else np.asarray(off_val)
+                )
+                return Arr.ragged(offsets=off_arr, dtype=dtype)
+        for pname, ptyp in param_types.items():
+            if (
+                isinstance(ptyp, ArrType)
+                and any(ptyp.ragged)
+                and len(ptyp.axes) == 2
+                and getattr(ptyp.axes[1], "name", None) == rag_name
+                and pname in bound
+                and isinstance(bound[pname], Arr)
+                and bound[pname].is_ragged
+            ):
+                return Arr.ragged(offsets=bound[pname].offsets, dtype=dtype)
+        raise TypeError(
+            f"local ragged array {name!r} in {qualname} has no counts or offsets "
+            "parameter to determine its row lengths"
+        )
+    missing = sorted(_free_size_names(typ.shape_terms) - set(sizes))
+    if missing:
+        missing_str = ", ".join(missing)
+        raise TypeError(
+            f"local array {name!r} in {qualname} uses unresolved size "
+            f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
+            "every dimension must come from a constant or a kernel parameter"
+        )
+    shape = tuple(int(evaluate(term, sizes)) for term in typ.shape_terms)
+    return Arr.zeros(shape, dtype)
+
+
+# }}}
+
+
 class _Decorated:
     """What ``@kernel`` and ``@program`` have in common: a wrapped function.
 
@@ -307,7 +720,12 @@ class _Decorated:
         from loopty.table import annotation_tables
 
         eval_fn = _annotation_view(self.fn, self._annotation_locals)
-        with annotation_tables() as tables:
+        suppress = (
+            _suppress_scratch_deprecation()
+            if getattr(self, "_scratch_warned", False)
+            else contextlib.nullcontext()
+        )
+        with suppress, annotation_tables() as tables:
             # The finite proof-by-enumeration path instantiates literal conjuncts.
             evaluated = (
                 evaluate_annotations(eval_fn) if self.uses else _annotations(eval_fn)
@@ -406,6 +824,11 @@ class Kernel(_Decorated):
         self._term: Term | None = None
         self._facts: tuple[Fact, ...] | None = None
         self._arg_types: dict[str, Any] | None = None
+        self._raw_body_annotations_cache: dict[str, ArrSpec] | None = None
+        self._body_parsed_cache: tuple[ast.FunctionDef, int, int] | None = None
+        self._exec_fn_cache: Any = None
+        self._local_types_cache: dict[str, ArrType] | None = None
+        self._scratch_warned: bool = False
         if self._type_bindings or self._const_values:
             base = _origin if _origin is not None else self
             label, suffix = format_specialization(
@@ -418,7 +841,71 @@ class Kernel(_Decorated):
         #: (:mod:`loopty.dataflow`).
         self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
         if _warn:
+            if _origin is None and _has_postponed_scratch(fn):
+                warnings.warn(
+                    SCRATCH_DEPRECATION_MESSAGE,
+                    DeprecationWarning,
+                    stacklevel=_user_warning_stacklevel(),
+                )
+                self._scratch_warned = True
             _warn_shadowed(self)
+
+    # {{{ body-level local array declarations
+
+    @property
+    def _raw_body_annotations(self) -> dict[str, ArrSpec]:
+        """Raw evaluated top-level body ``name: Arr[...]`` declarations."""
+        if self._origin is not None:
+            return self._origin._raw_body_annotations
+        if self._raw_body_annotations_cache is None:
+            specs, parsed = _eval_body_arr_specs(
+                self.fn, self._annotation_locals, self.qualname
+            )
+            self._raw_body_annotations_cache = specs
+            self._body_parsed_cache = parsed
+        return dict(self._raw_body_annotations_cache)
+
+    @property
+    def body_annotations(self) -> dict[str, ArrSpec]:
+        """Top-level body ``name: Arr[...]`` declarations, specialized."""
+        raw = self._raw_body_annotations
+        if not raw:
+            return {}
+        const_values = self._effective_const_values_for_annotations()
+        return substitute_annotations(raw, self._type_bindings, const_values)
+
+    @property
+    def local_types(self) -> dict[str, ArrType]:
+        """Resolved :class:`~loopty.term.ArrType` for each body ``name: Arr[...]``."""
+        if self._local_types_cache is None:
+            body_ann = self.body_annotations
+            if not body_ann:
+                self._local_types_cache = {}
+            else:
+                param_ann = dict(self.annotations)
+                param_ann.pop("return", None)
+                all_ann = {**param_ann, **body_ann}
+                self._local_types_cache = {
+                    name: array_type(spec, all_ann, name)
+                    for name, spec in body_ann.items()
+                }
+        return self._local_types_cache
+
+    def _exec_function(self) -> Any:
+        """Callable body, injecting top-level ``name: Arr[...]`` bindings if any."""
+        if self._origin is not None:
+            return self._origin._exec_function()
+        if self._exec_fn_cache is None:
+            raw = self._raw_body_annotations
+            if not raw or self._body_parsed_cache is None:
+                self._exec_fn_cache = self.fn
+            else:
+                self._exec_fn_cache = _compile_body_locals_fn(
+                    self.fn, self._body_parsed_cache, frozenset(raw)
+                )
+        return self._exec_fn_cache
+
+    # }}}
 
     # {{{ specialization: DType & Const
 
@@ -429,7 +916,8 @@ class Kernel(_Decorated):
             if self._origin is not None:
                 self._type_params_cache = self._origin.type_params
             else:
-                self._type_params_cache = extract_type_params(self._raw_annotations)
+                combined = {**self._raw_annotations, **self._raw_body_annotations}
+                self._type_params_cache = extract_type_params(combined)
         return self._type_params_cache
 
     @property
@@ -864,13 +1352,18 @@ class Kernel(_Decorated):
         return self._returns
 
     @property
-    def scratch(self) -> tuple[str, ...]:
-        """The parameters written ``Scratch[...]``: the kernel's own arrays."""
+    def _param_scratch(self) -> tuple[str, ...]:
+        """Legacy parameters written ``Scratch[...]``."""
         return tuple(
             name
             for name, annotation in self.annotations.items()
             if isinstance(annotation, ArrSpec) and annotation.scratch
         )
+
+    @property
+    def scratch(self) -> tuple[str, ...]:
+        """The kernel's local/scratch arrays (body ``x: Arr[...]`` and ``Scratch``)."""
+        return (*self._param_scratch, *self.body_annotations)
 
     def _with_scratch(self, args: tuple, kwargs: dict) -> dict:
         """``kwargs`` with an array made for each scratch parameter not given.
@@ -879,31 +1372,24 @@ class Kernel(_Decorated):
         zero, as ``Arr.zeros`` makes it: the body stores each cell before it
         reads it, which the kernel's definedness fact says.
         """
-        scratch = self.scratch
+        scratch = self._param_scratch
         if not scratch:
             return kwargs
         bound = self._bound(args, kwargs)
         missing = [name for name in scratch if name not in bound]
         if not missing:
             return kwargs
-        from loopty.contract import native_storage, resolve_sizes
+        from loopty.contract import resolve_sizes
 
-        sizes = resolve_sizes(
-            {k: v for k, v in self.arg_types.items() if k not in missing}, bound
-        )
+        param_types = {k: v for k, v in self.arg_types.items() if k not in missing}
+        sizes = resolve_sizes(param_types, bound)
+        explicit_offsets = explicit_ragged_offsets(self.annotations)
         out = dict(kwargs)
         for name in missing:
             typ = self.arg_types[name]
-            # Symbolic sorts such as Real are not NumPy dtype objects.
-            dtype = native_storage(typ.dtype) or typ.dtype
-            if typ.domain is not None:
-                needed = {size: sizes[size] for size in typ.domain.size_names()}
-                out[name] = Arr.zeros(typ.domain, dtype, **needed)
-            else:
-                from lanky.terms import evaluate
-
-                shape = tuple(int(evaluate(term, sizes)) for term in typ.shape_terms)
-                out[name] = Arr.zeros(shape, dtype)
+            out[name] = _allocate_scratch_array(
+                name, typ, sizes, bound, param_types, explicit_offsets, self.qualname
+            )
         return out
 
     def _native(self, args: tuple, kwargs: dict) -> Any:
@@ -986,9 +1472,43 @@ class Kernel(_Decorated):
                     read_elements_as(keywords[name], dtype)
                 elif name in names[: len(positional)]:
                     read_elements_as(positional[names.index(name)], dtype)
+        body_locals: dict[str, Any] = {}
+        local_types = self.local_types
+        if local_types:
+            from loopty.contract import resolve_sizes
+
+            sizes = resolve_sizes(self.arg_types, bound)
+            all_ann = {**self.annotations, **self.body_annotations}
+            all_offsets = explicit_ragged_offsets(all_ann)
+            local_layout = declared_layout(
+                (*self.arg_types.items(), *local_types.items()), all_offsets
+            )
+            for lname, ltyp in local_types.items():
+                arr = _allocate_scratch_array(
+                    lname,
+                    ltyp,
+                    sizes,
+                    bound,
+                    self.arg_types,
+                    all_offsets,
+                    self.qualname,
+                )
+                view = self._prepare(arr)
+                if isinstance(view, Arr) and view.is_ragged and lname in local_layout:
+                    counts_name, offsets_name = local_layout[lname]
+                    view = view.through(
+                        prepared.get(counts_name) if counts_name else None,
+                        prepared.get(offsets_name) if offsets_name else None,
+                        lname,
+                    )
+                body_locals[lname] = view
+        exec_fn = self._exec_function()
         try:
-            with push_specialization(self._type_bindings, const_vals):
-                return self.fn(*positional, **keywords)
+            with (
+                push_specialization(self._type_bindings, const_vals),
+                _push_body_locals(body_locals),
+            ):
+                return exec_fn(*positional, **keywords)
         finally:
             for name, copy in declared.items():
                 # A storage copy is of an array the body only reads.
@@ -1156,7 +1676,7 @@ class Kernel(_Decorated):
         see :func:`loopty.term.free_name_sorts`. The native run does not need
         a sort and is not refused.
         """
-        params = tuple(self.arg_types.items())
+        params = (*self.arg_types.items(), *self.local_types.items())
         found = free_name_sorts(params)
         if found:
             raise TraceError(free_name_sorts_message(self.qualname, params, found))
