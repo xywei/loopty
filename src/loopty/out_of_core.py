@@ -2136,7 +2136,7 @@ class OutOfCoreStream:
                 or k not in self._out_slots
             }
             if lazy_in or lazy_out:
-                # Drain active ring work before resizing buffers to prevent UAF.
+                # Drain active ring work in ascending chunk order before resizing.
                 active_evs = _dedup_events_local(
                     [
                         ev
@@ -2147,10 +2147,13 @@ class OutOfCoreStream:
                 )
                 if active_evs:
                     self._opencl_wait_events(active_evs)
-                for r_i in range(ring):
+                for prev_c in range(max(0, c - ring), c):
+                    r_i = prev_c % ring
                     if slot_commits[r_i] is not None or slot_d2h_evs[r_i]:
                         _commit_slot(r_i)
                         slot_d2h_evs[r_i] = []
+                    slot_h2d_evs[r_i] = []
+                    self._in_flight_h2d_refs[r_i] = []
                 self._ensure_opencl_slots(lazy_in, lazy_out, fixed_vram_bytes)
 
             # Release host input refs from slot s only after H2D[c - R] completed.
@@ -2202,7 +2205,9 @@ class OutOfCoreStream:
             # waits on [H2D[c], D2H[c - R], (Compute[c - 1] if serialized)]
             t_c0 = time.perf_counter()
             compute_wait: list[Any] = list(step_h2d_evs)
-            if c == 0 and init_wait:
+            if init_wait and (
+                c == 0 or (not self._serialize_compute and not step_h2d_evs)
+            ):
                 compute_wait.extend(init_wait)
             if c >= ring and slot_d2h_evs[s]:
                 compute_wait.extend(slot_d2h_evs[s])
@@ -2452,10 +2457,12 @@ class OutOfCoreStream:
                 or k not in self._out_slots
             }
             if lazy_in or lazy_out:
-                for r_i in range(ring):
+                for prev_c in range(max(0, c - ring), c):
+                    r_i = prev_c % ring
                     for ev in slot_h2d_evs[r_i]:
                         self._cuda_sync_event(ev)
                     slot_h2d_evs[r_i] = []
+                    self._in_flight_h2d_refs[r_i] = []
                     _commit_slot(r_i)
                     slot_d2h_evs[r_i] = []
                 for ev in compute_evs[max(0, c - ring) : c]:
@@ -2498,7 +2505,9 @@ class OutOfCoreStream:
             # Stage 2: Compute on compute_stream waits on [H2D[c], D2H[c - R]]
             t_c0 = time.perf_counter()
             compute_wait: list[Any] = list(step_h2d_evs)
-            if c == 0 and init_wait:
+            if init_wait and (
+                c == 0 or (not self._serialize_compute and not step_h2d_evs)
+            ):
                 compute_wait.extend(init_wait)
             if c >= ring and slot_d2h_evs[s]:
                 compute_wait.extend(slot_d2h_evs[s])

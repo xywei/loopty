@@ -906,6 +906,95 @@ def test_cuda_3stream_event_dag_and_exact_parity() -> None:
     assert stream.d2h_log[3]["wait_for"] == [stream.launch_log[3]["event"]]
 
 
+def test_lazy_slot_resize_preserves_ascending_output_sink_order() -> None:
+    """Lazy slot resize at ``c > ring_depth`` drains ``output_sink`` in chunk order."""
+    # ring_depth=3, 6 chunks; chunk 4 grows lazy input payload from 4 to 16 doubles.
+    # At c=4, active slots hold chunks 1 (s=1), 2 (s=2), 3 (s=0).
+    plan = partition_chunks(60, chunk_size=10)
+
+    def lazy_loader(c: ChunkSpec) -> dict[str, np.ndarray]:
+        sz = 16 if c.chunk_id >= 4 else 4
+        return {"x": np.full((sz,), float(c.chunk_id), dtype=np.float64)}
+
+    # 1. OpenCL 3-queue recording stream
+    ctx = _FakeContext()
+    gpu = _FakeDevice(dev_type=4)
+    q_h2d = _FakeQueue(ctx, gpu, "h2d")
+    q_comp = _FakeQueue(ctx, gpu, "compute")
+    q_d2h = _FakeQueue(ctx, gpu, "d2h")
+    ocl_runner = _RecordingOpenCLRunner()
+    ocl_stream = _RecordingOpenCLStream(
+        ocl_runner,
+        backend="opencl",
+        queue=q_comp,
+        h2d_queue=q_h2d,
+        d2h_queue=q_d2h,
+        ring_depth=3,
+    )
+    ocl_order: list[int] = []
+    ocl_stream.run(
+        plan,
+        inputs=lazy_loader,
+        output_specs={"y": ((), np.float64)},
+        output_sink=lambda c, _outs: ocl_order.append(c.chunk_id),
+    )
+    assert ocl_order == [0, 1, 2, 3, 4, 5]
+
+    # 2. CUDA 3-stream recording stream
+    cuda_order: list[int] = []
+    cuda_stream = _RecordingCudaStream(
+        lambda x, y: y.fill(float(x[0])),
+        backend="cuda",
+        ring_depth=3,
+    )
+    cuda_stream.run(
+        plan,
+        inputs=lazy_loader,
+        output_specs={"y": ((), np.float64)},
+        output_sink=lambda c, _outs: cuda_order.append(c.chunk_id),
+    )
+    assert cuda_order == [0, 1, 2, 3, 4, 5]
+
+
+def test_unserialized_compute_chains_init_wait_without_h2d_events() -> None:
+    """With ``serialize_compute=False`` and no H2D inputs, every chunk waits on init."""
+    plan = partition_chunks(50, chunk_size=10)
+    init_ev = _FakeEvent("init_fixed")
+
+    # 1. OpenCL
+    ctx = _FakeContext()
+    gpu = _FakeDevice(dev_type=4)
+    ocl_runner = _RecordingOpenCLRunner()
+    ocl_stream = _RecordingOpenCLStream(
+        ocl_runner,
+        backend="opencl",
+        queue=_FakeQueue(ctx, gpu, "comp"),
+        h2d_queue=_FakeQueue(ctx, gpu, "h2d"),
+        d2h_queue=_FakeQueue(ctx, gpu, "d2h"),
+        ring_depth=3,
+        serialize_compute=False,
+    )
+    y_ocl = np.zeros(50, dtype=np.float64)
+    ocl_stream.run(plan, inputs=None, outputs={"y": y_ocl}, wait_for=[init_ev])
+    assert len(ocl_runner.launch_log) == 5
+    for c, rec in enumerate(ocl_runner.launch_log):
+        assert init_ev in rec["wait_for"], f"OpenCL chunk {c} missed init_wait"
+
+    # 2. CUDA
+    cuda_stream = _RecordingCudaStream(
+        lambda y: y.fill(1.0),
+        backend="cuda",
+        ring_depth=3,
+        serialize_compute=False,
+    )
+    y_cuda = np.zeros(50, dtype=np.float64)
+    cuda_stream.run(plan, inputs=None, outputs={"y": y_cuda}, wait_for=[init_ev])
+    assert len(cuda_stream.launch_log) == 5
+    for c, rec in enumerate(cuda_stream.launch_log):
+        assert init_ev in rec["wait_for"], f"CUDA chunk {c} missed init_wait"
+    assert float(np.max(np.abs(y_cuda - 1.0))) == 0.0
+
+
 # }}}
 
 
