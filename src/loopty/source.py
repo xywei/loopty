@@ -53,10 +53,13 @@ def frame_statement_text(frame: Any) -> str:
     at, so that of two statements on one line (``a[i] = 0; b[i] = 1``) it is
     the one that is running.
     """
+    from loopty.bytecode import normalize_offset
+
     code = frame.f_code
-    # one entry per two-byte code unit, the instruction's at f_lasti // 2
+    # one entry per two-byte code unit, the instruction's at normalized f_lasti // 2
+    lasti = normalize_offset(code, frame.f_lasti)
     positions = next(
-        itertools.islice(code.co_positions(), frame.f_lasti // 2, None),
+        itertools.islice(code.co_positions(), lasti // 2, None),
         (frame.f_lineno, None, None, None),
     )
     line, _, column, _ = positions

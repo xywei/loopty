@@ -37,6 +37,7 @@ __all__ = [
     "called_function",
     "for_targets",
     "loops_back",
+    "normalize_offset",
     "overwritten_before_read",
 ]
 
@@ -69,6 +70,34 @@ def _instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
     return listing, index_of
 
 
+@functools.lru_cache(maxsize=4096)
+def normalize_offset(code: Any, offset: int) -> int:
+    """Normalize a bytecode offset back to its owning instruction's start.
+
+    CPython 3.12+ PEP 659 adaptive specialization (notably ``FOR_ITER_GEN``)
+    can advance ``frame.f_lasti`` onto an inline ``CACHE`` word (e.g. ``+2``
+    bytes past ``FOR_ITER``) after an instruction quickens between trace runs.
+    Any offset that falls inside an inline ``CACHE`` slot is mapped back to the
+    immediately preceding instruction's start offset so every trace run keys
+    the same source site identically.
+    """
+    if offset < 0:
+        return offset
+    listing, index_of = _instructions(code)
+    if offset in index_of or not listing:
+        return offset
+    lo, hi = 0, len(listing) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if listing[mid].offset <= offset:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if hi >= 0:
+        return listing[hi].offset
+    return offset
+
+
 def _next(listing: tuple[Any, ...], position: int) -> int:
     """The index of the first instruction from ``position`` on that does something."""
     while position < len(listing) and listing[position].opname in _INERT:
@@ -93,13 +122,8 @@ def for_targets(code: Any, offset: int) -> tuple[str, ...] | None:
     and unpacks inside that code: its first ``for`` is read there.
     """
     listing, index_of = _instructions(code)
-    position = index_of.get(offset)
+    position = index_of.get(normalize_offset(code, offset))
     if position is None:
-        # CPython 3.12.12+ FOR_ITER_GEN can advance f_lasti onto FOR_ITER's
-        # inline CACHE slot (2 bytes after FOR_ITER); step back one word.
-        prev_pos = index_of.get(offset - 2)
-        if prev_pos is not None and listing[prev_pos].opname == "FOR_ITER":
-            return _targets_from(listing, prev_pos + 1)
         return None
     current = listing[position]
     if current.opname == "GET_ITER":
@@ -201,7 +225,7 @@ def loops_back(code: Any, offset: int) -> bool:
     before it (3.13 and 3.14).
     """
     listing, index_of = _instructions(code)
-    position = index_of.get(offset)
+    position = index_of.get(normalize_offset(code, offset))
     if position is None:
         return False
     asked = position
@@ -310,7 +334,7 @@ def called_function(frame: Any) -> Any:
     import types
 
     listing, index_of = _instructions(frame.f_code)
-    position = index_of.get(frame.f_lasti)
+    position = index_of.get(normalize_offset(frame.f_code, frame.f_lasti))
     if position is None:
         return UNKNOWN_CALL
     current = listing[position]
@@ -494,7 +518,7 @@ def overwritten_before_read(code: Any, offset: int, name: str) -> bool:
         return False
 
     listing, index_of = _instructions(code)
-    pos = index_of.get(offset)
+    pos = index_of.get(normalize_offset(code, offset))
     if pos is None or listing[pos].opname != "FOR_ITER":
         return False
     body_start = pos + 1

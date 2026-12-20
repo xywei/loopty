@@ -829,6 +829,10 @@ def _unit_stride_axis(arg: Any, ndim: int) -> int:
         return 0
     dim_tags = getattr(arg, "dim_tags", None)
     if dim_tags is not None and len(dim_tags) == ndim:
+        # When the trailing axis is a VectorArrayDimTag (e.g. float4/double2),
+        # the preceding axis steps by consecutive vector words in memory.
+        if type(dim_tags[-1]).__name__ == "VectorArrayDimTag" and ndim >= 2:
+            return ndim - 2
         # First prefer explicit FixedStrideArrayDimTag with stride == 1
         for axis, tag in enumerate(dim_tags):
             stride = getattr(tag, "stride", None)
@@ -3004,8 +3008,13 @@ def analyze_schedule(
                 reason=reason or "unbuildable schedule",
             )
         exactness = math_policy_for(schedule_or_compiled).exactness
+        tunit = schedule_or_compiled.kernel
+        if target == "opencl":
+            from loopty.lower import lower_opencl_vector_axes
+
+            tunit = lower_opencl_vector_axes(tunit)
         return analyze_tunit(
-            schedule_or_compiled.kernel,
+            tunit,
             kernel_name=schedule_or_compiled.term.name,
             target=target,
             device=profile,

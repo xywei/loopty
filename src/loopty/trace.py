@@ -150,6 +150,7 @@ from loopty.bytecode import (
     called_function,
     for_targets,
     loops_back,
+    normalize_offset,
     overwritten_before_read,
 )
 from loopty.description import describe, description_of
@@ -1433,7 +1434,11 @@ class Tracer:
                     kind == "name"
                     and value is not _UNBOUND
                     and frame is not None
-                    and overwritten_before_read(frame.f_code, frame.f_lasti, name)
+                    and overwritten_before_read(
+                        frame.f_code,
+                        normalize_offset(frame.f_code, frame.f_lasti),
+                        name,
+                    )
                 ):
                     continue
                 holder = repr(name) if kind == "name" else f"the global {name!r}"
@@ -1552,7 +1557,9 @@ class Tracer:
         frames: list[tuple[Any, int]] = []
         frame = sys._getframe(1)
         while frame is not None and frame is not self.root:
-            frames.append((frame.f_code, frame.f_lasti))
+            frames.append(
+                (frame.f_code, normalize_offset(frame.f_code, frame.f_lasti))
+            )
             frame = frame.f_back
         parent = self.loops[-1].key if self.loops else None
         place = (kind, parent, tuple(frames))
@@ -1644,13 +1651,14 @@ class Tracer:
         # sum, at its generic point: asked again in one run, it is another
         # sum's (a helper's called twice), not another pass of a while.
         summing = self._driven_sum() if binders else None
+        lasti = normalize_offset(frame.f_code, frame.f_lasti)
         asking = (
             frame.f_code,
-            frame.f_lasti,
+            lasti,
             tuple(id(loop) for loop in self.loops),
             summing,
         )
-        if asking in self._asked_at and loops_back(frame.f_code, frame.f_lasti):
+        if asking in self._asked_at and loops_back(frame.f_code, lasti):
             # The second pass of a while on it: the first may be an if
             # ending a while True, which asks once per pass as well.
             raise TraceError(_while_message(condition, where))

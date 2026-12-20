@@ -127,7 +127,12 @@ def _resolve(
             from loopty.lower import require_pyopencl
 
             require_pyopencl(obj.kernel)
-        return obj.term, obj.kernel, obj.lowering, obj.target
+        kernel = obj.kernel
+        if obj.target == "opencl":
+            from loopty.lower import lower_opencl_vector_axes
+
+            kernel = lower_opencl_vector_axes(kernel)
+        return obj.term, kernel, obj.lowering, obj.target
     term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
     if term is None and hasattr(obj, "trace"):
         term = obj.trace()
@@ -770,6 +775,91 @@ def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
     return False
 
 
+def _adapt_vectorized_opencl_call(
+    kernel: Any,
+    call: Mapping[str, Any],
+    *,
+    sizes: Mapping[str, int] | None = None,
+) -> tuple[dict[str, Any], dict[str, tuple[int, ...]]]:
+    """Zero-copy reshape arrays for OpenCL ``GlobalArg``s with ``VectorArrayDimTag``.
+
+    Returns ``(adapted_call, original_shapes)``. Any contiguous host ``ndarray``
+    or device ``pyopencl.array.Array`` of shape ``(*outer, last)`` passed for a
+    vectorized argument of shape ``(*outer, last // W, W)`` is viewed as
+    ``(*outer, last // W, W)`` with zero copy after verifying divisibility and
+    byte-offset alignment.
+    """
+    import pymbolic.primitives as prim
+    from loopy.kernel.array import VectorArrayDimTag
+
+    if not hasattr(kernel, "default_entrypoint"):
+        return dict(call), {}
+    entry = kernel.default_entrypoint
+    vec_args: list[tuple[Any, int]] = []
+    for arg in entry.args:
+        dim_tags = getattr(arg, "dim_tags", None)
+        shape = getattr(arg, "shape", None)
+        if (
+            dim_tags
+            and shape
+            and len(dim_tags) == len(shape)
+            and isinstance(dim_tags[-1], VectorArrayDimTag)
+            and isinstance(shape[-1], int)
+        ):
+            vec_args.append((arg, shape[-1]))
+    if not vec_args:
+        return dict(call), {}
+
+    adapted = dict(call)
+    orig_shapes: dict[str, tuple[int, ...]] = {}
+    value_arg_names = {
+        a.name for a in entry.args if not hasattr(a, "shape") or a.shape is None
+    }
+    if sizes:
+        for sname, sval in sizes.items():
+            if sname in value_arg_names and sname not in adapted:
+                adapted[sname] = sval
+
+    for arg, width in vec_args:
+        val = adapted.get(arg.name)
+        if val is None or not hasattr(val, "shape"):
+            continue
+        shape = tuple(val.shape)
+        if len(shape) != len(arg.shape) - 1:
+            continue
+        last = shape[-1]
+        if last % width != 0:
+            raise ValueError(
+                f"vectorized OpenCL argument {arg.name!r} requires innermost "
+                f"dimension divisible by {width}, got {last}"
+            )
+        byte_offset = getattr(val, "offset", 0)
+        if byte_offset and byte_offset % (width * val.dtype.itemsize) != 0:
+            raise ValueError(
+                f"vectorized OpenCL argument {arg.name!r} requires byte offset "
+                f"aligned to {width * val.dtype.itemsize} bytes, got {byte_offset}"
+            )
+        orig_shapes[arg.name] = shape
+        adapted[arg.name] = val.reshape((*shape[:-1], last // width, width))
+        for axis_idx, dim_expr in enumerate(arg.shape[:-2]):
+            if (
+                isinstance(dim_expr, prim.Variable)
+                and dim_expr.name in value_arg_names
+                and dim_expr.name not in adapted
+            ):
+                adapted[dim_expr.name] = shape[axis_idx]
+        last_outer = arg.shape[-2]
+        if (
+            isinstance(last_outer, prim.FloorDiv)
+            and isinstance(last_outer.numerator, prim.Variable)
+            and last_outer.denominator == width
+            and last_outer.numerator.name in value_arg_names
+            and last_outer.numerator.name not in adapted
+        ):
+            adapted[last_outer.numerator.name] = last
+    return adapted, orig_shapes
+
+
 def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
     """``kernel`` as it is built for ``device``.
 
@@ -1045,7 +1135,17 @@ class LoopyExecutor:
         """
         queue = self.queue if self.queue is not None else process_queue()
         kernel = for_device(kernel, lowering, queue.device)
-        _event, results = kernel.executor(queue.context)(queue, **call)
+        adapted, orig_shapes = _adapt_vectorized_opencl_call(kernel, call)
+        _event, results = kernel.executor(queue.context)(queue, **adapted)
+        if orig_shapes:
+            if not isinstance(results, tuple):
+                results = (results,)
+            results = tuple(
+                value.reshape(orig_shapes[name])
+                if name in orig_shapes and hasattr(value, "reshape")
+                else value
+                for name, value in zip(lowering.outputs, results, strict=True)
+            )
         return self._collect(lowering, call, results)
 
     def emit_code(self, obj: Any, target: str | None = None) -> str:
