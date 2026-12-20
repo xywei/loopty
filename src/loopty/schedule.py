@@ -5542,13 +5542,13 @@ class Schedule:
         self,
         handle: Any,
         *,
-        m: int = 16,
-        n: int = 16,
-        k: int = 16,
-        dtype: str = "float16",
+        m: int | None = None,
+        n: int | None = None,
+        k: int | None = None,
+        dtype: Any = "float16",
         trans_b: bool = False,
     ) -> Schedule:
-        """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores (WMMA)."""
+        """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores."""
         return _apply_mma_tile(
             self, handle, m=m, n=n, k=k, dtype=dtype, trans_b=trans_b
         )

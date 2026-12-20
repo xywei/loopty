@@ -306,6 +306,11 @@ class PerfDiagnostic:
     detail: str
     suggestion: str
 
+    @property
+    def kind(self) -> str:
+        """Lowercase diagnostic kind (e.g. ``'dynamic_private_array_index'``)."""
+        return self.code.lower()
+
     def __str__(self) -> str:
         return (
             f"[{self.severity.upper()}] {self.code}: {self.summary} — "
@@ -2260,6 +2265,38 @@ def analyze_tunit(
             )
         )
 
+    # DYNAMIC_PRIVATE_ARRAY_INDEX: a __private / register array (size > 1)
+    # indexed by a non-unrolled loop variable forces local-stack spills on every
+    # access (e.g. `double acc[16]` indexed by un-unrolled `r_c`/`c_c` loops).
+    dyn_priv_hits = (
+        _find_dynamic_private_array_indices(subs, hints=hints)
+        if profile.kind != "wasm"
+        else ()
+    )
+    for arr_name, elem_count, arr_bytes, dyn_loops in dyn_priv_hits:
+        loops_str = ", ".join(dyn_loops)
+        diags.append(
+            PerfDiagnostic(
+                code="DYNAMIC_PRIVATE_ARRAY_INDEX",
+                severity="high",
+                summary=(
+                    f"Private/register array '{arr_name}' ({elem_count} elems, "
+                    f"{arr_bytes} B) indexed dynamically by non-unrolled loop(s): "
+                    f"{loops_str}"
+                ),
+                detail=(
+                    f"Subscripting __private array '{arr_name}' with runtime loop "
+                    f"variable(s) ({loops_str}) prevents scalar register promotion "
+                    "and forces local-stack spills on every access."
+                ),
+                suggestion=(
+                    f"Unroll the indexing loop(s) ({loops_str}) via .unroll(...) "
+                    "or .tag({loop: 'unr'}) so every subscript is a compile-time "
+                    "constant register."
+                ),
+            )
+        )
+
     est_v128_regs: int | None = None
     est_memory_mb: float | None = None
     vec_loops = 0
@@ -2342,6 +2379,8 @@ def analyze_tunit(
         unvec_reductions=unvec_reductions,
         scalar_transcendentals=scalar_transcendentals,
     )
+    if dyn_priv_hits:
+        score = round(score * (0.55 ** len(dyn_priv_hits)), 2)
 
     return CostModelReport(
         kernel_name=resolved_name,
@@ -2369,6 +2408,118 @@ def analyze_tunit(
         estimated_memory_mb=est_memory_mb,
         vectorized_loops=vec_loops,
         unvectorized_reductions=unvec_reductions,
+    )
+
+
+def _find_dynamic_private_array_indices(
+    subs: Iterable[Any],
+    *,
+    hints: Mapping[str, int] | None = None,
+) -> tuple[tuple[str, int, int, tuple[str, ...]], ...]:
+    """Detect ``__private`` arrays (size > 2) indexed by non-unrolled loop inames.
+
+    Returns a tuple of ``(array_name, elem_count, bytes, sorted_dynamic_inames)``
+    entries. A 2-element ping-pong state pair (e.g. ``m[t % 2]``) lowers cleanly
+    to two scalar registers plus a single predicated select (``selp``), whereas
+    larger ``__private`` arrays (e.g. ``double acc[16]``) indexed by a
+    non-unrolled loop variable cannot be scalar-promoted and spill to local
+    stack memory on every access.
+    """
+    import loopy as lp
+    import pymbolic.primitives as prim
+    from loopy.kernel.data import UnrollTag
+    from loopy.symbolic import get_dependencies
+
+    def _collect_subscripts(expr: Any, out: list[Any]) -> None:
+        if expr is None or isinstance(expr, int | float | complex | str | bool):
+            return
+        if isinstance(expr, prim.Subscript):
+            out.append(expr)
+            _collect_subscripts(expr.index, out)
+            return
+        if isinstance(expr, tuple | list):
+            for item in expr:
+                _collect_subscripts(item, out)
+            return
+        for attr in ("children", "parameters", "left", "right", "child",
+                     "condition", "then", "else_", "expr"):
+            val = getattr(expr, attr, None)
+            if val is not None:
+                _collect_subscripts(val, out)
+
+    hits: dict[str, tuple[int, int, set[str]]] = {}
+    hmap = dict(hints or {})
+    for sub in subs:
+        priv_arrays: dict[str, tuple[int, int]] = {}
+        for name, tv in sub.temporary_variables.items():
+            if tv.address_space != lp.AddressSpace.PRIVATE:
+                continue
+            shape = getattr(tv, "shape", ())
+            if not shape:
+                continue
+            elem_count = 1
+            for ax in shape:
+                if isinstance(ax, int):
+                    elem_count *= ax
+                else:
+                    try:
+                        from pymbolic import evaluate
+
+                        elem_count *= int(evaluate(ax, hmap))
+                    except Exception:  # noqa: BLE001
+                        elem_count = max(elem_count, 2)
+            if elem_count <= 2:
+                continue
+            try:
+                itemsize = int(np.dtype(tv.dtype.numpy_dtype).itemsize)
+            except Exception:  # noqa: BLE001
+                itemsize = 4
+            priv_arrays[name] = (elem_count, elem_count * itemsize)
+
+        if not priv_arrays:
+            continue
+
+        all_inames = set(sub.all_inames())
+        const_inames: set[str] = set()
+        for iname in all_inames:
+            if sub.iname_tags_of_type(iname, UnrollTag):
+                const_inames.add(iname)
+                continue
+            try:
+                if sub.get_constant_iname_length(iname) == 1:
+                    const_inames.add(iname)
+            except Exception:  # noqa: BLE001
+                pass
+
+        for insn in sub.instructions:
+            subs_found: list[Any] = []
+            for root in (
+                *getattr(insn, "assignees", ()),
+                getattr(insn, "expression", None),
+            ):
+                _collect_subscripts(root, subs_found)
+            for node in subs_found:
+                if not isinstance(node.aggregate, prim.Variable):
+                    continue
+                aname = node.aggregate.name
+                if aname not in priv_arrays:
+                    continue
+                idx_deps = {
+                    dep
+                    for dep in get_dependencies(node.index)
+                    if dep in all_inames and dep not in const_inames
+                }
+                if not idx_deps:
+                    continue
+                ec, nbytes = priv_arrays[aname]
+                if aname not in hits:
+                    hits[aname] = (ec, nbytes, set(idx_deps))
+                else:
+                    hits[aname][2].update(idx_deps)
+
+    return tuple(
+        (name, ec, nbytes, tuple(sorted(loops)))
+        for name, (ec, nbytes, loops) in sorted(hits.items())
     )
 
 

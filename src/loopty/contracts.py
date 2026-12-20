@@ -520,6 +520,14 @@ _ISA_PATTERNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("mma_tile",),
         ("wmma::mma_sync", "nvcuda::wmma", "<mma.h>"),
     ),
+    "dmma": (
+        ("mma_tile",),
+        ("8, 8, 4, double", "_loopty_wmma_f64_", "wmma::mma_sync"),
+    ),
+    "fp64_dmma": (
+        ("mma_tile",),
+        ("8, 8, 4, double", "_loopty_wmma_f64_", "wmma::mma_sync"),
+    ),
     "wgmma": (
         ("mma_tile",),
         ("wgmma.mma_async", "wgmma"),
@@ -770,6 +778,19 @@ def check_contracts(
                     f"static analyzer found __private={cm.private_mem_bytes} B "
                     f"(est_regs={cm.estimated_registers_per_item}/item) > {max_priv} B"
                 )
+            dyn_priv_diags = [
+                w
+                for w in cm.warnings
+                if w.code == "DYNAMIC_PRIVATE_ARRAY_INDEX"
+            ]
+            if dyn_priv_diags:
+                spill_fail = True
+                details["dynamic_private_array_indices"] = [
+                    w.summary for w in dyn_priv_diags
+                ]
+                for w in dyn_priv_diags:
+                    actual_parts.append("dynamic_private_array_index")
+                    witness_parts.append(f"{w.summary} ({w.suggestion})")
 
             if spill_fail:
                 violations.append(
