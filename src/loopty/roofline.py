@@ -73,6 +73,7 @@ class HardwareProfile:
     supports_tensor_core: bool = False
     supports_dp4a: bool = True
     native_simd_bits: int = 128
+    l1_bw_gb_s: float | None = None
 
     @property
     def bandwidth_delay_product_bytes(self) -> float:
@@ -244,16 +245,146 @@ _PROFILE_ALIASES: dict[str, str] = {
 }
 
 
+def _hardware_profile_from_calibrated(
+    cal: Any, *, target: str = "opencl"
+) -> HardwareProfile:
+    """Convert a :class:`~loopty.profiler.CalibratedDevice` into a ``HardwareProfile``.
+
+    Preserves measured DRAM bandwidth, L1 cache bandwidth, FP32 SIMD/compute
+    ceiling, and launch latency without losing accuracy, while scaling secondary
+    ISA pipe ceilings proportionally from the closest architectural preset.
+    """
+    raw_target = str(getattr(cal, "target", "") or target).strip().lower()
+    label = str(getattr(cal, "device_label", "") or "").strip()
+    label_low = label.lower()
+
+    # Select the closest architectural base preset from target + device_label.
+    if raw_target.startswith("wasm"):
+        if "relaxed" in raw_target or "relaxed" in label_low:
+            base = HARDWARE_PROFILES["wasm_relaxed_simd"]
+        else:
+            base = HARDWARE_PROFILES["wasm_simd128"]
+    elif raw_target == "cuda" or raw_target.startswith("cuda:"):
+        if any(
+            tok in raw_target or tok in label_low
+            for tok in ("sm_90", "sm_100", "hopper", "h100")
+        ):
+            base = HARDWARE_PROFILES["hopper_gpu"]
+        else:
+            base = HARDWARE_PROFILES["generic_gpu"]
+    elif raw_target == "opencl":
+        if "cpu" in label_low or "fallback" in label_low:
+            base = HARDWARE_PROFILES[
+                "avx512_cpu" if "avx512" in label_low else "cpu"
+            ]
+        else:
+            base = HARDWARE_PROFILES["generic_gpu"]
+    elif raw_target in ("c", "cpu", "host"):
+        base = HARDWARE_PROFILES["avx512_cpu" if "avx512" in label_low else "cpu"]
+    else:
+        key = _PROFILE_ALIASES.get(raw_target, _PROFILE_ALIASES.get(target.lower()))
+        base = HARDWARE_PROFILES.get(
+            key or "generic_gpu", HARDWARE_PROFILES["generic_gpu"]
+        )
+
+    # Infer core/CU count and native SIMD width from neutral label when present.
+    num_sms = base.num_sms
+    m_cu = re.search(r"-(\d+)cu\b", label_low)
+    m_threads = re.search(r"-(\d+)t(?:-|\b)", label_low)
+    if m_cu is not None:
+        num_sms = max(1, int(m_cu.group(1)))
+    elif m_threads is not None and base.kind == "cpu":
+        num_sms = max(1, int(m_threads.group(1)))
+
+    native_simd_bits = base.native_simd_bits
+    vector_load_max_bytes = base.vector_load_max_bytes
+    if base.kind == "cpu":
+        if "avx512" in label_low:
+            native_simd_bits = 512
+            vector_load_max_bytes = 64
+        elif "avx2" in label_low:
+            native_simd_bits = 256
+            vector_load_max_bytes = 32
+        elif "neon" in label_low or "sve" in label_low:
+            native_simd_bits = 128
+            vector_load_max_bytes = 16
+
+    dram_bw = float(getattr(cal, "dram_bw_gbs", 0.0))
+    peak_bw_gb_s = dram_bw if dram_bw > 0.0 else base.peak_bw_gb_s
+
+    l1_bw_raw = float(getattr(cal, "l1_bw_gbs", 0.0))
+    l1_bw_gb_s: float | None = l1_bw_raw if l1_bw_raw > 0.0 else base.l1_bw_gb_s
+
+    launch_us = max(
+        0.0, float(getattr(cal, "launch_overhead_us", base.launch_latency_us))
+    )
+
+    measured_compute = float(getattr(cal, "compute_gflops", 0.0))
+    if measured_compute > 0.0:
+        simd_fp32 = measured_compute
+        scale = (
+            measured_compute / base.simd_fp32_gflops
+            if base.simd_fp32_gflops > 0.0
+            else 1.0
+        )
+        scalar_fp32 = base.scalar_fp32_gflops * scale
+        scalar_fp64 = base.scalar_fp64_gflops * scale
+        tensor_fp16 = base.tensor_fp16_gflops * scale
+        dp4a_gops = base.dp4a_gops * scale
+        int8_dot_gops = base.int8_dot_gops * scale
+    else:
+        simd_fp32 = base.simd_fp32_gflops
+        scalar_fp32 = base.scalar_fp32_gflops
+        scalar_fp64 = base.scalar_fp64_gflops
+        tensor_fp16 = base.tensor_fp16_gflops
+        dp4a_gops = base.dp4a_gops
+        int8_dot_gops = base.int8_dot_gops
+
+    return HardwareProfile(
+        name=label or base.name,
+        kind=base.kind,
+        cost_model_device=base.cost_model_device,
+        num_sms=num_sms,
+        warp_size=base.warp_size,
+        max_warps_per_sm=base.max_warps_per_sm,
+        peak_bw_gb_s=peak_bw_gb_s,
+        dram_latency_ns=base.dram_latency_ns,
+        cache_line_bytes=base.cache_line_bytes,
+        vector_load_max_bytes=vector_load_max_bytes,
+        barrier_latency_us=base.barrier_latency_us,
+        launch_latency_us=launch_us,
+        scalar_fp64_gflops=scalar_fp64,
+        scalar_fp32_gflops=scalar_fp32,
+        simd_fp32_gflops=simd_fp32,
+        tensor_fp16_gflops=tensor_fp16,
+        dp4a_gops=dp4a_gops,
+        int8_dot_gops=int8_dot_gops,
+        local_mem_bytes=base.local_mem_bytes,
+        supports_tensor_core=base.supports_tensor_core,
+        supports_dp4a=base.supports_dp4a,
+        native_simd_bits=native_simd_bits,
+        l1_bw_gb_s=l1_bw_gb_s,
+    )
+
+
 def resolve_hardware_profile(
     profile: HardwareProfile | str | Any | None,
     *,
     target: str = "opencl",
 ) -> HardwareProfile:
-    """Resolve ``profile`` (name, :class:`HardwareProfile`, or ``DeviceProfile``)."""
+    """Resolve ``profile`` (preset name, ``HardwareProfile``, or device profile)."""
     if isinstance(profile, HardwareProfile):
         return profile
     if profile is None:
-        key = _PROFILE_ALIASES.get(target.lower(), "generic_gpu")
+        t_low = target.strip().lower()
+        if t_low.startswith("cuda:"):
+            key = (
+                "hopper_gpu"
+                if ("sm_90" in t_low or "sm_100" in t_low)
+                else "generic_gpu"
+            )
+        else:
+            key = _PROFILE_ALIASES.get(t_low, "generic_gpu")
         return HARDWARE_PROFILES[key]
     if isinstance(profile, str):
         key = profile.strip().lower()
@@ -264,6 +395,13 @@ def resolve_hardware_profile(
         raise ValueError(
             f"unknown hardware profile {profile!r}; expected one of: {known}"
         )
+    # Duck-type a loopty.profiler.CalibratedDevice
+    if (
+        hasattr(profile, "dram_bw_gbs")
+        and hasattr(profile, "compute_gflops")
+        and hasattr(profile, "launch_overhead_us")
+    ):
+        return _hardware_profile_from_calibrated(profile, target=target)
     # Duck-type a loopty.cost_model.DeviceProfile
     if hasattr(profile, "bandwidth_gb_s") and hasattr(profile, "compute_units"):
         kind = str(getattr(profile, "kind", "gpu"))
@@ -301,7 +439,8 @@ def resolve_hardware_profile(
             native_simd_bits=base.native_simd_bits,
         )
     raise TypeError(
-        f"profile must be a HardwareProfile, preset name, or None; got {type(profile)}"
+        "profile must be a HardwareProfile, CalibratedDevice, DeviceProfile, "
+        f"preset name, or None; got {type(profile)}"
     )
 
 
@@ -1194,14 +1333,16 @@ def _detect_emitted_and_best_pipe(
         emitted_peak = profile.tensor_fp16_gflops
     elif used_dot_isa and profile.supports_dp4a:
         emitted_pipe = (
-            "wasm_relaxed_dot" if profile.name == "wasm_relaxed_simd" else "dp4a"
+            "wasm_relaxed_dot"
+            if "wasm_relaxed_simd" in (profile.name, profile.cost_model_device)
+            else "dp4a"
         )
         emitted_peak = (
             profile.int8_dot_gops if profile.kind != "gpu" else profile.dp4a_gops
         )
     elif used_simd and profile.kind in ("cpu", "wasm"):
         emitted_pipe = (
-            profile.name
+            profile.cost_model_device
             if profile.kind == "wasm"
             else ("simd_fp64" if has_fp64 and not has_fp32 else "simd_fp32")
         )
@@ -1227,7 +1368,7 @@ def _detect_emitted_and_best_pipe(
     if has_widening_dot and profile.supports_dp4a:
         best_pipe = (
             "wasm_relaxed_dot"
-            if profile.name == "wasm_relaxed_simd"
+            if "wasm_relaxed_simd" in (profile.name, profile.cost_model_device)
             else ("int8_tensor" if profile.supports_tensor_core else "dp4a")
         )
         best_peak = max(emitted_peak, profile.int8_dot_gops)
@@ -1244,7 +1385,9 @@ def _detect_emitted_and_best_pipe(
             best_peak = max(emitted_peak, profile.simd_fp32_gflops * 0.5)
         else:
             best_pipe = (
-                "wasm_simd128" if profile.name == "wasm_simd128" else "simd_fp32"
+                "wasm_simd128"
+                if "wasm_simd128" in (profile.name, profile.cost_model_device)
+                else "simd_fp32"
             )
             best_peak = max(emitted_peak, profile.simd_fp32_gflops)
     else:
@@ -2013,8 +2156,9 @@ def analyze_roofline(
     profile:
         Hardware profile name (``"hopper_gpu"``, ``"generic_gpu"``, ``"cpu"``,
         ``"avx512_cpu"``, ``"wasm_relaxed_simd"``, ``"wasm_simd128"``),
-        :class:`HardwareProfile`, :class:`~loopty.cost_model.DeviceProfile`, or
-        ``None`` (inferred from target).
+        :class:`HardwareProfile`, :class:`~loopty.profiler.CalibratedDevice`,
+        :class:`~loopty.cost_model.DeviceProfile`, or ``None`` (inferred from
+        target).
     shapes:
         Concrete integer bindings for symbolic size parameters (e.g.
         ``{"M": 1024, "N": 1024, "K": 1024}`` or ``{"n_krem": 8}``). Any
@@ -2377,7 +2521,7 @@ def suggest_optimizations(
         if c0.is_widening_int:
             isa_hint = (
                 "wasm_relaxed_simd"
-                if hw.name == "wasm_relaxed_simd"
+                if "wasm_relaxed_simd" in (hw.name, hw.cost_model_device)
                 else ("cuda_dp4a" if hw.kind == "gpu" else "x86_avx2")
             )
             k_ax = c0.reduction_axes[0] if c0.reduction_axes else "k"
