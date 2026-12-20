@@ -1314,6 +1314,215 @@ def _prepare_opencl_c_runner(
     return _run_raw_cl
 
 
+_OPENCL_WG_RE = re.compile(
+    r"\b(?:barrier|work_group_barrier|get_local_id|get_local_size|"
+    r"get_group_id|get_num_groups|__local|atomic_\w+)\b"
+)
+
+
+def _ctypes_for_numpy_dtype(dt: np.dtype) -> Any:
+    import ctypes
+
+    mapping = {
+        np.dtype(np.float64): ctypes.c_double,
+        np.dtype(np.float32): ctypes.c_float,
+        np.dtype(np.int32): ctypes.c_int32,
+        np.dtype(np.uint32): ctypes.c_uint32,
+        np.dtype(np.int64): ctypes.c_int64,
+        np.dtype(np.uint64): ctypes.c_uint64,
+        np.dtype(np.int16): ctypes.c_int16,
+        np.dtype(np.uint16): ctypes.c_uint16,
+        np.dtype(np.int8): ctypes.c_int8,
+        np.dtype(np.uint8): ctypes.c_uint8,
+    }
+    if dt not in mapping:
+        raise TypeError(f"unsupported scalar dtype {dt} for CPU OpenCL fallback")
+    return mapping[dt]
+
+
+def _try_prepare_opencl_c_cpu_runner(
+    source: str,
+    *,
+    kernel_name: str | None,
+) -> Callable[..., tuple[dict[str, np.ndarray], float]] | None:
+    """Compile a barrier-free OpenCL C kernel with the host C compiler via ctypes.
+
+    Used when PyOpenCL / an OpenCL runtime is unavailable so data-parallel
+    ``.cl`` kernels still undergo live differential verification on CPU hosts.
+    Returns ``None`` if the kernel uses work-group/local/atomic primitives or
+    no host C compiler succeeds.
+    """
+    import ctypes
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    if _OPENCL_WG_RE.search(source):
+        return None
+    cc = next(
+        (shutil.which(name) for name in ("cc", "gcc", "clang") if shutil.which(name)),
+        None,
+    )
+    if cc is None:
+        return None
+
+    try:
+        parsed = parse_c_kernel(source, "opencl", kernel_name=kernel_name)
+    except Exception:  # noqa: BLE001
+        return None
+    if any(p.is_local for p in parsed.params):
+        return None
+
+    axis_bounds = _extract_opencl_grid_axes(parsed)
+    wrapper_params: list[str] = []
+    call_args: list[str] = []
+    argtypes: list[Any] = []
+    for p in parsed.params:
+        if p.is_pointer:
+            qual = "const " if p.is_const else ""
+            wrapper_params.append(f"void *_{p.name}")
+            call_args.append(f"({qual}{p.c_type} *)_{p.name}")
+            argtypes.append(ctypes.c_void_p)
+        else:
+            dt = _c_scalar_numpy_dtype(p.c_type)
+            try:
+                ctype = _ctypes_for_numpy_dtype(dt)
+            except TypeError:
+                return None
+            wrapper_params.append(f"{p.c_type} {p.name}")
+            call_args.append(p.name)
+            argtypes.append(ctype)
+
+    wrapper_params.extend(["size_t _g0", "size_t _g1", "size_t _g2"])
+    argtypes.extend([ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t])
+
+    c_code = (
+        "#include <math.h>\n"
+        "#include <stdbool.h>\n"
+        "#include <stddef.h>\n"
+        "#include <stdint.h>\n"
+        "#define __kernel\n"
+        "#define kernel\n"
+        "#define __global\n"
+        "#define global\n"
+        "#define __constant const\n"
+        "#define constant const\n"
+        "#define __private\n"
+        "#define __read_only\n"
+        "#define __write_only\n"
+        "#define restrict __restrict__\n"
+        "typedef unsigned int uint;\n"
+        "typedef unsigned char uchar;\n"
+        "typedef unsigned short ushort;\n"
+        "typedef unsigned long ulong;\n"
+        "static size_t _loopty_gid[3] = {0, 0, 0};\n"
+        "static size_t _loopty_gsize[3] = {1, 1, 1};\n"
+        "static inline size_t get_global_id(unsigned int d) {\n"
+        "  return d < 3 ? _loopty_gid[d] : 0;\n"
+        "}\n"
+        "static inline size_t get_global_size(unsigned int d) {\n"
+        "  return d < 3 ? _loopty_gsize[d] : 1;\n"
+        "}\n\n"
+        f"{source}\n\n"
+        f"void _loopty_cl_launch({', '.join(wrapper_params)}) {{\n"
+        "  _loopty_gsize[0] = _g0;\n"
+        "  _loopty_gsize[1] = _g1;\n"
+        "  _loopty_gsize[2] = _g2;\n"
+        "  for (size_t z = 0; z < _g2; ++z) {\n"
+        "    _loopty_gid[2] = z;\n"
+        "    for (size_t y = 0; y < _g1; ++y) {\n"
+        "      _loopty_gid[1] = y;\n"
+        "      for (size_t x = 0; x < _g0; ++x) {\n"
+        "        _loopty_gid[0] = x;\n"
+        f"        {parsed.name}({', '.join(call_args)});\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+    tmp_dir = tempfile.TemporaryDirectory(prefix="loopty_ocl_cpu_")
+    src_path = Path(tmp_dir.name) / "kernel.c"
+    so_path = Path(tmp_dir.name) / "kernel.so"
+    src_path.write_text(c_code, encoding="utf-8")
+    proc = subprocess.run(
+        [cc, "-shared", "-fPIC", "-O2", str(src_path), "-o", str(so_path), "-lm"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        tmp_dir.cleanup()
+        return None
+    try:
+        lib = ctypes.CDLL(str(so_path))
+        launch_fn = lib._loopty_cl_launch
+        launch_fn.argtypes = argtypes
+        launch_fn.restype = None
+    except Exception:  # noqa: BLE001
+        tmp_dir.cleanup()
+        return None
+
+    def _run_cpu_cl(
+        inputs: Mapping[str, Any],
+        sizes: Mapping[str, int],
+        written: Sequence[str],
+    ) -> tuple[dict[str, np.ndarray], float]:
+        _keep_alive = tmp_dir
+        _ = _keep_alive
+        if axis_bounds:
+            max_ax = max(axis_bounds)
+            gsize_list: list[int] = []
+            for ax in range(max_ax + 1):
+                b = axis_bounds.get(ax)
+                if b is None:
+                    gsize_list.append(1)
+                elif b.isdigit():
+                    gsize_list.append(int(b))
+                else:
+                    gsize_list.append(int(sizes[b]))
+            global_size = tuple(gsize_list)
+        else:
+            first_out = inputs[written[0]]
+            global_size = (
+                tuple(reversed(first_out.shape)) if first_out.ndim > 0 else (1,)
+            )
+
+        if any(g <= 0 for g in global_size):
+            return {w: inputs[w].copy() for w in written}, 0.0
+
+        host_bufs: dict[str, np.ndarray] = {}
+        c_args: list[Any] = []
+        for p in parsed.params:
+            if p.is_pointer:
+                arr = np.ascontiguousarray(inputs[p.name].copy())
+                host_bufs[p.name] = arr
+                c_args.append(ctypes.c_void_p(arr.ctypes.data))
+            else:
+                dt = _c_scalar_numpy_dtype(p.c_type)
+                ctype = _ctypes_for_numpy_dtype(dt)
+                if p.name in inputs:
+                    c_args.append(ctype(dt.type(inputs[p.name]).item()))
+                elif p.name in sizes:
+                    c_args.append(ctype(dt.type(sizes[p.name]).item()))
+                else:
+                    raise KeyError(
+                        f"Missing scalar argument {p.name!r} for OpenCL kernel "
+                        f"{parsed.name!r}"
+                    )
+
+        g0 = global_size[0] if len(global_size) > 0 else 1
+        g1 = global_size[1] if len(global_size) > 1 else 1
+        g2 = global_size[2] if len(global_size) > 2 else 1
+        t0 = time.perf_counter()
+        launch_fn(*c_args, g0, g1, g2)
+        elapsed = time.perf_counter() - t0
+        return {w: host_bufs[w] for w in written}, elapsed
+
+    return _run_cpu_cl
+
+
 def _prepare_callable_runner(
     fn: Callable[..., Any],
 ) -> Callable[..., tuple[dict[str, np.ndarray], float]]:
@@ -1808,10 +2017,14 @@ def verify_migration(
                 legacy, kernel_name=kernel_name, queue=eff_queue
             )
         else:
-            warnings.append(
-                "PyOpenCL/OpenCL device unavailable; skipped live OpenCL C "
-                "differential execution."
+            legacy_runner = _try_prepare_opencl_c_cpu_runner(
+                legacy, kernel_name=kernel_name
             )
+            if legacy_runner is None:
+                warnings.append(
+                    "PyOpenCL/OpenCL device unavailable; skipped live OpenCL C "
+                    "differential execution."
+                )
     elif isinstance(legacy, str) and kind == "cuda":
         warnings.append(
             "Direct CUDA C execution unavailable on this host; "

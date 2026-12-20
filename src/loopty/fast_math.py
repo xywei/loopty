@@ -152,6 +152,22 @@ class MathPolicy:
                 self, "op_ulp_bounds", MappingProxyType(dict(self.op_ulp_bounds))
             )
 
+    def __getstate__(self) -> dict[str, Any]:
+        return {
+            "exactness": self.exactness,
+            "target": self.target,
+            "allow_fma": self.allow_fma,
+            "fast_transcendentals": self.fast_transcendentals,
+            "max_ulp_bound": self.max_ulp_bound,
+            "op_ulp_bounds": dict(self.op_ulp_bounds),
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        for key, value in state.items():
+            if key == "op_ulp_bounds":
+                value = MappingProxyType(dict(value))
+            object.__setattr__(self, key, value)
+
     def ulp_bound_for(self, op: str) -> float:
         """Return the documented ULP bound for ``op`` under this policy."""
         canonical = _CANONICAL_OP.get(op, op)

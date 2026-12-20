@@ -424,7 +424,7 @@ def test_the_opencl_target_is_named_but_not_imported() -> None:
 
     assert isinstance(target_for("c"), lp.ExecutableCTarget)
     with pytest.raises(LoweringError):
-        target_for("cuda")
+        target_for("metal")
     # Neither target's host code holds a condition, which loopy would hoist
     # a guard naming no loop variable into (#90). The OpenCL target imports
     # pyopencl when it is built, so its host code builder is asked of the
