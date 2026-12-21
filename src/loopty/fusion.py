@@ -253,6 +253,14 @@ class _ExprSubstitutor(IdentityMapper):
             return tuple(self.rec(x) for x in expr)
         if isinstance(expr, numbers.Number | str | bool | type(None)):
             return expr
+        cls_name = type(expr).__name__
+        if cls_name == "Abs":
+            operand = getattr(expr, "operand", getattr(expr, "child", None))
+            return type(expr)(self.rec(operand))
+        if cls_name == "Extremum":
+            return type(expr)(
+                expr.function, tuple(self.rec(c) for c in expr.children)
+            )
         return super().rec(expr)
 
 
@@ -337,6 +345,15 @@ def _collect_buffer_reads(
         if isinstance(node, tuple | list):
             for item in node:
                 walk(item, in_red)
+            return
+        cls_name = type(node).__name__
+        if cls_name == "Abs":
+            walk(getattr(node, "operand", getattr(node, "child", None)), in_red)
+            return
+        if cls_name == "Extremum":
+            for c in node.children:
+                walk(c, in_red)
+            return
 
     walk(expr, inside_reduction)
     return found
@@ -370,6 +387,13 @@ def _contains_reduction(expr: Any) -> bool:
         return _contains_reduction(expr.base) or _contains_reduction(expr.exponent)
     if isinstance(expr, prim.LogicalNot | prim.BitwiseNot):
         return _contains_reduction(expr.child)
+    cls_name = type(expr).__name__
+    if cls_name == "Abs":
+        return _contains_reduction(
+            getattr(expr, "operand", getattr(expr, "child", None))
+        )
+    if cls_name == "Extremum":
+        return any(_contains_reduction(c) for c in expr.children)
     return False
 
 
@@ -505,6 +529,15 @@ def _alpha_rename_reductions(expr: Any, avoid_names: set[str]) -> Any:
             return type(node)(walk(node.child))
         if isinstance(node, tuple):
             return tuple(walk(x) for x in node)
+        cls_name = type(node).__name__
+        if cls_name == "Abs":
+            return type(node)(
+                walk(getattr(node, "operand", getattr(node, "child", None)))
+            )
+        if cls_name == "Extremum":
+            return type(node)(
+                node.function, tuple(walk(c) for c in node.children)
+            )
         return node
 
     return walk(expr)
@@ -576,6 +609,14 @@ class _BufferReplacer(IdentityMapper):
             return tuple(self.rec(x) for x in expr)
         if isinstance(expr, numbers.Number | str | bool | type(None)):
             return expr
+        cls_name = type(expr).__name__
+        if cls_name == "Abs":
+            operand = getattr(expr, "operand", getattr(expr, "child", None))
+            return type(expr)(self.rec(operand))
+        if cls_name == "Extremum":
+            return type(expr)(
+                expr.function, tuple(self.rec(c) for c in expr.children)
+            )
         return super().rec(expr)
 
 
@@ -792,12 +833,18 @@ def _render_expr(
         if isinstance(node, numbers.Number | bool | np.bool_ | np.generic):
             return _render_dtype_literal(node)
         if isinstance(node, prim.Variable):
+            if node.name in sz_lkp:
+                return sz_lkp[node.name]
             return node.name
         if isinstance(node, Access):
             idx_s = ", ".join(rec(i) for i in node.indices)
             return f"{node.array}[{idx_s}]"
         if isinstance(node, prim.Subscript):
-            agg = rec(node.aggregate)
+            agg = (
+                node.aggregate.name
+                if isinstance(node.aggregate, prim.Variable)
+                else rec(node.aggregate)
+            )
             idx_s = ", ".join(rec(i) for i in _subscript_indices(node))
             return f"{agg}[{idx_s}]"
         if isinstance(node, Reduction):
@@ -924,7 +971,8 @@ def _render_expr(
             args_s = ", ".join(rec(c) for c in node.children)
             return f"{node.function}({args_s})"
         if cls_name == "Abs":
-            return f"abs({rec(node.child)})"
+            operand = getattr(node, "operand", getattr(node, "child", None))
+            return f"abs({rec(operand)})"
         return str(node)
 
     return rec(expr)
@@ -1004,13 +1052,19 @@ def _compile_kernel_from_source(
         "reduce_max": reduce_max,
         "reduce_min": reduce_min,
         "exp": lmath.exp,
+        "exp2": lmath.exp2,
         "sqrt": lmath.sqrt,
         "log": lmath.log,
         "sin": lmath.sin,
         "cos": lmath.cos,
         "tan": lmath.tan,
         "tanh": lmath.tanh,
-        "abs": abs,
+        "fmax": lmath.fmax,
+        "fmin": lmath.fmin,
+        "rint": lmath.rint,
+        "floor": lmath.floor,
+        "ceil": lmath.ceil,
+        "abs": lmath.abs,
         "min": min,
         "max": max,
     }
@@ -1106,9 +1160,12 @@ def _build_read_domain(
 
 
 def _infer_safe_size_unification(
-    p_term: Any, c_term: Any, buffer: str
+    p_term: Any,
+    c_term: Any,
+    p_buffer: str,
+    c_buffer: str | None = None,
 ) -> dict[str, str]:
-    """Unify distinct dummy size names on ``buffer`` without hiding mismatches.
+    """Unify distinct dummy size names on the shared buffer without hiding mismatches.
 
     If producer declares ``buf: Arr[Fin[m], Real]`` and consumer declares
     ``buf: Arr[Fin[n], Real]`` (two different bare variable names with no name
@@ -1116,10 +1173,11 @@ def _infer_safe_size_unification(
     (e.g. ``Fin[n]`` vs ``Fin[n + 1]``), leaves ``n`` un-renamed so ISL catches
     the exact mismatch.
     """
+    c_buf_name = c_buffer or p_buffer
     p_types = dict(p_term.params)
     c_types = dict(c_term.params)
-    p_buf = p_types[buffer]
-    c_buf = c_types[buffer]
+    p_buf = p_types[p_buffer]
+    c_buf = c_types[c_buf_name]
     rename: dict[str, str] = {}
     p_sizes = set(p_term.sizes)
     c_sizes = set(c_term.sizes)
@@ -1145,6 +1203,11 @@ def _check_cross_iteration_clobber(
     inv_map: Sequence[tuple[str, Any]],
     p_stmt: Any,
     c_size_rename: Mapping[str, str],
+    *,
+    p_buffer: str | None = None,
+    c_buffer: str | None = None,
+    p_param_map: Mapping[str, str] | None = None,
+    c_param_map: Mapping[str, str] | None = None,
 ) -> None:
     """Reject fusion when consumer writes an array that producer reads at another index.
 
@@ -1156,18 +1219,24 @@ def _check_cross_iteration_clobber(
     """
     from loopty.flow import access_relation, assume_sizes, statement_accesses
 
+    pb = p_buffer or buffer
+    cb = c_buffer or buffer
+    pmap = p_param_map or {}
+    cmap = c_param_map or {}
+
     p_reads_by_arr: dict[
         str, list[tuple[tuple[Any, ...], tuple[str, ...], isl.Set]]
     ] = {}
     for arr_name, indices, kind, inames, dom in statement_accesses(p_stmt, p_term):
-        if kind != "write" and arr_name != buffer:
-            p_reads_by_arr.setdefault(arr_name, []).append((indices, inames, dom))
+        if kind != "write" and arr_name != pb:
+            canon = pmap.get(arr_name, arr_name)
+            p_reads_by_arr.setdefault(canon, []).append((indices, inames, dom))
 
     if not p_reads_by_arr:
         return
 
     for c_stmt in c_term.stmts:
-        written_arr = c_stmt.assignee.array
+        written_arr = cmap.get(c_stmt.assignee.array, c_stmt.assignee.array)
         if written_arr not in p_reads_by_arr:
             continue
         c_dom = _rename_isl_set_params(
@@ -1175,11 +1244,11 @@ def _check_cross_iteration_clobber(
         )
         w_rel = access_relation(c_stmt.inames, c_dom, c_stmt.assignee.indices)
 
-        # Every read of `buffer` in c_stmt pulls in producer's reads of `written_arr`
+        # Every read of `cb` in c_stmt pulls in producer's reads of `written_arr`
         for arr_name, r_indices, kind, r_inames, r_dom in statement_accesses(
             c_stmt, c_term
         ):
-            if arr_name != buffer or kind == "write":
+            if arr_name != cb or kind == "write":
                 continue
             r_dom_renamed = _rename_isl_set_params(
                 assume_sizes(r_dom, c_term.sizes), c_size_rename
@@ -1241,21 +1310,39 @@ def fuse_kernels(
     *,
     buffer: str,
     name: str | None = None,
+    producer_buffer: str | None = None,
+    consumer_buffer: str | None = None,
+    producer_param_map: Mapping[str, str] | None = None,
+    consumer_param_map: Mapping[str, str] | None = None,
+    contract_intermediate: bool = True,
 ) -> FusedKernelResult:
     """Formally check and fuse ``producer`` into ``consumer``, eliminating ``buffer``.
 
     Parameters
     ----------
     producer:
-        Loopty ``@kernel`` that computes ``buffer``.
+        Loopty ``@kernel`` that computes ``buffer`` (or ``producer_buffer``).
+        May contain producer-internal body-level local temporaries (such as
+        ``mu`` / ``inv_std`` in LayerNorm) in addition to the write to
+        ``buffer``.
     consumer:
-        Loopty ``@kernel`` that reads ``buffer`` (elementwise, reduction, or
-        multi-statement such as RMSNorm).
+        Loopty ``@kernel`` that reads ``buffer`` (or ``consumer_buffer``).
     buffer:
-        Name of the intermediate array parameter shared between ``producer``
-        and ``consumer`` to eliminate.
+        Canonical name of the eliminated intermediate buffer.
     name:
         Optional name for the synthesized fused ``@kernel``.
+    producer_buffer / consumer_buffer:
+        Optional distinct parameter names in ``producer`` / ``consumer`` when
+        wired to the same pipeline buffer ``buffer``.
+    producer_param_map / consumer_param_map:
+        Optional parameter rename maps for disambiguating parameter names when
+        fusing stages from a :class:`~loopty.pipeline.Pipeline`.
+    contract_intermediate:
+        When ``True`` (default), contracts ``buffer`` via inlining + ``let``
+        register hoisting so zero ``buffer`` storage remains. When ``False``,
+        emits ``buffer`` as a kernel-local body-level ``Arr[...]`` declaration
+        inside the fused kernel (removing it from the pipeline arena without
+        recomputing the producer).
 
     Returns
     -------
@@ -1278,32 +1365,36 @@ def fuse_kernels(
     c_term = consumer.term
     p_params = dict(p_term.params)
     c_params = dict(c_term.params)
+    p_buf = producer_buffer or buffer
+    c_buf = consumer_buffer or buffer
+    p_pmap = dict(producer_param_map or {})
+    c_pmap = dict(consumer_param_map or {})
 
-    if buffer not in p_params or not isinstance(p_params[buffer], ArrType):
+    if p_buf not in p_params or not isinstance(p_params[p_buf], ArrType):
         raise FusionError(
-            f"buffer {buffer!r} is not an array parameter of producer {p_term.name!r}",
+            f"buffer {p_buf!r} is not an array parameter of producer {p_term.name!r}",
             producer=p_term.name,
             consumer=c_term.name,
             buffer=buffer,
         )
-    if buffer not in c_params or not isinstance(c_params[buffer], ArrType):
+    if c_buf not in c_params or not isinstance(c_params[c_buf], ArrType):
         raise FusionError(
-            f"buffer {buffer!r} is not an array parameter of consumer {c_term.name!r}",
+            f"buffer {c_buf!r} is not an array parameter of consumer {c_term.name!r}",
             producer=p_term.name,
             consumer=c_term.name,
             buffer=buffer,
         )
-    if p_params[buffer].ndim != c_params[buffer].ndim:
+    if p_params[p_buf].ndim != c_params[c_buf].ndim:
         raise FusionError(
             f"rank mismatch on buffer {buffer!r}: producer has "
-            f"{p_params[buffer].ndim}D, consumer has {c_params[buffer].ndim}D",
+            f"{p_params[p_buf].ndim}D, consumer has {c_params[c_buf].ndim}D",
             producer=p_term.name,
             consumer=c_term.name,
             buffer=buffer,
         )
 
     # Consumer must not overwrite the eliminated intermediate buffer
-    if any(s.assignee.array == buffer for s in c_term.stmts):
+    if any(s.assignee.array == c_buf for s in c_term.stmts):
         raise FusionError(
             f"consumer {c_term.name!r} writes back to intermediate buffer "
             f"{buffer!r}; cannot eliminate it",
@@ -1312,10 +1403,15 @@ def fuse_kernels(
             buffer=buffer,
         )
 
-    # Producer must define `buffer` via a single assignment (no extra outputs dropped)
-    p_buf_stmts = [s for s in p_term.stmts if s.assignee.array == buffer]
-    p_other_stmts = [s for s in p_term.stmts if s.assignee.array != buffer]
-    if p_other_stmts:
+    # Producer must define `p_buf` via a single assignment; non-`p_buf` writes
+    # are allowed ONLY to producer-internal local temporaries (e.g. mu/inv_std).
+    p_local_temps = {tname for tname, _ in getattr(p_term, "temporaries", ())}
+    p_buf_stmts = [s for s in p_term.stmts if s.assignee.array == p_buf]
+    p_other_stmts = [s for s in p_term.stmts if s.assignee.array != p_buf]
+    p_external_writes = [
+        s for s in p_other_stmts if s.assignee.array not in p_local_temps
+    ]
+    if p_external_writes:
         raise FusionError(
             f"producer {p_term.name!r} has additional writes outside {buffer!r}; "
             "only single-output producers can eliminate the intermediate buffer",
@@ -1334,7 +1430,7 @@ def fuse_kernels(
     p_stmt = p_buf_stmts[0]
 
     # --- Formal ISL Gate 1: Producer write injectivity ---
-    w_dom, w_map = _build_write_domain_and_map(p_term, buffer)
+    w_dom, w_map = _build_write_domain_and_map(p_term, p_buf)
     if not w_map.is_injective():
         raise FusionError(
             f"producer {p_term.name!r} writes the same cell of {buffer!r} from "
@@ -1346,8 +1442,8 @@ def fuse_kernels(
         )
 
     # --- Formal ISL Gate 2: Coverage check R_C ⊆ W_P ---
-    c_size_rename = _infer_safe_size_unification(p_term, c_term, buffer)
-    r_dom = _build_read_domain(c_term, buffer, c_size_rename)
+    c_size_rename = _infer_safe_size_unification(p_term, c_term, p_buf, c_buf)
+    r_dom = _build_read_domain(c_term, c_buf, c_size_rename)
     w_aligned, r_aligned = _align_set_params(w_dom, r_dom)
     w_aligned = _assume_nonneg_params(w_aligned)
     r_aligned = _assume_nonneg_params(r_aligned)
@@ -1368,9 +1464,19 @@ def fuse_kernels(
 
     # Invert producer write indices and run Gate 3: Cross-iteration dependence check
     inv_map = _invert_write_indices(p_stmt.inames, p_stmt.assignee.indices)
-    _check_cross_iteration_clobber(
-        p_term, c_term, buffer, inv_map, p_stmt, c_size_rename
-    )
+    if contract_intermediate:
+        _check_cross_iteration_clobber(
+            p_term,
+            c_term,
+            buffer,
+            inv_map,
+            p_stmt,
+            c_size_rename,
+            p_buffer=p_buf,
+            c_buffer=c_buf,
+            p_param_map=p_pmap,
+            c_param_map=c_pmap,
+        )
 
     # Record formal ISL fusion fact
     fused_name = name or f"{p_term.name}_{c_term.name}_fused"
@@ -1391,14 +1497,27 @@ def fuse_kernels(
     # --- Build fused parameter signature (buffer eliminated!) ---
     fused_params: list[tuple[str, Any]] = []
     seen_p: dict[str, Any] = {}
+    p_arr_rename: dict[str, str] = {}
+    c_arr_rename: dict[str, str] = {}
+
     for pname, ptype in p_term.params:
-        if pname == buffer:
+        if pname == p_buf:
+            p_arr_rename[pname] = buffer
             continue
-        fused_params.append((pname, ptype))
-        seen_p[pname] = ptype
+        new_pname = p_pmap.get(pname, pname)
+        if new_pname != pname:
+            p_arr_rename[pname] = new_pname
+        if new_pname not in seen_p:
+            fused_params.append((new_pname, ptype))
+            seen_p[new_pname] = ptype
+
     for pname, ptype in c_term.params:
-        if pname == buffer:
+        if pname == c_buf:
+            c_arr_rename[pname] = buffer
             continue
+        new_pname = c_pmap.get(pname, pname)
+        if new_pname != pname:
+            c_arr_rename[pname] = new_pname
         renamed_ptype = (
             ArrType(
                 axes=tuple(
@@ -1412,113 +1531,242 @@ def fuse_kernels(
             if isinstance(ptype, ArrType)
             else ptype
         )
-        if pname in seen_p:
+        if new_pname in seen_p:
             continue
-        fused_params.append((pname, renamed_ptype))
-        seen_p[pname] = renamed_ptype
+        fused_params.append((new_pname, renamed_ptype))
+        seen_p[new_pname] = renamed_ptype
 
     fused_scratch: list[tuple[str, Any]] = []
     seen_sc: set[str] = set()
-    for term_src, s_ren in ((p_term, {}), (c_term, c_size_rename)):
-        sc_names = set(getattr(term_src, "scratch", ()))
+    used_names: set[str] = set(seen_p)
+    for is_prod, term_src, s_ren, arr_ren in (
+        (True, p_term, {}, p_arr_rename),
+        (False, c_term, c_size_rename, c_arr_rename),
+    ):
+        sc_names = set(getattr(term_src, "scratch", ())) | {
+            tn for tn, _ in getattr(term_src, "temporaries", ())
+        }
         for tname, ttype in getattr(term_src, "temporaries", ()):
-            if tname in sc_names and tname not in seen_sc:
-                renamed_tt = ArrType(
-                    axes=tuple(
-                        _rename_term_sizes_expr(ax, s_ren) for ax in ttype.axes
-                    ),
-                    dtype=ttype.dtype,
-                    ragged=ttype.ragged,
-                    domain=ttype.domain,
-                    layout=ttype.layout,
-                )
-                fused_scratch.append((tname, renamed_tt))
-                seen_sc.add(tname)
+            if tname not in sc_names:
+                continue
+            final_tname = tname
+            if final_tname in seen_sc or final_tname in used_names:
+                suffix = "_p" if is_prod else "_c"
+                cand = f"{tname}{suffix}"
+                idx_c = 0
+                while cand in seen_sc or cand in used_names:
+                    idx_c += 1
+                    cand = f"{tname}{suffix}{idx_c}"
+                final_tname = cand
+            if final_tname != tname:
+                arr_ren[tname] = final_tname
+            renamed_tt = ArrType(
+                axes=tuple(
+                    _rename_term_sizes_expr(ax, s_ren) for ax in ttype.axes
+                ),
+                dtype=ttype.dtype,
+                ragged=ttype.ragged,
+                domain=ttype.domain,
+                layout=ttype.layout,
+            )
+            fused_scratch.append((final_tname, renamed_tt))
+            seen_sc.add(final_tname)
+            used_names.add(final_tname)
+
+    if not contract_intermediate:
+        local_buf = buffer
+        if local_buf in seen_sc or local_buf in used_names:
+            local_buf = f"_mid_{buffer}"
+            p_arr_rename[p_buf] = local_buf
+            c_arr_rename[c_buf] = local_buf
+        fused_scratch.append((local_buf, p_params[p_buf]))
+        seen_sc.add(local_buf)
+        used_names.add(local_buf)
 
     dom_lookup, size_lookup = _build_size_to_dom_expr(fused_params, fused_scratch)
 
-    # --- Synthesize fused kernel body statements ---
-    body_lines: list[str] = _format_local_decls(fused_scratch)
-    for s_idx, c_stmt in enumerate(c_term.stmts):
-        c_dom = _rename_isl_set_params(c_stmt.domain, c_size_rename)
-        c_expr = _rename_term_sizes_expr(c_stmt.expr, c_size_rename)
-        c_guard = (
-            _rename_term_sizes_expr(c_stmt.guard, c_size_rename)
-            if c_stmt.guard is not None
+    def _apply_arr_rename(
+        expr: Any, ren: Mapping[str, str], inames: Sequence[str]
+    ) -> Any:
+        if not ren:
+            return expr
+        sub = {
+            old: prim.Variable(new)
+            for old, new in ren.items()
+            if old not in inames
+        }
+        return _ExprSubstitutor(sub).rec(expr) if sub else expr
+
+    def _emit_plain_stmt(
+        stmt: Any,
+        *,
+        size_ren: Mapping[str, str],
+        arr_ren: Mapping[str, str],
+        term_name: str,
+    ) -> None:
+        dom = _rename_isl_set_params(stmt.domain, size_ren)
+        expr = _apply_arr_rename(
+            _rename_term_sizes_expr(stmt.expr, size_ren), arr_ren, stmt.inames
+        )
+        guard = (
+            _apply_arr_rename(
+                _rename_term_sizes_expr(stmt.guard, size_ren), arr_ren, stmt.inames
+            )
+            if stmt.guard is not None
             else None
         )
-        c_assignee_idx = tuple(
-            _rename_term_sizes_expr(e, c_size_rename)
-            for e in c_stmt.assignee.indices
+        a_idx = tuple(
+            _apply_arr_rename(
+                _rename_term_sizes_expr(e, size_ren), arr_ren, stmt.inames
+            )
+            for e in stmt.assignee.indices
         )
-
-        # Open enclosing loops for this consumer statement
         indent = "    "
-        loop_bounds: list[tuple[str, str, str]] = []
-        for k, vname in enumerate(c_stmt.inames):
-            lo, hi_excl = _isl_dim_bounds(c_dom, k)
+        for k, vname in enumerate(stmt.inames):
+            _lo, hi_excl = _isl_dim_bounds(dom, k)
             if hi_excl is None:
                 raise FusionError(
-                    f"cannot reconstruct loop bound for {vname!r} in {c_term.name!r}",
+                    f"cannot reconstruct loop bound for {vname!r} in {term_name!r}",
                     producer=p_term.name,
                     consumer=c_term.name,
                     buffer=buffer,
                 )
             it = _resolve_loop_iterable(hi_excl, dom_lookup, size_lookup)
             body_lines.append(f"{indent}for {vname} in {it}:")
-            loop_bounds.append((vname, lo or "0", hi_excl))
             indent += "    "
-
-        if c_guard is not None:
+        if guard is not None:
             guard_s = _render_expr(
-                c_guard, dom_lookup=dom_lookup, size_lookup=size_lookup
+                guard, dom_lookup=dom_lookup, size_lookup=size_lookup
             )
             body_lines.append(f"{indent}if {guard_s}:")
             indent += "    "
-
-        # Find statement-level reads of `buffer` to contract via `let(...)`
-        reads = _collect_buffer_reads(c_expr, buffer)
-        avoid = set(c_stmt.inames) | set(seen_p) | seen_sc
-        hoisted_vars: dict[str, str] = {}
-        hoisted_exprs: list[tuple[str, Any]] = []
-        for r_idx, in_red in reads:
-            if in_red:
-                continue
-            key = repr(r_idx)
-            if key in hoisted_vars:
-                continue
-            tvar = f"_{buffer}_{s_idx}_{len(hoisted_vars)}"
-            avoid.add(tvar)
-            inst = _instantiate_producer_expr(p_stmt.expr, inv_map, r_idx, avoid)
-            hoisted_vars[key] = tvar
-            hoisted_exprs.append((tvar, inst))
-
-        # Emit `let(...)` register temporary bindings
-        for tvar, inst_expr in hoisted_exprs:
-            rhs_t = _render_expr(
-                inst_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
-            )
-            body_lines.append(f"{indent}{tvar} = let({rhs_t})")
-
-        def _inline_producer(
-            r_indices: tuple[Any, ...],
-            _avoid: set[str] = avoid,
-        ) -> Any:
-            return _instantiate_producer_expr(
-                p_stmt.expr, inv_map, r_indices, _avoid
-            )
-
-        rewritten_expr = _BufferReplacer(
-            buffer, hoisted_vars, _inline_producer
-        ).rec(c_expr)
+        lhs_arr = arr_ren.get(stmt.assignee.array, stmt.assignee.array)
         lhs_idx = ", ".join(
             _render_expr(e, dom_lookup=dom_lookup, size_lookup=size_lookup)
-            for e in c_assignee_idx
+            for e in a_idx
         )
-        rhs_s = _render_expr(
-            rewritten_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
+        rhs_s = _render_expr(expr, dom_lookup=dom_lookup, size_lookup=size_lookup)
+        op_s = "+=" if stmt.kind == "acc" else "="
+        body_lines.append(f"{indent}{lhs_arr}[{lhs_idx}] {op_s} {rhs_s}")
+
+    # --- Synthesize fused kernel body statements ---
+    body_lines: list[str] = _format_local_decls(fused_scratch)
+
+    # Emit producer-internal local prologue statements (e.g. LayerNorm mu/inv_std)
+    for p_pre in p_other_stmts:
+        _emit_plain_stmt(
+            p_pre, size_ren={}, arr_ren=p_arr_rename, term_name=p_term.name
         )
-        body_lines.append(f"{indent}{c_stmt.assignee.array}[{lhs_idx}] = {rhs_s}")
+
+    if not contract_intermediate:
+        _emit_plain_stmt(
+            p_stmt, size_ren={}, arr_ren=p_arr_rename, term_name=p_term.name
+        )
+        for c_stmt in c_term.stmts:
+            _emit_plain_stmt(
+                c_stmt,
+                size_ren=c_size_rename,
+                arr_ren=c_arr_rename,
+                term_name=c_term.name,
+            )
+    else:
+        p_stmt_renamed_expr = _apply_arr_rename(
+            p_stmt.expr, p_arr_rename, p_stmt.inames
+        )
+        for s_idx, c_stmt in enumerate(c_term.stmts):
+            c_dom = _rename_isl_set_params(c_stmt.domain, c_size_rename)
+            c_expr = _apply_arr_rename(
+                _rename_term_sizes_expr(c_stmt.expr, c_size_rename),
+                c_arr_rename,
+                c_stmt.inames,
+            )
+            c_guard = (
+                _apply_arr_rename(
+                    _rename_term_sizes_expr(c_stmt.guard, c_size_rename),
+                    c_arr_rename,
+                    c_stmt.inames,
+                )
+                if c_stmt.guard is not None
+                else None
+            )
+            c_assignee_idx = tuple(
+                _apply_arr_rename(
+                    _rename_term_sizes_expr(e, c_size_rename),
+                    c_arr_rename,
+                    c_stmt.inames,
+                )
+                for e in c_stmt.assignee.indices
+            )
+
+            # Open enclosing loops for this consumer statement
+            indent = "    "
+            for k, vname in enumerate(c_stmt.inames):
+                _lo, hi_excl = _isl_dim_bounds(c_dom, k)
+                if hi_excl is None:
+                    raise FusionError(
+                        f"cannot reconstruct loop bound for {vname!r} "
+                        f"in {c_term.name!r}",
+                        producer=p_term.name,
+                        consumer=c_term.name,
+                        buffer=buffer,
+                    )
+                it = _resolve_loop_iterable(hi_excl, dom_lookup, size_lookup)
+                body_lines.append(f"{indent}for {vname} in {it}:")
+                indent += "    "
+
+            if c_guard is not None:
+                guard_s = _render_expr(
+                    c_guard, dom_lookup=dom_lookup, size_lookup=size_lookup
+                )
+                body_lines.append(f"{indent}if {guard_s}:")
+                indent += "    "
+
+            # Find statement-level reads of `buffer` to contract via `let(...)`
+            reads = _collect_buffer_reads(c_expr, buffer)
+            avoid = set(c_stmt.inames) | set(seen_p) | seen_sc
+            hoisted_vars: dict[str, str] = {}
+            hoisted_exprs: list[tuple[str, Any]] = []
+            for r_idx, in_red in reads:
+                if in_red:
+                    continue
+                key = repr(r_idx)
+                if key in hoisted_vars:
+                    continue
+                tvar = f"_{buffer}_{s_idx}_{len(hoisted_vars)}"
+                avoid.add(tvar)
+                inst = _instantiate_producer_expr(
+                    p_stmt_renamed_expr, inv_map, r_idx, avoid
+                )
+                hoisted_vars[key] = tvar
+                hoisted_exprs.append((tvar, inst))
+
+            # Emit `let(...)` register temporary bindings
+            for tvar, inst_expr in hoisted_exprs:
+                rhs_t = _render_expr(
+                    inst_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
+                )
+                body_lines.append(f"{indent}{tvar} = let({rhs_t})")
+
+            def _inline_producer(
+                r_indices: tuple[Any, ...],
+                _avoid: set[str] = avoid,
+                _p_expr: Any = p_stmt_renamed_expr,
+            ) -> Any:
+                return _instantiate_producer_expr(_p_expr, inv_map, r_indices, _avoid)
+
+            rewritten_expr = _BufferReplacer(
+                buffer, hoisted_vars, _inline_producer
+            ).rec(c_expr)
+            lhs_arr = c_arr_rename.get(c_stmt.assignee.array, c_stmt.assignee.array)
+            lhs_idx = ", ".join(
+                _render_expr(e, dom_lookup=dom_lookup, size_lookup=size_lookup)
+                for e in c_assignee_idx
+            )
+            rhs_s = _render_expr(
+                rewritten_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
+            )
+            op_s = "+=" if c_stmt.kind == "acc" else "="
+            body_lines.append(f"{indent}{lhs_arr}[{lhs_idx}] {op_s} {rhs_s}")
 
     sig_str = _format_param_sig(fused_params)
     source = (

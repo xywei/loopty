@@ -16,14 +16,18 @@ from lanky.ledger import Fact, Status, fact_id
 
 from loopty import idx
 from loopty._pipeline.arena import (
+    IndexView,
     LoopStage,
     Pipeline,
+    ReshapeView,
     SliceRef,
     Stage,
+    SubView,
     _binding_target,
     _stage_rw_params,
     _stage_term,
 )
+from loopty._pipeline.expr import eval_dim_expr
 
 __all__ = ["SliceReport"]
 
@@ -482,12 +486,89 @@ def _estimate_term_work(
     return total
 
 
+def _try_eval_const_int(expr: str) -> int | None:
+    """Evaluate a constant integer expression (no free symbols) if possible."""
+    try:
+        return eval_dim_expr(expr, {})
+    except ValueError:
+        return None
+
+
+def _matching_leading_dims(
+    src_shape: tuple[Any, ...],
+    dst_shape: tuple[Any, ...],
+    src_size_map: Mapping[str, str],
+    dst_size_map: Mapping[str, str],
+) -> int:
+    """Count leading dimensions that match identically across a ReshapeView."""
+    k = 0
+    for s_ax, d_ax in zip(src_shape, dst_shape, strict=False):
+        s_s = _shape_dim_to_isl(s_ax, src_size_map)
+        d_s = _shape_dim_to_isl(d_ax, dst_size_map)
+        if s_s is not None and d_s is not None and s_s == d_s:
+            k += 1
+        else:
+            break
+    return k
+
+
+def _transport_demand_across_reshape(
+    dem_set: isl.Set,
+    src_shape: tuple[Any, ...],
+    dst_shape: tuple[Any, ...],
+    global_params: Sequence[str],
+    *,
+    src_size_map: Mapping[str, str] = (),  # type: ignore[assignment]
+    dst_size_map: Mapping[str, str] = (),  # type: ignore[assignment]
+    force_prefix_k: int | None = None,
+) -> isl.Set:
+    """Soundly transport an ISL demand set across a contiguous ``ReshapeView``.
+
+    When the leading ``k >= 1`` axes match identically (e.g. ``(T, D)`` <->
+    ``(T, NH, HD)`` or ``(T, 3*D)`` <-> ``(T, 3, NH, HD)``), C-contiguous
+    reshape preserves those leading coordinates bijectively. Projecting
+    ``dem_set`` onto its leading ``k`` axes and lifting onto the full
+    ``dst_shape`` set preserves exact row/token slices while remaining a
+    sound over-approximation for arbitrary trailing-axis reshapes.
+    """
+    dst_rank = len(dst_shape)
+    if dem_set.is_empty():
+        return _empty_buffer_isl_set(dst_rank, global_params)
+    s_map = dict(src_size_map) if src_size_map else {}
+    d_map = dict(dst_size_map) if dst_size_map else {}
+    k = (
+        force_prefix_k
+        if force_prefix_k is not None
+        else _matching_leading_dims(src_shape, dst_shape, s_map, d_map)
+    )
+    full_dst = _full_buffer_isl_set(dst_shape, global_params, d_map)
+    if k <= 0:
+        return full_dst
+    src_rank = dem_set.dim(isl.dim_type.set)
+    if k > src_rank or k > dst_rank:
+        return full_dst
+    proj = (
+        dem_set.project_out(isl.dim_type.set, k, src_rank - k)
+        if src_rank > k
+        else dem_set
+    )
+    lifted = (
+        proj.insert_dims(isl.dim_type.set, k, dst_rank - k)
+        if dst_rank > k
+        else proj
+    )
+    for d_i in range(dst_rank):
+        lifted = lifted.set_dim_name(isl.dim_type.set, d_i, f"_c{d_i}")
+    lifted_a, full_a = _align_sets(lifted, full_dst)
+    return full_a.intersect(lifted_a).coalesce()
+
+
 def _substitute_loop_var_in_stage(
     stage: Stage,
     var: str,
     replacement: str,
 ) -> Stage:
-    """Replace ``var`` in ``SliceRef`` offsets of ``stage`` with ``replacement``."""
+    """Replace ``var`` in view offsets/indices of ``stage`` with ``replacement``."""
     import re
 
     pat = re.compile(rf"\b{re.escape(var)}\b")
@@ -497,6 +578,29 @@ def _substitute_loop_var_in_stage(
             off_s = str(val.offset)
             new_off = pat.sub(f"({replacement})", off_s)
             new_args[pname] = SliceRef(val.buffer, new_off)
+        elif isinstance(val, IndexView):
+            if isinstance(val.index, str) and pat.search(val.index):
+                new_idx_s = pat.sub(f"({replacement})", val.index)
+                const_i = _try_eval_const_int(new_idx_s)
+                new_args[pname] = IndexView(
+                    val.buffer,
+                    const_i if (const_i is not None and const_i >= 0) else new_idx_s,
+                )
+            else:
+                new_args[pname] = val
+        elif isinstance(val, SubView):
+            if isinstance(val.offset, str) and pat.search(val.offset):
+                new_off_s = pat.sub(f"({replacement})", val.offset)
+                const_o = _try_eval_const_int(new_off_s)
+                new_args[pname] = SubView(
+                    val.buffer,
+                    const_o if (const_o is not None and const_o >= 0) else new_off_s,
+                    val.shape,
+                )
+            else:
+                new_args[pname] = val
+        elif isinstance(val, ReshapeView):
+            new_args[pname] = val
         elif isinstance(val, str) and pat.search(val):
             new_args[pname] = pat.sub(f"({replacement})", val)
         else:
@@ -547,14 +651,19 @@ def _slice_single_stage(
     from loopty.term import ArrType
 
     term = _stage_term(stage)
-    param_to_buf: dict[str, tuple[str, bool]] = {}
+    # Maps param_name -> (pipeline_buf_name, has_offset, is_reshape)
+    param_to_buf: dict[str, tuple[str, bool, bool]] = {}
     for pname, ptype in term.params:
         if not isinstance(ptype, ArrType):
             continue
         binding = stage.args.get(pname, pname)
         target, off, lit = _binding_target(binding)
         if target is not None and lit is None:
-            param_to_buf[pname] = (target, off is not None)
+            has_off = (off is not None) or (
+                isinstance(binding, SubView) and binding.shape is not None
+            )
+            is_rsh = isinstance(binding, ReshapeView)
+            param_to_buf[pname] = (target, has_off, is_rsh)
 
     orig_work = _estimate_term_work(term, hints, stage_size_map)
     new_demands = dict(demands)
@@ -576,6 +685,7 @@ def _slice_single_stage(
 
         # Determine demanded cells on stmt.assignee.array
         is_local = assignee_arr in local_temp_names
+        is_reshape = False
         if is_local:
             dem = local_temp_demands.get(assignee_arr)
             if dem is None:
@@ -583,16 +693,27 @@ def _slice_single_stage(
             pipe_buf = None
             has_offset = False
         elif assignee_arr in param_to_buf:
-            pipe_buf, has_offset = param_to_buf[assignee_arr]
+            pipe_buf, has_offset, is_reshape = param_to_buf[assignee_arr]
             if has_offset:
                 dem = _full_buffer_isl_set(arr_shape, global_params, stage_size_map)
             else:
-                dem = new_demands.get(pipe_buf)
-                if dem is None:
+                dem_raw = new_demands.get(pipe_buf)
+                if dem_raw is None:
                     # Buffer not demanded downstream -> empty demand
                     dem = _empty_buffer_isl_set(
                         len(stmt.assignee.indices), global_params
                     )
+                elif is_reshape or dem_raw.dim(isl.dim_type.set) != len(arr_shape):
+                    dem = _transport_demand_across_reshape(
+                        dem_raw,
+                        buffer_shapes.get(pipe_buf, ()),
+                        arr_shape,
+                        global_params,
+                        src_size_map={},
+                        dst_size_map=stage_size_map,
+                    )
+                else:
+                    dem = dem_raw
         else:
             pipe_buf = None
             has_offset = False
@@ -641,11 +762,44 @@ def _slice_single_stage(
 
         new_stmts_rev.append(new_stmt)
 
-        # Track cells cleanly overwritten (kind == "write") vs accumulated ("acc")
+        # Track cells cleanly overwritten (kind == "assign") vs accumulated ("acc")
         if pipe_buf is not None and not has_offset and stmt.kind == "assign":
-            stage_overwritten[pipe_buf] = _union_demands(
-                stage_overwritten.get(pipe_buf), w_narrow.range()
-            )
+            w_range = w_narrow.range().coalesce()
+            buf_shape_w = buffer_shapes.get(pipe_buf, arr_shape)
+            if is_reshape or w_range.dim(isl.dim_type.set) != len(buf_shape_w):
+                k_lead = _matching_leading_dims(
+                    arr_shape, buf_shape_w, stage_size_map, {}
+                )
+                if k_lead > 0 and not w_range.is_empty():
+                    # Only subtract overwritten cells if the stage wrote every
+                    # trailing coordinate of each touched leading-k slice.
+                    full_slice = _transport_demand_across_reshape(
+                        w_range,
+                        arr_shape,
+                        arr_shape,
+                        global_params,
+                        src_size_map=stage_size_map,
+                        dst_size_map=stage_size_map,
+                        force_prefix_k=k_lead,
+                    )
+                    fs_a, wr_a = _align_sets(full_slice, w_range)
+                    if fs_a.is_subset(wr_a):
+                        w_buf = _transport_demand_across_reshape(
+                            w_range,
+                            arr_shape,
+                            buf_shape_w,
+                            global_params,
+                            src_size_map=stage_size_map,
+                            dst_size_map={},
+                            force_prefix_k=k_lead,
+                        )
+                        stage_overwritten[pipe_buf] = _union_demands(
+                            stage_overwritten.get(pipe_buf), w_buf
+                        )
+            else:
+                stage_overwritten[pipe_buf] = _union_demands(
+                    stage_overwritten.get(pipe_buf), w_range
+                )
         elif is_local and stmt.kind == "assign":
             cur_ld = local_temp_demands.get(assignee_arr)
             if cur_ld is not None:
@@ -694,13 +848,24 @@ def _slice_single_stage(
                     local_temp_demands.get(acc_arr), r_cells
                 )
             elif acc_arr in param_to_buf:
-                r_buf, r_off = param_to_buf[acc_arr]
+                r_buf, r_off, r_reshape = param_to_buf[acc_arr]
+                r_buf_shape = buffer_shapes.get(r_buf, r_shape)
                 if r_off:
-                    full_r = _full_buffer_isl_set(
-                        buffer_shapes.get(r_buf, r_shape), global_params
-                    )
+                    full_r = _full_buffer_isl_set(r_buf_shape, global_params)
                     stage_read_demands[r_buf] = _union_demands(
                         stage_read_demands.get(r_buf), full_r
+                    )
+                elif r_reshape or r_cells.dim(isl.dim_type.set) != len(r_buf_shape):
+                    r_buf_cells = _transport_demand_across_reshape(
+                        r_cells,
+                        r_shape,
+                        r_buf_shape,
+                        global_params,
+                        src_size_map=stage_size_map,
+                        dst_size_map={},
+                    )
+                    stage_read_demands[r_buf] = _union_demands(
+                        stage_read_demands.get(r_buf), r_buf_cells
                     )
                 else:
                     stage_read_demands[r_buf] = _union_demands(

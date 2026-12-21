@@ -655,7 +655,7 @@ def _classify_weight_names(
     weights: Sequence[str] | None = None,
 ) -> set[str]:
     """Identify which read-only pipeline inputs are weights vs activations."""
-    from loopty._pipeline.arena import SliceRef
+    from loopty._pipeline.arena import IndexView, SliceRef, SubView
 
     output_set = set(pipeline.outputs)
     if weights is not None:
@@ -673,7 +673,7 @@ def _classify_weight_names(
         if not flat.loop_stack:
             continue
         for binding in flat.resolved_args.values():
-            if isinstance(binding, SliceRef):
+            if isinstance(binding, SliceRef | IndexView | SubView):
                 sliced_in_loop.add(binding.buffer)
 
     weight_names: set[str] = set()
@@ -1064,7 +1064,7 @@ def _resolve_stage_call_args(
     """Build exact C call args matching ``info.lp_kernel.default_entrypoint.args``."""
     import loopy as lp
 
-    from loopty._pipeline.arena import _binding_target, _format_c_literal
+    from loopty._pipeline.arena import _format_c_literal, _resolve_binding_c_offset
 
     stage_smap = pipeline._stage_size_maps[flat.index]
     temp_set = set(info.lowering.temporaries)
@@ -1081,7 +1081,9 @@ def _resolve_stage_call_args(
 
         if aname in param_names:
             binding = flat.resolved_args[aname]
-            target, off, lit = _binding_target(binding)
+            target, off, lit = _resolve_binding_c_offset(
+                binding, pipeline._buffer_shapes, stage_smap
+            )
             if target is None and lit is not None:
                 rendered.append(
                     _RenderedArg(
