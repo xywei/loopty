@@ -122,18 +122,18 @@ def q4_q8_gemm_dyn_bias(
     x_q: Arr[Fin[nb], Fin[nt], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], Fin[nt], np.float32],
     x_sum: Arr[Fin[nb], Fin[nt], np.int32],
-    acc: Scratch[Fin[nt], Fin[4], np.float32],
+    acc: Scratch[Fin[m4], Fin[nt], Fin[4], np.float32],
     out: Arr[Fin[nt], Fin[m4], Fin[4], np.float32],
 ):
     """Single-weight-pass arbitrary-``nt`` Q4_0 × Q8_0 GEMM with fused bias."""
     for t in w_scale.dom:
-        for p in acc.dom:
-            for r in acc.dom[p]:
-                acc[p, r] = bias[t, r]
+        for p in acc.dom[t]:
+            for r in acc.dom[t, p]:
+                acc[t, p, r] = bias[t, r]
         for b in w_scale.dom[t]:
             for p in x_scale.dom[b]:
                 for r in w_scale.dom[t, b]:
-                    acc[p, r] += (
+                    acc[t, p, r] += (
                         w_scale[t, b, r]
                         * x_scale[b, p]
                         * (
@@ -153,9 +153,9 @@ def q4_q8_gemm_dyn_bias(
                             - np.int32(8) * x_sum[b, p]
                         )
                     )
-        for p in acc.dom:
-            for r in acc.dom[p]:
-                out[p, t, r] = acc[p, r]
+        for p in acc.dom[t]:
+            for r in acc.dom[t, p]:
+                out[p, t, r] = acc[t, p, r]
 
 
 @kernel
@@ -165,18 +165,18 @@ def q8_q8_gemm_dyn_bias(
     bias: Arr[Fin[m4], Fin[4], np.float32],
     x_q: Arr[Fin[nb], Fin[nt], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], Fin[nt], np.float32],
-    acc: Scratch[Fin[nt], Fin[4], np.float32],
+    acc: Scratch[Fin[m4], Fin[nt], Fin[4], np.float32],
     out: Arr[Fin[nt], Fin[m4], Fin[4], np.float32],
 ):
     """Single-weight-pass arbitrary-``nt`` Q8_0 × Q8_0 GEMM with fused bias."""
     for t in w_scale.dom:
-        for p in acc.dom:
-            for r in acc.dom[p]:
-                acc[p, r] = bias[t, r]
+        for p in acc.dom[t]:
+            for r in acc.dom[t, p]:
+                acc[t, p, r] = bias[t, r]
         for b in w_scale.dom[t]:
             for p in x_scale.dom[b]:
                 for r in w_scale.dom[t, b]:
-                    acc[p, r] += (
+                    acc[t, p, r] += (
                         w_scale[t, b, r]
                         * x_scale[b, p]
                         * reduce_sum(
@@ -185,9 +185,9 @@ def q8_q8_gemm_dyn_bias(
                             for j in w_q.dom[t, b, r]
                         )
                     )
-        for p in acc.dom:
-            for r in acc.dom[p]:
-                out[p, t, r] = acc[p, r]
+        for p in acc.dom[t]:
+            for r in acc.dom[t, p]:
+                out[p, t, r] = acc[t, p, r]
 
 
 @kernel
@@ -1185,7 +1185,7 @@ const [
 const maxT = Math.max(64, ...spec.sequences.map(s => s.length));
 const nbMax = Math.max(dim, hidden) >> 5;
 const scratchBytes =
-    maxT * (dim * 4 * 4 + 3 * dim * 4 + hidden * 4) +
+    maxT * (dim * 4 * 4 + 3 * dim * 4 + hidden * 4 + Math.max(3 * dim, hidden) * 4) +
     nbMax * maxT * (32 + 4 + 4) +
     hidden * 4 + dim * 16 + 65536;
 const baseOff = 65536;
@@ -1240,7 +1240,7 @@ wsI32[17] = alloc(nbMax * 4);
 wsI32[18] = alloc(dim * 4);             // res_buf
 wsI32[19] = alloc(16);                  // mu
 wsI32[20] = alloc(16);                  // inv_std
-wsI32[21] = alloc(maxT * 4 * 4);        // acc_scratch
+wsI32[21] = alloc(maxT * Math.max(3 * dim, hidden) * 4);  // acc_scratch
 wsI32[22] = baseOff + spec.meta.pool_wq;
 wsI32[23] = baseOff + spec.meta.pool_ws;
 wsI32[24] = baseOff + spec.meta.pool_b;

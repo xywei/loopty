@@ -77,10 +77,9 @@ def _gemm_kernel(
     B: Arr[Fin[k], Fin[n], Real],  # noqa: F821
     C: Arr[Fin[m], Fin[n], Real],  # noqa: F821
 ) -> None:
-    for i in C.dom[0]:
-        for j in C.dom[1]:
-            for t in A.dom[1]:
-                C[i, j] += A[i, t] * B[t, j]
+    for i, j in C.dom:
+        for t in A.dom[i]:
+            C[i, j] += A[i, t] * B[t, j]
 
 
 def _build_matmul_queries() -> Callable[[], list[bool]]:
@@ -141,11 +140,11 @@ def _stencil_3d_kernel(
     for ix, iy, iz in out.dom:
         if (
             (ix > 0)
-            & (ix + 1 < out.dom[0].size)
+            & (ix + 1 < out.dom.size)
             & (iy > 0)
-            & (iy + 1 < out.dom[1].size)
+            & (iy + 1 < out.dom[ix].size)
             & (iz > 0)
-            & (iz + 1 < out.dom[2].size)
+            & (iz + 1 < out.dom[ix, iy].size)
         ):
             out[ix, iy, iz] = (
                 u[ix - 1, iy, iz]

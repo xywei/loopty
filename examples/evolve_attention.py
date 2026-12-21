@@ -1114,6 +1114,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     ok = True
     for idx, regime in enumerate(args.regimes):
+        if queue is None and regime in ("fp32_prefill", "gpt_oss_fused"):
+            print(f"\n--- Regime: {regime} (skipped: requires OpenCL) ---")
+            results["regimes"][regime] = {
+                "regime": regime,
+                "status": "skipped: requires OpenCL",
+                "best": None,
+            }
+            continue
         res = evolve_regime(
             regime,
             queue=queue,
