@@ -1494,6 +1494,17 @@ def main() -> None:
     print(f"Loopty formal verification (11 FinBERT kernels): {verif}")
     assert verif.get("REFUTED", 0) == 0
 
+    import shutil
+
+    from loopty.wasm import detect_wasm_toolchain
+
+    if detect_wasm_toolchain() is None or shutil.which("node") is None:
+        print(
+            "Skipping live Wasm compilation/V8 execution: "
+            "requires a wasm32 toolchain and node."
+        )
+        return
+
     mod = compile_finbert_wasm(simd128=True, relaxed_simd=True, fast_math=True)
     print(
         f"Compiled standalone FinBERT .wasm: {mod.size_bytes / 1024:.2f} KiB "

@@ -991,7 +991,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
     from loopy.kernel.data import GroupInameTag, LocalInameTag
     from loopy.symbolic import constraint_to_cond_expr, get_dependencies
 
-    from loopty.named import as_isl, as_isl_set
+    from loopty.named import as_isl, as_isl_set, to_named
 
     entry = kernel.default_entrypoint
     local_axes: dict[str, int] = {}
@@ -1144,7 +1144,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                                 isl.dim_type.set, loc_pos, 1
                             ):
                                 continue
-                            cond_expr = constraint_to_cond_expr(c)
+                            cond_expr = constraint_to_cond_expr(to_named(c))
                             conds.append(cond_expr)
                         if not ok_conds:
                             continue
@@ -1324,7 +1324,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                                 and c.involves_dims(isl.dim_type.set, pos, 1)
                                 for pos in loc_positions
                             ):
-                                conds.append(constraint_to_cond_expr(c))
+                                conds.append(constraint_to_cond_expr(to_named(c)))
                     # Verify every instruction running inside seq_inames that
                     # depends on dep_param_locs has all predicate vars in scope.
                     preds_ok = True

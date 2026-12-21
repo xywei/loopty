@@ -3631,6 +3631,17 @@ def main() -> None:
     )
     assert refuted == 0, f"Unexpected REFUTED obligations: {v_counts}"
 
+    from loopty.wasm import detect_wasm_toolchain
+
+    if detect_wasm_toolchain() is None or (
+        shutil.which("node") is None and shutil.which("bun") is None
+    ):
+        print(
+            "\n[2] Skipping live Wasm compilation/V8 execution: "
+            "requires a wasm32 toolchain and node/bun."
+        )
+        return
+
     mod_gen3_rel = compile_edge_llm_wasm(
         mode="gen3", simd128=True, relaxed_simd=True, fast_math=True
     )

@@ -1356,6 +1356,17 @@ def main() -> None:
     print(f"[1] Lanky / Loopty formal verification ({len(ALL_KERNELS)} kernels): {v}")
     assert v.get("REFUTED", 0) == 0
 
+    import shutil
+
+    from loopty.wasm import detect_wasm_toolchain
+
+    if detect_wasm_toolchain() is None or shutil.which("node") is None:
+        print(
+            "[2] Skipping live Wasm compilation/V8 execution: "
+            "requires a wasm32 toolchain and node."
+        )
+        return
+
     mod = compile_jev_minilm_wasm(simd128=True, relaxed_simd=True, fast_math=True)
     bd = mod.simd_opcode_breakdown
     print(

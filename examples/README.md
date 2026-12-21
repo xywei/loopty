@@ -4078,7 +4078,7 @@ ACT 3 — Live lanky Proof Ledger & Static Bug Witness Before Launch
 ========================================================================
   2D GPU FA2 ledger:       {'tested': 5, 'decided': 72, 'assumed': 8} (refuted=0)
   Split-K Decode ledger:   {'tested': 4, 'decided': 61, 'assumed': 4} (refuted=0)
-  AttentionLemmaLibrary:   ['claim:loopty.stdlib.attention.merged_parts@395', 'claim:loopty.stdlib.attention.sink_merge@411']
+  AttentionLemmaLibrary:   ['claim:loopty.stdlib.attention.merged_parts@278', 'claim:loopty.stdlib.attention.sink_merge@288']
   Testing intentionally buggy one_slot() schedule...
   CAUGHT BEFORE LAUNCH: contract(streamed.m, lambda b, h, i, t: h) illegal: O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:191) at b=0, h=0, i=12, t=1, e=1 reads m[0, 0, 12, 1], which m[b, h, i, t] = sink[h] (attention.py:192, the cell before the row's first block) at b=0, h=0, i=12, t=1, e=0 stored in slot 0, after m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:192) at b=0, h=0, i=12, t=1, e=0 stored m[0, 0, 12, 2] there (at d=3, n=17, nb=2, nkv=1, isl's choice); contract(streamed.m) finds the smallest window that keeps every read, lambda b, h, i, t: t % 2
 
