@@ -1,29 +1,9 @@
-"""nvcc to a cubin, kept by content, with ptxas's log and the SASS beside it.
+"""nvcc-to-cubin content-addressed builder, keeping ptxas logs and SASS beside it.
 
-A build is keyed by a SHA-256 over everything that decides the cubin's bytes
-and that loopty can read:
-
-* the source, and the flags (:data:`FLAGS`, the architecture, the include
-  paths);
-* nvcc: its path and ``nvcc --version``; and the ``NVCC_PREPEND_FLAGS`` and
-  ``NVCC_APPEND_FLAGS`` it reads from the environment, and the header search
-  paths (``CPATH``, ``CPLUS_INCLUDE_PATH``, ``C_INCLUDE_PATH``) the host
-  compiler under it reads;
-* the host compiler: its path and ``--version``. loopty always names it to
-  nvcc with ``-ccbin``: ``LOOPTY_NVCC_CCBIN`` where set (nvcc refuses a host
-  compiler newer than it knows, so a machine whose ``g++`` is too new names
-  an older one there), else the ``g++`` on ``PATH``;
-* each explicit include directory and the paths and bytes of all its files.
-
-The cubin, the command, ptxas's log (``-Xptxas -v``) and ``cuobjdump
--sass``'s output are kept together in a directory named by the key, in
-``cuda/`` under the build cache's directory (:mod:`loopty.build_cache`:
-``LOOPTY_BUILD_CACHE``, else ``$XDG_CACHE_HOME/loopty/builds``), so that diagnostics
-can read a kept build exactly as they read a fresh one. The directory is made
-for its owner alone, a directory or a file another user owns or may write is
-not read, and ``LOOPTY_BUILD_CACHE=off`` builds in a temporary directory that
-is removed after. A cubin is code the device runs, and is kept with the same
-care as a pickle the host reads.
+Builds are keyed by SHA-256 over source, flags, nvcc/host compiler versions,
+nvcc environment variables, and explicit include trees, cached under
+``<build_cache>/cuda/`` (owner-only permissions; ``LOOPTY_BUILD_CACHE=off`` uses
+a temporary directory).
 """
 
 from __future__ import annotations
@@ -165,22 +145,15 @@ def host_compiler() -> str:
 
 
 def _select_host_compiler(nvcc_path: str) -> tuple[str, tuple[str, ...]]:
-    """Return ``(ccbin_path, compat_flags)`` for ``nvcc_path``.
-
-    On CUDA 13.x hosts where default ``g++`` is GCC 16+, automatically selects
-    ``g++-15`` if available on ``PATH``, or appends
-    ``-allow-unsupported-compiler`` when no older ``g++-15`` is installed.
-    """
+    """Return ``(ccbin_path, compat_flags)`` for ``nvcc_path``."""
     explicit = os.environ.get("LOOPTY_NVCC_CCBIN", "").strip()
     if explicit:
         return _program(explicit, "host C++ compiler"), ()
     ccbin = host_compiler()
-    gcc_major = _gcc_major_version(ccbin)
-    nvcc_major = _nvcc_major_version(nvcc_path)
+    gcc_major, nvcc_major = _gcc_major_version(ccbin), _nvcc_major_version(nvcc_path)
     max_gcc = 14 if (nvcc_major is not None and nvcc_major <= 12) else 15
-    if gcc_major is not None and gcc_major > max_gcc:
-        return ccbin, ("-allow-unsupported-compiler",)
-    return ccbin, ()
+    flags = ("-allow-unsupported-compiler",) if (gcc_major or 0) > max_gcc else ()
+    return ccbin, flags
 
 
 def include_digest(include: Path) -> str:

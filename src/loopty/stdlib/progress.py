@@ -10,16 +10,12 @@ from types import MappingProxyType
 
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
+from loopty.stdlib._common import check_int, check_name
 
 
 @dataclass(frozen=True)
 class Progress:
-    """A complete order or the events reaching a stalled state.
-
-    The graph check reports a cycle with its repeated endpoint. With credits,
-    states counts distinct states discovered and blocked names the reasons
-    each unfinished agent stalls at the end of a shortest deadlock trace.
-    """
+    """A complete order or the events reaching a stalled state."""
 
     prefix: tuple[str, ...]
     cycle: tuple[str, ...] = ()
@@ -40,36 +36,30 @@ class Progress:
 
 
 def prerequisites(plan: ExecutionPlan, matches: Iterable[tuple[str, str]], *, local=()):
-    """Predecessors when completing a request requires both ends to be posted.
-
-    Local issues need only their own post. Every other issue needs a peer.
-    Entries in matches are (send, receive) issue names. Other operations
-    and explicit synchronization edges have the plan's usual semantics.
-    """
+    """Predecessors when completing a request requires both ends to be posted."""
     plan.check().require()
     events = {e.name: e for e in plan.events}
     if isinstance(local, str):
         raise TypeError("pass a sequence of local issue names")
-    partners = {}
-    for name in local:
+    partners: dict[str, str | None] = {}
+
+    def register(name, peer):
         if name not in events or not events[name].asynchronous:
             raise ValueError(f"expected asynchronous issue {name}")
         if name in partners:
             raise ValueError(f"request {name} matched twice")
-        partners[name] = None
+        partners[name] = peer
+
+    for name in local:
+        register(name, None)
     for send, receive in matches:
-        for name, peer in ((send, receive), (receive, send)):
-            if name not in events or not events[name].asynchronous:
-                raise ValueError(f"expected asynchronous issue {name}")
-            if name in partners:
-                raise ValueError(f"request {name} matched twice")
-            partners[name] = peer
+        register(send, receive)
+        register(receive, send)
         a, b = events[send], events[receive]
         if not a.reads or a.writes or not b.writes or b.reads:
             raise ValueError("pair a read-only send with a write-only receive")
 
-    needed = {name: set() for name in events}
-    last = {}
+    needed, last = {name: set() for name in events}, {}
     for e in plan.events:
         if e.agent in last:
             needed[e.name].add(last[e.agent])
@@ -92,14 +82,9 @@ def prerequisites(plan: ExecutionPlan, matches: Iterable[tuple[str, str]], *, lo
 def check_progress(
     plan: ExecutionPlan, matches: Iterable[tuple[str, str]], *, local=()
 ) -> Progress:
-    """Check progress for finite, one-shot actions with monotone prerequisites.
-
-    Each step removes one event. Every maximal execution finishes exactly
-    when this graph has no cycle, assuming enabled operations can execute.
-    This statement excludes unmodeled waits, wildcard matching and loops.
-    """
+    """Check progress for finite, one-shot actions with monotone prerequisites."""
     graph = TopologicalSorter(prerequisites(plan, matches, local=local))
-    cycle = ()
+    cycle: tuple[str, ...] = ()
     try:
         graph.prepare()
     except CycleError as error:
@@ -114,42 +99,28 @@ def check_progress(
 
 @dataclass(frozen=True)
 class Credits:
-    """Requests sharing a finite number of slots from issue to completion.
-
-    A request may occupy one slot in each of several pools. The caller
-    chooses which requests compete, e.g. just sends on a particular link.
-    """
+    """Requests sharing a finite number of slots from issue to completion."""
 
     name: str
     slots: int
     issues: tuple[str, ...]
 
     def __post_init__(self):
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("name the credit pool")
-        if type(self.slots) is not int or self.slots < 1:
-            raise ValueError("expected a positive slot count")
+        check_name(self.name, "name the credit pool")
+        check_int(self.slots, "expected a positive slot count", lo=1)
         if isinstance(self.issues, str):
             raise TypeError("pass a sequence of request names")
-        object.__setattr__(self, "issues", tuple(self.issues))
-        if any(not isinstance(i, str) or not i.strip() for i in self.issues):
-            raise ValueError("expected nonempty request names")
-        if not self.issues or len(self.issues) != len(set(self.issues)):
+        issues = tuple(self.issues)
+        object.__setattr__(self, "issues", issues)
+        for i in issues:
+            check_name(i, "expected nonempty request names")
+        if not issues or len(issues) != len(set(issues)):
             raise ValueError("a pool needs distinct request names")
 
 
 @dataclass(frozen=True)
 class Protocol:
-    """A plan with explicit local issues and fixed message pairs.
-
-    Fragments can leave requests open. Each asynchronous operation must
-    be listed once, either in local or in a pair. Local means the operation
-    can complete after issue without any further action from another agent.
-
-    Join fragments before checking. Each transform may permute events and
-    edit explicit edges, preserving request identities and rank assignments.
-    Use distinct message tags or other guarantees to realize the given pairs.
-    """
+    """A plan with explicit local issues, fixed message pairs, and credit pools."""
 
     plan: ExecutionPlan
     matches: tuple[tuple[str, str], ...] = ()
@@ -183,8 +154,7 @@ class Protocol:
 
     def check(self, *, max_states: int = 10_000) -> Progress:
         """Use the graph check unless finite credits require exploration."""
-        if type(max_states) is not int or max_states < 1:
-            raise ValueError("expected a positive state limit")
+        check_int(max_states, "expected a positive state limit", lo=1)
         if self.pools:
             return self._explore(max_states)
         return check_progress(self.plan, self.matches, local=self.local)
@@ -205,16 +175,13 @@ class Protocol:
 
     def dependencies(self):
         """Static prerequisites. Credit availability also depends on runtime state."""
-        pools = self.pools
         deps = prerequisites(self.plan, self.matches, local=self.local)
         completed_at = self.completions()
-        if len({p.name for p in pools}) != len(pools):
+        if len({p.name for p in self.pools}) != len(self.pools):
             raise ValueError("pool names must be unique")
-        for p in pools:
-            unknown = set(p.issues) - completed_at.keys()
-            if unknown:
+        for p in self.pools:
+            if unknown := set(p.issues) - completed_at.keys():
                 raise ValueError(f"{p.name} names unknown requests {sorted(unknown)}")
-
         return deps
 
     def lower(self, adapter, *, max_states=10_000):
@@ -223,17 +190,12 @@ class Protocol:
         return adapter(self)
 
     def trace(self, *, max_states=10_000):
-        """Show the live borrows after each action of one feasible execution.
-
-        The prefix ends at a stall on failure. Read borrows allow concurrent
-        readers. A write borrow excludes every other access until completion.
-        """
+        """Show the live borrows after each action of one feasible execution."""
         progress = self.check(max_states=max_states)
         events = {e.name: e for e in self.plan.events}
         deps = self.dependencies()
         peers = {x: y for a, b in self.matches for x, y in ((a, b), (b, a))}
-        held = {}
-        steps = []
+        held, steps = {}, []
         for name in progress.prefix:
             e = events[name]
             for issue in e.completes:
@@ -244,37 +206,17 @@ class Protocol:
         return Timeline(progress, tuple(steps))
 
     def _explore(self, max_states: int) -> Progress:
-        """Explore all finite interleavings with blocking request allocation.
-
-        A wait returns its slots before a new issue in the same event.
-        A slot stays occupied until explicit completion, even if data has
-        arrived. This models bounded request handles, not MPI buffering.
-        No choices of peer or wait-any semantics are inferred. Exceeding
-        the search bound raises OverflowError, never a successful proof.
-        """
-        pools = self.pools
-        deps = self.dependencies()
-        completed_at = self.completions()
-
-        # Each agent is serial. A counter per agent therefore determines
-        # both the executed events and the outstanding claims. Paths that
-        # reach the same counters have identical futures.
-        programs = {}
+        pools, deps, completed_at = self.pools, self.dependencies(), self.completions()
+        programs: dict[str, list[str]] = {}
         for e in self.plan.events:
             programs.setdefault(e.agent, []).append(e.name)
         agents = tuple(programs.values())
         at = {
             name: (a, i) for a, seq in enumerate(agents) for i, name in enumerate(seq)
         }
-
-        def past(state, name):
-            a, i = at[name]
-            return state[a] > i
-
-        first = (0,) * len(agents)
-        last = tuple(map(len, agents))
-        todo = deque([first])
-        parent = {first: None}
+        past = lambda state, name: state[at[name][0]] > at[name][1]  # noqa: E731
+        first, last = (0,) * len(agents), tuple(map(len, agents))
+        todo, parent = deque([first]), {first: None}
 
         def report(state, blocked=()):
             path = []
@@ -289,14 +231,12 @@ class Protocol:
             state = todo.popleft()
             if state == last:
                 continue
-            blocked = []
-            moved = False
+            blocked, moved = [], False
             for a, seq in enumerate(agents):
                 if state[a] == len(seq):
                     continue
                 name = seq[state[a]]
-                missing = [n for n in deps[name] if not past(state, n)]
-                if missing:
+                if missing := [n for n in deps[name] if not past(state, n)]:
                     blocked.append(f"{name} needs {', '.join(missing)}")
                     continue
                 for p in pools:
@@ -325,7 +265,6 @@ class Protocol:
         return report(last)
 
 
-# Existing message-only programs keep their constructor and strict matching.
 Rendezvous = Protocol
 
 
@@ -354,13 +293,7 @@ class Timeline:
 
 
 def handoff(move: Event, *, receiver: str | None = None) -> Protocol:
-    """Implement an asynchronous copy as a local issue or paired posts.
-
-    The caller supplies disjoint resource names (for example the result
-    of physical.transfer_event). The paired version assumes that the
-    adapter can deliver this payload to the remote allocation. Each side
-    can reuse its own buffers after its own completion.
-    """
+    """Implement an asynchronous copy as a local issue or paired posts."""
     if not move.asynchronous or move.completes or not move.reads or not move.writes:
         raise ValueError("expected a pure asynchronous copy issue")
     if set(move.reads) & set(move.writes):

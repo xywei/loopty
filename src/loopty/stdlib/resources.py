@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from math import isfinite
+
+from loopty.stdlib._common import check_ints, check_name, check_real
 
 
 @dataclass(frozen=True)
@@ -16,11 +17,8 @@ class Resource:
     scope: str
 
     def __post_init__(self):
-        if any(
-            not isinstance(s, str) or not s.strip()
-            for s in (self.name, self.unit, self.scope)
-        ):
-            raise ValueError("a resource needs a name, unit and scope")
+        for s in (self.name, self.unit, self.scope):
+            check_name(s, "a resource needs a name, unit and scope")
 
 
 @dataclass(frozen=True)
@@ -34,14 +32,8 @@ class Amount:
     def __post_init__(self):
         if not isinstance(self.resource, Resource):
             raise TypeError("expected a Resource")
-        if (
-            type(self.value) not in (int, float)
-            or self.value < 0
-            or (type(self.value) is float and not isfinite(self.value))
-        ):
-            raise ValueError("expected a finite nonnegative amount")
-        if not isinstance(self.source, str) or not self.source.strip():
-            raise ValueError("supply the source of the amount")
+        check_real(self.value, "expected a finite nonnegative amount")
+        check_name(self.source, "supply the source of the amount")
 
 
 @dataclass(frozen=True)
@@ -146,23 +138,13 @@ class Occupancy:
 def occupancy(
     demands: Iterable[Amount], limits: Iterable[Amount], *, active: Resource
 ) -> Occupancy:
-    """Bound resident blocks using per-block demands against per-unit limits.
-
-    Supply additive integer demands charged to the same unit. Include any
-    known allocation rounding and per-block overhead. Each omitted constraint
-    can lower actual residency. No rates or timing estimates are inferred.
-    """
+    """Bound resident blocks using per-block demands against per-unit limits."""
     return Occupancy(compare_resources(demands, limits), active)
 
 
 @dataclass(frozen=True)
 class ByteBudget:
-    """Declared peak payload bytes at one level of a streaming computation.
-
-    Charge every simultaneously live copy (including prefetched records) in
-    per_record. Use reserved for fixed allocations. The caller models temporary
-    storage and runtime overhead as needed. This does not enforce an OS limit.
-    """
+    """Declared peak payload bytes at one level of a streaming computation."""
 
     scope: str
     capacity: int
@@ -170,15 +152,13 @@ class ByteBudget:
     reserved: int = 0
 
     def __post_init__(self):
-        if not isinstance(self.scope, str) or not self.scope.strip():
-            raise ValueError("name the memory scope")
-        if (
-            any(
-                type(n) is not int or n < 0
-                for n in (self.capacity, self.per_record, self.reserved)
-            )
-            or not self.per_record
-        ):
+        check_name(self.scope, "name the memory scope")
+        check_ints(
+            (self.capacity, self.per_record, self.reserved),
+            "expected integer byte counts and a positive row cost",
+            lo=0,
+        )
+        if not self.per_record:
             raise ValueError("expected integer byte counts and a positive row cost")
         if self.reserved > self.capacity:
             raise ValueError(f"fixed storage exceeds {self.scope} budget")
@@ -189,12 +169,7 @@ class ByteBudget:
 
 
 def chunks(extent: int | slice, *limits: ByteBudget):
-    """Yield consecutive global slices meeting every supplied payload budget.
-
-    Pass the same limits together when they constrain the same chunk. Call
-    chunks on an outer slice to subdivide it for another stage. Each step
-    needs independent records, or explicit handling of boundary dependencies.
-    """
+    """Yield consecutive global slices meeting every supplied payload budget."""
     if type(extent) is int:
         extent = slice(0, extent)
     if (

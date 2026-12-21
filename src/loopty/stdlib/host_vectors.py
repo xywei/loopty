@@ -1,8 +1,4 @@
-"""Explicit FP64 vectors for a checked, innermost CPU loop.
-
-The adapter changes the host AST builder only. Loopty and Loopy still check
-the scalar accesses, pass the original arguments and generate all boundaries.
-"""
+"""Explicit FP64 vectors for a checked, innermost CPU loop."""
 
 from __future__ import annotations
 
@@ -24,6 +20,7 @@ from loopty import Schedule
 from loopty.executor import emit_code
 from loopty.lower import ExecutableCCode, InProcessCTarget
 from loopty.named import as_isl_set
+from loopty.stdlib._common import c_float_hex, check_bool
 from loopty.term import ArrType
 
 __all__ = ["HostVectors", "vectorize"]
@@ -51,24 +48,13 @@ class HostVectors:
 def vectorize(
     schedule: Schedule, loop, width: int, *, masked: bool = False
 ) -> HostVectors:
-    """Vectorize one pointwise assignment or one reassociable FP64 sum.
-
-    By default keep scalar tails. With masked=True, use bounded partial
-    vectors and allow a guarded pointwise write. A sum needs explicit
-    realize(output, tree=True) on the schedule.
-    Inputs must be invariant across lanes or stride one along their last
-    axis. Compiler flags, including contraction, come from the schedule.
-    """
+    """Vectorize one pointwise assignment or one reassociable FP64 sum."""
     if type(width) is not int or width not in (2, 4, 8):
         raise ValueError("width must be 2, 4 or 8 doubles")
-    if type(masked) is not bool:
-        raise ValueError("masked must be a boolean")
+    check_bool(masked, "masked must be a boolean", exc=ValueError)
     if schedule.target != "c":
         raise ValueError("explicit host vectors require the C target")
     axis = schedule._loop(loop, "vectorize")
-    # This target replaces exactly one bare scalar assignment. Decline any
-    # earlier edits that could add control flow, change storage, or insert
-    # other instructions. The final AST check below is independent of this.
     allowed = {"with_host_isa", "assume", "parallel", "interchange", "realize"}
     if any(name not in allowed for name, _, _ in schedule._steps):
         raise ValueError("vectorize before any other splits, storage edits or tags")
@@ -95,8 +81,7 @@ def vectorize(
     if any(name.startswith("ltv_") for name in entry.all_variable_names()):
         raise ValueError("rename variables starting with the reserved prefix ltv_")
     insn = entry.instructions[0]
-    reduction = bool(insn.reduction_inames())
-    expression = insn.expression
+    reduction, expression = bool(insn.reduction_inames()), insn.expression
     if insn.predicates:
         if reduction:
             raise ValueError("a vector sum requires an unguarded update")
@@ -123,21 +108,16 @@ def vectorize(
         if isinstance(dep, p.Subscript):
             _contiguous(entry, axis, dep)
 
-    # The reduction target forms lane sums in the original sequential
-    # loop. Only a pointwise loop has independent stores to tag SIMD.
     grouped = schedule if reduction else schedule.split(loop, width).simd(loop.inner)
     grouped.require_buildable()
     lane = axis if reduction else grouped._loop(loop.inner, "vectorize")
     unit = grouped.kernel
     target = _VectorTarget(lane, width, masked, reduction)
-    # Leave the recipe and its source proofs untouched. Install a distinct
-    # code-generation target on a private clone used only for this final build.
     impl = grouped._clone()
     impl._code = unit.with_kernel(unit.default_entrypoint.copy(target=target)).copy(
         target=target
     )
     result = HostVectors(grouped, width, impl, masked)
-    # Fail at selection, even for a backend that elides the requested loop.
     if "ltv_result" not in result.source:
         raise ValueError("no explicit vector loop emitted for this schedule")
     return result
@@ -148,9 +128,7 @@ def _contiguous(entry, axis, expr):
         raise ValueError("expected array elements")
     if axis not in get_dependencies(expr):
         return False
-    indices = expr.index_tuple
-    arg = entry.arg_dict[expr.aggregate.name]
-    last = arg.dim_tags[-1]
+    indices, last = expr.index_tuple, entry.arg_dict[expr.aggregate.name].dim_tags[-1]
     if (
         indices[-1] != p.Variable(axis)
         or any(axis in get_dependencies(i) for i in indices[:-1])
@@ -161,34 +139,24 @@ def _contiguous(entry, axis, expr):
     return True
 
 
+_TARGET_FIELDS = ("lane", "width", "masked", "reduction")
+
+
 class _VectorTarget(InProcessCTarget):
-    hash_fields = (
-        *InProcessCTarget.hash_fields,
-        "lane",
-        "width",
-        "masked",
-        "reduction",
-    )
-    comparison_fields = (
-        *InProcessCTarget.comparison_fields,
-        "lane",
-        "width",
-        "masked",
-        "reduction",
-    )
+    hash_fields = (*InProcessCTarget.hash_fields, *_TARGET_FIELDS)
+    comparison_fields = (*InProcessCTarget.comparison_fields, *_TARGET_FIELDS)
 
     def __init__(self, lane, width, masked, reduction):
         super().__init__()
-        self.lane, self.width = lane, width
-        self.masked, self.reduction = masked, reduction
+        self.lane, self.width, self.masked, self.reduction = (
+            lane, width, masked, reduction
+        )
 
     def get_device_ast_builder(self):
         return _VectorBuilder(self)
 
 
 class _VectorBuilder(ExecutableCCode):
-    """Use Loopy's bounds and verify the final lane body before replacing it."""
-
     def emit_sequential_loop(
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
     ):
@@ -198,10 +166,8 @@ class _VectorBuilder(ExecutableCCode):
         if iname != self.target.lane:
             return scalar
         mapper = codegen_state.expression_to_code_mapper
-        lo = mapper(lbound, PREC_NONE, "i")
-        hi = mapper(ubound, PREC_NONE, "i")
-        width = self.target.width
-        masked = self.target.masked
+        lo, hi = mapper(lbound, PREC_NONE, "i"), mapper(ubound, PREC_NONE, "i")
+        width, masked = self.target.width, self.target.masked
         if type(inner) is cgen.If and masked and not self.target.reduction:
             if type(inner.then_) is not cgen.Assign or inner.else_ is not None:
                 raise ValueError("expected one guarded store")
@@ -211,9 +177,11 @@ class _VectorBuilder(ExecutableCCode):
         if self.target.reduction:
             return _reduce(codegen_state, iname, width, lo, hi, inner, masked)
         (insn,) = codegen_state.kernel.instructions
-        valid = f"({lo}) == 0 && ({hi}) == {width - 1}"
-        if masked:
-            valid = f"({lo}) == 0 && ({hi}) >= 0 && ({hi}) < {width}"
+        valid = (
+            f"({lo}) == 0 && ({hi}) >= 0 && ({hi}) < {width}"
+            if masked
+            else f"({lo}) == 0 && ({hi}) == {width - 1}"
+        )
         code = [_typedef(width)]
         if masked:
             code.append(f"int ltv_count = 1 + ({hi});")
@@ -240,33 +208,27 @@ def _bytes(masked):
 
 
 def _guarded(state, lane, width, lo, hi, inner):
-    """Compact active positions, evaluate a vector, scatter active stores."""
     (insn,) = state.kernel.instructions
-    # Preserve Loopy's predicate and subscripts. Never speculate an inactive
-    # load. If no lane qualifies, skip even the loop-invariant operations.
     code = [
         _typedef(width),
         f"int ltv_pos[{width}], ltv_count = 0;",
         f"for (int64_t {lane} = {lo}; {lane} <= ({hi}); ++{lane})",
         f"  if ({inner.condition}) ltv_pos[ltv_count++] = {lane};",
         "if (ltv_count) {",
+        *(
+            "  " + line
+            for line in _body(state, lane, width, insn.expression, True, mode="guarded")
+        ),
+        "  for (int ltv_j = 0; ltv_j < ltv_count; ++ltv_j) {",
+        f"    int64_t {lane} = ltv_pos[ltv_j];",
+        f"    {inner.then_.lvalue} = ltv_result[ltv_j];",
+        "  }",
+        "}",
     ]
-    body = _body(state, lane, width, insn.expression, True, mode="guarded")
-    code.extend("  " + line for line in body)
-    code.extend(
-        (
-            "  for (int ltv_j = 0; ltv_j < ltv_count; ++ltv_j) {",
-            f"    int64_t {lane} = ltv_pos[ltv_j];",
-            f"    {inner.then_.lvalue} = ltv_result[ltv_j];",
-            "  }",
-            "}",
-        )
-    )
     return _block(code)
 
 
 def _reduce(state, lane, width, lo, hi, inner, masked):
-    """Retain Loopy's init and final store. Replace its sole accumulator update."""
     updates = [insn for insn in state.kernel.instructions if lane in insn.within_inames]
     if len(updates) != 1:
         raise ValueError("expected a single reduction update")
@@ -280,10 +242,7 @@ def _reduce(state, lane, width, lo, hi, inner, masked):
         or str(inner.lvalue) != update.assignee.name
     ):
         raise ValueError("expected one scalar sum accumulator update")
-    acc = update.assignee.name
-    # Loopy's inclusive bounds refer to actual array indices. Widen these
-    # before comparing the remaining length against the vector width.
-    minimum = 1 if masked else width
+    acc, minimum = update.assignee.name, (1 if masked else width)
     code = [
         _typedef(width),
         "ltv_vec ltv_sum = {0};",
@@ -295,11 +254,19 @@ def _reduce(state, lane, width, lo, hi, inner, masked):
             f"  int ltv_count = ltv_stop - {lane} + 1 < {width} ? "
             f"ltv_stop - {lane} + 1 : {width};"
         )
-    body = _body(state, lane, width, expr.children[1], masked, mode="reduction")
-    code.extend("  " + line for line in body)
+    code.extend(
+        "  " + line
+        for line in _body(
+            state, lane, width, expr.children[1], masked, mode="reduction"
+        )
+    )
     if masked:
-        code.append(f"  for (int ltv_j = ltv_count; ltv_j < {width}; ++ltv_j)")
-        code.append("    ltv_result[ltv_j] = 0.0;")
+        code.extend(
+            (
+                f"  for (int ltv_j = ltv_count; ltv_j < {width}; ++ltv_j)",
+                "    ltv_result[ltv_j] = 0.0;",
+            )
+        )
     code.extend(
         (
             "  ltv_sum += ltv_result;",
@@ -309,16 +276,12 @@ def _reduce(state, lane, width, lo, hi, inner, masked):
         )
     )
     if not masked:
-        code.append(f"for (; {lane} <= ltv_stop; ++{lane})")
-        code.append(f"  {inner}")
+        code.extend((f"for (; {lane} <= ltv_stop; ++{lane})", f"  {inner}"))
     return _block(code)
 
 
 def _body(state, lane, width, expression, masked, *, mode):
-    """Generate typed arithmetic over unaligned vector inputs and broadcasts."""
-    mapper = state.expression_to_code_mapper
-    code = []
-    seen = {}
+    mapper, code, seen = state.expression_to_code_mapper, [], {}
 
     def element(expr):
         if mode == "pointwise":
@@ -332,8 +295,7 @@ def _body(state, lane, width, expression, masked, *, mode):
                 return str(mapper(expr, PREC_NONE, "d"))
         if isinstance(expr, p.Subscript):
             if expr not in seen:
-                name = f"ltv_x{len(seen)}"
-                seen[expr] = name
+                name = seen[expr] = f"ltv_x{len(seen)}"
                 if mode == "guarded" and lane in get_dependencies(expr):
                     code.extend(
                         (
@@ -346,14 +308,14 @@ def _body(state, lane, width, expression, masked, *, mode):
                         )
                     )
                 elif lane in get_dependencies(expr):
-                    code.append(f"ltv_vec {name} = {{0}};")
-                    code.append(
-                        f"__builtin_memcpy(&{name}, &{element(expr)}, "
-                        f"{_bytes(masked)});"
+                    code.extend(
+                        (
+                            f"ltv_vec {name} = {{0}};",
+                            f"__builtin_memcpy(&{name}, &{element(expr)}, "
+                            f"{_bytes(masked)});",
+                        )
                     )
                     if masked:
-                        # Replicate the first active input tuple. Filling
-                        # with zero could create a spurious log(0) or 1/0.
                         code.append(
                             f"for (int ltv_j = ltv_count; ltv_j < {width}; ++ltv_j)"
                         )
@@ -373,16 +335,17 @@ def _body(state, lane, width, expression, masked, *, mode):
                 arg = emit(expr.parameters[0])
                 if lane not in get_dependencies(expr):
                     return f"__builtin_{fn}({arg})"
-                # Use scalar libm semantics on each lane. The compiler may
-                # combine these, e.g. into a packed square root instruction.
                 name = f"ltv_math{len(code)}"
-                code.append(f"ltv_vec {name} = {arg};")
-                code.append(f"for (int ltv_j = 0; ltv_j < {width}; ++ltv_j)")
-                code.append(f"  {name}[ltv_j] = __builtin_{fn}({name}[ltv_j]);")
+                code.extend(
+                    (
+                        f"ltv_vec {name} = {arg};",
+                        f"for (int ltv_j = 0; ltv_j < {width}; ++ltv_j)",
+                        f"  {name}[ltv_j] = __builtin_{fn}({name}[ltv_j]);",
+                    )
+                )
                 return name
-        if type(expr) in (int, float, np.int32, np.int64, np.float64):
-            if np.isfinite(expr) and float(expr) == expr:
-                return float(expr).hex()
+        if (lit := c_float_hex(expr)) is not None:
+            return lit
         raise ValueError(f"unsupported host vector expression {expr!s}")
 
     value = emit(expression)

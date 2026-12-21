@@ -1,15 +1,12 @@
-"""Fused CUDA WMMA FlashAttention lowering and preamble emitter.
-
-Relocated out of generic :mod:`loopty.backend` and :mod:`loopty.cuda.wmma` so
-core backend lowering and generic WMMA primitives remain free of workload-
-specific attention logic.
-"""
+"""Fused CUDA WMMA FlashAttention lowering and preamble emitter."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from loopty.cuda._ptx_common import attention_mask_bounds, resolve_half_dtype
 
 __all__ = [
     "_classify_fused_attention_domain",
@@ -27,137 +24,72 @@ def wmma_fused_attention_preamble(
     mask: str = "dense",
     window: int | None = None,
 ) -> tuple[str, str]:
-    """Return a Loopy ``(key, source)`` preamble for fused WMMA FlashAttention.
-
-    Executes ``Q @ K^T`` (16x16x16 WMMA) -> online softmax (``exp2f``) ->
-    ``P @ V`` (16x16x16 WMMA) inside a single fused warp-level CUDA helper
-    with 128-bit ``float4`` vectorized global loads and optional ``sm_80+``
-    ``cp.async.cg.shared.global`` double-buffered shared-memory staging.
-    """
+    """Return a Loopy ``(key, source)`` preamble for fused WMMA FlashAttention."""
     if head_dim % 16 != 0 or head_dim < 16 or head_dim > 256:
         raise ValueError(
-            f"fused WMMA attention requires head_dim a multiple of 16 in [16, 256], "
+            "fused WMMA attention requires head_dim a multiple of 16 in [16, 256], "
             f"got {head_dim}"
         )
-    if dtype == "float16":
-        type_header = "#include <cuda_fp16.h>"
-        elem_type = "half"
-        to_elem = "__float2half_rn"
-        fn_suffix = "f16"
-    elif dtype == "bfloat16":
-        type_header = "#include <cuda_bf16.h>"
-        elem_type = "__nv_bfloat16"
-        to_elem = "__float2bfloat16"
-        fn_suffix = "bf16"
-    else:
-        raise ValueError(
-            f"unsupported WMMA dtype {dtype!r}; expected 'float16' or 'bfloat16'"
-        )
-
-    if mask == "dense":
-        if window is not None:
-            raise ValueError(f"mask='dense' does not accept window={window!r}")
-        mask_tag = "dense"
-        blk_bounds = (
-            "    int n_blocks = n_kv / 16;\n"
-            "    int blk_start = 0;\n"
-            "    int blk_end = n_blocks;"
-        )
-        valid_expr: str | None = None
-    elif mask == "causal":
-        if window is not None:
-            raise ValueError(f"mask='causal' does not accept window={window!r}")
-        mask_tag = "causal"
-        blk_bounds = (
-            "    int n_blocks = n_kv / 16;\n"
-            "    int blk_start = 0;\n"
-            "    int blk_end = (q_row_base + 15) / 16 + 1;\n"
-            "    if (blk_end > n_blocks) blk_end = n_blocks;"
-        )
-        valid_expr = "(c_global <= r_global)"
-    elif mask == "sliding_window":
-        if not isinstance(window, int) or isinstance(window, bool) or window < 1:
-            raise ValueError(
-                f"mask='sliding_window' requires a positive integer window, "
-                f"got {window!r}"
-            )
-        mask_tag = f"win{window}"
-        blk_bounds = (
-            f"    constexpr int WINDOW = {window};\n"
-            "    int n_blocks = n_kv / 16;\n"
-            "    int min_col = q_row_base - WINDOW + 1;\n"
-            "    int blk_start = (min_col > 0) ? (min_col / 16) : 0;\n"
-            "    int blk_end = (q_row_base + 15) / 16 + 1;\n"
-            "    if (blk_end > n_blocks) blk_end = n_blocks;"
-        )
-        valid_expr = "(c_global <= r_global) && (c_global > r_global - WINDOW)"
-    else:
-        raise ValueError(
-            f"unsupported fused WMMA attention mask {mask!r}; expected "
-            "'dense', 'causal', or 'sliding_window'"
-        )
+    spec = resolve_half_dtype(dtype, context="WMMA")
+    mask_tag, blk_bounds, valid_expr = attention_mask_bounds(
+        mask, window, block_r=16, block_c=16, clamp_n_kv=False
+    )
 
     from loopty.cuda.target import cp_async_preamble, vector_load_preamble
 
     d_tiles = head_dim // 16
     vec_code = vector_load_preamble()[1]
     cp_code = cp_async_preamble()[1] if use_cp_async else ""
-    fn_name = f"_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}_{mask_tag}"
-    key = f"06_loopty_wmma_fused_attn_{fn_suffix}_d{head_dim}_{mask_tag}"
-    # Keep total static __shared__ strictly below 48 KB for all d <= 128.
+    fn_name = f"_loopty_wmma_fused_attn_{spec.ptx_tag}_d{head_dim}_{mask_tag}"
+    key = f"06_loopty_wmma_fused_attn_{spec.ptx_tag}_d{head_dim}_{mask_tag}"
     dbuf = use_cp_async and head_dim <= 64
     n_stages = 2 if dbuf else 1
 
-    if valid_expr is None:
-        softmax_phase = f"""        // Phase 2: Online softmax (dense)
-        if (lane < 16) {{
-            int r = lane;
-            float m_old = m_row[r];
-            float m_new = m_old;
-            #pragma unroll
-            for (int c = 0; c < 16; ++c) {{
-                float sc = s_smem[r * 16 + c] * scale;
-                s_smem[r * 16 + c] = sc;
-                m_new = fmaxf(m_new, sc);
-            }}
-            float alpha = (m_new > m_old) ? exp2f((m_old - m_new) * LOG2E) : 1.0f;
-            float l_sum = 0.0f;
-            #pragma unroll
-            for (int c = 0; c < 16; ++c) {{
-                float pv = exp2f((s_smem[r * 16 + c] - m_new) * LOG2E);
-                p_smem[r * 16 + c] = {to_elem}(pv);
-                l_sum += pv;
-            }}
-            m_row[r] = m_new;
-            l_row[r] = l_row[r] * alpha + l_sum;
-            alpha_row[r] = alpha;
-        }}"""
+    if valid_expr:
+        mask_init = (
+            "            int r_global = q_row_base + r;\n"
+            "            int kv_start = blk * 16;\n"
+        )
+        sc_body = (
+            "                int c_global = kv_start + c;\n"
+            f"                bool valid = {valid_expr};\n"
+            "                float sc = valid ? (s_smem[r * 16 + c] * scale)\n"
+            "                                 : (-INFINITY);\n"
+            "                s_smem[r * 16 + c] = sc;\n"
+            "                if (valid) m_new = fmaxf(m_new, sc);"
+        )
+        pv_body = (
+            "                int c_global = kv_start + c;\n"
+            f"                bool valid = {valid_expr};\n"
+            "                float pv = valid\n"
+            "                    ? exp2f((s_smem[r * 16 + c] - m_new) * LOG2E) : 0.0f;"
+        )
     else:
-        softmax_phase = f"""        // Phase 2: Online softmax ({mask})
+        mask_init = ""
+        sc_body = (
+            "                float sc = s_smem[r * 16 + c] * scale;\n"
+            "                s_smem[r * 16 + c] = sc;\n"
+            "                m_new = fmaxf(m_new, sc);"
+        )
+        pv_body = (
+            "                float pv = exp2f((s_smem[r * 16 + c] - m_new) * LOG2E);"
+        )
+
+    softmax_phase = f"""        // Phase 2: Online softmax ({mask})
         if (lane < 16) {{
             int r = lane;
-            int r_global = q_row_base + r;
-            int kv_start = blk * 16;
-            float m_old = m_row[r];
+{mask_init}            float m_old = m_row[r];
             float m_new = m_old;
             #pragma unroll
             for (int c = 0; c < 16; ++c) {{
-                int c_global = kv_start + c;
-                bool valid = {valid_expr};
-                float sc = valid ? (s_smem[r * 16 + c] * scale) : (-INFINITY);
-                s_smem[r * 16 + c] = sc;
-                if (valid) {{
-                    m_new = fmaxf(m_new, sc);
-                }}
+{sc_body}
             }}
             float alpha = (m_new > m_old) ? exp2f((m_old - m_new) * LOG2E) : 1.0f;
             float l_sum = 0.0f;
             #pragma unroll
             for (int c = 0; c < 16; ++c) {{
-                int c_global = kv_start + c;
-                bool valid = {valid_expr};
-                float pv = valid ? exp2f((s_smem[r * 16 + c] - m_new) * LOG2E) : 0.0f;
-                p_smem[r * 16 + c] = {to_elem}(pv);
+{pv_body}
+                p_smem[r * 16 + c] = {spec.from_f32}(pv);
                 l_sum += pv;
             }}
             m_row[r] = m_new;
@@ -166,7 +98,22 @@ def wmma_fused_attention_preamble(
         }}"""
 
     if use_cp_async:
-        stage_kv_decl = f"""
+        stage_body = (
+            "        _loopty_cp_async_cg_16(k_f32 + v * 4, k_gmem + v * 4);\n"
+            "        _loopty_cp_async_cg_16(v_f32 + v * 4, v_gmem + v * 4);\n"
+            "    }\n"
+            "    _loopty_cp_async_commit_group();"
+        )
+    else:
+        stage_body = (
+            "        *reinterpret_cast<float4 *>(k_f32 + v * 4) =\n"
+            "            _loopty_ldg_f4(k_gmem + v * 4);\n"
+            "        *reinterpret_cast<float4 *>(v_f32 + v * 4) =\n"
+            "            _loopty_ldg_f4(v_gmem + v * 4);\n"
+            "    }"
+        )
+
+    stage_kv_decl = f"""
 __device__ __forceinline__ void {fn_name}_stage_kv(
     float *__restrict__ k_f32, float *__restrict__ v_f32,
     const float *__restrict__ k_gmem, const float *__restrict__ v_gmem,
@@ -174,69 +121,38 @@ __device__ __forceinline__ void {fn_name}_stage_kv(
 {{
     constexpr int VEC_ELEMS = (16 * {head_dim}) / 4;
     for (int v = lane; v < VEC_ELEMS; v += 32) {{
-        _loopty_cp_async_cg_16(k_f32 + v * 4, k_gmem + v * 4);
-        _loopty_cp_async_cg_16(v_f32 + v * 4, v_gmem + v * 4);
-    }}
-    _loopty_cp_async_commit_group();
+{stage_body}
 }}"""
-        if dbuf:
-            prefetch_init = f"""
+
+    if dbuf:
+        prefetch_init = f"""
     if (blk_start < blk_end) {{
-        {fn_name}_stage_kv(
-            k_f32_buf[0], v_f32_buf[0],
-            k_base + blk_start * 16 * D,
-            v_base + blk_start * 16 * D,
-            lane);
+        {fn_name}_stage_kv(k_f32_buf[0], v_f32_buf[0],
+            k_base + blk_start * 16 * D, v_base + blk_start * 16 * D, lane);
     }}"""
-            prefetch_next = f"""
+        prefetch_next = f"""
         int cur = (blk - blk_start) & 1;
         int nxt = cur ^ 1;
         if (blk + 1 < blk_end) {{
-            {fn_name}_stage_kv(
-                k_f32_buf[nxt], v_f32_buf[nxt],
+            {fn_name}_stage_kv(k_f32_buf[nxt], v_f32_buf[nxt],
                 k_base + (blk + 1) * 16 * {head_dim},
-                v_base + (blk + 1) * 16 * {head_dim},
-                lane);
+                v_base + (blk + 1) * 16 * {head_dim}, lane);
             _loopty_cp_async_wait_group<1>();
         }} else {{
             _loopty_cp_async_wait_all();
         }}
         __syncwarp();"""
-        else:
-            prefetch_init = ""
-            prefetch_next = f"""
-        int cur = 0;
-        {fn_name}_stage_kv(
-            k_f32_buf[0], v_f32_buf[0],
-            k_base + blk * 16 * {head_dim},
-            v_base + blk * 16 * {head_dim},
-            lane);
-        _loopty_cp_async_wait_all();
-        __syncwarp();"""
     else:
-        stage_kv_decl = f"""
-__device__ __forceinline__ void {fn_name}_stage_kv(
-    float *__restrict__ k_f32, float *__restrict__ v_f32,
-    const float *__restrict__ k_gmem, const float *__restrict__ v_gmem,
-    int lane)
-{{
-    constexpr int VEC_ELEMS = (16 * {head_dim}) / 4;
-    for (int v = lane; v < VEC_ELEMS; v += 32) {{
-        *reinterpret_cast<float4 *>(k_f32 + v * 4) = _loopty_ldg_f4(k_gmem + v * 4);
-        *reinterpret_cast<float4 *>(v_f32 + v * 4) = _loopty_ldg_f4(v_gmem + v * 4);
-    }}
-}}"""
+        wait_line = "\n        _loopty_cp_async_wait_all();" if use_cp_async else ""
         prefetch_init = ""
         prefetch_next = f"""
         int cur = 0;
-        {fn_name}_stage_kv(
-            k_f32_buf[0], v_f32_buf[0],
+        {fn_name}_stage_kv(k_f32_buf[0], v_f32_buf[0],
             k_base + blk * 16 * {head_dim},
-            v_base + blk * 16 * {head_dim},
-            lane);
+            v_base + blk * 16 * {head_dim}, lane);{wait_line}
         __syncwarp();"""
 
-    code = f"""{type_header}
+    code = f"""{spec.header}
 #include <mma.h>
 {vec_code}
 {cp_code}
@@ -247,37 +163,29 @@ __device__ __forceinline__ void {fn_name}(
     const float *__restrict__ q_tile,
     const float *__restrict__ k_base,
     const float *__restrict__ v_base,
-    float sink_val,
-    float scale,
-    int n_kv,
-    int q_row_base,
-    int lane)
+    float sink_val, float scale, int n_kv, int q_row_base, int lane)
 {{
     using namespace nvcuda;
     constexpr int D = {head_dim};
     constexpr int D_TILES = {d_tiles};
     constexpr float LOG2E = 1.4426950408889634f;
-    __shared__ {elem_type} q_smem[16 * D];
+    __shared__ {spec.c_type} q_smem[16 * D];
     __shared__ float k_f32_buf[{n_stages}][16 * D];
     __shared__ float v_f32_buf[{n_stages}][16 * D];
-    __shared__ {elem_type} kv_smem[16 * D];
+    __shared__ {spec.c_type} kv_smem[16 * D];
     __shared__ float s_smem[256];
-    __shared__ {elem_type} p_smem[256];
+    __shared__ {spec.c_type} p_smem[256];
     __shared__ float o_smem[16 * D];
-    __shared__ float m_row[16];
-    __shared__ float l_row[16];
-    __shared__ float alpha_row[16];
+    __shared__ float m_row[16], l_row[16], alpha_row[16];
 
     for (int v = lane; v < (16 * D) / 4; v += 32) {{
         float4 qv = _loopty_ldg_f4(q_tile + v * 4);
-        q_smem[v * 4 + 0] = {to_elem}(qv.x);
-        q_smem[v * 4 + 1] = {to_elem}(qv.y);
-        q_smem[v * 4 + 2] = {to_elem}(qv.z);
-        q_smem[v * 4 + 3] = {to_elem}(qv.w);
-        o_smem[v * 4 + 0] = 0.0f;
-        o_smem[v * 4 + 1] = 0.0f;
-        o_smem[v * 4 + 2] = 0.0f;
-        o_smem[v * 4 + 3] = 0.0f;
+        q_smem[v * 4 + 0] = {spec.from_f32}(qv.x);
+        q_smem[v * 4 + 1] = {spec.from_f32}(qv.y);
+        q_smem[v * 4 + 2] = {spec.from_f32}(qv.z);
+        q_smem[v * 4 + 3] = {spec.from_f32}(qv.w);
+        o_smem[v * 4 + 0] = 0.0f; o_smem[v * 4 + 1] = 0.0f;
+        o_smem[v * 4 + 2] = 0.0f; o_smem[v * 4 + 3] = 0.0f;
     }}
     if (lane < 16) {{
         m_row[lane] = sink_val;
@@ -287,9 +195,8 @@ __device__ __forceinline__ void {fn_name}(
 
 {blk_bounds}{prefetch_init}
     for (int blk = blk_start; blk < blk_end; ++blk) {{{prefetch_next}
-        for (int idx = lane; idx < 16 * D; idx += 32) {{
-            kv_smem[idx] = {to_elem}(k_f32_buf[cur][idx]);
-        }}
+        for (int idx = lane; idx < 16 * D; idx += 32)
+            kv_smem[idx] = {spec.from_f32}(k_f32_buf[cur][idx]);
         __syncwarp();
 
         wmma::fragment<wmma::accumulator, 16, 16, 16, float> s_frag;
@@ -297,9 +204,9 @@ __device__ __forceinline__ void {fn_name}(
         #pragma unroll
         for (int dt = 0; dt < D_TILES; ++dt) {{
             wmma::fragment<wmma::matrix_a, 16, 16, 16,
-                           {elem_type}, wmma::row_major> q_frag;
+                           {spec.c_type}, wmma::row_major> q_frag;
             wmma::fragment<wmma::matrix_b, 16, 16, 16,
-                           {elem_type}, wmma::col_major> k_frag;
+                           {spec.c_type}, wmma::col_major> k_frag;
             wmma::load_matrix_sync(q_frag, q_smem + dt * 16, D);
             wmma::load_matrix_sync(k_frag, kv_smem + dt * 16, D);
             wmma::mma_sync(s_frag, q_frag, k_frag, s_frag);
@@ -311,18 +218,18 @@ __device__ __forceinline__ void {fn_name}(
         __syncwarp();
 
         for (int idx = lane; idx < 16 * D; idx += 32) {{
-            int r = idx / D;
-            kv_smem[idx] = {to_elem}(v_f32_buf[cur][idx]);
-            o_smem[idx] *= alpha_row[r];
+            kv_smem[idx] = {spec.from_f32}(v_f32_buf[cur][idx]);
+            o_smem[idx] *= alpha_row[idx / D];
         }}
         __syncwarp();
 
-        wmma::fragment<wmma::matrix_a, 16, 16, 16, {elem_type}, wmma::row_major> p_frag;
+        wmma::fragment<wmma::matrix_a, 16, 16, 16,
+                       {spec.c_type}, wmma::row_major> p_frag;
         wmma::load_matrix_sync(p_frag, p_smem, 16);
         #pragma unroll
         for (int dt = 0; dt < D_TILES; ++dt) {{
             wmma::fragment<wmma::matrix_b, 16, 16, 16,
-                           {elem_type}, wmma::row_major> v_frag;
+                           {spec.c_type}, wmma::row_major> v_frag;
             wmma::fragment<wmma::accumulator, 16, 16, 16, float> o_frag;
             wmma::load_matrix_sync(o_frag, o_smem + dt * 16, D, wmma::mem_row_major);
             wmma::load_matrix_sync(v_frag, kv_smem + dt * 16, D);
@@ -335,12 +242,9 @@ __device__ __forceinline__ void {fn_name}(
     for (int v = lane; v < (16 * D) / 4; v += 32) {{
         int base = v * 4;
         float inv_l = 1.0f / l_row[base / D];
-        float4 out_v;
-        out_v.x = o_smem[base + 0] * inv_l;
-        out_v.y = o_smem[base + 1] * inv_l;
-        out_v.z = o_smem[base + 2] * inv_l;
-        out_v.w = o_smem[base + 3] * inv_l;
-        *reinterpret_cast<float4 *>(o_tile + base) = out_v;
+        *reinterpret_cast<float4 *>(o_tile + base) = make_float4(
+            o_smem[base + 0] * inv_l, o_smem[base + 1] * inv_l,
+            o_smem[base + 2] * inv_l, o_smem[base + 3] * inv_l);
     }}
 }}"""
     return (key, code)
@@ -360,14 +264,18 @@ def _infer_gqa_group_from_isl(
     h_actual = isl.Set(
         f"[{param_str}] -> {{ [_h] : {pos_conds} and 0 <= _h < {nh_expr} }}"
     )
+
+    def _matches(g: int) -> bool:
+        h_exp = isl.Set(
+            f"[{param_str}] -> {{ [_h] : {pos_conds} "
+            f"and 0 <= _h < {g} * ({nkv_expr}) }}"
+        )
+        return bool(h_actual.is_equal(h_exp))
+
     if group is not None:
         if not isinstance(group, int) or isinstance(group, bool) or group < 1:
             raise ValueError(f"GQA group must be a positive integer, got {group!r}")
-        h_expected = isl.Set(
-            f"[{param_str}] -> {{ [_h] : {pos_conds} and "
-            f"0 <= _h < {group} * ({nkv_expr}) }}"
-        )
-        if not h_actual.is_equal(h_expected):
+        if not _matches(group):
             raise ValueError(
                 f"GQA group={group} does not match kernel head shapes "
                 f"q.shape[1]={nh_expr}, k.shape[1]={nkv_expr}"
@@ -375,11 +283,7 @@ def _infer_gqa_group_from_isl(
         return group
 
     for cand in range(1, 129):
-        h_expected = isl.Set(
-            f"[{param_str}] -> {{ [_h] : {pos_conds} and "
-            f"0 <= _h < {cand} * ({nkv_expr}) }}"
-        )
-        if h_actual.is_equal(h_expected):
+        if _matches(cand):
             return cand
     raise ValueError(
         f"cannot infer positive integer GQA group from q.shape[1]={nh_expr} "
@@ -422,6 +326,7 @@ def _classify_fused_attention_domain(
     import pymbolic.primitives as p
 
     from loopty.isl_reading import declining
+    from loopty.named import as_isl_set
     from loopty.tcb_gate import (
         UnsupportedTemplateLowering,
         verify_template_domain_contract,
@@ -484,7 +389,7 @@ def _classify_fused_attention_domain(
     if s_insn.predicates:
         preds = ", ".join(sorted(str(pr) for pr in s_insn.predicates))
         raise ValueError(
-            f"lower_cuda_fused_wmma_stages refuses unsupported runtime "
+            "lower_cuda_fused_wmma_stages refuses unsupported runtime "
             f"predicate(s) on score instruction 's': {preds}"
         )
     assignee = getattr(s_insn, "assignee", None)
@@ -509,11 +414,7 @@ def _classify_fused_attention_domain(
 
     with declining():
         s_dom = entry.get_inames_domain(s_insn.within_inames)
-        s_set = (
-            isl.Set.from_basic_set(s_dom)
-            if isinstance(s_dom, isl.BasicSet)
-            else s_dom
-        )
+        s_set = as_isl_set(s_dom)
         dim_names = [
             s_set.get_dim_name(isl.dim_type.set, idx)
             for idx in range(s_set.dim(isl.dim_type.set))
@@ -536,9 +437,9 @@ def _classify_fused_attention_domain(
         pos_conds = " and ".join(f"{pn} >= 1" for pn in param_names) or "1 = 1"
 
         if tuple(dim_names) != ordered_dims:
-            src_dims = ", ".join(dim_names)
+            src_d = ", ".join(dim_names)
             perm = isl.Map(
-                f"[{param_str}] -> {{ [{src_dims}] -> [{ordered_dim_str}] }}"
+                f"[{param_str}] -> {{ [{src_d}] -> [{ordered_dim_str}] }}"
             )
             s_set = s_set.apply(perm)
 
@@ -548,10 +449,8 @@ def _classify_fused_attention_domain(
         actual = s_set.intersect(pos_ctx).coalesce()
         dense_set = isl.Set(
             f"[{param_str}] -> {{ [{ordered_dim_str}] : {pos_conds} and "
-            f"0 <= {b_name} < {nb_expr} and "
-            f"0 <= {h_name} < {nh_expr} and "
-            f"0 <= {i_name} < {n_expr} and "
-            f"0 <= {j_name} < {n_expr} }}"
+            f"0 <= {b_name} < {nb_expr} and 0 <= {h_name} < {nh_expr} and "
+            f"0 <= {i_name} < {n_expr} and 0 <= {j_name} < {n_expr} }}"
         ).coalesce()
 
         shapes = {
@@ -591,10 +490,9 @@ def _classify_fused_attention_domain(
             ) from exc
 
     mask = cert.matched_mask
-    mask_meta = cert.details.get("mask_meta", {})
     window: int | None = None
     if mask == "sliding_window":
-        raw_win = mask_meta.get("window")
+        raw_win = cert.details.get("mask_meta", {}).get("window")
         if not isinstance(raw_win, int) or isinstance(raw_win, bool) or raw_win < 1:
             raise UnsupportedTemplateLowering(
                 "lower_cuda_fused_wmma_stages requires a constant integer "
@@ -624,6 +522,7 @@ def lower_cuda_fused_wmma_stages(
     from loopty.backend import _clone_schedule_with_code
     from loopty.cuda.wmma import check_wmma_contract
     from loopty.isl_reading import declining
+    from loopty.named import with_domains
     from loopty.tcb_gate import (
         UnsupportedTemplateLowering,
         verify_template_domain_contract,
@@ -657,8 +556,8 @@ def lower_cuda_fused_wmma_stages(
             )
         except UnsupportedTemplateLowering as exc:
             raise UnsupportedTemplateLowering(
-                "lower_cuda_fused_wmma_stages refusing unsupported score domain: "
-                f"{exc}",
+                f"lower_cuda_fused_wmma_stages refusing unsupported score "
+                f"domain: {exc}",
                 template_name=exc.template_name,
                 stmt_id=exc.stmt_id,
                 constraint=exc.constraint,
@@ -680,11 +579,9 @@ def lower_cuda_fused_wmma_stages(
         window=window,
     )
 
-    nb_expr = shapes["nb"]
-    nh_expr = shapes["nh"]
-    nkv_expr = shapes["nkv"]
-    n_expr = shapes["n"]
-    d_expr = shapes["d"]
+    nb_expr, nh_expr, nkv_expr, n_expr, d_expr = (
+        shapes[k] for k in ("nb", "nh", "nkv", "n", "d")
+    )
     c_code = (
         f"const int _kv_h = wmma_h / {resolved_group};\n"
         f"const int _q_row_base = wmma_i_blk * 16;\n"
@@ -700,30 +597,24 @@ def lower_cuda_fused_wmma_stages(
         for sym in (nb_expr, nkv_expr, n_expr, d_expr):
             if sym.isidentifier() and sym not in dom_params:
                 dom_params.append(sym)
-        dom_param_str = ", ".join(dom_params)
         dom = isl.BasicSet(
-            f"[{dom_param_str}] -> {{ "
+            f"[{', '.join(dom_params)}] -> {{ "
             f"[wmma_b, wmma_h, wmma_i_blk, wmma_lane] : "
             f"0 <= wmma_b < {nb_expr} and 0 <= wmma_h < {nh_expr} and "
             f"0 <= wmma_i_blk and 16 * wmma_i_blk < {n_expr} and "
             f"0 <= wmma_lane < 32 }}"
         )
-        read_vars = {"q", "k", "v", "sink", "scale"}
-        for sym in (n_expr, nkv_expr, d_expr):
-            if sym.isidentifier():
-                read_vars.add(sym)
+        read_vars = {"q", "k", "v", "sink", "scale"} | {
+            sym for sym in (n_expr, nkv_expr, d_expr) if sym.isidentifier()
+        }
+        inames_seq = ("wmma_b", "wmma_h", "wmma_i_blk", "wmma_lane")
         insn = CInstruction(
-            iname_exprs=(
-                ("wmma_b", p.Variable("wmma_b")),
-                ("wmma_h", p.Variable("wmma_h")),
-                ("wmma_i_blk", p.Variable("wmma_i_blk")),
-                ("wmma_lane", p.Variable("wmma_lane")),
-            ),
+            iname_exprs=tuple((nm, p.Variable(nm)) for nm in inames_seq),
             code=c_code,
             read_variables=frozenset(read_vars),
             assignees=(p.Variable("o"),),
             id="wmma_fused_attn",
-            within_inames=frozenset({"wmma_b", "wmma_h", "wmma_i_blk", "wmma_lane"}),
+            within_inames=frozenset(inames_seq),
             depends_on=frozenset(),
         )
         new_inames = {
@@ -734,8 +625,9 @@ def lower_cuda_fused_wmma_stages(
         }
         preambles = [k for k in entry.preambles if k[0] != preamble[0]]
         preambles.append(preamble)
-        new_entry = entry.copy(
-            domains=[dom],
+        new_entry = with_domains(
+            entry,
+            [dom],
             instructions=[insn],
             inames=new_inames,
             temporary_variables={},

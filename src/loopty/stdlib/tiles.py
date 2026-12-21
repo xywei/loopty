@@ -1,8 +1,4 @@
-"""Register tiles and optional input panels for independent host sums.
-
-A terminal C implementation for rectangular FP64 arithmetic. The checked
-schedule retains the original scalar expressions, including reduction order.
-"""
+"""Register tiles and optional input panels for independent host sums."""
 
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ from loopy.symbolic import Reduction
 from loopty import Schedule
 from loopty.executor import emit_code
 from loopty.named import as_isl_set
-from loopty.term import ArrType
+from loopty.stdlib._common import c_float_hex, check_int, is_dense_arr
 
 __all__ = ["register_tile"]
 
@@ -29,12 +25,7 @@ __all__ = ["register_tile"]
 def register_tile(
     schedule: Schedule, row, column, *, rows: int, lanes: int, vectors: int = 1
 ):
-    """Keep rows × vectors independent running sums of lanes doubles each.
-
-    Fix all sizes with assume before tiling. The final column tile uses
-    bounded loads and stores. Add .pack(array, depth=...) to share an input
-    strip across row tiles. Inspect .source or use .compiled() as usual.
-    """
+    """Keep rows × vectors independent running sums of lanes doubles each."""
     if (
         type(rows) is not int
         or not 1 <= rows <= 16
@@ -47,9 +38,9 @@ def register_tile(
     i = schedule._loop(row, "register_tile")
     j = schedule._loop(column, "register_tile")
     layout = _inspect(schedule, i, j)
-    # Make columns outermost, so a panel remains live across all row tiles.
-    tiled = schedule.tile(row, column, rows, lanes * vectors)
-    tiled = tiled.interchange(column.outer, row.outer, row.inner, column.inner)
+    tiled = schedule.tile(row, column, rows, lanes * vectors).interchange(
+        column.outer, row.outer, row.inner, column.inner
+    )
     tiled.require_buildable()
     return _Tile(tiled, layout, rows, lanes, vectors, (), layout.depth)
 
@@ -72,8 +63,9 @@ class _Tile:
         """Copy each named [reduction, column] strip once per depth block."""
         if self._panels:
             raise ValueError("specify every packed strip in one pack call")
-        if not arrays or type(depth) is not int or depth < 1:
+        if not arrays:
             raise ValueError("name at least one panel and a positive depth")
+        check_int(depth, "name at least one panel and a positive depth", lo=1)
         names = tuple(self.schedule._array(a, "pack") for a in arrays)
         if len(set(names)) != len(names) or not set(names) <= self._layout.strips:
             raise ValueError("pack distinct [reduction, column] input arrays")
@@ -84,30 +76,19 @@ class _Tile:
 
     @cached_property
     def _implementation(self):
-        # Use the scalar kernel's checked ABI, assumptions and compiler
-        # options. The explicit loop body is opaque to Loopy. Never offer
-        # the lowered unit as the input to another schedule transformation.
         e = self.schedule.kernel.default_entrypoint
         out = self._layout.output
         body = lp.CInstruction(
-            (),
-            _emit(self),
+            (), _emit(self),
             read_variables=frozenset(e.arg_dict) - {out},
             assignees=(p.Variable(out),),
             id="register_tile",
         )
         impl = self.schedule._clone()
         impl._code = lp.make_kernel(
-            "{ : }",
-            [body],
-            list(e.args),
-            name=e.name,
-            target=e.target,
-            assumptions=e.assumptions,
-            options=e.options,
-            preambles=e.preambles,
-            index_dtype=np.int64,
-            lang_version=(2018, 2),
+            "{ : }", [body], list(e.args), name=e.name, target=e.target,
+            assumptions=e.assumptions, options=e.options, preambles=e.preambles,
+            index_dtype=np.int64, lang_version=(2018, 2),
         )
         return impl
 
@@ -130,7 +111,6 @@ class _Layout:
 
 
 def _inspect(schedule, i, j):
-    """Prove the assumed footprints before substituting fixed address math."""
     if schedule.target != "c" or any(
         name not in ("assume", "with_host_isa") for name, _, _ in schedule._steps
     ):
@@ -141,11 +121,8 @@ def _inspect(schedule, i, j):
         or entry.temporary_variables
         or any(name.startswith("lt_") for name in entry.all_variable_names())
         or any(
-            not isinstance(a, ArrType)
+            not is_dense_arr(a, no_layout=True)
             or a.dtype != Real
-            or a.domain is not None
-            or a.layout is not None
-            or any(a.ragged)
             or entry.arg_dict[name].dtype.numpy_dtype != np.float64
             for name, a in schedule.term.params
         )
@@ -169,8 +146,7 @@ def _inspect(schedule, i, j):
     (t,) = insn.expression.inames
     if entry.all_inames() != {i, j, t}:
         raise ValueError("expected exactly two output axes and one sum axis")
-    given = as_isl_set(entry.assumptions)
-    sizes = {}
+    given, sizes = as_isl_set(entry.assumptions), {}
     for name, dim in given.get_var_dict().items():
         val = given.plain_get_val_if_fixed(*dim)
         if not val.is_int() or val.to_python() < 1:
@@ -192,13 +168,10 @@ def _inspect(schedule, i, j):
         raise ValueError("tile array too large for 32-bit indexing")
 
     out = insn.assignee.aggregate.name
-
-    def shape(name):
-        return tuple(
-            sizes.get(d.name) if isinstance(d, p.Variable) else d
-            for d in entry.arg_dict[name].shape
-        )
-
+    shape = lambda name: tuple(  # noqa: E731
+        sizes.get(d.name) if isinstance(d, p.Variable) else d
+        for d in entry.arg_dict[name].shape
+    )
     if shape(out) != (m, n):
         raise ValueError("tile must span the whole output")
     strips = set()
@@ -215,7 +188,7 @@ def _inspect(schedule, i, j):
             if (
                 name == out
                 or any(d not in extents for d in indices)
-                or (shape(name) != tuple(extents[d] for d in indices))
+                or shape(name) != tuple(extents[d] for d in indices)
             ):
                 raise ValueError("expected direct, shape-matched immutable input reads")
             if indices == (t, j):
@@ -227,11 +200,8 @@ def _inspect(schedule, i, j):
                 return f"{name}[lt_base+lt_t]"
             if indices == (i,):
                 return f"{name}[lt_i+lt_r]"
-        if type(x) in (float, np.float64, int, np.int32, np.int64):
-            if np.isfinite(x) and float(x) == (
-                int(x) if isinstance(x, np.integer) else x
-            ):
-                return float(x).hex()
+        if (lit := c_float_hex(x)) is not None:
+            return lit
         raise ValueError(f"unsupported tile expression {x}")
 
     expression = emit(insn.expression.expr)
@@ -247,59 +217,72 @@ def _emit(tile):
     width = vectors * tile.lanes
     declarations, fill, loads = [], [], []
     for x in sorted(spec.strips):
-        src = f"{x}+(lt_base+lt_t)*{n}+lt_j"
-        vec = f"lt_x_{x}"
+        src, vec = f"{x}+(lt_base+lt_t)*{n}+lt_j", f"lt_x_{x}"
         if x in tile._panels:
             buf = f"lt_p_{x}"
             declarations.append(
                 f"double {buf}[{d}][{width}] __attribute__((aligned(64)));"
             )
-            fill.append(f"""for(int lt_t=0; lt_t<lt_len; ++lt_t) {{
-  if (lt_w<{width}) __builtin_memset({buf}[lt_t], 0, sizeof {buf}[lt_t]);
-  __builtin_memcpy({buf}[lt_t], {src}, lt_w*sizeof(double));
-}}""")
-            loads.append(f"lt_vec {vec}[{vectors}];")
-            loads.append(f"__builtin_memcpy({vec}, {buf}[lt_t], sizeof {vec});")
+            fill.append(
+                f"for(int lt_t=0; lt_t<lt_len; ++lt_t) {{\n"
+                f"  if (lt_w<{width}) __builtin_memset("
+                f"{buf}[lt_t], 0, sizeof {buf}[lt_t]);\n"
+                f"  __builtin_memcpy({buf}[lt_t], {src}, lt_w*sizeof(double));\n"
+                f"}}"
+            )
+            loads.extend(
+                (
+                    f"lt_vec {vec}[{vectors}];",
+                    f"__builtin_memcpy({vec}, {buf}[lt_t], sizeof {vec});",
+                )
+            )
         else:
-            loads.append(f"lt_vec {vec}[{vectors}] = {{0}};")
-            loads.append(f"__builtin_memcpy({vec}, {src}, lt_w*sizeof(double));")
+            loads.extend(
+                (
+                    f"lt_vec {vec}[{vectors}] = {{0}};",
+                    f"__builtin_memcpy({vec}, {src}, lt_w*sizeof(double));",
+                )
+            )
 
     def block(height):
         dest = f"{out}+(lt_i+lt_r)*{n}+lt_j"
-        return f"""lt_vec lt_acc[{height}][{vectors}] = {{0}};
-if (lt_base)
-  for(int lt_r=0; lt_r<{height}; ++lt_r)
-    __builtin_memcpy(lt_acc[lt_r], {dest}, lt_w*sizeof(double));
-#pragma GCC unroll 4
-for(int lt_t=0; lt_t<lt_len; ++lt_t) {{
-{indent(chr(10).join(loads), "  ")}
-  #pragma GCC unroll 16
-  for(int lt_r=0; lt_r<{height}; ++lt_r) {{
-    #pragma GCC unroll 4
-    for(int lt_v=0; lt_v<{vectors}; ++lt_v)
-      lt_acc[lt_r][lt_v] += {spec.expression};
-  }}
-}}
-for(int lt_r=0; lt_r<{height}; ++lt_r)
-  __builtin_memcpy({dest}, lt_acc[lt_r], lt_w*sizeof(double));"""
+        return (
+            f"lt_vec lt_acc[{height}][{vectors}] = {{0}};\n"
+            f"if (lt_base)\n"
+            f"  for(int lt_r=0; lt_r<{height}; ++lt_r)\n"
+            f"    __builtin_memcpy(lt_acc[lt_r], {dest}, lt_w*sizeof(double));\n"
+            f"#pragma GCC unroll 4\n"
+            f"for(int lt_t=0; lt_t<lt_len; ++lt_t) {{\n"
+            f"{indent(chr(10).join(loads), '  ')}\n"
+            f"  #pragma GCC unroll 16\n"
+            f"  for(int lt_r=0; lt_r<{height}; ++lt_r) {{\n"
+            f"    #pragma GCC unroll 4\n"
+            f"    for(int lt_v=0; lt_v<{vectors}; ++lt_v)\n"
+            f"      lt_acc[lt_r][lt_v] += {spec.expression};\n"
+            f"  }}\n"
+            f"}}\n"
+            f"for(int lt_r=0; lt_r<{height}; ++lt_r)\n"
+            f"  __builtin_memcpy({dest}, lt_acc[lt_r], lt_w*sizeof(double));"
+        )
 
     blocks = []
     if m >= rows:
-        blocks.append(f"""for(int lt_i=0; lt_i+{rows}<={m}; lt_i+={rows}) {{
-{indent(block(rows), "  ")}
-}}""")
+        blocks.append(
+            f"for(int lt_i=0; lt_i+{rows}<={m}; lt_i+={rows}) {{\n"
+            f"{indent(block(rows), '  ')}\n}}"
+        )
     if tail := m % rows:
-        blocks.append(f"""{{ int lt_i={m - tail};
-{indent(block(tail), "  ")}
-}}""")
-    return f"""{{
-typedef double lt_vec __attribute__((vector_size({8 * tile.lanes})));
-{chr(10).join(declarations)}
-for(int lt_j=0; lt_j<{n}; lt_j+={width}) {{
-  int lt_w = {n}-lt_j < {width} ? {n}-lt_j : {width};
-  for(int lt_base=0; lt_base<{k}; lt_base+={d}) {{
-    int lt_len = {k}-lt_base < {d} ? {k}-lt_base : {d};
-{indent(chr(10).join(fill + blocks), "    ")}
-  }}
-}}
-}}"""
+        blocks.append(f"{{ int lt_i={m - tail};\n{indent(block(tail), '  ')}\n}}")
+    return (
+        f"{{\n"
+        f"typedef double lt_vec __attribute__((vector_size({8 * tile.lanes})));\n"
+        f"{chr(10).join(declarations)}\n"
+        f"for(int lt_j=0; lt_j<{n}; lt_j+={width}) {{\n"
+        f"  int lt_w = {n}-lt_j < {width} ? {n}-lt_j : {width};\n"
+        f"  for(int lt_base=0; lt_base<{k}; lt_base+={d}) {{\n"
+        f"    int lt_len = {k}-lt_base < {d} ? {k}-lt_base : {d};\n"
+        f"{indent(chr(10).join(fill + blocks), '    ')}\n"
+        f"  }}\n"
+        f"}}\n"
+        f"}}"
+    )

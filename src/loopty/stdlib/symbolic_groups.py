@@ -14,7 +14,6 @@ from loopty.stdlib.physical import View
 
 
 def _addresses(instances, view, offsets):
-    """Relate group coordinates to absolute element offsets in one allocation."""
     if not isinstance(view, View) or not isinstance(offsets, isl.Map):
         raise TypeError("bind each resource to a View and an isl.Map")
     if (
@@ -38,12 +37,12 @@ def _addresses(instances, view, offsets):
         or not cells.upper_bound_val(isl.dim_type.set, 0, -1).is_empty()
     ):
         raise ValueError("expected a bounded set of nonnegative offsets per size")
-    shift = isl.Map(f"{{ [i] -> [i + {view.base}] }}", context=instances.get_ctx())
-    return relative.apply_range(shift)
+    return relative.apply_range(
+        isl.Map(f"{{ [i] -> [i + {view.base}] }}", context=instances.get_ctx())
+    )
 
 
 def _ordered_pairs(instances: isl.Set, edges: isl.Map) -> isl.Map:
-    """Accept only proven paths between distinct instances in a forward DAG."""
     space = instances.get_space()
     if not isinstance(edges, isl.Map) or not all(
         s.tuple_is_equal(isl.dim_type.set, space, isl.dim_type.set)
@@ -58,7 +57,6 @@ def _ordered_pairs(instances: isl.Set, edges: isl.Map) -> isl.Map:
     if not direct.is_subset(isl.Map.lex_lt(space)):
         raise ValueError("handoffs must advance in lexicographic order")
     paths, exact = direct.transitive_closure()
-    # isl can return an overapproximation. Extra paths would mask races.
     known = paths if exact else direct
     return known.union(known.reverse())
 
@@ -71,17 +69,7 @@ def check_repeated(
     bindings: Mapping[str, tuple[View, isl.Map]],
     handoffs: Mapping[str, isl.Map] | None = None,
 ) -> oracle.Verdict:
-    """Can instances safely share these physical views under declared handoffs?
-
-    A binding maps each instance to every element touched for that resource.
-    Only one instance's accesses to the same resource inherit plan order.
-    Treat different logical resources as distinct even within one instance,
-    except when both are read-only. The caller supplies allocation identities,
-    the complete footprints and the assumption of independent agents.
-    Each handoff maps earlier to later instances for a named allocation.
-    It guarantees completion and publication of all earlier accesses to
-    that allocation before the later instance can access it.
-    """
+    """Check whether instances safely share physical views under declared handoffs."""
     members = set(group.members)
     if any(e.agent not in members for e in plan.events) or any(
         not members.issuperset(edge.participants) for edge in plan.syncs
@@ -95,9 +83,10 @@ def check_repeated(
     if names != bindings.keys():
         raise ValueError("bind exactly the resources used by the plan")
     addresses = {name: _addresses(instances, *bindings[name]) for name in names}
+    known_pools = {view.allocation for view, _ in bindings.values()}
     orders = {}
     for pool, edges in (handoffs or {}).items():
-        if pool not in {view.allocation for view, _ in bindings.values()}:
+        if pool not in known_pools:
             raise ValueError(f"unknown allocation {pool}")
         orders[pool] = _ordered_pairs(instances, edges)
     for a, b in combinations_with_replacement(sorted(names), 2):
@@ -114,8 +103,7 @@ def check_repeated(
         result = oracle.decide(oracle.Empty(same_cell))
         if not result.ok:
             return oracle.Verdict(
-                False,
-                result.witness,
+                False, result.witness,
                 f"{a} and {b} overlap in {pool}: {result.detail}",
                 result.parameters,
             )

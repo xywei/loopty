@@ -11,6 +11,8 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
+from loopty.stdlib._common import check_int, check_name
+
 
 def _schema(state):
     if (
@@ -25,25 +27,17 @@ def _schema(state):
 
 @dataclass(frozen=True)
 class Checkpoint:
-    """A single writer may atomically replace one local snapshot.
-
-    Bind key to the exact problem and recipe. A digest detects accidental
-    corruption, not hostile edits. Store files in a trusted directory on a
-    filesystem supporting atomic replacement. The caller synchronizes all
-    writers of the array and decides when it is safe to replay a step.
-    """
+    """Atomic single-writer local snapshot with SHA-256 integrity check."""
 
     path: Path
     key: str
 
     def __post_init__(self):
         object.__setattr__(self, "path", Path(self.path))
-        if not isinstance(self.key, str) or not self.key.strip():
-            raise ValueError("provide a nonempty checkpoint key")
+        check_name(self.key, "provide a nonempty checkpoint key")
 
     def _header(self, step, state):
-        if type(step) is not int or step < 0:
-            raise ValueError("expected a nonnegative integer step")
+        check_int(step, "expected a nonnegative integer step")
         meta = {
             "format": "loopty.array.v1",
             "key": self.key,
@@ -89,7 +83,6 @@ class Checkpoint:
                 raise ValueError("checkpoint key or array schema differs")
             digest = sha256(header)
             expected = f.read(digest.digest_size)
-            # Only allocate using local dimensions. A file cannot set the size.
             result = np.empty(like.shape, dtype=like.dtype)
             payload = memoryview(result).cast("B")
             if f.readinto(payload) != result.nbytes or f.read(1):

@@ -1,12 +1,6 @@
 """Checked CuTe-style XOR swizzle layouts and ``cp.async`` CUDA emitters.
 
-Provides :class:`SwizzleLayout` with built-in exact bijection and 32-bank
-shared-memory conflict checking (integrated with :mod:`loopty.cuda.hw_layout`),
-and emits inline CUDA C++ swizzle offset and 16-byte coalesced
-``cp.async.cg.shared.global`` helpers.
-
-Zero heavy top-level imports: importing this module never pulls in ``numpy``,
-``islpy``, ``loopy``, ``pyopencl``, or ``lanky``.
+Zero heavy top-level imports.
 """
 
 from __future__ import annotations
@@ -23,23 +17,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class SwizzleLayout:
-    """CuTe-style ``Swizzle<B, M, S>`` XOR shared-memory layout.
-
-    For a 2D row-major tile of width ``cols`` elements (each ``elem_bytes``
-    bytes), the linear element index ``off = row * cols + col`` is mapped via:
-
-    .. code-block:: text
-
-        swizzled = off ^ ((off >> shift) & (((1 << bits) - 1) << base))
-
-    Standard 16-byte chunk (``base=3`` for 2-byte FP16/BF16, ``base=1`` for
-    8-byte FP64) presets:
-
-    * 128B swizzle on 64 FP16 cols: ``SwizzleLayout(3, 3, 3, cols=64, elem_bytes=2)``
-    * 128B swizzle on 128 FP16 cols: ``SwizzleLayout(3, 3, 4, cols=128, elem_bytes=2)``
-    * 64B swizzle on 32 FP16 cols: ``SwizzleLayout(2, 3, 3, cols=32, elem_bytes=2)``
-    * 32B swizzle on 16 FP16 cols: ``SwizzleLayout(1, 3, 3, cols=16, elem_bytes=2)``
-    """
+    """CuTe-style ``Swizzle<B, M, S>`` XOR shared-memory layout."""
 
     bits: int
     base: int
@@ -245,16 +223,9 @@ def swizzle_cuda_preamble(layout: SwizzleLayout) -> tuple[str, str]:
 
 
 def cp_async_swizzle_preamble(layout: SwizzleLayout) -> tuple[str, str]:
-    """Return a ``(key, cuda_source)`` preamble with XOR swizzle + ``cp.async`` helpers.
+    """Return a ``(key, cuda_source)`` preamble with XOR swizzle + ``cp.async``."""
+    from loopty.cuda._ptx_common import cp_async_ptx_helpers
 
-    Emits:
-    - ``swizzle_offset_<B>_<M>_<S>(int row, int col)``
-    - ``cp_async_cg_16(void *smem_ptr, const void *gmem_ptr)``
-    - ``cp_async_commit_group()``
-    - ``template <int N> cp_async_wait_group()``
-    - ``cp_async_wait_all()``
-    - ``cp_async_load_tile_swizzled_<B>_<M>_<S>(...)`` (16B coalesced tile loader)
-    """
     b, m, s = layout.bits, layout.base, layout.shift
     fn = layout.c_func_name
     elems_per_16b = 16 // layout.elem_bytes
@@ -267,69 +238,23 @@ def cp_async_swizzle_preamble(layout: SwizzleLayout) -> tuple[str, str]:
     key = f"05_loopty_cp_async_swizzle_{b}_{m}_{s}_c{layout.cols}_e{layout.elem_bytes}"
     code = f"""{layout.emit_cuda_helper()}
 
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
-__device__ __forceinline__ void cp_async_cg_16(
-    void *smem_ptr, const void *gmem_ptr)
-{{
-    unsigned smem_addr = static_cast<unsigned>(
-        __cvta_generic_to_shared(smem_ptr));
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\\n"
-                 :: "r"(smem_addr), "l"(gmem_ptr));
-}}
-
-__device__ __forceinline__ void cp_async_commit_group()
-{{
-    asm volatile("cp.async.commit_group;\\n" ::: "memory");
-}}
-
-template <int N>
-__device__ __forceinline__ void cp_async_wait_group()
-{{
-    asm volatile("cp.async.wait_group %0;\\n" :: "n"(N) : "memory");
-}}
-
-__device__ __forceinline__ void cp_async_wait_all()
-{{
-    asm volatile("cp.async.wait_all;\\n" ::: "memory");
-}}
-#else
-__device__ __forceinline__ void cp_async_cg_16(
-    void *smem_ptr, const void *gmem_ptr)
-{{
-    *reinterpret_cast<uint4 *>(smem_ptr) =
-        *reinterpret_cast<const uint4 *>(gmem_ptr);
-}}
-
-__device__ __forceinline__ void cp_async_commit_group() {{}}
-
-template <int N>
-__device__ __forceinline__ void cp_async_wait_group() {{}}
-
-__device__ __forceinline__ void cp_async_wait_all() {{}}
-#endif
+{cp_async_ptx_helpers()}
 
 template <typename T>
 __device__ __forceinline__ void cp_async_load_tile_swizzled_{b}_{m}_{s}(
     T *__restrict__ smem_tile,
     const T *__restrict__ gmem_tile,
-    int tile_rows,
-    int gmem_row_stride,
-    int valid_rows,
-    int tid,
-    int n_threads)
+    int tile_rows, int gmem_row_stride, int valid_rows, int tid, int n_threads)
 {{
-    constexpr int VEC_COLS = {vec_cols};
-    constexpr int ELEMS_PER_VEC = {elems_per_16b};
+    constexpr int VEC_COLS = {vec_cols}, ELEMS_PER_VEC = {elems_per_16b};
     const int total_vecs = tile_rows * VEC_COLS;
     for (int v = tid; v < total_vecs; v += n_threads) {{
-        const int r = v / VEC_COLS;
-        const int c = (v % VEC_COLS) * ELEMS_PER_VEC;
+        const int r = v / VEC_COLS, c = (v % VEC_COLS) * ELEMS_PER_VEC;
         const int sw_off = {fn}(r, c);
-        if (r < valid_rows) {{
+        if (r < valid_rows)
             cp_async_cg_16(smem_tile + sw_off, gmem_tile + r * gmem_row_stride + c);
-        }} else {{
+        else
             *reinterpret_cast<uint4 *>(smem_tile + sw_off) = make_uint4(0u, 0u, 0u, 0u);
-        }}
     }}
 }}"""
     return (key, code)

@@ -1,16 +1,11 @@
-"""Core data structures for :mod:`loopty.migrate`.
-
-This module imports only the Python standard library so importing
-``loopty`` or ``loopty.migrate`` pays zero startup cost and never eagerly
-imports ``loopy``, ``islpy``, or ``pyopencl``.
-"""
+"""Core stdlib-only data structures for :mod:`loopty.migrate`."""
 
 from __future__ import annotations
 
 import json
 import linecache
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Literal
 
 SourceKind = Literal[
@@ -39,22 +34,16 @@ _SYNTHETIC_COUNTER = 0
 
 
 def load_draft_namespace(draft: MigrationDraft) -> dict[str, Any]:
-    """Execute ``draft.full_source`` in a fresh namespace registered with linecache.
-
-    Registering the synthetic filename in :mod:`linecache` allows Loopty's
-    ``@kernel`` tracer and Lanky's frame/source inspection to read the lifted
-    Python source without writing temporary files to disk.
-    """
+    """Execute ``draft.full_source`` in a fresh namespace registered with linecache."""
     global _SYNTHETIC_COUNTER
     _SYNTHETIC_COUNTER += 1
     filename = f"<loopty.migrate:{draft.kernel_name}#{_SYNTHETIC_COUNTER}>"
     lines = draft.full_source.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
-        lines[-1] = lines[-1] + "\n"
+        lines[-1] += "\n"
     linecache.cache[filename] = (len(draft.full_source), None, lines, filename)
     namespace: dict[str, Any] = {"__name__": f"loopty_migrated_{draft.kernel_name}"}
-    code = compile(draft.full_source, filename, "exec")
-    exec(code, namespace)
+    exec(compile(draft.full_source, filename, "exec"), namespace)
     return namespace
 
 
@@ -80,12 +69,10 @@ class MigrationDraft:
                 f"Migrated draft did not define kernel {self.kernel_name!r}"
             )
         sched_fn = ns.get("schedule")
-        sched = sched_fn() if callable(sched_fn) else None
-        return kern, sched
+        return kern, (sched_fn() if callable(sched_fn) else None)
 
 
 def _json_safe(value: Any) -> Any:
-    """Convert non-JSON-standard values (inf/nan/tuples) into JSON-safe values."""
     if isinstance(value, float):
         if math.isnan(value):
             return "NaN"
@@ -102,9 +89,7 @@ def _json_safe(value: Any) -> Any:
 def _fmt_err(value: float | None) -> str:
     if value is None:
         return "n/a"
-    if value == 0.0:
-        return "0.0"
-    return f"{value:.3e}"
+    return "0.0" if value == 0.0 else f"{value:.3e}"
 
 
 @dataclass(frozen=True)
@@ -131,27 +116,7 @@ class MigrationCertificate:
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
-        return _json_safe(
-            {
-                "kernel_name": self.kernel_name,
-                "source_kind": self.source_kind,
-                "passed": self.passed,
-                "obligations_summary": dict(self.obligations_summary),
-                "symbolic_equivalence": self.symbolic_equivalence,
-                "symbolic_detail": self.symbolic_detail,
-                "differential_passed": self.differential_passed,
-                "cases_tested": self.cases_tested,
-                "max_abs_err": self.max_abs_err,
-                "max_rel_err": self.max_rel_err,
-                "max_ulp_err": self.max_ulp_err,
-                "failure_witness": self.failure_witness,
-                "cost_report": self.cost_report,
-                "legacy_loc": self.legacy_loc,
-                "loopty_loc": self.loopty_loc,
-                "speedup": self.speedup,
-                "warnings": list(self.warnings),
-            }
-        )
+        return _json_safe({f.name: getattr(self, f.name) for f in fields(self)})
 
     def to_json(self, *, indent: int = 2) -> str:
         """Serialize this certificate as formatted JSON."""
@@ -159,38 +124,31 @@ class MigrationCertificate:
 
     def to_markdown(self) -> str:
         """Render a PR-ready Markdown verification review card."""
-        verdict_badge = "PASS" if self.passed else "FAIL"
+        verdict = "PASS" if self.passed else "FAIL"
         ob = self.obligations_summary
-        decided = ob.get("decided", 0)
-        tested = ob.get("tested", 0)
-        assumed = ob.get("assumed", 0)
-        refuted = ob.get("refuted", 0)
-        open_ct = ob.get("open", 0)
-        total_ob = decided + tested + assumed + refuted + open_ct
+        ob_keys = ("decided", "tested", "assumed", "refuted", "open")
+        decided, tested, assumed, refuted, open_ct = (ob.get(k, 0) for k in ob_keys)
         ob_status = "PASS" if refuted == 0 else "FAIL"
-
         sym_status = {
             "proved": "PROVED",
             "differential_only": "DIFFERENTIAL ONLY",
             "failed": "FAIL",
             "skipped": "SKIPPED",
         }.get(self.symbolic_equivalence, self.symbolic_equivalence.upper())
-
-        if self.differential_passed is True:
-            diff_status = f"PASS ({self.cases_tested} cases)"
-        elif self.differential_passed is False:
-            diff_status = f"FAIL ({self.cases_tested} cases)"
-        else:
+        if self.differential_passed is None:
             diff_status = "SKIPPED"
-
+        else:
+            tag = "PASS" if self.differential_passed else "FAIL"
+            diff_status = f"{tag} ({self.cases_tested} cases)"
         loc_delta = self.loopty_loc - self.legacy_loc
         loc_sign = "+" if loc_delta > 0 else ""
+        ulp_s = str(self.max_ulp_err) if self.max_ulp_err is not None else "n/a"
 
         lines = [
-            f"## Loopty Migration Certificate: `{self.kernel_name}` ({verdict_badge})",
+            f"## Loopty Migration Certificate: `{self.kernel_name}` ({verdict})",
             "",
             f"- **Source kind**: `{self.source_kind}`",
-            f"- **Overall verdict**: **{verdict_badge}**",
+            f"- **Overall verdict**: **{verdict}**",
             (
                 f"- **Code size**: {self.legacy_loc} legacy LOC -> "
                 f"{self.loopty_loc} Loopty LOC ({loc_sign}{loc_delta})"
@@ -199,9 +157,7 @@ class MigrationCertificate:
         if self.speedup is not None:
             lines.append(f"- **Measured speedup**: `{self.speedup:.2f}x`")
 
-        ulp_s = (
-            str(self.max_ulp_err) if self.max_ulp_err is not None else "n/a"
-        )
+        total_ob = decided + tested + assumed + refuted + open_ct
         lines.extend(
             [
                 "",
@@ -214,58 +170,41 @@ class MigrationCertificate:
                     f"{decided} decided, {tested} tested, {assumed} assumed, "
                     f"{refuted} refuted, {open_ct} open ({total_ob} total) |"
                 ),
-                (
-                    f"| Symbolic equivalence | **{sym_status}** | "
-                    f"{self.symbolic_detail} |"
-                ),
+                f"| Symbolic equivalence | **{sym_status}** | {self.symbolic_detail} |",
                 (
                     f"| Differential parity | **{diff_status}** | "
                     f"max_abs={_fmt_err(self.max_abs_err)}, "
-                    f"max_rel={_fmt_err(self.max_rel_err)}, "
-                    f"max_ulp={ulp_s} |"
+                    f"max_rel={_fmt_err(self.max_rel_err)}, max_ulp={ulp_s} |"
                 ),
             ]
         )
 
         if self.cost_report is not None:
             cr = self.cost_report
-            wg = cr.get("wg")
-            occ = cr.get("occupancy_pct")
+            wg, occ = cr.get("wg"), cr.get("occupancy_pct")
             occ_s = f"{occ:.1f}%" if isinstance(occ, int | float) else "n/a"
             high_w = cr.get("high_warnings", ())
             hw_count = len(high_w) if isinstance(high_w, list | tuple) else int(high_w)
             cost_status = "PASS" if hw_count == 0 else f"WARN ({hw_count} high)"
-            cost_detail = (
+            lines.append(
+                f"| Static cost model | **{cost_status}** | "
                 f"wg={wg if wg is not None else 'sym'}, occ={occ_s}, "
                 f"local={cr.get('local_bytes', 0)}B, "
                 f"private={cr.get('private_bytes', 0)}B, "
-                f"est_regs={cr.get('est_regs', 0)}, "
-                f"barriers={cr.get('barriers', 0)}"
+                f"est_regs={cr.get('est_regs', 0)}, barriers={cr.get('barriers', 0)} |"
             )
-            lines.append(f"| Static cost model | **{cost_status}** | {cost_detail} |")
 
         if self.failure_witness:
             lines.extend(
-                [
-                    "",
-                    "### Failure Witness",
-                    "",
-                    "```text",
-                    self.failure_witness,
-                    "```",
-                ]
+                ["", "### Failure Witness", "", "```text", self.failure_witness, "```"]
             )
-
-        if self.cost_report and self.cost_report.get("high_warnings"):
-            hw = self.cost_report["high_warnings"]
-            if isinstance(hw, list | tuple) and hw:
-                lines.extend(["", "### High-Severity Cost Warnings", ""])
-                for item in hw:
-                    lines.append(f"- {item}")
-
+        hw = self.cost_report.get("high_warnings") if self.cost_report else None
+        if isinstance(hw, list | tuple) and hw:
+            lines.extend(
+                ["", "### High-Severity Cost Warnings", "", *(f"- {w}" for w in hw)]
+            )
         if self.warnings:
-            lines.extend(["", "### Migration Warnings", ""])
-            for warn in self.warnings:
-                lines.append(f"- {warn}")
-
+            lines.extend(
+                ["", "### Migration Warnings", "", *(f"- {w}" for w in self.warnings)]
+            )
         return "\n".join(lines) + "\n"

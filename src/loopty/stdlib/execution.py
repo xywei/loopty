@@ -11,11 +11,16 @@ from loopty.execution import ExecutionPlan
 from loopty.flow import statement_accesses
 from loopty.launches import LaunchPlan
 from loopty.schedule import Schedule
+from loopty.stdlib._common import is_dense_arr
+
+
+def _schedule_of(call: Schedule | LaunchPlan) -> Schedule:
+    return call._checked_schedule() if isinstance(call, LaunchPlan) else call
 
 
 def call_event(name: str, agent: str, call: Schedule | LaunchPlan) -> Event:
     """Summarize a call at whole-argument granularity, ignoring private storage."""
-    term = (call._checked_schedule() if isinstance(call, LaunchPlan) else call).term
+    term = _schedule_of(call).term
     params = dict(term.params)
     reads, writes = set(), set()
     for stmt in term.stmts:
@@ -25,7 +30,6 @@ def call_event(name: str, agent: str, call: Schedule | LaunchPlan) -> Event:
                     reads.add(array)
                 if kind != "read":
                     writes.add(array)
-    # Contracts and size inference can inspect otherwise unused arguments.
     reads.update(params.keys() - writes)
     return Event(name, agent, reads=tuple(sorted(reads)), writes=tuple(sorted(writes)))
 
@@ -38,16 +42,13 @@ def host(calls: Mapping[str, Schedule | LaunchPlan | Callable]):
         plan.check().require()
         if bindings.keys() != {e.name for e in plan.events}:
             raise ValueError("bind exactly one call per event")
-        steps = []
-        resources = set()
+        steps, resources = [], set()
         for event in plan.events:
             if event.asynchronous:
                 raise ValueError("host calls must be synchronous")
             call = bindings[event.name]
             if isinstance(call, Schedule | LaunchPlan):
-                schedule = (
-                    call._checked_schedule() if isinstance(call, LaunchPlan) else call
-                )
+                schedule = _schedule_of(call)
                 if schedule.target != "c":
                     raise ValueError("host requires a C schedule")
                 actual = call_event(event.name, event.agent, schedule)
@@ -81,18 +82,7 @@ def host(calls: Mapping[str, Schedule | LaunchPlan | Callable]):
 
 
 def sequence(*calls):
-    """Bind a fixed series of prepared C calls for one native dispatch.
-
-    Each prepare() has already run its kernel once. Building the sequence
-    does no additional computation. Calling it repeats the series in order
-    and returns the final call's output mapping. Each array object is
-    checked once before the first write. Never resize or change permissions
-    while a sequence is running.
-
-    Only simple direct host calls with dense FP64 array arguments and
-    inferred integer sizes are supported. Runtime safety checks, temporary
-    heaps and data-dependent contracts must stay on the ordinary path.
-    """
+    """Bind a fixed series of prepared C calls for one native dispatch."""
     import ctypes as ct
 
     from loopty.compiled import Prepared, check_buffers
@@ -100,35 +90,28 @@ def sequence(*calls):
 
     if not calls or any(not isinstance(c, Prepared) for c in calls):
         raise TypeError("supply one or more prepared host calls")
-    guards = {}
-    functions, values, body = [], [], []
+    guards, functions, values, body = {}, [], [], []
     for i, call in enumerate(calls):
         bind = call.direct_binding
         if bind is None:
             raise ValueError(f"{call!r} needs a direct, layout-only host binding")
         for guard in bind.buffers:
-            key = id(guard[0])
-            if guards.setdefault(key, guard)[1:] != guard[1:]:
+            if guards.setdefault(id(guard[0]), guard)[1:] != guard[1:]:
                 raise ValueError("incompatible prepared layouts, prepare again")
         signature, args = _parameters(bind, len(values))
-        # Cast back to the exact C function type before calling. Neither
-        # function addresses nor user identifiers enter the compiled source.
         body.append(f"    ((void (*)({signature}))fn[{i}])({args});")
         functions.append(bind.fn)
         values.extend(bind.pointers)
 
-    source = f"""#include <stddef.h>
-#include <stdint.h>
-typedef void (*kernel)(void);
-void loopty_sequence(size_t count, kernel const *fn, void *const *v)
-{{
-  for (size_t iteration = 0; iteration < count; ++iteration) {{
-{"\n".join(body)}
-  }}
-}}
-"""
-    lib = process_compiler().build("loopty_sequence", source)
-    run = lib.loopty_sequence
+    source = (
+        "#include <stddef.h>\n#include <stdint.h>\n"
+        "typedef void (*kernel)(void);\n"
+        "void loopty_sequence(size_t count, kernel const *fn, void *const *v)\n{\n"
+        "  for (size_t iteration = 0; iteration < count; ++iteration) {\n"
+        + "\n".join(body)
+        + "\n  }\n}\n"
+    )
+    run = process_compiler().build("loopty_sequence", source).loopty_sequence
     indirect = ct.CFUNCTYPE(None)
     run.argtypes = (ct.c_size_t, ct.POINTER(indirect), ct.POINTER(ct.c_void_p))
     run.restype = None
@@ -152,14 +135,12 @@ void loopty_sequence(size_t count, kernel const *fn, void *const *v)
             raise ValueError("repeat must be a positive integer fitting size_t")
         check_buffers(buffers)
         run(repeat, entries, cells)
-        # Keep all pointer owners (including size scalar objects) alive.
         return calls[-1].results
 
     return invoke
 
 
 def _parameters(binding, start):
-    """Accept only known generated C signatures that agree with ctypes."""
     import ctypes as ct
     import re
 
@@ -176,15 +157,13 @@ def _parameters(binding, start):
     for j, (param, kind) in enumerate(
         zip(decl[0].split(","), fn.argtypes, strict=True)
     ):
-        access = f"v[{start + j}]"
-        parts = param.strip().rsplit(None, 1)
+        access, parts = f"v[{start + j}]", param.strip().rsplit(None, 1)
         if len(parts) != 2 or not parts[1].isidentifier():
             raise ValueError(unknown)
         prefix = parts[0]
         if prefix in ("int32_t const", "int64_t const"):
             scalar = prefix.split()[0]
-            expected = ct.c_int32 if scalar == "int32_t" else ct.c_int64
-            if kind is not expected:
+            if kind is not (ct.c_int32 if scalar == "int32_t" else ct.c_int64):
                 raise ValueError(unknown)
             types.append(scalar)
             args.append(f"*({scalar} const *){access}")
@@ -199,20 +178,11 @@ def _parameters(binding, start):
 
 
 def evaluate(computation, /, **inputs) -> np.ndarray:
-    """Run a kernel or C schedule with one fresh dense, write-only output.
-
-    Supply the inputs by name. The output shape follows from the inputs.
-    Cells skipped by a guard stay zero. For a different initial state,
-    updates, multiple outputs or repeated calls, use schedule.compiled().
-
-    For an equal-shaped row kernel pass workers=(None, peer), where None
-    means the coordinator and peer is a connected serve_kernel session.
-    """
+    """Run a kernel or C schedule with one fresh dense, write-only output."""
     from lanky.terms import evaluate as extent
     from lanky.terms import free_variables
 
     from loopty.contract import resolve_sizes
-    from loopty.term import ArrType
 
     s = computation if isinstance(computation, Schedule) else Schedule(computation)
     if "workers" in inputs and "workers" not in dict(s.term.params):
@@ -232,10 +202,9 @@ def evaluate(computation, /, **inputs) -> np.ndarray:
             f"expected inputs {sorted(expected)}, {output} is allocated automatically"
         )
     typ = types[output]
-    if not isinstance(typ, ArrType) or typ.domain is not None or any(typ.ragged):
+    if not is_dense_arr(typ):
         raise ValueError(f"{output} needs an explicit layout, use compiled()")
-    sizes = resolve_sizes(types, inputs)
-    shape = []
+    sizes, shape = resolve_sizes(types, inputs), []
     for axis in typ.axes:
         if free_variables(axis) - sizes.keys():
             raise ValueError(f"cannot infer the shape of {output}, use compiled()")

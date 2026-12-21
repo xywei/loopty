@@ -1,16 +1,10 @@
-"""Cost and execute explicit splits of independent, ordered records.
-
-The caller establishes that a slice is self-contained and chooses its size.
-Workers are ordinary synchronous functions on batches. They may implement
-different schedules, provided they preserve record count and order.
-"""
+"""Cost and execute explicit splits of independent, ordered records."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from math import isfinite
 from types import MappingProxyType
 
 import numpy as np
@@ -18,27 +12,29 @@ import numpy as np
 from loopty.effects import Event
 from loopty.execution import ExecutionPlan
 from loopty.instructions import Group
+from loopty.stdlib._common import check_int, check_name, check_real
 from loopty.stdlib.progress import Protocol, handoff
 
 
 def _count(n):
-    if type(n) is not int or n < 0:
-        raise ValueError("expected a nonnegative integer count")
-    return n
+    return check_int(n, "expected a nonnegative integer count")
 
 
 @dataclass(frozen=True)
 class Link:
-    """One directed transfer. Seconds per message and payload bytes per second."""
+    """One directed transfer: seconds per message and payload bytes per second."""
 
     latency: float
     bandwidth: float
 
     def __post_init__(self):
-        if not isfinite(self.latency) or self.latency < 0:
-            raise ValueError("expected finite nonnegative latency")
-        if not isfinite(self.bandwidth) or self.bandwidth <= 0:
-            raise ValueError("expected finite positive bandwidth")
+        check_real(self.latency, "expected finite nonnegative latency", strict=False)
+        check_real(
+            self.bandwidth,
+            "expected finite positive bandwidth",
+            positive=True,
+            strict=False,
+        )
 
     def seconds(self, size: int) -> float:
         return self.latency + _count(size) / self.bandwidth
@@ -46,11 +42,7 @@ class Link:
 
 @dataclass(frozen=True)
 class Profile:
-    """A measured or hypothetical service for one particular computation.
-
-    Rate is records per second. Limit includes the worker's memory constraint
-    expressed in records. Omit links for local or end-to-end measurements.
-    """
+    """A measured or hypothetical service for one particular computation."""
 
     rate: float
     limit: int
@@ -59,10 +51,10 @@ class Profile:
     download: Link | None = None
 
     def __post_init__(self):
-        if not isfinite(self.rate) or self.rate <= 0:
-            raise ValueError("expected finite positive rate")
-        if not isfinite(self.startup) or self.startup < 0:
-            raise ValueError("expected finite nonnegative startup")
+        check_real(
+            self.rate, "expected finite positive rate", positive=True, strict=False
+        )
+        check_real(self.startup, "expected finite nonnegative startup", strict=False)
         _count(self.limit)
 
     def seconds(self, count: int, *, sent: int, received: int) -> float:
@@ -110,38 +102,32 @@ class Batch:
 
     def seconds(self, profiles: Mapping[str, Profile], **sizes: int) -> float:
         """Estimate elapsed time assuming independent concurrent connections."""
-        costs = (
-            profiles[m].seconds(s.stop - s.start, **sizes)
-            for m, s in self.active.items()
+        return max(
+            (
+                profiles[m].seconds(s.stop - s.start, **sizes)
+                for m, s in self.active.items()
+            ),
+            default=0.0,
         )
-        return max(costs, default=0.0)
 
     def protocol(self, name: str = "batch") -> Protocol:
         """Each client sends a private slice, runs the worker and receives it."""
-        if not name.isidentifier():
-            raise ValueError("choose a batch identifier")
+        check_name(name, "choose a batch identifier", identifier=True)
         protocol = Protocol(ExecutionPlan(()))
         for i, (worker, part) in enumerate(self.active.items()):
-            key = f"{name}/{part.start}-{part.stop}"
-            client = f"{name}/client/{i}"
+            key, client = f"{name}/{part.start}-{part.stop}", f"{name}/client/{i}"
             if client in self.group.members:
                 raise ValueError("client name conflicts with worker")
             send = Event(
-                key + "/send",
-                client,
-                reads=(key + "/input",),
-                writes=(key + "/local",),
-                asynchronous=True,
+                key + "/send", client, reads=(key + "/input",),
+                writes=(key + "/local",), asynchronous=True,
             )
             run = Event(
                 key + "/run", worker, reads=send.writes, writes=(key + "/result",)
             )
             get = Event(
-                key + "/return",
-                worker,
-                reads=run.writes,
-                writes=(key + "/output",),
-                asynchronous=True,
+                key + "/return", worker, reads=run.writes,
+                writes=(key + "/output",), asynchronous=True,
             )
             protocol = (
                 protocol.then(handoff(send, receiver=worker))
@@ -162,19 +148,7 @@ class Batch:
         *,
         reschedule: Callable[[str, slice, tuple[str, ...]], str] | None = None,
     ) -> np.ndarray:
-        """Run same-shape transformations concurrently and gather in input order.
-
-        Each worker gets an isolated copy. A failed call never publishes a
-        partial result. Adapters must complete transfers before returning.
-
-        For pure independent work only, supply reschedule(failed, part, live).
-        After the initial concurrent round, replay a lost slice on the live
-        worker it names. Live includes idle group members with adapters.
-        Each ConnectionError or TimeoutError retires that worker for the
-        remainder of this call. A late reply might mean the computation ran
-        twice. The first-round protocol does not model failures or retries.
-        Adapters must enforce their own deadlines.
-        """
+        """Run same-shape transformations concurrently and gather in input order."""
         if (
             not isinstance(data, np.ndarray)
             or data.ndim == 0
@@ -189,7 +163,7 @@ class Batch:
         active = self.active
         if not all(callable(live[m]) for m in active):
             raise TypeError("expected worker functions")
-        result = np.empty_like(data)
+        result, lost = np.empty_like(data), []
 
         def commit(s, value):
             if (
@@ -200,7 +174,6 @@ class Batch:
                 raise ValueError("worker changed batch shape or dtype")
             result[s] = value
 
-        lost = []
         if active:
             with ThreadPoolExecutor(max_workers=len(active)) as pool:
                 pending = {
@@ -217,8 +190,6 @@ class Batch:
                         lost.append((m, s, error))
                     else:
                         commit(s, value)
-        # Gather the whole first round before a retry. Thus no two requests
-        # use the same live worker at once, even if several peers failed.
         for failed, s, error in lost:
             while live:
                 target = reschedule(failed, s, tuple(live))

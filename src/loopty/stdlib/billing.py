@@ -1,22 +1,17 @@
-"""Pure arithmetic for reservations. No discovery, credentials or purchases.
-
-All prices use billionths of a dollar. Round each reservation up once.
-Durations include any billed setup and cleanup. Concurrent reservations
-cost the sum of their individual bills, even when their times overlap.
-"""
+"""Pure arithmetic for reservations in nano-USD. No discovery or purchases."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from loopty.stdlib._common import check_int, check_name
 
 SECOND = 1_000_000_000
 HOUR = 3600 * SECOND
 
 
 def _count(value, minimum=0):
-    if type(value) is not int or value < minimum:
-        raise ValueError(f"expected an integer >= {minimum}")
-    return value
+    return check_int(value, f"expected an integer >= {minimum}", lo=minimum)
 
 
 def _ceil(n, d):
@@ -59,8 +54,8 @@ class Offer:
     expires: int
 
     def __post_init__(self):
-        if not all(isinstance(s, str) and s.strip() for s in (self.name, self.pool)):
-            raise ValueError("expected offer and pool names")
+        for s in (self.name, self.pool):
+            check_name(s, "expected offer and pool names")
         if not isinstance(self.rate, Rate):
             raise TypeError("expected a Rate")
         _count(self.available)
@@ -85,18 +80,11 @@ class Reservation:
 
 
 def quote(reservations, *, now, quotas, deadline_ns, cap_nano_usd):
-    """Validate a concurrent launch at a Unix timestamp and return nano-USD.
-
-    Expiry limits when an offer may be accepted. The quoted rate is assumed
-    fixed for the reservation. A cap checks this estimate only.
-    """
+    """Validate a concurrent launch at a Unix timestamp and return nano-USD."""
     _count(now)
     _count(deadline_ns)
     _count(cap_nano_usd)
-    offers = {}
-    used = {}
-    counts = {}
-    total = 0
+    offers, used, counts, total = {}, {}, {}, 0
     for request in reservations:
         offer = request.offer
         if offers.setdefault(offer.name, offer) != offer:
@@ -136,13 +124,7 @@ class Receipt:
 
 
 class Market:
-    """Meter local experiments as simulated rentals. Single coordinator.
-
-    Use a fresh market per budget. A booking checks predicted time, storage
-    and cost first. The clock spans setup through cleanup inside the context.
-    An overrun is charged in full and reduces remaining budget. This simulator
-    has no infrastructure access and imposes no physical spending limit.
-    """
+    """Meter local experiments as simulated rentals. Single coordinator."""
 
     def __init__(self, *, quotas, cap_nano_usd, clock=None, wall=None):
         from time import perf_counter_ns, time
@@ -151,7 +133,7 @@ class Market:
         self._wall = wall or (lambda: int(time()))
         self._quotas = dict(quotas)
         self._cap = _count(cap_nano_usd)
-        self._receipts = []
+        self._receipts: list[Receipt] = []
         self._active = False
 
     @property
@@ -170,7 +152,6 @@ class Market:
         def group():
             if self._active or self.remaining < 0:
                 raise ValueError("another reservation active or cap exceeded")
-            # All instances stay booked for the full predicted makespan.
             longest = max((r.duration_ns for r in requests), default=0)
             quote(
                 [Reservation(r.offer, longest, r.peak_bytes) for r in requests],
@@ -179,9 +160,7 @@ class Market:
                 deadline_ns=deadline_ns,
                 cap_nano_usd=self.remaining,
             )
-            start = self._clock()
-            self._active = True
-            failed = True
+            start, self._active, failed = self._clock(), True, True
             try:
                 yield
                 failed = False

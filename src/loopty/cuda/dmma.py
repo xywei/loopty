@@ -24,28 +24,7 @@ def fp64_dmma_gemm_schedule(
     trans_b: bool = False,
     assume_divisible: bool = True,
 ) -> Any:
-    """Build a verified CUDA FP64 ``8x8x4`` DMMA schedule for a dense/batched GEMM.
-
-    Parameters
-    ----------
-    kernel_or_schedule:
-        A 2D ``C[i, j] = sum_k A[i, k] * B[k, j]`` or 3D batched
-        ``C[b, i, j] = sum_k A[b, i, k] * B[b, k, j]`` ``@kernel`` (or an
-        existing ``Schedule`` targeting CUDA).
-    output:
-        Optional output array name; inferred automatically from the single
-        contraction statement when omitted.
-    target:
-        CUDA target string (default ``f"cuda:{arch}"`` when ``arch`` is given,
-        else ``"cuda"``).
-    arch:
-        Optional SM architecture override (e.g. ``"sm_90a"`` or ``"sm_80"``).
-    trans_b:
-        Set ``True`` when the right-hand matrix is stored transposed ``B[j, k]``.
-    assume_divisible:
-        Automatically attach ISL divisibility assumptions ``M % 8 == 0``,
-        ``N % 8 == 0``, ``K % 4 == 0`` for symbolic extents (default ``True``).
-    """
+    """Build a verified CUDA FP64 ``8x8x4`` DMMA schedule for a dense/batched GEMM."""
     import islpy as isl
     from loopy.symbolic import pw_aff_to_expr
     from pymbolic import primitives as prim

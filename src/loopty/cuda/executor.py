@@ -1,49 +1,8 @@
-"""A kernel for the CUDA target, built once and called on device arrays.
+"""CUDA kernel executor: build once via :func:`compiled`, launch on device arrays.
 
-``compiled(t_unit)`` builds the code loopy writes for a translation unit
-whose target is a :class:`~loopty.cuda.target.CudaTarget`
-(:func:`loopty.cuda.build.build_kernel`), and returns a :class:`CudaKernel`,
-which takes the kernel's arguments by name and launches it::
-
-    gemm = loopty.cuda.compiled(t_unit)
-    gemm(A4=a, B4=b, C=c)              # device arrays; the sizes are read off them
-    gemm(A4=a, B4=b, C=c, stream=s)    # on a stream of yours
-
-An array is anything with ``__cuda_array_interface__`` or DLPack (CuPy,
-PyTorch, JAX, Numba and ``cuda.core``'s own arrays all have one), on the
-current device. Nothing is copied and nothing is converted: each array is
-checked against the kernel's argument (its element type, shape, strides and
-the alignment of its start, and that an array the kernel writes may be
-written) and refused in words, naming the argument, where it differs. One
-reading is allowed: an argument the kernel reads as one of loopy's CUDA
-vector types (``uint4``: 16 bytes) may be passed as an array of narrower
-elements whose last axis packs into it, so that an ``(m, k)`` array of
-bfloat16 is read as the ``(m, k / 8)`` ``uint4`` array it is in memory.
-
-The kernel's integer arguments, the sizes, are read off the arrays where an
-array's shape names one (an extent ``n`` or ``128 * n``) and may be passed
-by name. The grid and the block are loopy's, at those sizes.
-
-loopy writes the device function with the arguments its body reads, in the
-order the kernel declares them, and leaves out the others (a size that only
-names another array's extent, an array the body never touches). A launch
-passes exactly the parameters of that generated function, in its order
-(:attr:`CudaKernel.signature`): every declared argument is still checked,
-and an argument the function does not take is not passed. A parameter of
-the generated function that no argument fills (a temporary in global memory,
-which loopy's caller would allocate) is refused when the kernel is built.
-
-A call returns once the kernel is queued on the stream: ``stream`` is any
-object with ``__cuda_stream__`` (a CuPy or ``cuda.core`` stream), and the
-legacy default stream when not given, the one CuPy and PyTorch use unless
-told otherwise. Arrays are read on that stream: an array that names the
-stream it was made on (``__cuda_array_interface__``'s ``stream``) is waited
-for on it.
-
-The cubin launched is the bytes :attr:`CudaKernel.build` holds, and
-:attr:`CudaKernel.cubin_sha256` is their SHA-256, for a run's record.
-Launching uses ``cuda.core`` (NVIDIA's CUDA Python), which is the ``cuda``
-extra: ``pip install "loopty[cuda]"``.
+Accepts ``__cuda_array_interface__`` or DLPack arrays (CuPy, PyTorch, JAX,
+Numba, ``cuda.core``) without copying or converting, validating element types,
+shapes, strides, alignment, and writeability before launching via ``cuda.core``.
 """
 
 from __future__ import annotations
@@ -389,29 +348,26 @@ class CudaKernel:
     def _scalars(self, given: Mapping[str, Any]) -> dict[str, Any]:
         """Validate and marshal non-integer (float/complex) scalar ``ValueArg``s."""
         scalars: dict[str, Any] = {}
-        for argument in self.arguments:
-            if argument.array or argument.dtype.kind in ("i", "u", "b"):
+        for arg in self.arguments:
+            if arg.array or arg.dtype.kind in ("i", "u", "b"):
                 continue
-            if argument.name not in given:
+            if arg.name not in given:
                 raise TypeError(
-                    f"{self.name} needs the scalar {argument.name}; pass it by name"
+                    f"{self.name} needs the scalar {arg.name}; pass it by name"
                 )
-            value = given[argument.name]
-            if argument.dtype.kind == "f":
-                if isinstance(value, bool) or not isinstance(
-                    value, numbers.Real | np.floating | np.integer
-                ):
-                    raise TypeError(
-                        f"{self.name} takes {argument.name} as a real number"
-                    )
-            elif argument.dtype.kind == "c":
-                if isinstance(value, bool) or not isinstance(
-                    value, numbers.Complex | np.number
-                ):
-                    raise TypeError(
-                        f"{self.name} takes {argument.name} as a complex number"
-                    )
-            scalars[argument.name] = argument.dtype.type(value)
+            val = given[arg.name]
+            kind = arg.dtype.kind
+            if kind == "f" and (
+                isinstance(val, bool)
+                or not isinstance(val, numbers.Real | np.floating | np.integer)
+            ):
+                raise TypeError(f"{self.name} takes {arg.name} as a real number")
+            if kind == "c" and (
+                isinstance(val, bool)
+                or not isinstance(val, numbers.Complex | np.number)
+            ):
+                raise TypeError(f"{self.name} takes {arg.name} as a complex number")
+            scalars[arg.name] = arg.dtype.type(val)
         return scalars
 
     def _sizes(self, read: Mapping[str, ArrayView],

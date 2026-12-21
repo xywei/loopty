@@ -805,6 +805,16 @@ def run_live_gpu(
     }
 
 
+def _has_live_cuda_torch() -> bool:
+    """Return True iff PyTorch is installed and sees at least one CUDA GPU."""
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except ImportError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Loopty SOTA CUDA (Gen-8/Gen-9/Gen-10) Evolution & Benchmark"
@@ -841,7 +851,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     regimes = {r.strip() for r in args.regimes.split(",") if r.strip()}
 
-    if args.dry_run:
+    if args.dry_run or not _has_live_cuda_torch():
         report = run_dry_run(arch=args.arch, regimes=regimes, quick=args.quick)
     else:
         report = run_live_gpu(arch=args.arch, regimes=regimes, quick=args.quick)

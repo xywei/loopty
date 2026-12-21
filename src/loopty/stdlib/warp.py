@@ -1,10 +1,4 @@
-"""FP64 CUDA lowering pieces for complete tiles of a partitioned sum.
-
-A target recipe supplies the per-chunk operation. Its inputs are the first
-term k and the lane id, and it updates acc[tile0][tile1][slot]. The output
-is a dense, row-major rectangle. No particular arithmetic instruction is
-assumed. Source snippets and their operand semantics are trusted inputs.
-"""
+"""FP64 CUDA lowering pieces for complete tiles of a partitioned sum."""
 
 from __future__ import annotations
 
@@ -15,6 +9,7 @@ import islpy as isl
 
 from loopty.effects import Event, barrier
 from loopty.execution import ExecutionPlan
+from loopty.stdlib._common import check_name
 from loopty.stdlib.fragments import _Fragment, _Split
 
 __all__ = ["WarpSum", "address", "exchange"]
@@ -26,19 +21,17 @@ def _indices(layout: _Fragment):
     if count != 4 or len(layout.shape) != 2:
         raise ValueError("repeat the fragment on a two-dimensional grid")
     param = isl.dim_type.param
-    context = domain.move_dims(param, 0, isl.dim_type.set, 0, count)
-    builder = isl.AstBuild.from_context(context)
+    builder = isl.AstBuild.from_context(
+        domain.move_dims(param, 0, isl.dim_type.set, 0, count)
+    )
     row, col = (
         builder.expr_from_pw_aff(
             e.move_dims(param, 0, isl.dim_type.in_, 0, count)
         ).to_C_str()
         for e in layout.indices
     )
-    # Parenthesize arguments, including expressions substituted into isl's
-    # output. Only the index expressions, never the CUDA source, come from isl.
-    for variable in domain.get_var_names(isl.dim_type.set):
-        row = row.replace(variable, f"({variable})")
-        col = col.replace(variable, f"({variable})")
+    for var in domain.get_var_names(isl.dim_type.set):
+        row, col = row.replace(var, f"({var})"), col.replace(var, f"({var})")
     return f"({row})", f"({col})"
 
 
@@ -52,11 +45,7 @@ def address(name: str, layout: _Fragment) -> str:
 
 
 def exchange(name: str, readers: tuple[tuple[int, ...], ...]) -> ExecutionPlan:
-    """One publication per warp, then a block barrier and the named reads.
-
-    readers[w] gives the indices of the publications consumed by warp w.
-    Each publication is a distinct region. A region can have many readers.
-    """
+    """One publication per warp, then a block barrier and the named reads."""
     if not 1 <= len(readers) <= 32:
         raise ValueError("a block needs one to 32 whole warps")
     warps = tuple(f"warp{i}" for i in range(len(readers)))
@@ -77,30 +66,21 @@ def exchange(name: str, readers: tuple[tuple[int, ...], ...]) -> ExecutionPlan:
 
 @dataclass(frozen=True)
 class WarpSum:
-    """Lower a split sum whose warps accumulate pairs of adjacent FP64 values.
-
-    Each warp owns one part of the reduction. Each lane computes an even
-    number of sums per instruction tile. One or more warps complete the
-    addition in part order after a checked handoff. The CUDA caller supplies
-    a 16-byte aligned output base at an even column and an even pitch.
-    """
+    """Lower a split sum whose warps accumulate pairs of adjacent FP64 values."""
 
     split: _Split
     output: _Fragment
 
     def __post_init__(self):
-        d = self.split
+        d, layout = self.split, self.output
         if d.parts * d.chunk * d.rounds != d.extent or not 1 <= d.parts <= 32:
             raise ValueError("expected complete chunks on one to 32 warps")
-        layout = self.output
         dom = layout.accesses.source
         if len(layout.shape) != 2 or dom.dim(isl.dim_type.set) != 4:
             raise ValueError("expected a 2D output repeated on a 2D grid")
         lanes, slots, _, _ = self.extents
         if lanes != 32 or slots % 2 or not layout.accesses.bijective:
             raise ValueError("need 32 lanes with unique ownership of paired slots")
-        # Transport the consecutive-register relation through the checked
-        # layout. Each resulting pair must fit a single aligned double2.
         pairs = isl.Map("{ [l,s,x,y] -> [l,s+1,x,y] : s%2 = 0 }")
         adjacent = isl.Map("{ [i,j] -> [i,j+1] : j%2 = 0 }")
         m = layout.accesses.relation
@@ -170,15 +150,7 @@ class WarpSum:
         *inputs: tuple[_Fragment, Callable[[str, str], str]],
         update: Callable[..., str],
     ) -> str:
-        """Bind a register instruction to the input and output fragment maps.
-
-        Each input pairs a 2D repeated fragment with a function from two
-        relative CUDA coordinate expressions to a load expression. All
-        operands must use the same lanes and instruction grid. The target
-        receives tuples of register names, accumulator first, and returns
-        a statement updating the accumulator in place. As with emit(), its
-        arithmetic, load bounds and agreement with the ISA are trusted.
-        """
+        """Bind a register instruction to the input and output fragment maps."""
         lanes, slots, h, w = self.extents
         if not inputs:
             raise ValueError("supply at least one input fragment")
@@ -197,9 +169,7 @@ class WarpSum:
             )
             if (workers, x, y) != (lanes, h, w):
                 raise ValueError("input lanes and grid must match the output")
-            expr = load(*coords)
-            if not isinstance(expr, str) or not expr.strip():
-                raise ValueError("expected a CUDA load expression")
+            expr = check_name(load(*coords), "expected a CUDA load expression")
             code.extend(
                 (
                     f"                double src{n}[{count}];",
@@ -209,25 +179,13 @@ class WarpSum:
                 )
             )
             args.append(tuple(f"src{n}[{r}]" for r in range(count)))
-        statement = update(*args)
-        if not isinstance(statement, str) or not statement.strip():
-            raise ValueError("expected a CUDA update statement")
+        statement = check_name(update(*args), "expected a CUDA update statement")
         code.extend((statement, "            }", "        }"))
         return self.emit("\n".join(code))
 
     def emit(self, update: str):
-        """Accumulate and store to C at tile origin (i,j) in the caller.
-
-        The trusted update must run on every lane, preserve control flow,
-        consume exactly one chunk starting at k, and add to each slot of
-        acc. Use self.threads per block, or for a single part call one
-        independent instance per warp on disjoint output tiles.
-        """
+        """Accumulate and store to C at tile origin (i,j) in the caller."""
         self.handoff().check().require()
-        # All warps visit the same number of chunks. Lane, slot and the
-        # instruction grid indices are those of the fragment maps.
-        # A one-part sum is warp-local. A larger fused launch may run
-        # independent copies of it, so its *part* number is always zero.
         location = (
             "const int warp=0; int lane=threadIdx.x%32;"
             if self.split.parts == 1
@@ -235,50 +193,41 @@ class WarpSum:
         )
         start = (
             location
-            + """
-    double acc[H][W][SLOTS] = {};
-    #pragma unroll
-    for(int z=0;z<ROUNDS;z++) {
-        int k=warp*PART_STRIDE + z*STEP;
-"""
+            + "\n    double acc[H][W][SLOTS] = {};\n"
+            "    #pragma unroll\n"
+            "    for(int z=0;z<ROUNDS;z++) {\n"
+            "        int k=warp*PART_STRIDE + z*STEP;\n"
             + update
             + "\n    }\n"
         )
         if self.split.parts == 1:
             return (
                 start
-                + """
-    #pragma unroll
-    for(int x=0;x<H;x++)
-        for(int y=0;y<W;y++)
-            for(int r=0;r<SLOTS;r++)
-                C[OUT(i,j,lane,r,x,y)] = acc[x][y][r];
-"""
+                + "\n    #pragma unroll\n"
+                "    for(int x=0;x<H;x++)\n"
+                "        for(int y=0;y<W;y++)\n"
+                "            for(int r=0;r<SLOTS;r++)\n"
+                "                C[OUT(i,j,lane,r,x,y)] = acc[x][y][r];\n"
             )
-        # Store each register plane contiguously across lanes. The final
-        # reduction assigns a pair numbered t to warp t % P. Unflatten t
-        # in the order tile row, tile column, register pair.
         return (
             start
-            + """
-    __shared__ double sums[H][W][SLOTS][P][32];
-    #pragma unroll
-    for(int x=0;x<H;x++)
-        for(int y=0;y<W;y++)
-            for(int r=0;r<SLOTS;r++)
-                sums[x][y][r][warp][lane]=acc[x][y][r];
-    __syncthreads();
-    constexpr int pairs=SLOTS/2;
-    for(unsigned pair=warp;pair<H*W*pairs;pair+=P) {
-        int x=pair/(pairs*W), y=(pair/pairs)%W, r=(pair%pairs)*2;
-        double left=0, right=0;
-        #pragma unroll
-        for(int w=0;w<P;w++) {
-            left+=sums[x][y][r][w][lane];
-            right+=sums[x][y][r+1][w][lane];
-        }
-        unsigned pos=OUT(i,j,lane,r,x,y);
-        *reinterpret_cast<double2 *>(C+pos)=make_double2(left,right);
-    }
-"""
+            + "\n    __shared__ double sums[H][W][SLOTS][P][32];\n"
+            "    #pragma unroll\n"
+            "    for(int x=0;x<H;x++)\n"
+            "        for(int y=0;y<W;y++)\n"
+            "            for(int r=0;r<SLOTS;r++)\n"
+            "                sums[x][y][r][warp][lane]=acc[x][y][r];\n"
+            "    __syncthreads();\n"
+            "    constexpr int pairs=SLOTS/2;\n"
+            "    for(unsigned pair=warp;pair<H*W*pairs;pair+=P) {\n"
+            "        int x=pair/(pairs*W), y=(pair/pairs)%W, r=(pair%pairs)*2;\n"
+            "        double left=0, right=0;\n"
+            "        #pragma unroll\n"
+            "        for(int w=0;w<P;w++) {\n"
+            "            left+=sums[x][y][r][w][lane];\n"
+            "            right+=sums[x][y][r+1][w][lane];\n"
+            "        }\n"
+            "        unsigned pos=OUT(i,j,lane,r,x,y);\n"
+            "        *reinterpret_cast<double2 *>(C+pos)=make_double2(left,right);\n"
+            "    }\n"
         )

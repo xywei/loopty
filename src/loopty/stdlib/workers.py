@@ -21,31 +21,21 @@ from threading import Lock, Timer
 
 import numpy as np
 
+from loopty.stdlib._common import check_bool, check_int, check_name, check_real
+
 _LIMIT = 1_000_000
 _REPEATS = 10_000
 _VERSION = "loopty.worker.v2"
-# Fixed-width scalar formats only. No user-supplied dtype expressions.
 _DTYPES = {
     k: np.dtype("<" + k)
     for k in (
-        "i1",
-        "i2",
-        "i4",
-        "i8",
-        "u1",
-        "u2",
-        "u4",
-        "u8",
-        "f2",
-        "f4",
-        "f8",
-        "c8",
-        "c16",
-        "b1",
+        "i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f2", "f4", "f8",
+        "c8", "c16", "b1",
     )
 }
 _MAX_ARRAYS = 16
 _MAX_SLOTS = 256
+_TOKEN = r"[a-zA-Z0-9][a-zA-Z0-9._-]*"
 
 
 def _header(stream, **fields):
@@ -128,12 +118,7 @@ def _unpack(stream, desc):
 
 
 def _vector(x):
-    if (
-        not isinstance(x, np.ndarray)
-        or x.ndim != 1
-        or x.dtype.kind != "f"
-        or x.itemsize != 8
-    ):
+    if not isinstance(x, np.ndarray) or x.ndim != 1 or x.dtype != np.float64:
         raise ValueError("expected an FP64 vector")
 
 
@@ -142,46 +127,34 @@ def _digest(script):
 
 
 def _name(value):
-    if not isinstance(value, str) or not value.isidentifier() or len(value) > 100:
-        raise ValueError("expected a short operation identifier")
-    return value
+    return check_name(
+        value, "expected a short operation identifier", identifier=True, max_len=100
+    )
 
 
 def _repeat(value):
-    if type(value) is not int or not 1 <= value <= _REPEATS:
-        raise ValueError(f"repeat must be between 1 and {_REPEATS}")
-    return value
+    return check_int(
+        value, f"repeat must be between 1 and {_REPEATS}", lo=1, hi=_REPEATS
+    )
 
 
 def serve(script: str, operations: Mapping[str, Callable]) -> None:
-    """Serve preinstalled functions returning a numeric array or tuple of arrays.
-
-    Call from the script's --worker branch. Function arguments are positional.
-    Resident inputs to invoke are isolated snapshots. Only apply can replace
-    a live value. An operation failure terminates this session.
-    """
+    """Serve preinstalled functions returning a numeric array or tuple of arrays."""
     functions = {_name(key): f for key, f in operations.items()}
     inp, out = sys.stdin.buffer, sys.stdout.buffer
     _header(out, version=_VERSION, digest=_digest(script), machine=platform.machine())
-    slots = {}
-    next_id = 0
-    live = 0
+    slots: dict[int, np.ndarray] = {}
+    next_id = live = 0
 
     def dispatch(request):
-        # Keep temporary references inside this call. A later release should
-        # drop the final reference even if the connection remains idle.
         nonlocal live, next_id
         action = request["action"]
-        if action == "ping":
-            _header(out, ok=True)
-            return True
-        if action == "release":
-            live -= slots.pop(request["slot"]).size
+        if action in ("ping", "release"):
+            if action == "release":
+                live -= slots.pop(request["slot"]).size
             _header(out, ok=True)
             return True
 
-        # A descriptor on the wire is either a slot ID or [dtype, shape].
-        # Count distinct payloads and repeated resident arguments separately.
         specs = request["inputs"]
         if type(specs) is not list or not 1 <= len(specs) <= _MAX_ARRAYS:
             raise ConnectionError("invalid worker input count")
@@ -194,19 +167,15 @@ def serve(script: str, operations: Mapping[str, Callable]) -> None:
             if action in ("get", "put"):
                 (result,) = args
             elif action == "invoke":
-                # Each operand has independent storage, even when the
-                # caller passes the same handle twice.
-                result = functions[request["operation"]](
-                    *(
-                        x.copy() if type(d) is int else x
-                        for x, d in zip(args, specs, strict=True)
-                    )
+                call_args = (
+                    x.copy() if type(d) is int else x
+                    for x, d in zip(args, specs, strict=True)
                 )
+                result = functions[request["operation"]](*call_args)
             elif action in ("apply", "call"):
                 (result,) = args
                 _vector(result)
-                size = result.size
-                operation = functions[request["operation"]]
+                size, operation = result.size, functions[request["operation"]]
                 for _ in range(_repeat(request["repeat"])):
                     result = operation(result)
                     _vector(result)
@@ -228,13 +197,11 @@ def serve(script: str, operations: Mapping[str, Callable]) -> None:
             if keep:
                 if len(slots) + len(outputs) > _MAX_SLOTS:
                     raise ValueError("too many resident arrays")
-                # Publish new handles only after validating all outputs.
                 for x in outputs:
                     slots[next_id] = x.astype(x.dtype.newbyteorder("="), order="C")
                     live += x.size
                     next_id += 1
         except Exception as exc:
-            # Report a computation error separately from a lost reply.
             _header(out, failed=type(exc).__name__[:100])
             return False
         _header(out, outputs=descs, multiple=multiple)
@@ -265,10 +232,8 @@ class Session:
         self._process = process
         self._timeout = timeout
         self._lock = Lock()
-        self._slots = {}
-        self._next_id = 0
-        self._live = 0
-        self.sent_bytes = self.received_bytes = 0
+        self._slots: dict[Resident, int] = {}
+        self._next_id = self._live = self.sent_bytes = self.received_bytes = 0
         self._closed = False
         with self._exchange():
             info = _read(process.stdout)
@@ -280,8 +245,7 @@ class Session:
     def _exchange(self):
         if self._closed:
             raise ConnectionError("worker session closed")
-        p = self._process
-        expired = False
+        p, expired = self._process, False
 
         def abort():
             nonlocal expired
@@ -310,17 +274,15 @@ class Session:
         with self._lock:
             if self._closed:
                 raise ConnectionError("worker session closed")
-            if type(keep) is not bool:
-                raise TypeError("keep must be a boolean")
+            check_bool(keep, "keep must be a boolean")
             if action == "release":
                 options["slot"] = self._slot(args[0])
-            if action in ("apply", "get"):
+            elif action in ("apply", "get"):
                 self._slot(args[0])
             if len(args) > _MAX_ARRAYS:
                 raise ValueError("too many worker inputs")
             if action not in ("ping", "release"):
-                specs = []
-                total = sent = 0
+                specs, total, sent = [], 0, 0
                 for x in args:
                     if isinstance(x, Resident):
                         specs.append(self._slot(x))
@@ -354,7 +316,7 @@ class Session:
                 descs = response.get("outputs")
                 layouts = _layouts(descs, self._live if keep else 0)
                 multiple = response.get("multiple")
-                if type(multiple) is not bool or not multiple and len(descs) != 1:
+                if type(multiple) is not bool or (not multiple and len(descs) != 1):
                     raise ConnectionError("invalid worker result arity")
                 if action != "invoke":
                     x = args[0]
@@ -384,12 +346,7 @@ class Session:
         return self._request("call", x, operation=_name(operation), repeat=1)
 
     def invoke(self, operation: str, *inputs: np.ndarray | Resident, keep=False):
-        """Call a named worker operation with positional numeric arrays or handles.
-
-        Return a single array or a tuple as supplied by the operation.
-        keep=True returns a corresponding handle or tuple of handles instead,
-        leaving inputs unchanged. Release every handle after its last use.
-        """
+        """Call a named worker operation with positional numeric arrays or handles."""
         if not inputs:
             raise ValueError("expected one or more inputs")
         return self._request("invoke", *inputs, operation=_name(operation), keep=keep)
@@ -416,32 +373,20 @@ class Session:
         self._request("release", handle)
 
 
-_TOKEN = r"[a-zA-Z0-9][a-zA-Z0-9._-]*"
-
-
 def ssh(host: str) -> list[str]:
     """Return noninteractive SSH arguments for a known host alias."""
     if not isinstance(host, str) or not re.fullmatch(_TOKEN, host):
         raise ValueError("expected an SSH host alias")
     return [
-        "ssh",
-        "-T",
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oConnectTimeout=10",
-        "-oServerAliveInterval=15",
-        "-oServerAliveCountMax=2",
-        host,
+        "ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+        "-oConnectTimeout=10", "-oServerAliveInterval=15",
+        "-oServerAliveCountMax=2", host,
     ]
 
 
 @dataclass(frozen=True)
 class Worker:
-    """Run a trusted script locally or at the same basename under a remote home.
-
-    The remote directory must already contain .venv/bin/python and the script.
-    SSH uses the coordinator's existing host configuration and known keys.
-    """
+    """Run a trusted script locally or at the same basename under a remote home."""
 
     script: str | Path
     host: str | None = None
@@ -449,8 +394,10 @@ class Worker:
     timeout: float = 120
 
     def __post_init__(self):
-        if not math.isfinite(self.timeout) or self.timeout <= 0:
-            raise ValueError("expected a finite positive timeout")
+        check_real(
+            self.timeout, "expected a finite positive timeout",
+            positive=True, strict=False,
+        )
         if self.host is not None:
             ssh(self.host)
             if not re.fullmatch(_TOKEN, Path(self.script).name) or not all(
@@ -493,14 +440,7 @@ class Worker:
 def resident(
     worker: Session, operations: Mapping[str, str], *, outputs: tuple[str, ...]
 ):
-    """Lower a serial ExecutionPlan to named operations on one live worker.
-
-    For each event, reads supply positional arguments and writes name outputs
-    in return order. Each write creates a fresh value. Inputs are borrowed
-    handles. The caller owns returned handles, keyed by output name. Release
-    intermediate versions after their last use. The author must establish
-    that the operation bindings implement the declared effects.
-    """
+    """Lower a serial ExecutionPlan to named operations on one live worker."""
     bindings = {name: _name(op) for name, op in operations.items()}
     if (
         not isinstance(outputs, tuple)
@@ -515,10 +455,7 @@ def resident(
             raise ValueError("bind exactly one operation per event")
         if len({e.agent for e in plan.events}) != 1:
             raise ValueError("expected one worker")
-        # Compute the live resource names at every boundary backwards.
-        # A write hides any previous version, even for a read-modify-write.
-        live = set(outputs)
-        after = {}
+        live, after = set(outputs), {}
         for e in reversed(plan.events):
             if e.asynchronous or not e.reads or not e.writes:
                 raise ValueError(
@@ -534,8 +471,7 @@ def resident(
                 raise ValueError(f"expected resident inputs {sorted(live)}")
             for ref in inputs.values():
                 worker._slot(ref)
-            values = dict(inputs)
-            owned = set()
+            values, owned = dict(inputs), set()
             try:
                 for e in plan.events:
                     new = worker.invoke(
@@ -552,8 +488,6 @@ def resident(
                         owned.remove(ref)
                 return {k: values[k] for k in outputs}
             except Exception:
-                # A transport failure invalidates every slot in the session.
-                # For local errors free only the plan's own temporary values.
                 if not worker._closed:
                     for ref in owned:
                         worker.release(ref)

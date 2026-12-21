@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from loopty.effects import Event
+from loopty.stdlib._common import check_int, check_ints, check_name
 from loopty.stdlib.progress import Protocol, handoff
 from loopty.stdlib.resources import Amount
 from loopty.transfers import Space, Transfer
@@ -13,28 +14,21 @@ from loopty.transfers import Space, Transfer
 
 @dataclass(frozen=True)
 class View:
-    """A pool's origin in a named allocation, in elements of one type.
-
-    Include the physical owner in the allocation name for replicated memory.
-    Two views alias where their allocation names and absolute offsets agree.
-    """
+    """A pool's origin in a named allocation, in elements of one type."""
 
     allocation: str
     base: int = 0
 
     def __post_init__(self):
-        if not isinstance(self.allocation, str) or not self.allocation.strip():
-            raise ValueError("supply a nonempty allocation name")
-        if type(self.base) is not int or self.base < 0:
-            raise ValueError("base must be a nonnegative element offset")
+        check_name(self.allocation, "supply a nonempty allocation name")
+        check_int(self.base, "base must be a nonnegative element offset")
 
     def resources(self, offsets: Iterable[int]) -> tuple[str, ...]:
         """Name the distinct physical elements touched, independent of lane order."""
-        indices = set()
-        for offset in offsets:
-            if type(offset) is not int or offset < 0:
-                raise ValueError("expected nonnegative integer offsets")
-            indices.add(self.base + offset)
+        indices = {
+            self.base + check_int(o, "expected nonnegative integer offsets")
+            for o in offsets
+        }
         return tuple(f"{self.allocation}[{i}]" for i in sorted(indices))
 
 
@@ -51,10 +45,12 @@ def transfer_event(
     def resolve(pool, offsets):
         if not isinstance(pool, Space) or pool not in bindings:
             raise ValueError(f"missing physical view for {pool!r}")
-        if len(offsets) != len(move.cells) or any(
-            type(i) is not int or not 0 <= i < pool.capacity for i in offsets
-        ):
+        if len(offsets) != len(move.cells):
             raise ValueError(f"invalid offsets for {pool.name}")
+        check_ints(
+            offsets, f"invalid offsets for {pool.name}",
+            lo=0, hi=pool.capacity - 1, nonempty=False,
+        )
         names = bindings[pool].resources(offsets)
         if len(names) != len(offsets):
             raise ValueError(f"overlapping live cells in {pool.name}")
@@ -71,20 +67,14 @@ def transfer_event(
 
 @dataclass(frozen=True)
 class PitchedRows:
-    """Address rows of equal width with unused elements between rows.
-
-    Both call forms accept symbolic indices for Schedule.contract and
-    concrete indices for transfers. The caller supplies valid coordinates.
-    """
+    """Address rows of equal width with unused elements between rows."""
 
     width: int
     padding: int = 0
 
     def __post_init__(self):
-        if type(self.width) is not int or self.width <= 0:
-            raise ValueError("expected a positive row width")
-        if type(self.padding) is not int or self.padding < 0:
-            raise ValueError("expected nonnegative padding")
+        check_int(self.width, "expected a positive row width", lo=1)
+        check_int(self.padding, "expected nonnegative padding")
 
     def __call__(self, row, column):
         return row * (self.width + self.padding) + column
@@ -96,51 +86,39 @@ class PitchedRows:
 
 @dataclass(frozen=True)
 class Banks:
-    """Service demand of one simultaneous read, measured in distinct words.
-
-    Supply a target's word-to-bank function to override round-robin striping.
-    The model assumes same-word broadcast. Split a wider instruction into its
-    hardware transactions first. Stores need a separate alias check.
-    """
+    """Service demand of one simultaneous read, measured in distinct words."""
 
     count: int
     word_bytes: int
     bank_of: Callable[[int], int] | None = None
 
     def __post_init__(self):
-        if any(type(v) is not int or v <= 0 for v in (self.count, self.word_bytes)):
-            raise ValueError("expected positive integer bank count and word size")
+        check_ints(
+            (self.count, self.word_bytes),
+            "expected positive integer bank count and word size",
+        )
         if self.bank_of is not None and not callable(self.bank_of):
             raise TypeError("expected a word-to-bank function")
 
     def reads(self, offsets: Iterable[int], *, element_bytes: int) -> tuple[int, ...]:
         """Count words per bank for element offsets in a word-aligned allocation."""
-        if type(element_bytes) is not int or element_bytes <= 0:
-            raise ValueError("expected positive integer element size")
+        check_int(element_bytes, "expected positive integer element size", lo=1)
         words = set()
         for index in offsets:
-            if type(index) is not int or index < 0:
-                raise ValueError("expected nonnegative element offsets")
+            check_int(index, "expected nonnegative element offsets")
             start = index * element_bytes
             end = start + element_bytes - 1
             words.update(range(start // self.word_bytes, end // self.word_bytes + 1))
         demand = [0] * self.count
         for word in words:
             bank = word % self.count if self.bank_of is None else self.bank_of(word)
-            if type(bank) is not int or not 0 <= bank < self.count:
-                raise ValueError(f"invalid bank {bank!r} for word {word}")
+            check_int(bank, f"invalid bank {bank!r} for word {word}", hi=self.count - 1)
             demand[bank] += 1
         return tuple(demand)
 
 
 def route(name: str, *stops: tuple[str, str]) -> Protocol:
-    """Relay one payload through (agent, allocation) pairs in order.
-
-    Use an asynchronous copy within an agent and paired posts between
-    agents. The destination of each hop supplies the next hop. Distinct
-    physical buffers must have distinct allocation names. Backends own
-    the actual data movement and must support the indicated transfers.
-    """
+    """Relay one payload through (agent, allocation) pairs in order."""
     if not isinstance(name, str) or not name.strip() or len(stops) < 2:
         raise ValueError("supply a route name and at least two stops")
     if any(not isinstance(stop, tuple) or len(stop) != 2 for stop in stops):
@@ -159,20 +137,13 @@ def route(name: str, *stops: tuple[str, str]) -> Protocol:
 def peak_storage(
     protocol: Protocol, allocations: Mapping[str, Amount], *, retain: Iterable[str] = ()
 ) -> tuple[Amount, ...]:
-    """Bound storage by physical resource for every allowed event order.
-
-    Describe each accessed allocation once in integer units. Assume allocation
-    on first write, or at entry if first read. Reclaim after last use
-    including asynchronous completion unless explicitly retained. Shared
-    buffers count throughout. Sum independent agents' peaks conservatively.
-    """
+    """Bound storage by physical resource for every allowed event order."""
     protocol.check().require()
     if isinstance(retain, str) or not (keep := set(retain)) <= allocations.keys():
         raise ValueError("retain must name known allocations")
-    events = protocol.plan.events
-    releases = protocol.completions()
+    events, releases = protocol.plan.events, protocol.completions()
     positions = {e.name: i for i, e in enumerate(events)}
-    uses = {}
+    uses: dict[str, tuple[int, int, set[str]]] = {}
     for i, event in enumerate(events):
         end = positions[releases[event.name]] if event.asynchronous else i
         for key in set(event.reads + event.writes):
@@ -186,9 +157,7 @@ def peak_storage(
     if uses.keys() != allocations.keys():
         raise ValueError("unused allocation")
 
-    # One agent has a fixed event order. Charge both buffers while a
-    # copy is in flight, including its issue and completion events.
-    changes = {}
+    changes: dict = {}
     for key, amount in allocations.items():
         if type(amount.value) is not int:
             raise ValueError("use integer storage quantities, such as bytes")
