@@ -227,13 +227,9 @@ def _source_frame() -> Any:
     frame: Any = sys._getframe(1)
     while frame is not None:
         module = str(frame.f_globals.get("__name__", ""))
-        if module in (
-            __name__,
-            "loopty.schedule",
-            "loopty._schedule.mma",
-            "loopty._schedule.transforms",
-            "loopty._schedule.private_axes",
-            "loopty.implementation",
+        if (
+            module in (__name__, "loopty.schedule", "loopty.implementation")
+            or module.startswith("loopty._schedule.")
         ):
             # a step taking another through a decorator: on_groups is a tag
             frame = frame.f_back

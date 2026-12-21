@@ -168,7 +168,10 @@ def _vec_iname_full_width(entry: Any, vec_iname: str) -> int | None:
             return val
         raw = as_isl(val)
         if hasattr(raw, "is_cst") and raw.is_cst():
-            return int(raw.get_constant_val().to_python())
+            if hasattr(raw, "get_constant_val"):
+                return int(raw.get_constant_val().to_python())
+            if hasattr(raw, "as_aff"):
+                return int(raw.as_aff().get_constant_val().to_python())
         return None
 
     try:

@@ -27,6 +27,8 @@ __all__ = [
     "PrecomputeRows",
     "RecomputeRows",
     "Table",
+    "count_parts",
+    "fresh_names",
     "inline_term",
     "precompute_term",
     "same",
@@ -816,6 +818,31 @@ def precompute_term(
         after=after,
         tables=tuple(tables),
     )
+
+
+def count_parts(
+    term: Term, array: str, items: Sequence[tuple[str, str, str, str]]
+) -> int:
+    """How many tables a precompute of ``array``'s statement over ``items`` makes."""
+    text = "precompute(...)"
+    stmt = statement_of(term, array, text, array)
+    axes = axes_of(term, stmt, items, text)
+    selection = _Selection(term, stmt, axes, ())
+    selection.run()
+    if selection.conflicts:
+        return 0
+    for group in selection.groups:
+        if any(axis.name not in group.reads.hit for axis in axes):
+            return 0
+    return len(selection.groups)
+
+
+def fresh_names(term: Term, stem: str, count: int) -> tuple[str, ...]:
+    """``count`` names of new arrays, ``stem``, ``stem_0``, ..., ``term`` has not."""
+    from loopty.rewriting import _fresh_name, _taken
+
+    taken = _taken(term)
+    return tuple(_fresh_name(stem, taken) for _ in range(count))
 
 
 def _table_read(expr: Any, tables: Mapping[str, Table]) -> Table | None:

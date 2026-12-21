@@ -10,7 +10,7 @@ import numpy as np
 import pymbolic.primitives as prim
 
 from loopty.handles import Statement
-from loopty.named import as_isl_set, with_domains
+from loopty.named import as_isl_set, to_named, with_domains
 
 __all__ = ["apply_mma_tile"]
 
@@ -301,7 +301,7 @@ def apply_mma_tile(
         if size_pw.n_piece() == 1:
             from loopy.symbolic import pw_aff_to_expr
 
-            ext_val = pw_aff_to_expr(size_pw)
+            ext_val = pw_aff_to_expr(to_named(size_pw))
         if dim_label == "M":
             m_ext_expr = ext_val
         elif dim_label == "N":
@@ -359,7 +359,7 @@ def apply_mma_tile(
                 if b_size.n_piece() == 1:
                     from loopy.symbolic import pw_aff_to_expr
 
-                    batch_ext_expr = pw_aff_to_expr(b_size)
+                    batch_ext_expr = pw_aff_to_expr(to_named(b_size))
         if (
             level == "wmma"
             and len(schedule._term.stmts) == 1
