@@ -10,13 +10,7 @@ from lanky.ledger import Fact, Status
 
 @dataclass(frozen=True)
 class StorageCheckpoint:
-    """Actual objects at one window rewrite and its originating schedule snapshot.
-
-    The binding to a schedule records where this phase was captured. It does
-    not verify the dependency ordering or code generation performed afterward.
-    Historical checkpoints remain available, but cannot establish a claim about
-    a new snapshot without replaying the transformation.
-    """
+    """Actual objects at one window rewrite and its originating schedule snapshot."""
 
     request: Any
     result: Any

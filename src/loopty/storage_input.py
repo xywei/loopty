@@ -1,10 +1,4 @@
-"""Check dense one-dimensional source assignments against a retained Loopy input.
-
-For an assignment to a translated index, equality of the two writes determines
-the translation. Check its entire execution domain, its ordered arithmetic and
-each read, then compare the reconstructed instance map with the one used by the
-source lifetime obligations. This checker does not invoke the kernel lowerer.
-"""
+"""Check dense one-dimensional source assignments against a retained Loopy input."""
 
 from __future__ import annotations
 
@@ -85,8 +79,6 @@ def _source_fragment(source: Any, *, typed: bool = False) -> None:
             for name, *_ in statement_accesses(source.stmt(sid), source)
         }
         # Composition records earlier zero fills even on a call that never
-        # touches those temporaries. Check that call for *all* inputs, without
-        # using the assumption about their contents.
         temporaries = dict(source.temporaries).keys()
         if not typed or any(
             not h.mentions or not h.mentions <= temporaries or h.mentions & touched
@@ -226,6 +218,7 @@ class InputEvidence:
 
     @classmethod
     def capture(cls, schedule: Any, request: Any, reading: str) -> InputEvidence:
+        schedule._ensure_buildable()
         caller = schedule._fact_id("storage-call-contract", ())
         record = cls(
             cls._rows(schedule),
@@ -292,6 +285,7 @@ class InputEvidence:
             raise UnsupportedInput(self.limit)
         _source_fragment(source, typed=bool(self.substituted))
         reading = fact_id("trace-faithful", **origin._definition)
+        origin._ensure_buildable()
         caller = origin._fact_id("storage-call-contract", ())
         _require(
             source is origin.term

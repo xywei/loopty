@@ -1,84 +1,4 @@
-"""A sum's operands that read none of its binders, computed once before it.
-
-A sum is evaluated term by term, and so is every operand of its body. In
-``examples/l2p.py``'s ``evaluate``, ``x`` and ``y`` are Python locals, which
-the trace reads into the summand, so the code loopty lowered divided twice
-and loaded four times at every term of the triangle, where plain loopy, as a
-kernel author writes it, computes them once per target (``<> x = ...``
-before the sum). The compilers do not move them out of the triangle's loops,
-and on the H200 that was 1.37x plain loopy at order 10 (#270).
-
-:func:`hoist_invariants` lowers such an operand into a temporary of the work
-item, assigned before the sum in every iteration of the loops around it::
-
-    for (int32_t target = 0; target <= -1 + nl_cnt_box_1; ++target)
-    {
-      acc_a_1_b_1 = (double) (0.0);
-      invariant_0 = (tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale;
-      invariant_1 = (ty[off_cnt[box] + target] + -1.0 * cy[box]) / rscale;
-      for (int32_t a_1 = 0; a_1 <= 10; ++a_1)
-        for (int32_t b_1 = 0; b_1 <= 10 + -1 * a_1; ++b_1)
-          acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1]
-            * loopy_pow_float64_int32(invariant_0, a_1)
-            * loopy_pow_float64_int32(invariant_1, b_1) * INV_FACT[a_1] * ...;
-
-*The same bits.* The temporary holds the value the operand has where it
-stands, so the sum adds the same terms in the same order:
-
-- The operand is a whole subexpression of the body, or the leading operands
-  of a sum or a product, which C computes first: ``c * w[i] * f[j]`` is
-  ``(c * w[i]) * f[j]``. Nothing is reassociated; ``f[j] * c * w[i]`` keeps
-  both of its products in the sum.
-- Its type is a floating or a complex one, the type loopy infers for it,
-  which C computes it in, and every operation from the sum down to it is
-  written in the same type context, so its literals are written as they
-  were (note 25 in ``docs/loopy-notes.md``). A ``float32`` operand of a
-  double sum stays where it is.
-- Where an output is ``exact``, the kernel does not contract
-  (:func:`loopty.lower.allows_contraction`), so a product stored in a
-  temporary rounds as it did in the sum. Where it may, the output is
-  ``approx``, and a multiply-add the compiler fused across the operand's
-  edge may now round twice, within the tolerance the class states.
-
-*The same reads.* The temporary is computed at every instance of the
-statement, under its predicates and after what it waits for, where the sum
-computed it at each of its terms, of which there may be none:
-
-- An operand that reads arrays is moved where isl finds each cell it reads
-  inside its array at every instance of the statement, as loopy checks every
-  instruction's reads (``x[i]`` in a loop over ``i in x.dom``), or else
-  where the sum has a term at every instance, so that it read the same cells
-  there before: ``x[i - 1]`` in a sum over ``j in Fin[i]`` stays, since
-  ``i = 0`` has no term and no ``x[-1]``. One that reads only scalars, sizes
-  and loops is moved anywhere: loopty's arithmetic is defined everywhere,
-  a division by zero included (:mod:`loopty.operations`).
-- Nothing is moved out of a branch that is not always taken, of a
-  conditional, an ``and`` or an ``or``, out of a subscript, which loopy reads
-  as affine, or out of a substitution. A sum's term its generator's clause
-  masks, ``t if c else 0`` (:class:`loopty.trace.Masked`), is such a
-  conditional, and nothing in ``t`` moves, since the sum computes it only
-  where ``c`` holds. An operand both sides of a select read is not inside
-  it: the trace puts a select between the smallest parts its two sides
-  differ in (``w[i] * 2.0 * (a[j] if c else b[j])``), and such an operand
-  moves from where it stands, as any other does. The select's two classes
-  are joined in the sum's (:func:`loopty.trace.join_exactness`).
-- Nothing is moved out of a statement with a sum on a hardware axis,
-  ``l.0`` say: loopy runs the statement on that axis, and every instruction
-  of a kernel on every local axis it uses, which a temporary of the
-  statement's loops alone would not be. A loop of the statement on an axis,
-  ``g.0``, ``ilp`` or ``vec``, is the temporary's loop too, and loopy keeps
-  one per work item, per lane or per vector component of it.
-
-An operand of a sum nested in another that reads the outer sum's binders and
-not the inner's stays: a loopy instruction cannot run inside another's sum.
-Note 33 in ``docs/loopy-notes.md`` has the account.
-
-This is done on the kernel code is generated from, after every step:
-:attr:`loopty.schedule.Schedule.kernel`, and the kernel of a kernel or a
-program run without a schedule (:func:`loopty.executor._resolve`). The steps
-transform and check the kernel as it was lowered, and no fact is about the
-temporaries: the ledger is the same, and so is every native run.
-"""
+"""A sum's operands that read none of its binders, computed once before it."""
 
 from __future__ import annotations
 
@@ -99,16 +19,9 @@ from loopty.named import as_isl, as_isl_set, slab, to_named_set
 __all__ = ["hoist_invariants"]
 
 #: The nodes whose operands are always evaluated where they are, and are
-#: written in the type context the node is written in (a call's arguments in
-#: the types of its parameters). Every other node is not looked into: a
-#: conditional, ``and`` and ``or`` evaluate a part only sometimes, a
-#: subscript is index arithmetic, and a comparison writes its operands in the
-#: type of their difference.
 _OPERATIONS = (prim.Sum, prim.Product, prim.Quotient, prim.Power, TypeCast, prim.Call)
 
 #: The nodes that compute something, and are worth a temporary: not a load,
-#: a scalar, a conversion of one or its negation, which the lowering writes
-#: ``-1 * x`` for ``-x`` and ``a - b``.
 _COMPUTING = (
     prim.Sum,
     prim.Product,
@@ -122,12 +35,7 @@ _COMPUTING = (
 
 
 def hoist_invariants(kernel: Any) -> Any:
-    """``kernel`` with each sum's operands that read none of its binders before it.
-
-    See the module. ``None``, a kernel a step could not write, stays
-    ``None``; a kernel loopy cannot type is left as it is, for code
-    generation to refuse with its own message.
-    """
+    """``kernel`` with each sum's operands that read none of its binders before it."""
     if kernel is None:
         return None
     entry = kernel.default_entrypoint
@@ -138,6 +46,10 @@ def hoist_invariants(kernel: Any) -> Any:
         and _has_reduction(insn.expression)
         and not _summed_on_hardware(entry, insn)
     ]
+    if not candidates:
+        return kernel
+    substs = entry.substitutions
+    candidates = [insn for insn in candidates if _may_hoist(insn.expression, substs)]
     if not candidates:
         return kernel
     try:
@@ -204,14 +116,62 @@ def _has_reduction(expr: Any) -> bool:
     return any(isinstance(node, LoopyReduction) for node in walk(expr))
 
 
-def _summed_on_hardware(entry: Any, insn: Any) -> bool:
-    """Whether a sum of ``insn`` runs on a hardware axis, ``l.0`` say.
+def _is_invariant_syntax(expr: Any, bound: frozenset[str], substs: Any) -> bool:
+    if get_dependencies(expr) & bound:
+        return False
+    return not any(
+        isinstance(node, LoopyReduction)
+        or (
+            isinstance(node, prim.Call)
+            and getattr(node.function, "name", None) in substs
+        )
+        for node in walk(expr)
+    )
 
-    loopy then runs the statement on that axis too, once per group, and
-    every instruction of a kernel on every local axis the kernel uses
-    (``check_for_unused_hw_axes_in_insns``), which an instruction in the
-    statement's loops alone does not: such a sum's operands stay in it.
-    """
+
+def _may_hoist(expr: Any, substs: Any) -> bool:
+    """Syntactic fast-path: could any reduction in ``expr`` hoist an operand?"""
+    def _outside(node: Any) -> bool:
+        if isinstance(node, LoopyReduction):
+            return _inside(node.expr, frozenset(node.inames))
+        return _descend(node, _outside)
+
+    def _inside(node: Any, bound: frozenset[str]) -> bool:
+        if isinstance(node, LoopyReduction):
+            return _inside(node.expr, bound | set(node.inames))
+        if _computes(node) and _is_invariant_syntax(node, bound, substs):
+            return True
+        if isinstance(node, prim.Sum | prim.Product):
+            children = node.children
+            count = 0
+            while count < len(children) and _is_invariant_syntax(
+                children[count], bound, substs
+            ):
+                count += 1
+            if 2 <= count < len(children):
+                return True
+        return _descend(node, lambda c: _inside(c, bound))
+
+    def _descend(node: Any, fn: Callable[[Any], bool]) -> bool:
+        if isinstance(node, prim.Sum | prim.Product):
+            return any(fn(c) for c in node.children)
+        if isinstance(node, prim.Quotient):
+            return fn(node.numerator) or fn(node.denominator)
+        if isinstance(node, prim.Power):
+            return fn(node.base) or fn(node.exponent)
+        if isinstance(node, TypeCast):
+            return fn(node.child)
+        if isinstance(node, prim.Call):
+            if getattr(node.function, "name", None) in substs:
+                return False
+            return any(fn(p) for p in node.parameters)
+        return False
+
+    return _outside(expr)
+
+
+def _summed_on_hardware(entry: Any, insn: Any) -> bool:
+    """Whether a sum of ``insn`` runs on a hardware axis, ``l.0`` say."""
     from loopy.kernel.data import HardwareConcurrentTag
 
     return any(
@@ -221,13 +181,7 @@ def _summed_on_hardware(entry: Any, insn: Any) -> bool:
 
 
 class _Operands:
-    """The operands of one instruction's sums that read none of their binders.
-
-    The instruction's expression is walked beside the same expression in the
-    typed kernel, which says the type of each node. :attr:`found` names each
-    operand moved, by its temporary, with its type; an operand met twice
-    shares one temporary, which holds the same value.
-    """
+    """The operands of one instruction's sums that read none of their binders."""
 
     def __init__(
         self, entry: Any, typed: Any, insn: Any, fresh: Callable[[], str]
@@ -249,7 +203,6 @@ class _Operands:
             arg.name for arg in entry.args if isinstance(arg, lp.ArrayArg)
         }
 
-    # {{{ walking
 
     def outside(self, expr: Any, typed: Any) -> Any:
         """``expr``, outside every sum, with the sums in it rewritten."""
@@ -304,13 +257,7 @@ class _Operands:
     def _leading(
         self, expr: Any, typed: Any, bound: frozenset[str], context: str
     ) -> Any:
-        """A real sum or product whose leading operands read no binder, them moved.
-
-        C computes ``a * b * c`` as ``(a * b) * c``, so the leading ``a * b``
-        is an operand the product already has, in a temporary of the
-        product's own type; any later ones are not. ``None`` when fewer than
-        two lead, or all do (the whole moves then, or nothing does).
-        """
+        """A real sum or product whose leading operands read no binder, them moved."""
         children = expr.children
         if len(typed.children) != len(children):
             return None
@@ -341,11 +288,7 @@ class _Operands:
         rec: Callable[[Any, Any, str | None], Any],
         context: str | None,
     ) -> Any:
-        """``expr`` with ``rec`` applied to each operand :data:`_OPERATIONS` evaluates.
-
-        ``rec`` is given the operand, its typed twin, and the type context it
-        is written in: the node's, or a call's parameter's.
-        """
+        """``expr`` with ``rec`` applied to each operand :data:`_OPERATIONS` evalu..."""
         if not isinstance(expr, _OPERATIONS) or type(typed) is not type(expr):
             return expr
         if isinstance(expr, prim.Sum | prim.Product):
@@ -413,9 +356,6 @@ class _Operands:
             return expr
         return type(expr)(expr.function, tuple(parameters))
 
-    # }}}
-
-    # {{{ moving
 
     def _move(self, expr: Any, typed: Any, bound: frozenset[str]) -> Any:
         """The temporary ``expr`` is moved into, or ``None`` where it may not move."""
@@ -450,18 +390,7 @@ class _Operands:
         )
 
     def _reads_in_bounds(self, expr: Any) -> bool:
-        """Whether every cell ``expr`` reads is in its array at every instance.
-
-        As loopy's own check of an instruction's reads asks it
-        (``loopy.check._AccessCheckMapper``): the range of each subscript
-        over the instruction's loops, its predicates isl reads and the
-        kernel's assumptions, inside the box of the array's shape, for every
-        value of the sizes. loopy main gives the instances and takes the
-        domain of the subscripts as namedisl sets; they are read here as islpy
-        on both loopies (:mod:`loopty.named`). A subscript isl cannot read, one
-        that reads an array (``tx[off[r] + j]``), and a scalar temporary, whose
-        value may be stored under a condition, answer no.
-        """
+        """Whether every cell ``expr`` reads is in its array at every instance."""
         domain = self._domain()
         if domain is None:
             return False
@@ -475,11 +404,7 @@ class _Operands:
         )
 
     def _domain(self) -> Any:
-        """The instruction's instances, as loopy checks its reads over them.
-
-        ``None`` where isl declines them. Never asked whether it is empty:
-        truth on an isl set is its length, which islpy deprecates.
-        """
+        """The instruction's instances, as loopy checks its reads over them."""
         if self._instances is None:
             from loopy.kernel.instruction import get_insn_domain
 
@@ -536,13 +461,7 @@ class _Operands:
             return False
 
     def _always_a_term(self, bound: frozenset[str]) -> bool:
-        """Whether the sums over ``bound`` have a term at every instance.
-
-        isl compares the loops of the instruction with what is left of the
-        loops and the sums' binders once the binders are projected out; the
-        sizes and the lengths of ragged rows are free, so it holds for every
-        one of them.
-        """
+        """Whether the sums over ``bound`` have a term at every instance."""
         known = self._always.get(bound)
         if known is not None:
             return known
@@ -564,9 +483,6 @@ class _Operands:
         self._always[bound] = always
         return always
 
-    # }}}
-
-    # {{{ types
 
     def _dtype(self, typed: Any) -> Any:
         """The type loopy infers for a node of the typed kernel, or ``None``."""
@@ -591,8 +507,6 @@ class _Operands:
         dtype = self._dtype(typed)
         return dtype is not None and dtype.numpy_dtype.kind == "f"
 
-    # }}}
-
 
 def _type_context(entry: Any, dtype: Any) -> str | None:
     """loopy's type context for ``dtype``: ``"d"``, ``"f"``, ``"i"`` or ``"b"``."""
@@ -602,11 +516,7 @@ def _type_context(entry: Any, dtype: Any) -> str | None:
 
 
 def _computes(expr: Any) -> bool:
-    """Whether ``expr`` computes something, outside its subscripts.
-
-    A load, a scalar, or a conversion or a negation of one, is left where
-    it is: a temporary would hold what a register already does.
-    """
+    """Whether ``expr`` computes something, outside its subscripts."""
     if isinstance(expr, TypeCast):
         return _computes(expr.child)
     if (

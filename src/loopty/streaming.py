@@ -1,48 +1,4 @@
-"""Streaming, derived: a sum split into blocks, kept running, and offset.
-
-A kernel states what it computes, and a long sum is a sum: attention's
-normalizer is ``exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in
-s.dom[b, h, i])``. FlashAttention walks the keys a block at a time and keeps a
-small state per row. Three term steps of a schedule derive that walk from the
-sum, and none of them is about attention::
-
-    Schedule(sliding_window)
-    .split(sliding_window.o.j, 4)                        # the sums, a block at a time
-    .running(sliding_window.o.j.outer, keep=("O", "l"))  # each sum over blocks, running
-    .offset(sliding_window.s, by=running_max, keep="m")  # the scores less their max
-
-* :func:`split_sums` splits a sum over ``j`` into a sum over the blocks ``t``
-  of a sum over the keys of block ``t``, ``j // 4 == t``. The blocks are
-  isl's image of the sum's domain, so a partial first or last block is just
-  the domain. Over the reals each key is in one block (lanky's
-  ``fiber_exchange``); in floats the block sums add in another order, which
-  the output's class allows or the step is refused.
-* :func:`running_term` turns a sum over blocks into a running state, one cell
-  per block: what is added beside the sum is the start, the cell before a
-  row's first block, and the statement reads the cell after its last block.
-  isl decides that the blocks of every row are consecutive, so every cell but
-  the first is stored by the block before it, and that every row has a block.
-  Over the reals the last cell holds the start plus every block (lanky's
-  ``running_sum``).
-* :func:`offset_term` takes a per-block offset out of every exponential of
-  the running states: with ``by=running_max`` it keeps the running maximum
-  of the exponent as a state ``m`` and rescales each state by ``exp(m_old -
-  m_new)`` when ``m`` moves. ``m`` starts at the exponent of the states'
-  start, a sink's, or with no start at the largest exponent of the row's
-  first block. The output reads the states as a ratio, where the common
-  factor cancels, or through a log, out of which it comes as ``+ m``. Over
-  the reals a running sum kept at any scale is the running sum times its
-  last scale (lanky's ``rescaled_running_sum``), so every offset gives the
-  same output and the running maximum needs no reason of its own: it is a
-  schedule's choice, and only the float range depends on it.
-
-Each step builds a new term, which the schedule compiles, and rows, made when
-:meth:`loopty.schedule.Schedule.facts` is first asked: the step's equality,
-tested on drawn inputs of the terms before and after it on the interpreter;
-what isl decides for it; and the compiled schedule against the native kernel
-(:class:`Derived`). :func:`listing` prints the term a schedule compiles, so a
-reader sees the loop the steps derived.
-"""
+"""Streaming, derived: a sum split into blocks, kept running, and offset."""
 
 from __future__ import annotations
 
@@ -83,12 +39,7 @@ class IllegalStreaming(IllegalRewrite):
 
 
 class RunningMax:
-    """The offset ``offset(..., by=running_max)`` takes: the running maximum.
-
-    Each block's exponents less the largest seen up to that block, so every
-    weight of a block is at most one. Any offset gives the same numbers over the reals,
-    so it needs no reason of its own: which one is a schedule's choice.
-    """
+    """The offset ``offset(..., by=running_max)`` takes: the running maximum."""
 
     def __repr__(self) -> str:
         return "running_max"
@@ -96,9 +47,6 @@ class RunningMax:
 
 #: The running maximum, as :meth:`loopty.schedule.Schedule.offset` takes it.
 running_max = RunningMax()
-
-
-# {{{ isl helpers
 
 
 def _dims(domain: isl.Set) -> list[str]:
@@ -110,11 +58,7 @@ def _params(domain: isl.Set) -> list[str]:
 
 
 def _over(domain: isl.Set, names: Sequence[str]) -> isl.Set:
-    """``domain`` over exactly ``names``, in that order.
-
-    A parameter named there becomes a dimension, a dimension not named is
-    projected out, and a name the set does not have is a free dimension.
-    """
+    """``domain`` over exactly ``names``, in that order."""
     names = list(names)
     for name in names:
         position = domain.find_dim_by_name(isl.dim_type.param, name)
@@ -193,11 +137,7 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _constraints_text(domain: isl.Set, spelled: Mapping[str, str]) -> str:
-    """The constraints of a set on its loops, as isl writes them, by the source's names.
-
-    A constraint on the sizes alone (``n >= 0``) is left out, and the pieces
-    of a set of several are joined by ``or``.
-    """
+    """The constraints of a set on its loops, as isl writes them, by the source's..."""
     dims = _dims(domain)
     pieces: list[str] = []
     for piece in domain.coalesce().get_basic_sets():
@@ -230,12 +170,6 @@ def _constraints_text(domain: isl.Set, spelled: Mapping[str, str]) -> str:
 
 def _renamed_words(text: str, old: str, new: str) -> str:
     return _NAME.sub(lambda found: new if found.group() == old else found.group(), text)
-
-
-# }}}
-
-
-# {{{ terms
 
 
 def _walked(expr: Any) -> list[Any]:
@@ -355,6 +289,23 @@ def _sum_spelled(term: Term) -> dict[str, str]:
     return out
 
 
+def _dense_arr(axes: Sequence[Any], dtype: Any) -> ArrType:
+    """Build a non-ragged :class:`ArrType` over ``axes``."""
+    shape = tuple(axes)
+    return ArrType(axes=shape, dtype=dtype, ragged=(False,) * len(shape))
+
+
+def _union_hull(first: isl.Set, second: isl.Set) -> isl.Set:
+    """Align, union, coalesce, and simplify to simple hull when exact."""
+    u = (
+        first.align_params(second.get_space())
+        .union(second.align_params(first.get_space()))
+        .coalesce()
+    )
+    hull = isl.Set.from_basic_set(u.simple_hull())
+    return hull if hull.is_subset(u) else u
+
+
 def _sub(name: str, indices: Sequence[Any]) -> prim.Subscript:
     return prim.Subscript(Var(name), tuple(indices))
 
@@ -438,12 +389,6 @@ def _shown(expr: Any, spelled: Mapping[str, str]) -> str:
         return str(expr)
 
 
-# }}}
-
-
-# {{{ what a schedule keeps of the steps
-
-
 #: Where each statement a walk is made of runs, in the words a message names it by.
 BEFORE_FIRST = "the cell before the row's first block"
 EACH_BLOCK = "each block of the row, after the one before"
@@ -454,14 +399,7 @@ FIRST_BLOCK = "the row's first block, whose largest is {keep}'s start"
 
 @dataclass(frozen=True)
 class State:
-    """A running state: an array, one cell per block, and the statements storing it.
-
-    ``indices`` are the loops of the walk it is stored over, ``t`` among
-    them; ``start`` the ids of the statements storing the cell before a
-    row's first block, ``step`` the id of the one storing the cell after
-    each block; ``start_value`` what the start stores and ``body`` what one
-    block adds, as the statement it came from wrote them.
-    """
+    """A running state: an array, one cell per block, and the statements storing it."""
 
     name: str
     indices: tuple[str, ...]
@@ -471,21 +409,12 @@ class State:
     body: Any
     pinned: tuple[str, ...] = ()
     #: The ids of the statements that copy the start at the row's first block,
-    #: where the start is that block's own maximum (:func:`offset_term`).
     copies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Walk:
-    """The walk :func:`running_term` made: one loop over the blocks, inside the rows.
-
-    ``array`` is the output, ``stmt`` its statement's id (or ids, after a
-    piece of the last block is a statement of its own), ``t`` the walk's
-    loop, ``rows`` the loops outside it and ``rest`` those inside it;
-    ``blocks`` the set of (rows, t, rest) a row's blocks are, over the
-    walk's loops, and ``first`` and ``last`` its first and last block.
-    ``made`` says which step made each statement, for :func:`listing`.
-    """
+    """The walk :func:`running_term` made: one loop over the blocks, inside the rows."""
 
     array: str
     stmts: tuple[str, ...]
@@ -528,16 +457,7 @@ class Blocks:
 
 @dataclass(frozen=True)
 class SplitReduce:
-    """The two-stage parallel split-reduction :func:`split_reduce_term` produced.
-
-    Stage 1 partitions the walk dimension into ``parts`` disjoint parallel
-    slices ``p in Fin[parts]``, running an independent streaming walk over
-    per-slice counter ``q`` (``t = parts * q + p``) and storing partial
-    accumulators ``partial_names`` (e.g. ``O_part``, ``l_part``, ``m_part``).
-    Stage 2 runs in a completely separate top-level loop nest over fresh
-    output loops, merging the non-empty slices (and any additive/sink start
-    term) into the final output via the associative merge operator.
-    """
+    """The two-stage parallel split-reduction :func:`split_reduce_term` produced."""
 
     array: str
     parts: int
@@ -562,26 +482,10 @@ class SplitReduce:
     made: tuple[tuple[str, str], ...] = ()
 
 
-# }}}
-
-
-# {{{ split
-
-
 def split_sums(
     term: Term, array: str, spelled: str, factor: int, text: str
 ) -> tuple[Term, Blocks]:
-    """``term`` with each sum over ``spelled`` in ``array``'s statement in blocks.
-
-    ``sum(g(j) for j in W)`` becomes ``sum(sum(g(j) for j in W if j //
-    factor == t) for t in T)``, ``T`` the blocks with a key of ``W`` in
-    them, isl's image of ``W`` under ``j // factor``. Every block sum has a
-    term, and each key is in one block.
-
-    Raises:
-        IllegalStreaming: If the statement has no such sum, or one inside
-            another sum, or one isl does not state whole.
-    """
+    """``term`` with each sum over ``spelled`` in ``array``'s statement in blocks."""
     if isinstance(factor, bool) or not isinstance(factor, int) or factor < 1:
         raise IllegalStreaming(
             f"{text}: a sum is split into blocks of a whole number of terms, at "
@@ -657,20 +561,8 @@ def split_sums(
     return after, Blocks(stmt.id, array, spelled, t, tuple(keys), factor)
 
 
-# }}}
-
-
-# {{{ running
-
-
 def _addends(expr: Any, targets: Sequence[Reduction]) -> tuple[dict[int, Any], Any]:
-    """What each target sum has added beside it, and ``expr`` without those terms.
-
-    In ``a + sum(...)`` the sum's addend is ``a``, any terms beside it that are
-    no target sum; the first target sum of a sum takes them. Returns the
-    addends by the sum's ``id`` (``None`` for none) and the expression with
-    each such sum's terms but the targets removed.
-    """
+    """What each target sum has added beside it, and ``expr`` without those terms."""
     ids = {id(target) for target in targets}
     addends: dict[int, Any] = {id(target): None for target in targets}
 
@@ -742,12 +634,7 @@ def _block_extent(blocks: isl.Set, t: str) -> Any:
 
 
 def _pinned(domain: isl.Set, pins: Sequence[str]) -> isl.Set | None:
-    """``domain`` at the first value of each loop of ``pins``, or ``None``.
-
-    A state that does not vary along a loop inside the walk is stored once,
-    at that loop's first value, ``e == 0``, and only if every row and block
-    that has some value of it has that one.
-    """
+    """``domain`` at the first value of each loop of ``pins``, or ``None``."""
     if not pins:
         return domain
     pinned = _constrained(domain, " and ".join(f"{pin} = 0" for pin in pins))
@@ -814,22 +701,7 @@ def running_term(
     *,
     dtype: Any | None = None,
 ) -> tuple[Term, Walk, tuple[Kept, ...]]:
-    """``term`` with the sums ``targets_of`` picks in ``array``'s statement running.
-
-    ``targets_of(stmt)`` gives the sums, in order, each kept in the array of
-    the same position in ``keep``. Each sum over ``t`` becomes a state over
-    the loops its terms read and ``t``: its start, what was added beside the
-    sum, stored in the cell before a row's first block; each block's cell
-    the cell before plus the block; and the statement reads the cell after
-    its last block. All of them share one walk over ``t``, inside the loops
-    every state reads.
-
-    Raises:
-        IllegalStreaming: If the names are not new, the blocks of a row are
-            not consecutive, a row has no block, or a state that does not
-            vary along a loop inside the walk cannot be stored at its first
-            value.
-    """
+    """``term`` with the sums ``targets_of`` picks in ``array``'s statement running."""
     stmt = _the_statement(term, array, text)
     spelled = _spelled_of(stmt)
     targets = list(targets_of(stmt))
@@ -1009,12 +881,7 @@ def running_term(
                 pins,
             )
         )
-        temporaries.append(
-            (
-                name,
-                ArrType(axes=tuple(shape), dtype=element, ragged=(False,) * len(shape)),
-            )
-        )
+        temporaries.append((name, _dense_arr(shape, element)))
         for identifier in (*start_ids, step_id):
             kept.append(
                 Kept(
@@ -1060,11 +927,6 @@ def running_term(
         from loopty.hypotheses import substitute
 
         # When ``missing`` is a pure parameter-guarded slice of ``stmt.domain``
-        # (e.g., an empty reduction dimension ``K == 0``) AND ``walk`` appends
-        # ``t`` after all of ``loops`` (so every loop in ``loops`` keeps the
-        # exact same enclosing nest in both branches), reuse ``loops`` so
-        # tiling and OpenCL work-group/work-item tags cover both branches
-        # uniformly without orphan loops.
         stmt_dom_aligned = stmt.domain.align_params(missing.get_space())
         pure_param_missing = walk == (*loops, t) and missing.is_equal(
             stmt_dom_aligned.intersect_params(missing.params())
@@ -1149,15 +1011,7 @@ def running_term(
 
 
 def first_cells_refuting(first: isl.Set, instances: isl.Set, t: str) -> isl.Set:
-    """The instances with no cell before their row's first block, or more than one.
-
-    ``first`` is the set of cells before a row's first block, over the walk's
-    loops; ``instances`` the instances of the output's statement, over the
-    walk's loops but ``t``. The running and offset rows state each instance
-    for Lean with that cell as a coordinate, so the statement says something
-    of every instance only if the cell exists, and of one cell only if it is
-    one: the set returned is empty exactly when each instance has one.
-    """
+    """The instances with no cell before their row's first block, or more than one."""
     position = first.find_dim_by_name(isl.dim_type.set, t)
     others = [name for name in _dims(first) if name != t]
     later = _fresh(f"{t}_later", set(_dims(first)))
@@ -1250,12 +1104,6 @@ def _in_walk(body: Any, binder: str, t: str, walk: Sequence[str], at: isl.Set) -
     return visit(body)
 
 
-# }}}
-
-
-# {{{ offset
-
-
 def _exponent(body: Any, array: str, text: str, what: str) -> tuple[Any, Any]:
     """``(x, f)`` with ``body == exp(x) * f``, ``x`` reading ``array`` and ``f`` not."""
     factors = _factors(body)
@@ -1303,13 +1151,7 @@ def _is_log(node: Any) -> bool:
 
 
 def _logged(expr: Any, states: set[str], offset: Any) -> tuple[Any, bool] | None:
-    """``expr`` with each ``log(S)``, ``S`` of degree one in the states, as
-    ``offset + log(S)``, and whether there was one; ``None`` if the states are
-    read otherwise than through such logs and as ratios.
-
-    With every state kept scaled by ``exp(-offset)``, a ratio of them is
-    unchanged and ``log(S)`` is ``offset + log`` of the scaled ``S``.
-    """
+    """``expr`` with each ``log(S)``, ``S`` of degree one in the states, as ``offs..."""
     found = False
 
     def visit(node: Any, hole: bool) -> Any:
@@ -1345,26 +1187,7 @@ def offset_term(
     rescale: str | None = None,
     dtype: Any | None = None,
 ) -> tuple[Term, Walk, tuple[Kept, ...]]:
-    """``term`` with the running maximum of ``exp``'s argument taken out of the states.
-
-    Each state's block adds ``exp(x) * f``, ``x`` reading ``array``. The
-    running maximum ``m`` starts at the exponent of the states' starts, where
-    each state that has a start starts from ``exp(x0) * c`` with ``x0`` the
-    same for every row of the walk (a sink's ``sink[h]``; the larger of them,
-    if they differ), and otherwise at the largest ``x`` of the row's first
-    block. It then moves to ``fmax(m, max of x over the block)``. Each state
-    is kept scaled by ``exp(-m)``: its start becomes ``exp(x0 - m) * c`` (just
-    ``c`` when ``m`` starts at ``x0``), ``v * exp(-m)`` for any other start
-    ``v``, or stays 0, and each block ``exp(m_old - m_new) * state + sum(exp(x
-    - m_new) * f)``. Any start is exact over the reals; the choice only keeps
-    the weights in range. The output reads the states as a ratio, which is
-    unchanged, or through ``log(S)``, which becomes ``m + log(S)``.
-
-    Raises:
-        IllegalStreaming: If a block is not of that shape, the states do not
-            share ``x``, or the output reads the states otherwise than as a
-            ratio or through a log.
-    """
+    """``term`` with the running maximum of ``exp``'s argument taken out of the st..."""
     if walk.offset is not None:
         raise IllegalStreaming(
             f"{text}: the running states are offset already, by {walk.offset.name}"
@@ -1480,9 +1303,6 @@ def offset_term(
             outputs_now[output] = read[0]
             read_as = "log"
     # where m starts: at the states' own start exponent when every start is
-    # exp(x0) * c with x0 the same along the loops inside the walk, else at the
-    # largest exponent of the row's first block; over the reals any start is
-    # exact, and either keeps every weight of a block at most one
     exponents = [x0 for kind, x0, _value in found_starts if kind == "exp"]
     pinned_loops = set(pins)
     own_start = (
@@ -1568,8 +1388,6 @@ def offset_term(
     step_domain = at_blocks_row
     if not own_start and block_domain is not None:
         # m starts at the largest exponent of the row's first block, so that
-        # block's step only copies it: the maximum is not computed twice. Over
-        # the reals any offset is exact, so the row's reason is unchanged.
         for piece in _pieces(_meet(at_first_row, at_blocks_row)):
             identifier = _fresh(f"{keep}_first", taken)
             copies.append(
@@ -1703,12 +1521,7 @@ def offset_term(
         )
         middle_stmts.append(p_stmt)
         made.append((weights_stmt_id, made_by))
-        extra_temps.append(
-            (
-                weights,
-                ArrType(axes=p_shape, dtype=element, ragged=(False,) * len(p_shape)),
-            )
-        )
+        extra_temps.append((weights, _dense_arr(p_shape, element)))
         extra_kept.append(
             Kept(weights, weights_stmt_id, p_index, p_index_spelled, p_shape)
         )
@@ -1735,12 +1548,7 @@ def offset_term(
         )
         middle_stmts.append(a_stmt)
         made.append((rescale_stmt_id, made_by))
-        extra_temps.append(
-            (
-                rescale,
-                ArrType(axes=shape, dtype=element, ragged=(False,) * len(shape)),
-            )
-        )
+        extra_temps.append((rescale, _dense_arr(shape, element)))
         extra_kept.append(
             Kept(
                 rescale,
@@ -1903,7 +1711,7 @@ def offset_term(
         stmts=tuple(ordered),
         temporaries=(
             *term.temporaries,
-            (keep, ArrType(axes=shape, dtype=element, ragged=(False,) * len(shape))),
+            (keep, _dense_arr(shape, element)),
             *extra_temps,
         ),
         binders=binders,
@@ -1940,12 +1748,6 @@ def offset_term(
         rescale_stmt=rescale_stmt_id,
     )
     return after, info, kept
-
-
-# }}}
-
-
-# {{{ split_reduce
 
 
 def _sub_t_to_pq(expr: Any, t: str, p: str, q: str, parts: int) -> Any:
@@ -2098,16 +1900,7 @@ def split_reduce_term(
     where: str,
     made_by: str,
 ) -> tuple[Term, SplitReduce, tuple[Kept, ...]]:
-    """Split a streaming walk into ``parts`` parallel slices plus an associative merge.
-
-    Stage 1 partitions the walk loop ``t`` into ``parts`` disjoint slices
-    ``p in Fin[parts]`` with per-slice block counter ``q`` (``t = parts * q + p``),
-    running independent streaming accumulations per slice and writing partial
-    results (e.g. ``O_part``, ``l_part``, ``m_part``).
-    Stage 2 runs in a completely separate top-level loop nest over fresh output
-    loops, merging all non-empty slices (and any additive/sink start term) via
-    the associative merge operator into the final output array.
-    """
+    """Split a streaming walk into ``parts`` parallel slices plus an associative m..."""
     from loopty.hypotheses import substitute
     from loopty.term import Binder, Callsite
 
@@ -2240,8 +2033,7 @@ def split_reduce_term(
         state_idx_map: Mapping[str, tuple[str, ...]],
         t_var: str,
     ) -> Any:
-        """Rewrite state array subscripts ``A[rows, t, ...]`` -> ``A[rows, p, q, ...]``
-        and ``A[rows, t+1, ...]`` -> ``A[rows, p, q+1, ...]``."""
+        """Rewrite state array subscripts ``A[rows, t, ...]`` -> ``A[rows, p, q, ...."""
         if isinstance(expr, Reduction):
             return dataclasses.replace(
                 expr, body=_rewrite_state_reads(expr.body, state_idx_map, t_var)
@@ -2297,17 +2089,12 @@ def split_reduce_term(
         m_name = offset_state.name
         m_dtype = term.array_types[m_name].dtype
         m_shape_s1 = (*row_shapes, parts, q_extent)
-        updated_temps[m_name] = ArrType(
-            axes=m_shape_s1, dtype=m_dtype, ragged=(False,) * len(m_shape_s1)
-        )
+        updated_temps[m_name] = _dense_arr(m_shape_s1, m_dtype)
         m_cell = tuple(Var(n) for n in (*rows, p, q))
         m_after = (*(Var(n) for n in (*rows, p)), prim.Sum((Var(q), 1)))
         m_old_expr = _sub(m_name, m_cell)
 
         # Extract the block reduction / exponent from original m_step.
-        # For no-sink kernels, m_step's reduction only covers t > 0 while
-        # m_start's reduction covers t == 0; union both so m_step covers every
-        # block of every slice (including p=0, q=0).
         orig_m_step = stmts_by_id[offset_state.step]
         orig_m_fmax_rhs = orig_m_step.expr.parameters[1]
         if isinstance(orig_m_fmax_rhs, Reduction):
@@ -2315,24 +2102,12 @@ def split_reduce_term(
             for m_start_id in offset_state.start:
                 st_expr = stmts_by_id[m_start_id].expr
                 if isinstance(st_expr, Reduction):
-                    dom_u = full_m_red.domain.align_params(
-                        st_expr.domain.get_space()
-                    ).union(
-                        st_expr.domain.align_params(full_m_red.domain.get_space())
-                    ).coalesce()
-                    dom_hull = isl.Set.from_basic_set(dom_u.simple_hull())
-                    if dom_hull.is_subset(dom_u):
-                        dom_u = dom_hull
-                    outer_u = full_m_red.outer
-                    if outer_u is not None and st_expr.outer is not None:
-                        outer_u = outer_u.align_params(
-                            st_expr.outer.get_space()
-                        ).union(
-                            st_expr.outer.align_params(outer_u.get_space())
-                        ).coalesce()
-                        outer_hull = isl.Set.from_basic_set(outer_u.simple_hull())
-                        if outer_hull.is_subset(outer_u):
-                            outer_u = outer_hull
+                    dom_u = _union_hull(full_m_red.domain, st_expr.domain)
+                    outer_u = (
+                        _union_hull(full_m_red.outer, st_expr.outer)
+                        if full_m_red.outer is not None and st_expr.outer is not None
+                        else full_m_red.outer
+                    )
                     full_m_red = dataclasses.replace(
                         full_m_red, domain=dom_u, outer=outer_u
                     )
@@ -2347,8 +2122,6 @@ def split_reduce_term(
             "q + 1" if n == q else spelled_s1.get(n, n) for n in (*rows, p, q)
         )
         # Initialize slice peak m[..., q_first] = -inf (FlashAttention-2 identity
-        # element for fmax; avoids a duplicate q=0 reduction whose domain would
-        # drop q and branch Loopy's domain tree when fused with s).
         for piece in _pieces(at_first_row):
             sid = _fresh(f"{m_name}_start", taken)
             stage1_stmts.append(
@@ -2391,16 +2164,7 @@ def split_reduce_term(
         # Partial output m_part[rows, p] = m[rows, p, q + 1] at slice_last.
         assert offset_part is not None
         m_part_shape = (*row_shapes, parts)
-        new_temps.append(
-            (
-                offset_part,
-                ArrType(
-                    axes=m_part_shape,
-                    dtype=m_dtype,
-                    ragged=(False,) * len(m_part_shape),
-                ),
-            )
-        )
+        new_temps.append((offset_part, _dense_arr(m_part_shape, m_dtype)))
         m_part_indices = (*rows, p)
         m_part_spelled = tuple(spelled_s1.get(n, n) for n in m_part_indices)
         for piece in _pieces(at_last_row):
@@ -2475,9 +2239,7 @@ def split_reduce_term(
         orig_a = stmts_by_id[walk.rescale_stmt]
         a_dtype = term.array_types[walk.rescale].dtype
         a_shape_s1 = (*row_shapes, parts, q_extent)
-        updated_temps[walk.rescale] = ArrType(
-            axes=a_shape_s1, dtype=a_dtype, ragged=(False,) * len(a_shape_s1)
-        )
+        updated_temps[walk.rescale] = _dense_arr(a_shape_s1, a_dtype)
         a_expr_s1 = _sub_t_to_pq(
             _rewrite_state_reads(orig_a.expr, old_index_map, t), t, p, q, parts
         )
@@ -2536,9 +2298,7 @@ def split_reduce_term(
         )
         st_index = (*rows, p, q, *st_rest)
         st_shape_s1 = (*row_shapes, parts, q_extent, *(axis_shape[r] for r in st_rest))
-        updated_temps[sname] = ArrType(
-            axes=st_shape_s1, dtype=st_dtype, ragged=(False,) * len(st_shape_s1)
-        )
+        updated_temps[sname] = _dense_arr(st_shape_s1, st_dtype)
         st_cell = tuple(Var(n) for n in st_index)
         st_after = tuple(
             prim.Sum((Var(q), 1)) if n == q else Var(n) for n in st_index
@@ -2607,12 +2367,7 @@ def split_reduce_term(
         p_indices = (*rows, p, *st_rest)
         p_spelled = tuple(spelled_s1.get(n, n) for n in p_indices)
         p_shape = (*row_shapes, parts, *(axis_shape[r] for r in st_rest))
-        new_temps.append(
-            (
-                pname,
-                ArrType(axes=p_shape, dtype=st_dtype, ragged=(False,) * len(p_shape)),
-            )
-        )
+        new_temps.append((pname, _dense_arr(p_shape, st_dtype)))
         for piece in _pieces(at_st_last):
             sid = _fresh(f"{pname}_store", taken)
             part_store_stmts.append(
@@ -2677,14 +2432,7 @@ def split_reduce_term(
         assert offset_part is not None
         m_dtype = term.array_types[offset_state.name].dtype
         merge_temp = _fresh(f"{offset_state.name}_merge", taken)
-        new_temps.append(
-            (
-                merge_temp,
-                ArrType(
-                    axes=row_shapes, dtype=m_dtype, ragged=(False,) * len(row_shapes)
-                ),
-            )
-        )
+        new_temps.append((merge_temp, _dense_arr(row_shapes, m_dtype)))
         m_part_at_p2 = _sub(offset_part, (*(Var(r) for r in rows_2), Var(p_2)))
         raw_max = Reduction(
             "max", (p_2,), merge_slice_dom, m_part_at_p2, "exact", outer=merge_rows_dom
@@ -2838,8 +2586,6 @@ def split_reduce_term(
         made.append((sid, made_by))
 
     # Preserve any empty-row output statements (e.g. decode when nk == 0) in
-    # Stage 2 using Stage 2's fresh output loops so Stage 1 and Stage 2 remain
-    # completely loop-disjoint.
     for eid in walk.empty:
         estmt = stmts_by_id[eid]
         if len(estmt.inames) == len(out_loops_2):
@@ -2979,20 +2725,10 @@ def split_reduce_term(
     return after, info, tuple(extra_kept)
 
 
-# }}}
-
-
-# {{{ the listing
-
-
 def _reduction_text(
     node: Reduction, spelled: Mapping[str, str], around: isl.Set | None
 ) -> str:
-    """``reduce_sum(term for j if ...)``: the sum and where its binder runs.
-
-    The conditions are those on the sum's own binders that the statement's
-    instance does not already say (isl's gist of the sum's domain).
-    """
+    """``reduce_sum(term for j if ...)``: the sum and where its binder runs."""
     word = {
         "sum": "reduce_sum",
         "max": "reduce_max",
@@ -3042,12 +2778,7 @@ def _expr_text(expr: Any, spelled: Mapping[str, str], around: isl.Set | None) ->
 
 
 def _hull(union: isl.Set) -> isl.Set:
-    """One set holding ``union``, with every bound the pieces share.
-
-    isl's polyhedral hull keeps each bound that holds for all pieces, as the
-    walk's ``t <= ...`` does; the simple hull keeps only the constraints the
-    pieces have in common and may drop it.
-    """
+    """One set holding ``union``, with every bound the pieces share."""
     if union.n_basic_set() <= 1:
         return union
     try:
@@ -3062,14 +2793,7 @@ def listing(
     title: str = "",
     roles: Mapping[str, str] | None = None,
 ) -> str:
-    """The term a schedule compiles, as loops and statements a reader can follow.
-
-    Each nest is a ``for`` over its loops, as the source names them, with
-    the set isl keeps; each statement says where in the nest it runs, when
-    that is less than the whole nest (its own conditions, then ``roles`` in
-    words), and which step made it (``made``). A statement stored in pieces,
-    as a row's first block is, is printed once.
-    """
+    """The term a schedule compiles, as loops and statements a reader can follow."""
     made = dict(made or {})
     roles = dict(roles or {})
     lines: list[str] = []
@@ -3133,9 +2857,6 @@ def listing(
     return "\n".join(lines)
 
 
-# {{{ the rows
-
-
 #: The kind of a derivation step's equality row.
 KIND = "derivation"
 
@@ -3145,13 +2866,7 @@ DECIDED = "derivation-decided"
 
 @dataclass(eq=False)
 class Step:
-    """One derivation step, as :class:`Derived` makes its rows.
-
-    ``kind`` is ``split``, ``running`` or ``offset``; ``words`` the
-    equality's statement; ``reason`` the library fact it rests on, by name;
-    ``decided`` the rows isl decides for it, each ``(statement, set)`` with
-    the set of instances that would refute it, empty when it holds.
-    """
+    """One derivation step, as :class:`Derived` makes its rows."""
 
     kind: str
     words: str
@@ -3161,12 +2876,10 @@ class Step:
     stmts: tuple[str, ...] = ()
     made: Mapping[str, str] = field(default_factory=dict)
     #: What the step's row is stated from for Lean: the blocks a split made,
-    #: the walk running made (and, for offset, the walk before it).
     blocks: Blocks | None = None
     walk: Walk | None = None
     walk_before: Walk | None = None
     #: The positions in ``decided`` of the rows the step's row stated for Lean
-    #: takes as given: it rests on them in the ledger, and names them.
     needs: tuple[int, ...] = ()
     #: Optional explicit ``(module, name)`` claim citations for this step.
     cited: tuple[str | tuple[str, str], ...] = ()
@@ -3175,15 +2888,7 @@ class Step:
 
 
 class Derived(Rows):
-    """The rows of one derivation step: its equality, what isl decides, and the run.
-
-    The equality ("over the reals, ...") is tested on drawn inputs of the
-    terms before and after the step on the interpreter, as a math step's
-    structural row is, and names the library fact it rests on; isl decides
-    the step's conditions; the states the step keeps have their facts, in
-    bounds, distinct writes and stored before read, decided by isl; and the
-    compiled schedule is compared with the native kernel.
-    """
+    """The rows of one derivation step: its equality, what isl decides, and the run."""
 
     def __init__(self, rewritten: Rewritten, step: Step, *args: Any) -> None:
         super().__init__(rewritten, *args)
@@ -3309,11 +3014,7 @@ class Derived(Rows):
         return (*rows, exactness, compared)
 
 
-# {{{ the rows, stated for Lean
-
-
 #: The library fact each derivation step's row applies, by ``(module, name)``;
-#: split's is Mathlib's own, Finset.sum_fiberwise_of_maps_to.
 CITED: dict[str, str | tuple[str, str]] = {
     "running": ("lanky.known", "running_sum_between"),
     "offset": ("lanky.known", "rescaled_running_sum_between"),
@@ -3323,12 +3024,7 @@ CITED: dict[str, str | tuple[str, str]] = {
 
 
 def cited_fact(kind: str | tuple[str, str]) -> Any:
-    """Resolve a cited library claim by step kind or ``(module, name)`` pair.
-
-    Uses lazy ``importlib.import_module`` so core stays one-way and never
-    eagerly imports :mod:`loopty.stdlib`. Returns ``None`` if the module or
-    claim is unavailable.
-    """
+    """Resolve a cited library claim by step kind or ``(module, name)`` pair."""
     import importlib
 
     if isinstance(kind, tuple) and len(kind) == 2:
@@ -3370,11 +3066,7 @@ def cited_facts_for(step: Any) -> tuple[Any, ...]:
 
 
 def _described_set(domain: isl.Set, what: str) -> isl.Set:
-    """``domain``, or a copy of it with isl's own text as its description.
-
-    The copy leaves the set the term holds as it was: only the row's
-    statement reads isl's text (:func:`loopty.description.described_by_isl`).
-    """
+    """``domain``, or a copy of it with isl's own text as its description."""
     from loopty.description import (
         Unstatable,
         describe,
@@ -3392,10 +3084,7 @@ def _described_set(domain: isl.Set, what: str) -> isl.Set:
 
 
 def _described_expr(expr: Any, what: str) -> Any:
-    """``expr`` with every sum over a set isl computed described.
-
-    See :func:`_described_set`.
-    """
+    """``expr`` with every sum over a set isl computed described."""
     if isinstance(expr, Reduction):
         return dataclasses.replace(
             expr,
@@ -3450,13 +3139,7 @@ def _predicate(domain: isl.Set, coords: Mapping[str, Any]) -> Any:
 def _store_equation(
     claim: Any, stmt: Stmt, term: Term, renames: Mapping[str, str]
 ) -> Any:
-    """The store equation of ``stmt``.
-
-    ``all(A[cell] == what stmt stores for loops if where stmt runs)``.
-
-    Each statement's cell is stored once and read after it is stored (the
-    step's decided rows), so the program's arrays satisfy it.
-    """
+    """The store equation of ``stmt``."""
     from lanky.prelude import Int
     from lanky.terms import Comparison, Forall
 
@@ -3481,13 +3164,7 @@ def _store_equation(
 def _merged_starts(
     claim: Any, term: Term, ids: Sequence[str], renames: Mapping[str, str]
 ) -> Any:
-    """The start pieces of a state, which store one value, as one equation.
-
-    The equation is over the pieces' union.
-
-    Two statements storing the same value over two sets say what one says
-    over their union, which is the cell before a row's first block.
-    """
+    """The start pieces of a state, which store one value, as one equation."""
     from lanky.terms import Forall
 
     from loopty.description import disjunction
@@ -3542,7 +3219,6 @@ def _cell_text(name: str, index: Sequence[str], t: str, at: str) -> str:
 U = "u'"
 
 #: The congruence that matches what the walk left with the sums over blocks:
-#: a sum against a sum over the same members, each member's term in turn.
 _MATCH_SUMS = (
     "repeat' (first | (with_reducible show Finset.sum _ _ = _; "
     "refine Finset.sum_congr ?_ (fun x' hx' => ?_); "
@@ -3910,23 +3586,7 @@ def _renamed_arrays(expr: Any, renames: Mapping[str, str]) -> Any:
 
 @dataclass(frozen=True, eq=False)
 class DerivedRewrite(RewriteTerm):
-    """A derivation step's equality as the claim of its row, for Lean.
-
-    One part per piece of the output's statement the step left: for every
-    instance of it (and, after ``running``, its row's first block), what it
-    stores after the step equals what it stored before, over the reals. The
-    hypotheses are the program's own store equations, each statement's
-    ``all(A[cell] == what it stores for its loops if where it runs)``, and,
-    for ``running`` and ``offset``, the library fact the row applies,
-    restated as proved (``running_sum_between``,
-    ``rescaled_running_sum_between``); ``split`` regroups by Mathlib's
-    ``Finset.sum_fiberwise_of_maps_to``. The step writes the part's script
-    (:attr:`lanky.obligations.Hints.script`): the fact applied once per
-    state, its premises the store equations at the row, and the blocks'
-    conditions matched by ``omega``. Nothing unfolds a recurrence. Lean
-    checks the script, so a wrong set from isl leaves the row unproved and
-    never proves it wrongly.
-    """
+    """A derivation step's equality as the claim of its row, for Lean."""
 
     rewritten: Any = None
     step: Any = None
@@ -3968,9 +3628,6 @@ class DerivedRewrite(RewriteTerm):
 
     def __str__(self) -> str:
         return self.label
-
-
-# }}}
 
 
 def _state_facts(
@@ -4017,6 +3674,3 @@ def _state_facts(
             pass
         out.append(fact)
     return out
-
-
-# }}}

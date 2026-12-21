@@ -1,22 +1,4 @@
-"""Verify cooperative work-group exchanges in Loopy's linearized launch order.
-
-An OpenCL work group can exchange values through one or more ``__local``
-scratchpad windows across multiple cooperative phases (including reductions
-that read from ``__local`` and 1D/2D/3D local work-group axes ``l.0``, ``l.1``,
-``l.2``).  This module verifies the exact linearized Loopy kernel passed to
-code generation:
-
-* Single launch with balanced sequential loop nesting and every instruction
-  scheduled.
-* Zero barrier divergence: every local barrier relied upon is an unpredicated
-  ``Barrier(synchronization_kind="local", mem_kind="local")`` with uniform
-  enclosing sequential loop bounds and full active local lanes around it.
-* Inter-instruction dependence separation: for every exchanged scratchpad
-  temporary (and any physical ``base_storage`` shared by aliased temporaries),
-  every write/read, read/write, and conflicting write/write pair is separated
-  both within their innermost shared sequential loop and across the wrap-around
-  of every enclosing sequential loop where the scratchpad is reused.
-"""
+"""Verify cooperative work-group exchanges in Loopy's linearized launch order."""
 
 from __future__ import annotations
 
@@ -248,12 +230,7 @@ def _verify_pair_barriers(
 
 
 def _verify_order(items, loops, writer, reader):
-    """Verify two-phase launch order with explicit serial loop nest ``loops``.
-
-    Retained for direct unit tests of two-phase barrier rejection; checks the
-    same launch-structure, intra-iteration, and loop-reuse fence invariants as
-    the general multi-phase verifier.
-    """
+    """Verify two-phase launch order with explicit serial loop nest ``loops``."""
     insn_positions, raw_barriers = _parse_linearization(items)
     expected_loops = tuple(loops)
     w_sites = insn_positions.get(writer, [])
@@ -343,11 +320,6 @@ def _has_cross_statement_waw(schedule: Schedule, array: str) -> bool:
     )
 
 
-def checked_exchange(schedule: Schedule, arrays: str | Sequence[str]):
-    """Return the verified linearization for execution, or refuse the mapping."""
-    return _bind_exchange(schedule, arrays).unit
-
-
 def _bind_exchange(
     schedule: Schedule, arrays: str | Sequence[str]
 ) -> _CheckedExchange:
@@ -365,12 +337,7 @@ def verify_local_barriers(
     arrays: Sequence[str] = (),
     local_temps: Sequence[str] = (),
 ) -> _CheckedExchange:
-    """Verify uniform barriers and race-free ``__local`` reuse for a schedule.
-
-    Covers both contracted scratchpad windows (``arrays``) and internal
-    ``__local`` buffers created by :meth:`Schedule.parallel_reduce`
-    (``local_temps``), plus any aliased ``base_storage`` groups.
-    """
+    """Verify uniform barriers and race-free ``__local`` reuse for a schedule."""
     from loopy.isl_helpers import static_max_of_pw_aff
 
     from loopty.hoist import hoist_invariants

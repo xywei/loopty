@@ -1,30 +1,4 @@
-"""A kernel's term evaluated in high precision: the reference a search measures against.
-
-The term interpreter (:mod:`loopty.interpret`) runs a term with numpy's
-arithmetic, which is what the native run does. Here the same walk runs with
-mpmath numbers: every binary64 input converted exactly to an ``mpf``, every
-operation and every function computed by mpmath at the working precision,
-and every array the term writes, its own temporaries included, held as
-``mpf`` values. The result is what the math as written computes, to the
-precision asked, on the inputs given.
-
-*How precise.* As Herbie's Rival does, the whole term is evaluated at two
-precisions, 128 and 256 bits, and a cell is accepted where the two agree to
-``2**-100`` relative (or are both zero). The cells that do not are evaluated
-again at 512 and then 1024 bits, each time against the previous precision;
-a cell still unstable is excluded from the comparison and counted
-(:attr:`Reference.unstable`).
-
-*What is not mpmath.* ``loopty.math``'s ``expm1``, ``log1p`` and Bessel
-functions are mpmath's. A call of a function mpmath has no counterpart for
-(a ``@library`` function of the caller's, say) is computed by its binary64
-function, its argument rounded to binary64, and the reference says so
-(:attr:`Reference.binary64`).
-
-The integer arithmetic of the term (loop variables, subscripts, index
-arrays) is the interpreter's, unchanged; only floating and complex values are
-lifted.
-"""
+"""A kernel's term evaluated in high precision: the reference a search measures ag..."""
 
 from __future__ import annotations
 
@@ -43,7 +17,6 @@ __all__ = ["PRECISIONS", "Reference", "reference", "relative_errors"]
 PRECISIONS = (128, 256, 512, 1024)
 
 #: Two evaluations of a cell agree when they differ by no more than this,
-#: relative to the more precise one.
 AGREEMENT_BITS = 100
 
 
@@ -98,14 +71,7 @@ def _lifted(value: Any) -> Any:
 
 
 class _Cells:
-    """An array the reference writes: its cells as mpmath numbers.
-
-    The interpreter reads and writes an array by ``array[key]``; this keeps
-    what is written, as it is, and reads what is not from the array it was
-    given, lifted. An array over a box is held so, and one over a domain,
-    ``Where[...]``, too: its values are then its points', in the domain's
-    order, as a compiled run returns it (:meth:`loopty.arr.Arr.cells`).
-    """
+    """An array the reference writes: its cells as mpmath numbers."""
 
     domain = None
 
@@ -253,14 +219,7 @@ class _Lifted(_Run):
 
 @dataclass
 class Reference:
-    """What a term computes in high precision, cell by cell.
-
-    ``values`` maps each array the term writes to an object array of mpmath
-    numbers; ``stable`` to a boolean array of the cells whose last two
-    precisions agreed; ``precision`` to the bits each cell was accepted at
-    (``0`` for an unstable one). ``binary64`` names the calls computed in
-    binary64, which make the reference no better than that where they are.
-    """
+    """What a term computes in high precision, cell by cell."""
 
     values: dict[str, np.ndarray]
     stable: dict[str, np.ndarray]
@@ -300,12 +259,7 @@ def reference(
     agreement: int = AGREEMENT_BITS,
     limit: int | None = 2_000_000,
 ) -> Reference:
-    """What ``term`` computes on ``arguments``, in precision that has settled.
-
-    ``arguments`` are the kernel's, as the native run takes them; each
-    evaluation runs on copies. ``limit`` bounds each evaluation's work as
-    :func:`loopy.interpret.interpret` does.
-    """
+    """What ``term`` computes on ``arguments``, in precision that has settled."""
     mpmath = _mpmath()
     runs: list[dict[str, np.ndarray]] = []
     calls: set[str] = set()
@@ -360,15 +314,7 @@ def reference(
 
 
 def relative_errors(got: Any, ref: Reference, name: str) -> dict[str, Any]:
-    """How far the binary64 ``got`` is from the reference, cell by cell.
-
-    Per stable cell ``|got - ref| / max(|ref|, 1e-3 * scale)``, ``scale``
-    being the largest ``|ref|`` of the array, so that a cell near zero is
-    measured against the array's scale and not against itself; and the bits
-    of error, ``log2(1 + ulps)``, the ulps of ``ref`` rounded to binary64
-    between it and ``got``. Returns the largest error, its 99th percentile,
-    the mean bits, and the count of cells compared and excluded.
-    """
+    """How far the binary64 ``got`` is from the reference, cell by cell."""
     mpmath = _mpmath()
     want = ref.values[name]
     mask = ref.stable[name]

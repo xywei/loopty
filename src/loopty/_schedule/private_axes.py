@@ -1,24 +1,4 @@
-"""Unified private-axis shrinking pass for ``AddressSpace.PRIVATE`` temporaries.
-
-Combines what used to be two separate walks/rewrites in ``schedule.py``
-(``_collapse_private_hw_axes`` and ``_shrink_private_local_axes``) into ONE
-cohesive pass (:func:`shrink_private_axes`):
-
-1. **Work-item-constant hardware-axis collapse**: Every iname tagged with
-   ``LocalInameTag`` or ``GroupInameTag`` is constant within one work item.
-   When every access along a ``PRIVATE`` temporary axis uses the same
-   work-item-constant expression, that axis touches only one cell per thread
-   and collapses to index ``0`` with extent ``1``.
-2. **Bijective per-thread local-axis projection**: When every access along a
-   ``PRIVATE`` temporary axis slices by a local work-item axis (e.g.,
-   ``R_r * lid(1) + r`` or ``wg_x * c + lid(0)``, optionally modulo a tile
-   size), that axis shrinks to the per-thread slice extent ``R_r`` and drops
-   the dead ``wg_size`` register multiplier.
-
-Both legacy helper names (:func:`_collapse_private_hw_axes` and
-:func:`_shrink_private_local_axes`) remain available as thin wrappers over
-:func:`shrink_private_axes`.
-"""
+"""Unified private-axis shrinking pass for ``AddressSpace.PRIVATE`` temporaries."""
 
 from __future__ import annotations
 
@@ -82,16 +62,7 @@ def _linear_terms(expr: Any) -> tuple[dict[str, int], int] | None:
 
 
 def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
-    """Shrink dead hardware/local axes of ``AddressSpace.PRIVATE`` temporaries.
-
-    Parameters
-    ----------
-    kernel:
-        Loopy translation unit (returned unchanged if ``None``).
-    mode:
-        ``"both"`` (default — single unified pass), ``"hw"`` (work-item-constant
-        collapse only), or ``"local"`` (bijective local-axis projection only).
-    """
+    """Shrink dead hardware/local axes of ``AddressSpace.PRIVATE`` temporaries."""
     if kernel is None:
         return None
     if mode not in ("both", "hw", "local"):

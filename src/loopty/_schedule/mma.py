@@ -28,17 +28,7 @@ def apply_mma_tile(
     warps: int | None = None,
     stages: int = 2,
 ) -> Any:
-    """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores.
-
-    Supports three Tensor-Core lowering levels:
-
-    * ``"wmma"`` (default): Warp-level ``nvcuda::wmma`` (``16x16x16`` FP16/BF16,
-      ``8x8x4`` FP64).
-    * ``"mma_sync"``: Multi-warp PTX ``mma.sync.aligned`` (``m16n8k16``
-      FP16/BF16 or ``m8n8k4`` FP64 on ``sm_80+``).
-    * ``"wgmma"``: Hopper ``sm_90a`` warpgroup ``wgmma.mma_async.sync.aligned``
-      (``m64n64k16`` FP16/BF16 with verified ``mbarrier`` circular ring).
-    """
+    """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores."""
     from loopty._schedule.helpers import IllegalCast, _call_text, _called_at
     from loopty.cuda.wmma import (
         WMMA_DEFAULT_SHAPE,
@@ -650,6 +640,7 @@ def apply_mma_tile(
         rests_on=schedule._assumption_ids,
         about=out_array,
     )
+    schedule._ensure_buildable()
     other = schedule._clone()
     other._kernel = draft.kernel
     other._code = draft.kernel
@@ -657,6 +648,7 @@ def apply_mma_tile(
     other._wmma_specs = (*schedule.__dict__.get("_wmma_specs", ()), spec)
     other._history = (*schedule._history, text)
     other._steps = (*schedule._steps, recipe)
+    other._step_texts = (*schedule._step_texts, schedule._call_text_cached(recipe))
     other._steps_at = (*schedule._steps_at, _called_at())
     exact_fact = schedule._fact(
         "exactness",

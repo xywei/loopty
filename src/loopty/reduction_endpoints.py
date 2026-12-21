@@ -154,14 +154,7 @@ def _body_axis(
 def inspect_reductions(
     original: Any, realized: Any, ids: Mapping[str, str], summed: Mapping[str, Any]
 ) -> ReductionEndpoints:
-    """Inspect original assignments, their retained writers and actual body loads.
-
-    A result writer must still perform its original store on a singleton local
-    axis. For a body load we support a direct one-axis sum of a subscript. Every
-    generated ancestor that reads its array must use the same subscript on the
-    reduction's local loop, with the same predicates and hardware base. The
-    two endpoint descriptions are independent.
-    """
+    """Inspect original assignments, their retained writers and actual body loads."""
     endpoints = ReductionEndpoints()
     ancestors = realized.recursive_insn_dep_map()
     for stmt, insn_id in ids.items():

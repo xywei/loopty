@@ -1,8 +1,4 @@
-"""Implement a scalar expression by a declared target function.
-
-Only the structural match is decidable here. The target's agreement with
-the reference stays visible as an assumption, even after a successful run.
-"""
+"""Implement a scalar expression by a declared target function."""
 
 from __future__ import annotations
 

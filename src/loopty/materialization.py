@@ -1,10 +1,4 @@
-"""Compare the selected logical values of sequential materialized windows.
-
-Each map is an observation of a candidate's actual operations. Domains are
-producer or consumer instances, times are lexicographic sequential timestamps.
-The checker chooses the last physical write itself; a backend does not supply
-a producer selection to trust.
-"""
+"""Compare the selected logical values of sequential materialized windows."""
 
 from __future__ import annotations
 
@@ -151,15 +145,7 @@ def check_window_values(
 
 
 def compare_sequential_window(checkpoint, candidate, storage_name):
-    """Check ordinary Burgers-style window reads on actual lowered instructions.
-
-    The source writer must store the logical coordinate that it reads from one
-    input. Its candidate's value accesses then identify that writer's logical
-    coordinate, independently of its output address. Source and candidate have
-    one producer and one consumer in a common loop; at each point the producer
-    precedes the consumer. Execution order and target-level floating-point effects
-    are separate from this address comparison.
-    """
+    """Check ordinary Burgers-style window reads on actual lowered instructions."""
     source = checkpoint.request.kernel.default_entrypoint
     actual = candidate.default_entrypoint
     logical = checkpoint.request.array

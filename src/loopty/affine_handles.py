@@ -121,8 +121,6 @@ def _piece(schedule, coordinates, text):
     if sizes != set(params):
         raise ValueError(f"{text}: unknown size in a coordinate")
     # Neutral names allow a new coordinate to keep an old name and a size to
-    # be named a0 or an isl keyword. The independent description names sizes
-    # by their original variables and retains the equations the author gave.
     a, b = _fresh_stem("a", sizes), _fresh_stem("b", sizes)
     inames = [f"{a}{n}" for n in range(len(inputs))]
     onames = [f"{b}{n}" for n in range(len(outputs))]

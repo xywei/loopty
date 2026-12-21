@@ -1,55 +1,4 @@
-"""Builds kept across processes: what a schedule starts from, by its term's content.
-
-``Schedule(k)`` traces ``k``, lowers the term to a loopy kernel, finds its
-dependences and cross-checks them with :mod:`loopty.flow`. All but the trace
-is a function of the term, the target, the layouts and the code that
-computes them, and it is most of a build: seconds for a kernel of a few
-hundred operations, paid again in every process. The build cache keeps it on
-disk, under a digest of
-
-* the term's content, every field of every part of it (:func:`digest`);
-* the target and the layouts the schedule is built with, and the loopy
-  target the name makes in this process, by its class and the fields loopy
-  compares it by (``"opencl"`` is checked, not run, where pyopencl is not
-  installed);
-* the ``@library`` functions registered, with their symbols, includes and
-  source text;
-* the code a build runs: the source files of loopty, lanky, loopy, pymbolic
-  and pytools, read where they were imported from, since a checkout installs
-  loopty and lanky from their sources and a project may pin loopy's main
-  branch, whose version names no commit; numpy and islpy by version where
-  they were installed from a package index, and by their files otherwise;
-  and Python's version, the platform and the machine,
-
-so that a schedule of the same term, in any process, reads its lowering,
-dependences and cross-check back instead of computing them. The trace, the
-steps after it, code generation and the compiler are not kept here: the
-steps are checked again at every build, and loopy keeps the code it
-generates in its own cache. :attr:`loopty.schedule.Schedule.cached` says
-whether a schedule's start was read back.
-
-A term holding something the digest does not understand (an object with no
-fields it can read, a function with a closure) is built as before and not
-kept. So is one whose parts do not pickle. An entry that cannot be read back
-is built again and written over. A process in which one of those source
-files changes on disk after loopty was imported (an edit, a pull, an
-autoreload) builds without the cache from then on: the code it runs may no
-longer be the code the digest read.
-
-Where: the directory ``LOOPTY_BUILD_CACHE`` names; unset or empty,
-``loopty/builds`` under ``$XDG_CACHE_HOME`` (``~/.cache`` by default).
-``LOOPTY_BUILD_CACHE=off`` turns the cache off. Entries are written to a
-temporary file and renamed into place, so a user's processes may share the
-directory: a reader sees a whole entry or none.
-
-An entry is a pickle, and reading a pickle runs the code it names, so the
-cache must be its user's alone. loopty makes the directory, where it creates
-it, readable and writable by its owner alone. It reads and writes only a
-directory that its user owns and no other user may write, and says so once
-where it leaves one alone (:class:`UnsafeBuildCache`); an entry that is not
-the user's alone is built again and written over. Nothing is removed from
-the directory but by :func:`clear`, which empties it.
-"""
+"""Builds kept across processes: what a schedule starts from, by its term's content."""
 
 from __future__ import annotations
 
@@ -60,6 +9,7 @@ import os
 import pickle
 import sys
 import tempfile
+import time
 import types
 import warnings
 from collections.abc import Mapping
@@ -76,13 +26,7 @@ _FORMAT = 1
 
 
 class UnsafeBuildCache(UserWarning):
-    """The build cache's directory is not its user's alone, so loopty leaves it.
-
-    An entry is a pickle, and reading one runs the code it names. loopty
-    reads and writes only a directory that its user owns and no other user
-    may write; otherwise it builds without the cache, and says so once per
-    directory.
-    """
+    """The build cache's directory is not its user's alone, so loopty leaves it."""
 
 
 def location() -> Path | None:
@@ -97,10 +41,7 @@ def location() -> Path | None:
 
 
 def clear() -> int:
-    """Remove every kept build; return how many there were.
-
-    What a writer stopped midway left (a ``.part`` file) goes too.
-    """
+    """Remove every kept build; return how many there were."""
     where = location()
     if where is None or not where.is_dir():
         return 0
@@ -109,6 +50,7 @@ def clear() -> int:
         removed += _removed(entry)
     for left in where.glob(".*.part"):
         _removed(left)
+    _MEMORY_CACHE.clear()
     return removed
 
 
@@ -121,22 +63,12 @@ def _removed(path: Path) -> bool:
     return True
 
 
-# {{{ the digest of a term
-
-
 class _Unknown(Exception):
     """An object the digest cannot read for its content."""
 
 
 def digest(*parts: Any) -> str | None:
-    """A digest of ``parts``' content, the same in every process; or ``None``.
-
-    Every field of a dataclass, every item of a tuple, list or dict (in its
-    order), every member of a set (in no order), an isl object's text, an
-    array's dtype, shape and bytes, a function's module, name, code and
-    defaults; and which of these are one object, reached twice. ``None``
-    where a part holds anything else.
-    """
+    """A digest of ``parts``' content, the same in every process; or ``None``."""
     try:
         return _stream(parts).hex()
     except _Unknown:
@@ -147,12 +79,7 @@ _ATOMS = (bool, int, float, complex, str, bytes)
 
 
 def _stream(root: Any) -> bytes:
-    """The digest of ``root``, read depth first, an object met again by its number.
-
-    Each object is written as its type and what it holds, or, met again, as
-    the number it was first met at, so that two graphs of one digest are
-    alike to the object: :func:`_parts` lists them alike.
-    """
+    """The digest of ``root``, read depth first, an object met again by its number."""
     h = hashlib.blake2b(digest_size=24)
     seen: dict[int, int] = {}
     kept: list[Any] = []
@@ -180,10 +107,21 @@ def _stream(root: Any) -> bytes:
     return h.digest()
 
 
+_ISL_MOD: Any = None
+_NP_MOD: Any = None
+
+
 def _read(obj: Any) -> tuple[tuple[Any, ...], list[Any]]:
     """What ``obj`` is, in words, and the objects it holds, in their order."""
-    import islpy as isl
-    import numpy as np
+    global _ISL_MOD, _NP_MOD
+    if _ISL_MOD is None:
+        import islpy as isl
+        import numpy as np
+
+        _ISL_MOD = isl
+        _NP_MOD = np
+    isl = _ISL_MOD
+    np = _NP_MOD
 
     kind = type(obj)
     name = f"{kind.__module__}.{kind.__qualname__}"
@@ -228,13 +166,7 @@ def _read(obj: Any) -> tuple[tuple[Any, ...], list[Any]]:
 
 
 def _code(code: types.CodeType) -> bytes:
-    """A digest of a function's code: its signature, bytecode, constants and names.
-
-    The signature is the count of each kind of argument, the flags (``*args``,
-    ``**kwargs``, a generator) and the names of the arguments and locals. The
-    globals the code reads are not read: a function that reads a global the
-    term does not hold is not told apart from one that reads another value.
-    """
+    """A digest of a function's code: its signature, bytecode, constants and names."""
     h = hashlib.blake2b(digest_size=24)
     signature = (
         code.co_argcount,
@@ -254,51 +186,43 @@ def _code(code: types.CodeType) -> bytes:
     return h.digest()
 
 
-# }}}
-
-
-# {{{ what a key is made of
-
-
 #: The packages a build runs, by import name, kept by the digest of their
-#: source files.
 _BY_SOURCE = ("loopty", "lanky", "loopy", "pymbolic", "pytools")
 
 #: The compiled packages a build runs, kept by version where they were
-#: installed from a package index, and by their files otherwise.
 _BY_VERSION = ("numpy", "islpy")
 
 #: The code read once per process (:func:`_read_code`): ``versions``, the
-#: key's part; ``files``, each file read with its size and time; and
-#: ``current``, whether none had changed since loopty was imported.
 _CODE: dict[str, Any] = {}
+_STAT_TTL = 5.0
+_MEMORY_CACHE: dict[tuple[Path, str], tuple[tuple[int, int], Any, dict[str, Any]]] = {}
+_TERM_DIGEST_CACHE: dict[int, tuple[Any, bytes | None]] = {}
 
 
 def _versions() -> tuple[Any, ...] | None:
-    """The code a build runs, as a key holds it; ``None`` where it is not the code read.
-
-    Read once per process (:func:`_read_code`) and asked again at every key:
-    ``None`` where a file read had changed since loopty was imported, or has
-    changed since it was read, for then the code this process runs is not
-    the code the digest read.
-    """
+    """Return the process code digest tuple, or ``None`` if sources changed."""
+    now = time.monotonic()
     if not _CODE:
         _CODE.update(_read_code())
+        _CODE["checked_files"] = _CODE["files"]
+        _CODE["checked_at"] = now
     if not _CODE["current"]:
         return None
-    if any(_signature(path) != kept for path, kept in _CODE["files"]):
+    files = _CODE["files"]
+    if (
+        _CODE.get("checked_files") is files
+        and (now - _CODE.get("checked_at", 0.0)) < _STAT_TTL
+    ):
+        return _CODE["versions"]
+    if any(_signature(path) != kept for path, kept in files):
         return None
+    _CODE["checked_files"] = files
+    _CODE["checked_at"] = now
     return _CODE["versions"]
 
 
 def _read_code() -> dict[str, Any]:
-    """Python, the platform, the machine, and each package's code.
-
-    The packages of :data:`_BY_SOURCE` by the digest of their ``.py`` files,
-    and those of :data:`_BY_VERSION` by version, or by the digest of their
-    files where they did not come from a package index (:func:`_released`).
-    Each file is read where its package was imported from.
-    """
+    """Python, the platform, the machine, and each package's code."""
     import importlib
     import platform
     from importlib.machinery import EXTENSION_SUFFIXES
@@ -339,11 +263,7 @@ def _read_code() -> dict[str, Any]:
 
 
 def _files(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
-    """The files under ``root`` whose names end in ``suffixes``, in a fixed order.
-
-    Hidden directories (a ``.lake``, a ``.git``) and ``__pycache__`` are not
-    walked.
-    """
+    """The files under ``root`` whose names end in ``suffixes``, in a fixed order."""
     found: list[Path] = []
     for directory, inner, names in os.walk(root):
         inner[:] = [d for d in inner if not d.startswith(".") and d != "__pycache__"]
@@ -361,12 +281,7 @@ def _signature(path: Path) -> tuple[int, int] | None:
 
 
 def _released(name: str, root: Path) -> str | None:
-    """The version of ``name`` where it came from a package index; else ``None``.
-
-    That is: its distribution has no ``direct_url.json`` (which an install
-    from a directory, a checkout or a repository has) and the module was
-    imported from where the distribution put it.
-    """
+    """The version of ``name`` where it came from a package index; else ``None``."""
     from importlib import metadata
 
     try:
@@ -403,34 +318,53 @@ def _library() -> tuple[Any, ...]:
     )
 
 
-def key(term: Any, target: str, layouts: Mapping[str, Any]) -> str | None:
-    """The key a schedule's start from ``term`` is kept under, or ``None``.
+def _term_digest_bytes(term: Any) -> bytes | None:
+    """Cached ``_stream(term)`` keyed by object identity for frozen dataclasses."""
+    frozen = getattr(getattr(type(term), "__dataclass_params__", None), "frozen", False)
+    if not frozen:
+        try:
+            return _stream(term)
+        except _Unknown:
+            return None
+    tid = id(term)
+    hit = _TERM_DIGEST_CACHE.get(tid)
+    if hit is not None and hit[0] is term:
+        return hit[1]
+    try:
+        raw = _stream(term)
+    except _Unknown:
+        raw = None
+    if len(_TERM_DIGEST_CACHE) >= 256:
+        _TERM_DIGEST_CACHE.clear()
+    _TERM_DIGEST_CACHE[tid] = (term, raw)
+    return raw
 
-    ``None`` with the cache off, where :func:`digest` cannot read the term
-    or the layouts, and where this process's code is not the code read
-    (:func:`_versions`).
-    """
+
+def key(term: Any, target: str, layouts: Mapping[str, Any]) -> str | None:
+    """The key a schedule's start from ``term`` is kept under, or ``None``."""
     if location() is None:
         return None
     try:
         versions = _versions()
         if versions is None:
             return None
+        v_digest = _CODE.get("versions_digest")
+        if v_digest is None or _CODE.get("versions_digest_src") is not versions:
+            v_digest = _stream(versions)
+            _CODE["versions_digest"] = v_digest
+            _CODE["versions_digest_src"] = versions
+        t_digest = _term_digest_bytes(term)
+        if t_digest is None:
+            return None
         library = _library()
         loopy_target = _target(target)
-        return digest(term, target, loopy_target, dict(layouts), library, versions)
+        return digest(t_digest, target, loopy_target, dict(layouts), library, v_digest)
     except Exception:  # noqa: BLE001 - a build the key cannot name is not kept
         return None
 
 
 def _target(target: str) -> tuple[Any, ...]:
-    """The loopy target a lowering for ``target`` is made with, as loopy compares it.
-
-    Its class and the fields loopy hashes it by. The name alone does not
-    say it: ``"opencl"`` is checked and not run where pyopencl is not
-    installed (:func:`loopty.lower.target_for`), and a lowering read back
-    keeps the target it was made with.
-    """
+    """The loopy target a lowering for ``target`` is made with, as loopy compares it."""
     from loopty import lower
 
     made = lower.target_for(target)
@@ -441,21 +375,8 @@ def _target(target: str) -> tuple[Any, ...]:
     )
 
 
-# }}}
-
-
-# {{{ reading and writing an entry
-
-
 def _parts(term: Any) -> list[Any]:
-    """The term's parts, in an order its content fixes, that an entry refers to.
-
-    Every object reached through a dataclass's fields, a tuple's, a list's
-    or a dict's items, from the term down, but none inside a set, whose
-    order no content fixes. Two terms of one digest list their parts alike,
-    so an entry written beside one is read beside the other with each
-    reference to a part of the term made to the reading process's own.
-    """
+    """The term's parts, in an order its content fixes, that an entry refers to."""
     found: list[Any] = []
     seen: set[int] = set()
     pending = [term]
@@ -500,19 +421,27 @@ class _Reader(pickle.Unpickler):
 
 
 def read(entry: str, term: Any) -> dict[str, Any] | None:
-    """The values kept under ``entry``, with the term's parts its own; or ``None``.
-
-    Read only from a directory that is the user's alone (:func:`_alone`),
-    and only an entry alike: one that is not is built again and written
-    over.
-    """
+    """The values kept under ``entry``, with the term's parts its own; or ``None``."""
     where = _alone(location())
     if where is None:
         return None
     path = where / f"{entry}.pickle"
+    mem = _MEMORY_CACHE.get((where, entry))
+    if mem is not None and mem[1] is term:
+        try:
+            st = os.stat(path)
+        except OSError:
+            _MEMORY_CACHE.pop((where, entry), None)
+        else:
+            if _not_alone(st) is not None:
+                return None
+            if (st.st_size, st.st_mtime_ns) == mem[0]:
+                return mem[2]
+            _MEMORY_CACHE.pop((where, entry), None)
     try:
         with path.open("rb") as file:
-            if _not_alone(os.fstat(file.fileno())) is not None:
+            st = os.fstat(file.fileno())
+            if _not_alone(st) is not None:
                 return None
             header = pickle.load(file)
             if header != ("loopty build", _FORMAT, entry):
@@ -522,16 +451,16 @@ def read(entry: str, term: Any) -> dict[str, Any] | None:
         return None
     except Exception:  # noqa: BLE001 - an entry not read back is built again
         return None
-    return values if isinstance(values, dict) else None
+    if not isinstance(values, dict):
+        return None
+    if len(_MEMORY_CACHE) >= 256:
+        _MEMORY_CACHE.clear()
+    _MEMORY_CACHE[(where, entry)] = ((st.st_size, st.st_mtime_ns), term, values)
+    return values
 
 
 def write(entry: str, term: Any, values: dict[str, Any]) -> bool:
-    """Keep ``values`` under ``entry``; whether they were kept.
-
-    Written to a temporary file in the directory and renamed into place,
-    and only in a directory that is the user's alone (:func:`_alone`).
-    Values that do not pickle are not kept.
-    """
+    """Keep ``values`` under ``entry``; whether they were kept."""
     where = location()
     if where is None:
         return False
@@ -552,7 +481,15 @@ def write(entry: str, term: Any, values: dict[str, Any]) -> bool:
         with os.fdopen(handle, "wb") as file:
             pickle.dump(("loopty build", _FORMAT, entry), file)
             _Writer(file, _parts(term)).dump(values)
-        os.replace(temporary, where / f"{entry}.pickle")
+        dest = where / f"{entry}.pickle"
+        os.replace(temporary, dest)
+        try:
+            st = os.stat(dest)
+            if len(_MEMORY_CACHE) >= 256:
+                _MEMORY_CACHE.clear()
+            _MEMORY_CACHE[(where, entry)] = ((st.st_size, st.st_mtime_ns), term, values)
+        except OSError:
+            pass
     except Exception:  # noqa: BLE001 - a build that does not pickle is not kept
         try:
             os.unlink(temporary)
@@ -563,11 +500,7 @@ def write(entry: str, term: Any, values: dict[str, Any]) -> bool:
 
 
 def _alone(where: Path | None) -> Path | None:
-    """``where`` where it is a directory that is the user's alone; else ``None``.
-
-    The user's alone: the user owns it and no other user may write to it.
-    A directory that is not is said once (:func:`_unsafe`).
-    """
+    """``where`` where it is a directory that is the user's alone; else ``None``."""
     if where is None:
         return None
     try:
@@ -582,10 +515,7 @@ def _alone(where: Path | None) -> Path | None:
 
 
 def _not_alone(status: os.stat_result) -> str | None:
-    """Why a file or a directory is not its user's alone, or ``None`` where it is.
-
-    Where the system has no POSIX owner (Windows), its own access rules hold.
-    """
+    """Why a file or a directory is not its user's alone, or ``None`` where it is."""
     getuid = getattr(os, "getuid", None)
     if getuid is None:
         return None
@@ -614,6 +544,3 @@ def _unsafe(where: Path, what: str) -> None:
         UnsafeBuildCache,
         stacklevel=2,
     )
-
-
-# }}}

@@ -1,8 +1,4 @@
-"""Translate concrete-shape array expressions to inspectable Loopty programs.
-
-An array function takes its namespace as a first argument and runs eagerly with
-NumPy. Pass it to :func:`program_source` to trace the same function with pytato.
-"""
+"""Translate concrete-shape array expressions to inspectable Loopty programs."""
 
 from __future__ import annotations
 
@@ -21,8 +17,6 @@ from loopty.library import refuse_in_array_function
 from loopty.math import _PUBLIC_NAME, FUNCTIONS
 
 # Integer repeated multiplication (ipow) has no NumPy namespace equivalent, and
-# neither have the C library's erf and erfc, which an array function reaches
-# through scipy rather than numpy.
 _MATH = {
     _PUBLIC_NAME.get(name, name)
     for name in FUNCTIONS
@@ -314,13 +308,7 @@ def _trace_function(function, namespace, inputs, array_type):
 
 
 def program_source(function, /, **examples):
-    """Generate Python defining a checked program with one output named result.
-
-    Array arguments specialize the shapes and dtypes. Inputs and the result are
-    distinct buffers. A scalar input or result is passed as a length-one array.
-    Each shared pytato node is materialized once, including intermediate dtype
-    conversions. The source can be saved and used with the ordinary Loopty CLI.
-    """
+    """Generate Python defining a checked program with one output named result."""
     import pytato as pt
     from pytato.array import (
         AdvancedIndexInContiguousAxes,

@@ -1,27 +1,4 @@
-"""Shared exactness-driven fast-math policy, preambles, flags, and ledger facts.
-
-This module sits in core :mod:`loopty` with zero top-level imports of
-``loopy``, ``islpy``, ``pyopencl``, or ``lanky`` so importing :mod:`loopty`
-stays lazy.
-
-Provides:
-- :class:`MathPolicy`: immutable floating-point policy derived from a
-  schedule's or kernel's exactness class (``"exact"``, ``"reassoc"``, or
-  ``"approx"``).
-- :func:`math_policy_for`: derive a :class:`MathPolicy` from a
-  :class:`~loopty.schedule.Schedule`, :class:`~loopty.kernel.Kernel`,
-  :class:`~loopty.term.Term`, or exactness name.
-- :func:`c_compiler_flags`: target-appropriate C/Wasm compiler flags
-  preserving ``INFINITY``/``NaN`` semantics for ``reduce_max`` and online
-  softmax.
-- :func:`fp_contract_pragma` / :func:`opencl_fp_pragma`: source-level
-  floating-point contraction pragmas for C, Wasm, and OpenCL.
-- :func:`freestanding_math_preamble`: branchless, vectorizable,
-  ``INFINITY``-safe C/Wasm/OpenCL math helpers (``expf``, ``tanhf``,
-  ``rsqrtf``, ``sigmoidf``, ``siluf``) emitted strictly on demand.
-- :func:`fast_math_facts`: lanky ledger facts documenting the active math
-  policy and ULP bounds transparently.
-"""
+"""Shared exactness-driven fast-math policy, preambles, flags, and ledger facts."""
 
 from __future__ import annotations
 
@@ -251,23 +228,7 @@ def math_policy_for(
     target: str | None = None,
     exactness: str | None = None,
 ) -> MathPolicy:
-    """Derive a :class:`MathPolicy` from a Schedule, Kernel, Term, or exactness str.
-
-    Parameters
-    ----------
-    source:
-        A :class:`~loopty.schedule.Schedule`, :class:`~loopty.kernel.Kernel`,
-        :class:`~loopty.term.Term`, :class:`MathPolicy`, or an exactness string
-        (``"exact"``, ``"reassoc"``, or ``"approx"``).
-    target:
-        Optional backend target override (``"c"``, ``"c-source"``, ``"wasm"``,
-        ``"opencl"``, ``"cuda"``). Defaults to ``source.target`` when available,
-        otherwise ``"c"``.
-    exactness:
-        Optional exactness override. Tightening (e.g. ``"approx"`` -> ``"reassoc"``
-        or ``"exact"``) is always permitted; weakening an ``"exact"`` kernel/schedule
-        raises :class:`ValueError`.
-    """
+    """Derive a :class:`MathPolicy` from a Schedule, Kernel, Term, or exactness str."""
     if isinstance(source, MathPolicy):
         eff_target = target or source.target
         if exactness is None:
@@ -324,13 +285,7 @@ def math_policy_for(
 
 
 def c_compiler_flags(policy: MathPolicy) -> tuple[str, ...]:
-    """Return C/Wasm compiler math flags corresponding to ``policy``.
-
-    - ``"exact"``: ``("-fno-fast-math", "-ffp-contract=off")``
-    - ``"reassoc"``: ``("-ffp-contract=fast",)``
-    - ``"approx"``: ``("-ffast-math", "-fno-finite-math-only")``
-      (preserving ``INFINITY`` and ``NaN`` for ``reduce_max`` / online softmax)
-    """
+    """Return C/Wasm compiler math flags corresponding to ``policy``."""
     if policy.exactness == "exact" or not policy.allow_fma:
         return ("-fno-fast-math", "-ffp-contract=off")
     if policy.exactness == "reassoc" or not policy.fast_transcendentals:
@@ -389,83 +344,42 @@ def _resolve_used_ops(used_ops: Collection[str]) -> list[str]:
     return ordered
 
 
-def _render_c_wasm_helper(op: str, prefix: str) -> str:
+def _render_helper(op: str, prefix: str, *, opencl: bool = False) -> str:
     p = prefix
     if op == "expf":
-        return (
-            f"static inline float {p}expf(float x) {{\n"
-            "  float xc = x < -87.336545f ? -87.336545f :\n"
-            "             (x > 88.722839f ? 88.722839f : x);\n"
-            "  float kf = __builtin_rintf(xc * 1.4426950408889634f);\n"
-            "  int32_t k = (int32_t)kf;\n"
-            "  float r = (xc - kf * 0.693145751953125f)\n"
-            "            - (float)k * 1.428606765330187045e-6f;\n"
-            "  float poly = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + r * (\n"
-            "      0.041666668f + r * (0.0083333338f + r * 0.0013888889f)))));\n"
-            "  union { uint32_t u; float f; } pbits;\n"
-            "  pbits.f = poly;\n"
-            "  pbits.u += ((uint32_t)k) << 23;\n"
-            "  float res = pbits.f;\n"
-            "  res = x < -87.336545f ? 0.0f : res;\n"
-            "  res = x > 88.722839f ? __builtin_inff() : res;\n"
-            "  return res;\n"
-            "}"
+        clamp = (
+            "clamp(x, -87.336545f, 88.722839f)"
+            if opencl
+            else (
+                "x < -87.336545f ? -87.336545f :\n"
+                "             (x > 88.722839f ? 88.722839f : x)"
+            )
         )
-    if op == "exp2f":
-        return (
-            f"static inline float {p}exp2f(float x) {{\n"
-            f"  return {p}expf(x * 0.6931471805599453f);\n"
-            "}"
-        )
-    if op == "tanhf":
-        return (
-            f"static inline float {p}tanhf(float x) {{\n"
-            "  float ax = __builtin_fabsf(x);\n"
-            "  float x2 = x * x;\n"
-            "  float poly = x + x * x2 * (-0.33333334f + x2 * (0.13333334f + x2 * (\n"
-            "      -0.053968254f + x2 * 0.021869488f)));\n"
-            f"  float e = {p}expf(-2.0f * ax);\n"
-            "  float t = (1.0f - e) / (1.0f + e);\n"
-            "  float signed_t = x < 0.0f ? -t : t;\n"
-            "  return ax <= 0.25f ? poly : signed_t;\n"
-            "}"
-        )
-    if op == "rsqrtf":
-        return (
-            f"static inline float {p}rsqrtf(float x) {{\n"
-            "  return 1.0f / __builtin_sqrtf(x);\n"
-            "}"
-        )
-    if op == "sigmoidf":
-        return (
-            f"static inline float {p}sigmoidf(float x) {{\n"
-            f"  return 1.0f / (1.0f + {p}expf(-x));\n"
-            "}"
-        )
-    if op == "siluf":
-        return (
-            f"static inline float {p}siluf(float x) {{\n"
-            f"  return x < -88.722839f ? 0.0f : x / (1.0f + {p}expf(-x));\n"
-            "}"
-        )
-    raise ValueError(f"unsupported fast-math op: {op!r}")
-
-
-def _render_opencl_helper(op: str, prefix: str) -> str:
-    p = prefix
-    if op == "expf":
-        return (
-            f"static inline float {p}expf(float x) {{\n"
-            "  float xc = clamp(x, -87.336545f, 88.722839f);\n"
-            "  float kf = rint(xc * 1.4426950408889634f);\n"
-            "  int k = (int)kf;\n"
-            "  float r = (xc - kf * 0.693145751953125f)\n"
-            "            - (float)k * 1.428606765330187045e-6f;\n"
-            "  float poly = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + r * (\n"
-            "      0.041666668f + r * (0.0083333338f + r * 0.0013888889f)))));\n"
+        rint_fn = "rint" if opencl else "__builtin_rintf"
+        int_ty = "int" if opencl else "int32_t"
+        inf_lit = "INFINITY" if opencl else "__builtin_inff()"
+        scale = (
             "  float res = as_float(as_uint(poly) + (((uint)k) << 23));\n"
+            if opencl
+            else (
+                "  union { uint32_t u; float f; } pbits;\n"
+                "  pbits.f = poly;\n"
+                "  pbits.u += ((uint32_t)k) << 23;\n"
+                "  float res = pbits.f;\n"
+            )
+        )
+        return (
+            f"static inline float {p}expf(float x) {{\n"
+            f"  float xc = {clamp};\n"
+            f"  float kf = {rint_fn}(xc * 1.4426950408889634f);\n"
+            f"  {int_ty} k = ({int_ty})kf;\n"
+            "  float r = (xc - kf * 0.693145751953125f)\n"
+            "            - (float)k * 1.428606765330187045e-6f;\n"
+            "  float poly = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + r * (\n"
+            "      0.041666668f + r * (0.0083333338f + r * 0.0013888889f)))));\n"
+            f"{scale}"
             "  res = x < -87.336545f ? 0.0f : res;\n"
-            "  res = x > 88.722839f ? INFINITY : res;\n"
+            f"  res = x > 88.722839f ? {inf_lit} : res;\n"
             "  return res;\n"
             "}"
         )
@@ -476,9 +390,10 @@ def _render_opencl_helper(op: str, prefix: str) -> str:
             "}"
         )
     if op == "tanhf":
+        fabs_fn = "fabs" if opencl else "__builtin_fabsf"
         return (
             f"static inline float {p}tanhf(float x) {{\n"
-            "  float ax = fabs(x);\n"
+            f"  float ax = {fabs_fn}(x);\n"
             "  float x2 = x * x;\n"
             "  float poly = x + x * x2 * (-0.33333334f + x2 * (0.13333334f + x2 * (\n"
             "      -0.053968254f + x2 * 0.021869488f)));\n"
@@ -489,9 +404,10 @@ def _render_opencl_helper(op: str, prefix: str) -> str:
             "}"
         )
     if op == "rsqrtf":
+        sqrt_fn = "sqrt" if opencl else "__builtin_sqrtf"
         return (
             f"static inline float {p}rsqrtf(float x) {{\n"
-            "  return 1.0f / sqrt(x);\n"
+            f"  return 1.0f / {sqrt_fn}(x);\n"
             "}"
         )
     if op == "sigmoidf":
@@ -515,15 +431,7 @@ def freestanding_math_preamble(
     *,
     name_prefix: str | None = None,
 ) -> str:
-    """Emit freestanding, vectorizable math helpers for ``used_ops`` under ``policy``.
-
-    Returns an empty string when ``policy.fast_transcendentals`` is ``False``
-    (``"exact"`` and ``"reassoc"`` never emit approximate transcendentals) or
-    when ``used_ops`` contains no supported fast-math ops.
-
-    Only the operations actually referenced in ``used_ops`` (plus their direct
-    dependencies) are emitted.
-    """
+    """Emit freestanding vectorizable math helpers for ``used_ops``."""
     if not policy.fast_transcendentals or not used_ops:
         return ""
     ordered = _resolve_used_ops(used_ops)
@@ -531,13 +439,9 @@ def freestanding_math_preamble(
         return ""
 
     target = (policy.target or "c").lower()
-    if name_prefix is None:
-        prefix = "" if target == "wasm" else "loopty_fast_"
-    else:
-        prefix = name_prefix
-
-    render = _render_opencl_helper if target == "opencl" else _render_c_wasm_helper
-    blocks = [render(op, prefix) for op in ordered]
+    default_prefix = "" if target == "wasm" else "loopty_fast_"
+    prefix = default_prefix if name_prefix is None else name_prefix
+    blocks = [_render_helper(op, prefix, opencl=(target == "opencl")) for op in ordered]
     header = (
         f"/* loopty fast_math ({policy.exactness}, target={policy.target}, "
         f"max_ulp<={policy.max_ulp_bound:g}) */\n"
@@ -596,12 +500,7 @@ def fast_math_facts(
     *,
     used_ops: Collection[str] | None = None,
 ) -> tuple[Any, ...]:
-    """Emit lanky ledger :class:`~lanky.ledger.Fact` entries for ``policy``.
-
-    Transparently documents the exact floating-point policy, FMA allowance,
-    compiler flags, overall ``max_ulp``, and per-op ULP bounds so relaxed math
-    is never hidden silently.
-    """
+    """Emit lanky ledger :class:`~lanky.ledger.Fact` entries for ``policy``."""
     from lanky.ledger import Fact, Status, fact_id
 
     eff_policy = policy if policy is not None else math_policy_for(schedule)

@@ -1,13 +1,4 @@
-"""Verified declarative performance contracts for Loopty schedules.
-
-Checks concrete structural, ISA, register-spill, barrier, and roofline
-invariants against a :class:`~loopty.schedule.Schedule` (plus optional emitted
-source ``code`` and backend ``compiler_stats``) and fails fast with concrete
-witnesses instead of letting silent no-op fallbacks ship.
-
-Zero top-level imports of ``loopy``, ``islpy``, ``pymbolic``, ``pyopencl``,
-``lanky``, ``loopty.tools``, or ``loopty.stdlib``.
-"""
+"""Verified declarative performance contracts for Loopty schedules."""
 
 from __future__ import annotations
 
@@ -30,9 +21,6 @@ __all__ = [
     "check_contracts",
     "enforce_contracts",
 ]
-
-
-# {{{ Core contract dataclasses & exception
 
 
 @dataclass(frozen=True)
@@ -98,12 +86,6 @@ class PerformanceContractError(AssertionError):
         super().__init__(report.summary())
 
 
-# }}}
-
-
-# {{{ Declarative contract constructors
-
-
 def _axis_name(axis: Any) -> str:
     if isinstance(axis, str):
         return axis.strip()
@@ -119,12 +101,7 @@ def _axis_name(axis: Any) -> str:
 
 
 def assert_tiled(axis: Any, min_factor: int = 2) -> PerformanceContract:
-    """Assert that ``axis`` is genuinely tiled/split by at least ``min_factor``.
-
-    Checks both the schedule's lowered IR/loop structure and (when supplied)
-    emitted source code, catching silent no-op fallbacks where a requested
-    tile silently devolved into a plain unit-stride scalar loop.
-    """
+    """Assert that ``axis`` is genuinely tiled/split by at least ``min_factor``."""
     if (
         isinstance(min_factor, bool)
         or not isinstance(min_factor, int)
@@ -151,13 +128,7 @@ def assert_vector_width(min_bits: int = 128) -> PerformanceContract:
 
 
 def assert_isa(isa: str) -> PerformanceContract:
-    """Assert that the schedule or emitted code lowers onto ``isa``.
-
-    Recognized ISA names/aliases include ``"wmma"``, ``"wgmma"``,
-    ``"tensor_core"``, ``"relaxed_dot"``, ``"wasm_relaxed_simd"``,
-    ``"wasm_simd128"``, ``"dp4a"``, ``"cuda_dp4a"``, ``"avx2"``, ``"avx512"``,
-    ``"neon"``, ``"omp_simd"``, and ``"shfl_xor"``.
-    """
+    """Assert that the schedule or emitted code lowers onto ``isa``."""
     if not isinstance(isa, str) or not isa.strip():
         raise ValueError(f"isa must be a non-empty string, got {isa!r}")
     key = isa.strip().lower()
@@ -211,14 +182,7 @@ def assert_min_roofline_fraction(
     against: str = "best_pipe",
     allow_mixed_precision: bool = False,
 ) -> PerformanceContract:
-    """Assert scheduled ceiling reaches >= ``min_fraction`` of the roofline.
-
-    ``against`` may be ``"best_pipe"`` (default, best dtype- and target-eligible
-    hardware pipe — e.g. FP32 FMA for OpenCL FP32, FP64 DMMA for CUDA FP64,
-    FP16 Tensor Core for CUDA FP16) or ``"emitted_pipe"`` (ceiling of the
-    currently emitted ISA pipe). Pass ``allow_mixed_precision=True`` to opt
-    into comparing FP32/FP64 kernels against FP16 Tensor Core peak.
-    """
+    """Assert scheduled ceiling reaches >= ``min_fraction`` of the roofline."""
     if (
         not isinstance(min_fraction, int | float)
         or not (0.0 <= float(min_fraction) <= 1.0)
@@ -244,12 +208,6 @@ def assert_min_roofline_fraction(
             "allow_mixed_precision": bool(allow_mixed_precision),
         },
     )
-
-
-# }}}
-
-
-# {{{ Individual checkers
 
 
 def _schedule_steps(sched: Any) -> list[tuple[str, tuple[Any, ...], dict[str, Any]]]:
@@ -636,12 +594,6 @@ def _inspect_isa(
     )
 
 
-# }}}
-
-
-# {{{ Public API: check_contracts & enforce_contracts
-
-
 def check_contracts(
     sched: Any,
     contracts: Sequence[PerformanceContract],
@@ -903,6 +855,3 @@ def enforce_contracts(
     if not report.passed:
         raise PerformanceContractError(report)
     return report
-
-
-# }}}

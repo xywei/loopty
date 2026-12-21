@@ -1,83 +1,4 @@
-"""Window contraction: an array kept in the cells that are live at once.
-
-An array a program makes (``f = Arr.zeros_like(u)``) is stored in full, from
-the call that writes it to the calls that read it. Once a fusion runs the
-reader a step behind the writer, only a few cells of it are live at any step:
-the divergence of the Burgers flux, fused one step behind the flux, reads
-``f[j]`` and ``f[j - 2]`` at step ``j``, so the cells ``f[j - 2]``, ``f[j - 1]``
-and ``f[j]`` are all that has to be kept, and ``f`` can live in three slots,
-``f[j]`` in slot ``j % 3``. That is window contraction, and
-:meth:`loopty.schedule.Schedule.contract` is the step.
-
-A *placement* says where each cell is kept: a function from the indices of a
-cell to the indices of its slot, written in Python, ``lambda j: j % 3``. It
-is quasi-affine, a sum of the indices times numbers with ``//`` and ``%`` by
-a number, so isl can state it, and so can Lean. The cells of an array over a
-domain are the domain's points, and its placement takes the domain's
-binders: sumpy's L2P keeps one box's triangle of ``R`` over ``Where[i:
-Fin(nb), a: Fin(11), b: Fin(11), a + b <= 10]`` as ``lambda i, a, b: (a,
-b)``, in the 11 x 11 box the triangle spans.
-
-The array may be stored by several statements (a copy where ``a < 2`` and a
-recurrence elsewhere), and a statement that stores it may read it, as the
-recurrence ``R[i, a, b] = -R[i, a - 2, b + 2]`` does. Whether a placement is
-safe is a question about the schedule as it stands, and isl decides it: *no
-read sees its slot overwritten*. A read of a cell ``c``, stored by an
-instance ``w``, is safe unless an instance ``w'`` stores a cell ``c' != c``
-in the same slot after ``w`` and before the read. The question is the
-emptiness of
-
-    { (r, w') : exists w: r reads the cell w stores,
-                slot(cell(w')) = slot(cell(w)), cell(w') != cell(w),
-                w before w' before r }
-
-with "before" the order the schedule runs and ``w`` and ``w'`` instances of
-any statement that stores the array, and Lean states it from loopty's own
-description as a universal over three instances: their domains, the cells
-their accesses name, the placement, and the time vectors of the steps taken.
-Together with the strict definedness of the array (every cell read was
-stored before the read) it is what makes the window compute what the array
-did.
-
-The window is kept safe by the steps that follow: the pairs of accesses that
-touch one slot, at least one of them a write, are dependences of the schedule
-from then on, in the order it ran them when the window was taken (see
-:func:`slot_dependences`). A later step that runs one of them backwards is
-refused with its pair, as every cast is. A window of a number of cells is
-each work item's own, as loopy keeps a private temporary, so two accesses
-on two work items touch two windows and need no order: the boxes of the L2P
-on a group axis each keep a triangle. A read is refused there where the
-store of its cell is on another work item. A window of a size, ``f_window[n]``, is
-one in global memory on OpenCL, for every work item, and a step that puts
-two accesses of one slot of it on two work items is refused with the pair.
-
-For repeated stores over a translated dense axis, each read selects its
-last strictly earlier writer in the original program. A later schedule
-must still run that writer before the read, with no write to the same
-slot between them. Other affine placements use the original conservative
-check over all candidate stores. A single dense FP64 update ``f[j] += v``
-keeps the program's zero fill. A checked fusion moves each zero onto its
-updating iteration; the same physical slot holds that zero until the actual
-addition and the accumulated value until each reader observes it. Scatter
-and unsupported numeric or reduction updates are refused. An update of another
-array may read a window, ``y[node[i]] += f[i + 1] - f[i - 1]``: its updates
-commute with each other as any update's do, and the window's slots keep
-their order all the same, which :meth:`~loopty.schedule.Schedule.atomic`
-does not lift.
-
-Two lowerings. Modulo addressing, on every target: the array becomes a
-temporary of the window's shape, ``f_window[j % 3]``, and every access goes
-through the placement. A shift register, for registers on a device: the
-window along one loop, every access at a fixed distance from it
-(``f[j]``, ``f[j - 2]``), is a row of registers shifted by one at each step,
-``f_window[0] = f_window[1]; f_window[1] = f_window[2]``, so that every access
-has a constant index, which a GPU keeps in registers where an index computed
-at run time puts the array in memory.
-
-The storage reuse and its source-level obligations are separate from backend
-realization. Upstream materialization facilities may replace the realization
-while these independent obligations continue to describe the requested window.
-"""
+"""Window contraction: an array kept in the cells that are live at once."""
 
 from __future__ import annotations
 
@@ -112,9 +33,6 @@ class WindowError(ValueError):
     """A contraction that cannot be asked, with what stands in the way."""
 
 
-# {{{ the placement
-
-
 def _render(expr: Any) -> str:
     """A slot's expression as Python writes it: ``j % 3``, ``2*b + 1``."""
     return str(expr)
@@ -123,13 +41,7 @@ def _render(expr: Any) -> str:
 def normalize_pad(
     pad: int | Sequence[int] | None, ndim: int, text: str = "contract()"
 ) -> tuple[int, ...]:
-    """Normalize bank-conflict stride padding to one non-negative int per axis.
-
-    ``0`` or ``None`` gives ``(0,) * ndim``. A positive integer ``p`` pads the
-    innermost (trailing) axis by ``p``, ``(0, ..., 0, p)``, to break shared-memory
-    bank-conflict strides without wasting outer rows. A sequence of length
-    ``ndim`` pads each axis ``k`` by ``pad[k]``.
-    """
+    """Normalize bank-conflict stride padding to one non-negative int per axis."""
     if pad is None or (isinstance(pad, int) and not isinstance(pad, bool) and pad == 0):
         return (0,) * ndim
     if isinstance(pad, bool):
@@ -163,14 +75,7 @@ def normalize_pad(
 
 @dataclass(frozen=True, eq=False)
 class Placement:
-    """Where each cell of a contracted array is kept: a slot of its window.
-
-    ``names`` name the array's indices, one per axis, and ``slots`` are the
-    slot's indices as terms over them. Its repr is the Python it reads as,
-    ``lambda j: j % 3``, which is how a schedule's steps and the ids of its
-    facts name it. Optional ``pad`` adds physical stride padding per slot axis
-    (e.g. ``(0, 1)``) without changing logical isl slot bounds.
-    """
+    """Where each cell of a contracted array is kept: a slot of its window."""
 
     names: tuple[str, ...]
     slots: tuple[Any, ...]
@@ -240,15 +145,7 @@ def placement_of(
     *,
     pad: int | Sequence[int] = 0,
 ) -> Placement:
-    """The placement an author gave, read off the Python function it is.
-
-    ``given`` takes one index per axis of ``array`` and returns the slot's
-    index, or a tuple of them: ``lambda j: j % 3``, ``lambda e, a, b: b``. It
-    is called once with symbolic indices, so what it returns has to be
-    quasi-affine in them, a sum of the indices times numbers with ``//`` and
-    ``%`` by a number, which is what isl and Lean can state; anything else is
-    a :class:`WindowError` naming the slot.
-    """
+    """The placement an author gave, read off the Python function it is."""
     if isinstance(given, Placement):
         if len(given.names) != rank:
             raise WindowError(
@@ -313,11 +210,7 @@ def placement_of(
 
 
 def _walk(expr: Any) -> list[Any]:
-    """Every node of an expression, the expression first, none of them hashed.
-
-    A guard is a lanky proposition, whose ``==`` is symbolic, so the nodes
-    are listed and never put in a set.
-    """
+    """Every node of an expression, the expression first, none of them hashed."""
     from lanky.terms import init_args
 
     out: list[Any] = []
@@ -339,12 +232,6 @@ def _walk(expr: Any) -> list[Any]:
     return out
 
 
-# }}}
-
-
-# {{{ isl relations over the schedule's instance space
-
-
 def _aligned(*objs: Any) -> list[Any]:
     """isl objects with one list of parameters, so that isl combines them."""
     out = list(objs)
@@ -357,12 +244,7 @@ def _aligned(*objs: Any) -> list[Any]:
 
 
 def lift(stmt: Stmt, index: int, width: int) -> isl.Map:
-    """``{ [s, x0, x1] -> [i0] : s = index and x0 = i0 and x1 = 0 }``.
-
-    From the schedule's uniform instance space to one statement's own loops,
-    the inverse of the padding :func:`loopty.schedule._embed` lifts a domain
-    by. Primed names, which no size can have.
-    """
+    """``{ [s, x0, x1] -> [i0] : s = index and x0 = i0 and x1 = 0 }``."""
     own = len(stmt.inames)
     source = ", ".join(["s'", *(f"x{k}'" for k in range(width))])
     target = ", ".join(f"i{k}'" for k in range(own))
@@ -380,14 +262,7 @@ def uniform_access(
     domain: isl.Set,
     indices: Sequence[Any],
 ) -> isl.Map:
-    """The cells one access reaches, from the instances of its statement.
-
-    ``{ [s, x0, ...] -> [cell] }`` over the uniform instance space, at the
-    points of ``domain`` the access is made over (a sum's binders after the
-    statement's loops, which an instance does not hold, so they are
-    projected out: the access reaches every cell its sum reads). Exact, for
-    an access whose indices are quasi-affine, which the caller asks first.
-    """
+    """The cells one access reaches, from the instances of its statement."""
     relation = flow.access_relation(inames, domain, indices)
     extra = len(inames) - len(stmt.inames)
     if extra > 0:
@@ -421,12 +296,7 @@ def _in(expr: Any, array: str) -> bool:
 
 @dataclass(frozen=True)
 class Access:
-    """One access of the contracted array: who makes it, where, at which cell.
-
-    ``kind`` is ``"write"`` or ``"read"``, and ``part`` what
-    :func:`loopty.schedule._accesses` says of where in its statement it is
-    made: ``""`` in its own instruction, ``"sum"`` in the body of a sum.
-    """
+    """One access of the contracted array: who makes it, where, at which cell."""
 
     stmt: Stmt
     kind: str
@@ -454,11 +324,7 @@ def accesses(term: Term, array: str, stmts: Sequence[Stmt]) -> list[Access]:
 
 
 def window_accesses(term: Term, window: Any) -> list[Access]:
-    """Every access of a window's array: its producers' stores, then the reads.
-
-    The reads are its readers', a producer that reads the array among them
-    (a recurrence, ``R[i, a, b] = -R[i, a - 2, b + 2]``), each read once.
-    """
+    """Every access of a window's array: its producers' stores, then the reads."""
     return [
         *(
             access
@@ -518,25 +384,7 @@ def preconditions(
     shown: Any = None,
     owner: str | None = None,
 ) -> tuple[list[Stmt], list[Stmt]]:
-    """The producers and the readers of ``array``, or why it cannot be contracted.
-
-    The array is one the program made (``Arr.zeros_like``, ``Arr.zeros``),
-    which no caller sees. The statements that store it besides its zeros
-    are its producers, one or several (``R[i, a, b] = C[i, a, b]`` where
-    ``a < 2`` and the recurrence ``R[i, a, b] = -R[i, a - 2, b + 2]``
-    elsewhere), and each stores a value (``assign``, at indices isl reads
-    exactly, under no guard isl cannot state): not an update, ``f[j] +=
-    v``, which adds to the zeros a window drops. Every statement that reads
-    it, a producer of it included, reads it in a value, at indices isl reads
-    exactly, not in a guard or in the subscript of what it stores, since a
-    window is safe only where the order of the reads is the instances'.
-    Each is a :class:`WindowError` naming what stands in the way. A
-    producer that reads the array, a recurrence, is among the readers.
-    ``named`` names a statement in a message, by its id where it is not
-    given (a schedule names it by its call, :mod:`loopty.handles`), and
-    ``shown`` an array, by its path, and ``owner`` the term, as a schedule
-    names them.
-    """
+    """The producers and the readers of ``array``, or why it cannot be contracted."""
     if named is None:
 
         def named(stmt_id: str) -> str:
@@ -638,21 +486,8 @@ def preconditions(
     return producers, readers
 
 
-# }}}
-
-
-# {{{ the window's questions
-
-
 def earlier(schedule: isl.Map, instances: isl.Set) -> isl.Map:
-    """``{ a -> b : a runs before b }`` under ``schedule``, over ``instances``.
-
-    ``schedule`` takes the term's instances to their time, as the checker's
-    order does (:meth:`loopty.schedule.Schedule._commit`): the steps' maps,
-    then the time map of the order as it stands. Two instances with one
-    time, which only a loop with no order gives, are neither before the
-    other.
-    """
+    """``{ a -> b : a runs before b }`` under ``schedule``, over ``instances``."""
     lex = isl.Map.lex_lt(schedule.get_space().range())
     out = schedule.apply_range(lex).apply_range(schedule.reverse())
     out, instances = _aligned(out, instances)
@@ -700,12 +535,7 @@ def clobbers(
     reads: isl.Map, writes: isl.Map, placement: isl.Map, before: isl.Map,
     *, selected: isl.Map | None = None,
 ) -> isl.Map:
-    """``{ r -> [w -> w'] }``: a read whose slot is overwritten before it.
-
-    ``r`` reads the cell ``w`` stored, ``w'`` stores another cell into the
-    same slot, after ``w`` and before ``r``. Empty when the window is safe
-    for these reads.
-    """
+    """``{ r -> [w -> w'] }``: a read whose slot is overwritten before it."""
     reads, writes, placement, before = _aligned(reads, writes, placement, before)
     stored = reads.apply_range(writes.reverse())
     shared = same_slot(writes, writes, placement)
@@ -746,7 +576,6 @@ def live_pairs(
     return triples.range_factor_range().apply_domain(writes).apply_range(writes)
 
 
-
 def _without_params(obj: isl.Set) -> isl.Set:
     """``obj`` with its parameters existentially quantified: every size at once."""
     count = obj.dim(isl.dim_type.param)
@@ -758,12 +587,7 @@ def _without_params(obj: isl.Set) -> isl.Set:
 
 
 def _collide(rank: int, moduli: Mapping[int, int | None], skip: int) -> isl.Map:
-    """``{ c -> c' }`` colliding on every axis but ``skip`` under ``moduli``.
-
-    An axis with a modulus ``m`` collides where the two indices differ by a
-    multiple of ``m`` (``1`` is an axis dropped from the slot, which always
-    collides); one with ``None`` is kept, and collides where they are equal.
-    """
+    """``{ c -> c' }`` colliding on every axis but ``skip`` under ``moduli``."""
     source = ", ".join(f"c{k}'" for k in range(rank))
     target = ", ".join(f"d{k}'" for k in range(rank))
     constraints = ["1 = 1"]
@@ -784,17 +608,7 @@ def infer(
     extents: Sequence[Any],
     names: Sequence[str],
 ) -> Placement:
-    """The smallest window per axis, outermost first, for the live ``pairs``.
-
-    For each axis, with the axes before it as decided and those after it
-    kept: the pairs of different cells that collide on every other axis
-    are those this axis alone has to tell apart, and the largest distance
-    between them along it, plus one, is the modulus it needs. No such pair
-    drops the axis from the slot, a distance that grows with the sizes keeps
-    it whole, and so does a modulus no smaller than its extent, where that is
-    a number. The result is the placement ``lambda j: j % 3`` that
-    :func:`clobbers` is then asked about.
-    """
+    """The smallest window per axis, outermost first, for the live ``pairs``."""
     moduli: dict[int, int | None] = {}
     identity = isl.Map.identity(
         isl.Space.create_from_names(
@@ -842,13 +656,7 @@ def extents_of(
     text: str,
     array: str,
 ) -> tuple[Any, ...]:
-    """The window's shape: one extent per slot index, a number or a size.
-
-    A slot that is an index of the array keeps that axis's size; any other
-    is bounded by a number whatever the sizes, which isl finds over the
-    cells of the array. A slot below zero, or one that grows with the sizes
-    and is not an axis, is a :class:`WindowError`.
-    """
+    """The window's shape: one extent per slot index, a number or a size."""
     mapping = placement.isl_map()
     mapping, cells = _aligned(mapping, cells)
     image = cells.apply(mapping)
@@ -882,12 +690,6 @@ def extents_of(
     return tuple(out)
 
 
-# }}}
-
-
-# {{{ the kernel, rewritten
-
-
 def _fresh(name: str, taken: set[str]) -> str:
     """``name``, or ``name_`` and so on, apart from every name in ``taken``."""
     while name in taken:
@@ -900,11 +702,7 @@ _OPENCL_MANGLER_PREFIXES = ("M_", "FLT_", "DBL_", "INT_", "LONG_")
 
 
 def window_name(array: str, taken: set[str]) -> str:
-    """``f_window``: the temporary a window of ``f`` is kept in.
-
-    Avoids Loopy's OpenCL C-math symbol mangler prefixes (e.g. ``M_``), which
-    would override the temporary's declared dtype during type inference.
-    """
+    """``f_window``: the temporary a window of ``f`` is kept in."""
     stem = f"{array}_window"
     if stem.startswith(_OPENCL_MANGLER_PREFIXES):
         stem = f"w_{stem}"
@@ -936,19 +734,7 @@ def register_plan(
     skip: Sequence[str] = (),
     names: Mapping[str, str] | None = None,
 ) -> tuple[str, int, int] | str:
-    """The loop, the first offset and the count of a shift register, or why not.
-
-    A shift register keeps a window along one loop: the placement takes one
-    axis modulo a number and drops the others, and every access of the array
-    in the kernel, at that axis, is the loop plus a number. The producers
-    (their instructions) store the newest cell, the largest offset; the
-    reads are at offsets no larger, a producer's own reads among them (a
-    recurrence, ``f[j] = f[j - 1] + u[j]``, stores at 0 and reads at -1),
-    and the register count is the span of the offsets. The instructions
-    ``skip`` (the zeros the window drops) are not asked about. ``names``
-    gives the statement each instruction is, for the reason. Returns
-    ``(loop, lowest offset, count)``, or the reason in words.
-    """
+    """The loop, the first offset and the count of a shift register, or why not."""
     shown = dict(names or {})
 
     def said(insn_id: str) -> str:
@@ -1077,22 +863,7 @@ def windowed_kernel(
     register: tuple[str, int, int] | None = None,
     outer: Sequence[str] = (),
 ) -> tuple[Any, str | None]:
-    """``kernel`` with ``array`` kept in a window, or why loopy could not.
-
-    The instructions ``removed`` zero the array where the program made it,
-    and go first, as :meth:`loopty.schedule.Schedule.substitute` drops them:
-    no read sees them (the strict ``definedness`` fact). The array becomes
-    the temporary ``name`` of shape ``extents`` in ``space``, and each
-    access ``f[e]`` reads or stores the slot of ``e``.
-
-    With ``register`` (see :func:`register_plan`), the slot is the access's
-    offset from the loop, a number, and the window is shifted down by one at
-    the start of every step of the loop, before anything else in the step
-    touches it: ``f_window[0] = f_window[1]``, ``f_window[1] = f_window[2]``.
-    The shifts run in the loops ``outer`` the window's loop is nested in, as
-    the accesses do, so that each step of it inside each of theirs shifts
-    once.
-    """
+    """``kernel`` with ``array`` kept in a window, or why loopy could not."""
     import loopy as lp
     from loopy.symbolic import IdentityMapper
 
@@ -1209,12 +980,6 @@ def windowed_kernel(
     return kernel, None
 
 
-# }}}
-
-
-# {{{ in words
-
-
 def describe_cells(cells: int | Any) -> str:
     """``3 cells``, ``a row of n cells``: how many cells a window has, in words."""
     return f"{cells} cell{'s' if cells != 1 else ''}"
@@ -1238,6 +1003,3 @@ def statement_text(array: str, placement: Placement, extents: Sequence[Any]) -> 
         f"{array} kept in {describe_cells(cells)}, {cell} in slot "
         f"{placement.slot_text()}"
     )
-
-
-# }}}
