@@ -9,6 +9,7 @@ Transform to go fast; never hand-roll what a schedule can prove.
 Fuse by composition, not by copy-paste.
 Slice what is dead; prove what you drop.
 One kernel, many shapes; one math spec, many targets.
+Specify in Real; lower precision with a proof.
 The schedule is the control panel, never a black box.
 When the oracle says no, listen — never route around it.
 Let the pipeline own the arena; never pass scratch by hand.
@@ -24,7 +25,7 @@ habit that keeps numerical code small, checkable, and portable across C,
 OpenCL, CUDA, and freestanding WebAssembly — whether you are a human author
 or a coding agent.
 
-Below are the eight patterns that matter most in day-to-day Loopty code.
+Below are the nine patterns that matter most in day-to-day Loopty code.
 
 ---
 
@@ -517,6 +518,69 @@ When a genuinely new hardware pattern or lowering cannot be expressed through
 existing `Schedule`, `Pipeline`, or `LayoutTransform` primitives, **do not
 paper over it with raw C glue**. Add the missing checked primitive — with its
 ISL obligations and TCB gate — so every kernel in the codebase inherits it.
+
+---
+
+## 9. Specify in `Real`; refine precision in the schedule with a proof
+
+> *Specify in Real; lower precision with a proof.*
+
+Hardcoding `np.float32(...)` casts and fixed storage dtypes inside `@kernel`
+bodies binds mathematical formulas to one machine format and makes it easy to
+silently drop precision into `fp16` overflow or narrow-accumulator drift.
+
+**Don't:**
+
+```python
+import numpy as np
+from loopty import Arr, Fin, dims, kernel, reduce_sum
+
+nt, k, m = dims("nt k m")
+
+# Hardcoded float32 casts inside @kernel lock out fp64 oracles and checked fp16 lowering.
+@kernel
+def linear_hardcoded(
+    x: Arr[Fin[nt], Fin[k], np.float32],
+    w: Arr[Fin[m], Fin[k], np.float32],
+    b: Arr[Fin[m], np.float32],
+    out: Arr[Fin[nt], Fin[m], np.float32],
+):
+    for p, o in out.dom:
+        out[p, o] = b[o] + reduce_sum(x[p, j] * w[o, j] for j in w.dom[o])
+```
+
+**Do (The Loopty Way):**
+
+Write the kernel over `Real` (or `T = DType("T", default=Real, kind="floating")`,
+as every kernel in `loopty.stdlib.ml` does) with plain mathematical literals
+(`0.5`, `1.0`), then lower precision through checked `Schedule.precision(...)`
+or `Pipeline.precision(...)`:
+
+```python
+from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel, reduce_sum
+from loopty.stdlib import ml
+
+# Polymorphic over Real: runs natively on float64, float32, or float16 NumPy arrays
+# and lowers to any precision with formal dynamic-range & error-bound checks.
+sched_fp16 = Schedule(ml.linear, target="c").precision(
+    "fp16",
+    accum="fp32",
+    bounds={"x": (-4.0, 4.0), "w": (-1.0, 1.0), "b": (-0.5, 0.5)},
+    tol=1e-2,
+    reduction_len=128,
+)
+print(sched_fp16.precision_report().summary())
+
+# Or let Loopty choose the narrowest provably safe precision for a tolerance:
+sched_auto = Schedule(ml.linear, target="c").precision(
+    "auto", tol=1e-5, bounds=(-10.0, 10.0), reduction_len=128
+)
+```
+
+Unsafe drops — such as `fp16` when value bounds can exceed `65504`, or `fp16`
+accumulation over long reductions `K` where `K * eps_fp16` exceeds `tol` — are
+**refused** with `PrecisionBudgetError` and an actionable recommendation
+(`accum="fp32"`, `per_block_scale=True`, or promoting to `fp32`).
 
 ---
 
