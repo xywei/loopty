@@ -4085,8 +4085,8 @@ ACT 3 — Live lanky Proof Ledger & Static Bug Witness Before Launch
 ========================================================================
 ACT 4 — loopty.tools.inspect Static Cost-Model Summary
 ========================================================================
-  Static memory: __local=504 B (bank-conflict padded), __private=40 B, barriers=3
-  Cost model (generic_gpu): wg=36, occupancy=31.6%, est_regs=55/item, score=37.1
+  Static memory: __local=400 B (bank-conflict padded), __private=40 B, barriers=3
+  Cost model (generic_gpu): wg=32, occupancy=50.0%, est_regs=55/item, score=47.7
   Coalescing: reads=2 coalesced / 0 strided, writes=1 coalesced / 0 strided
   High-severity PerformanceWarnings: 0
 

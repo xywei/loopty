@@ -83,7 +83,6 @@ def test_stable_rule_order():
 @pytest.fixture
 def backend():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
 
 
 @pytest.mark.parametrize("rule", [guarded, integer_sum, reciprocal])

@@ -7,7 +7,6 @@ import pytest
 from lanky.check import import_path
 
 pytest.importorskip("egglog")
-pytest.importorskip("lanky.derivation")
 
 bench = import_path(
     str(Path(__file__).resolve().parents[1] / "benchmarks/placement_search.py")

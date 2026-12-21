@@ -166,7 +166,7 @@ jobs:
         working-directory: loopty
         run: |
           uv pip install egglog==14.0.0
-          uv run --no-sync python -c "import egglog, lanky.derivation"
+          uv run --no-sync python -c "import egglog"
 
       - name: Pytest
         if: ${{ !matrix.smoke }}

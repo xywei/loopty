@@ -12,7 +12,6 @@ from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.math import exp
 
 pytest.importorskip("egglog")
-pytest.importorskip("lanky.derivation")
 
 
 @claim

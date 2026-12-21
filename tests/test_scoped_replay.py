@@ -89,7 +89,6 @@ def test_lean_rewrites_with_the_checked_alias():
 
 def test_search_respects_the_guard():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     assert (
         propose(Schedule(triangular), RewriteSearch(triangular.y, (collect,))) is None
     )
@@ -102,7 +101,6 @@ def test_replay_cannot_drop_the_source_guard(monkeypatch):
     from dataclasses import replace
 
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     base = Schedule(diagonal)
     original = base.rewrite
 

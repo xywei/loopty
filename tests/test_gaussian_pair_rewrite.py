@@ -13,7 +13,6 @@ from loopty.executor import emit_code
 @pytest.fixture(scope="module")
 def bench():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     return import_path(
         str(Path(__file__).resolve().parents[1] / "benchmarks/gaussian_pair_rewrite.py")
     )
