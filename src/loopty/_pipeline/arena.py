@@ -28,10 +28,14 @@ __all__ = [
     "ArenaPlan",
     "BufferSpec",
     "CompiledPipeline",
+    "IndexView",
     "LoopStage",
     "Pipeline",
+    "ReshapeView",
     "SliceRef",
     "Stage",
+    "SubView",
+    "TensorView",
     "compile_pipeline",
     "emit_pipeline_c",
     "pipeline_from_program",
@@ -123,6 +127,121 @@ class SliceRef:
 
     buffer: str
     offset: str | int = 0
+
+
+@dataclass(frozen=True)
+class IndexView:
+    """Zero-copy leading-axis slice into a stacked pipeline tensor.
+
+    For a buffer of shape ``(n_layers, d1, d2, ...)``, ``IndexView("w", "l")``
+    yields a zero-copy view of shape ``(d1, d2, ...)`` at element offset
+    ``(l) * (d1 * d2 * ...)`` without manual stride arithmetic.
+    """
+
+    buffer: str
+    index: int | str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.buffer, str) or not self.buffer.isidentifier():
+            raise ValueError(
+                f"IndexView buffer must be a valid identifier, got {self.buffer!r}"
+            )
+        if isinstance(self.index, bool):
+            raise ValueError(f"IndexView index cannot be bool, got {self.index!r}")
+        if isinstance(self.index, int):
+            if self.index < 0:
+                raise ValueError(
+                    f"IndexView index must be non-negative, got {self.index}"
+                )
+        elif isinstance(self.index, str):
+            if not self.index.strip():
+                raise ValueError("IndexView index expression cannot be empty")
+        else:
+            raise TypeError(
+                f"IndexView index must be int or str, got {type(self.index).__name__}"
+            )
+
+
+@dataclass(frozen=True)
+class ReshapeView:
+    """Zero-copy contiguous reinterpretation of a pipeline buffer under ``shape``.
+
+    For example ``ReshapeView("qkv", (seq, 3, nh, hd))`` reinterprets a flat
+    ``(seq, 3 * nh * hd)`` buffer as 4D without copying, checking total element
+    conservation whenever concrete shapes are available.
+    """
+
+    buffer: str
+    shape: tuple[Any, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.buffer, str) or not self.buffer.isidentifier():
+            raise ValueError(
+                f"ReshapeView buffer must be a valid identifier, got {self.buffer!r}"
+            )
+        if isinstance(self.shape, str | bytes) or not isinstance(self.shape, Sequence):
+            raise TypeError(
+                f"ReshapeView shape must be a sequence of dims, got {self.shape!r}"
+            )
+        norm = tuple(self.shape)
+        if not norm:
+            raise ValueError("ReshapeView shape must be non-empty")
+        for dim in norm:
+            c = _is_concrete_dim(dim)
+            if c is not None and c <= 0:
+                raise ValueError(
+                    f"ReshapeView dimensions must be positive, got {dim!r} in {norm!r}"
+                )
+        object.__setattr__(self, "shape", norm)
+
+
+@dataclass(frozen=True)
+class SubView:
+    """Zero-copy sub-tensor view at element ``offset`` with optional ``shape``.
+
+    Validates at compile / arena-planning time that ``[offset, offset + numel)``
+    stays within the underlying buffer's total element count.
+    """
+
+    buffer: str
+    offset: int | str = 0
+    shape: tuple[Any, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.buffer, str) or not self.buffer.isidentifier():
+            raise ValueError(
+                f"SubView buffer must be a valid identifier, got {self.buffer!r}"
+            )
+        if isinstance(self.offset, bool):
+            raise ValueError(f"SubView offset cannot be bool, got {self.offset!r}")
+        if isinstance(self.offset, int) and self.offset < 0:
+            raise ValueError(
+                f"SubView offset must be non-negative, got {self.offset}"
+            )
+        if not isinstance(self.offset, int | str):
+            raise TypeError(
+                f"SubView offset must be int or str, got {type(self.offset).__name__}"
+            )
+        if self.shape is not None:
+            if isinstance(self.shape, str | bytes) or not isinstance(
+                self.shape, Sequence
+            ):
+                raise TypeError(
+                    f"SubView shape must be a sequence of dims, got {self.shape!r}"
+                )
+            norm = tuple(self.shape)
+            if not norm:
+                raise ValueError("SubView shape must be non-empty when provided")
+            for dim in norm:
+                c = _is_concrete_dim(dim)
+                if c is not None and c <= 0:
+                    raise ValueError(
+                        f"SubView dimensions must be positive, got {dim!r} in {norm!r}"
+                    )
+            object.__setattr__(self, "shape", norm)
+
+
+TensorView = SliceRef | IndexView | ReshapeView | SubView
 
 
 @dataclass(frozen=True)
@@ -336,6 +455,14 @@ def _binding_target(value: Any) -> tuple[str | None, str | None, Any]:
     if isinstance(value, SliceRef):
         off = str(value.offset) if value.offset not in (0, "0", "") else None
         return value.buffer, off, None
+    if isinstance(value, IndexView):
+        # Exact stride-scaled offset is resolved via _resolve_binding_c_offset.
+        return value.buffer, f"__index__:{value.index}", None
+    if isinstance(value, ReshapeView):
+        return value.buffer, None, None
+    if isinstance(value, SubView):
+        off = str(value.offset) if value.offset not in (0, "0", "") else None
+        return value.buffer, off, None
     if isinstance(value, numbers.Number):
         return None, None, value
     if isinstance(value, str):
@@ -350,6 +477,222 @@ def _binding_target(value: Any) -> tuple[str | None, str | None, Any]:
                 return head, tail.strip(), None
         return text, None, None
     raise TypeError(f"unsupported stage argument binding: {value!r}")
+
+
+def _subst_c_expr(expr: str, stage_smap: Mapping[str, str]) -> str:
+    """Substitute stage-local size variable names into a C offset expression."""
+    import re
+
+    if not stage_smap:
+        return expr
+    out = expr
+    for k, v in stage_smap.items():
+        if k != v:
+            out = re.sub(rf"\b{re.escape(k)}\b", f"({v})", out)
+    return out
+
+
+def _resolve_binding_c_offset(
+    value: Any,
+    buffer_shapes: Mapping[str, tuple[Any, ...]],
+    stage_smap: Mapping[str, str],
+) -> tuple[str | None, str | None, Any]:
+    """Resolve any stage binding (including structured views) to C offset expr."""
+    if isinstance(value, IndexView):
+        buf_shape = buffer_shapes.get(value.buffer, ())
+        if len(buf_shape) < 2:
+            raise ValueError(
+                f"IndexView on buffer {value.buffer!r} requires rank >= 2, "
+                f"got shape {buf_shape!r}"
+            )
+        trailing = buf_shape[1:]
+        concrete_trailing = [_is_concrete_dim(ax) for ax in trailing]
+        if all(c is not None for c in concrete_trailing):
+            stride = 1
+            for c in concrete_trailing:
+                assert c is not None
+                stride *= c
+            if isinstance(value.index, int):
+                off_val = value.index * stride
+                return value.buffer, (None if off_val == 0 else str(off_val)), None
+            idx_s = _subst_c_expr(value.index.strip(), stage_smap)
+            if idx_s == "0":
+                return value.buffer, None, None
+            return value.buffer, f"(({idx_s}) * {stride})", None
+        stride_c = " * ".join(
+            f"({_shape_expr_to_c(ax, stage_smap)})" for ax in trailing
+        )
+        if value.index in (0, "0"):
+            return value.buffer, None, None
+        idx_c = (
+            str(value.index)
+            if isinstance(value.index, int)
+            else _subst_c_expr(value.index.strip(), stage_smap)
+        )
+        return value.buffer, f"(({idx_c}) * ({stride_c}))", None
+    if isinstance(value, ReshapeView):
+        return value.buffer, None, None
+    if isinstance(value, SubView):
+        if value.offset in (0, "0", ""):
+            return value.buffer, None, None
+        off = (
+            str(value.offset)
+            if isinstance(value.offset, int)
+            else _subst_c_expr(value.offset.strip(), stage_smap)
+        )
+        return value.buffer, off, None
+    return _binding_target(value)
+
+
+def _try_eval_numel(
+    shape: Sequence[Any], sizes: Mapping[str, int]
+) -> int | None:
+    """Evaluate total element count of ``shape`` if all dimensions resolve."""
+    if not shape:
+        return None
+    total = 1
+    for ax in shape:
+        try:
+            d = eval_dim_expr(ax, sizes)
+        except ValueError:
+            return None
+        if d < 0:
+            raise ValueError(f"negative dimension {d} in shape {tuple(shape)!r}")
+        total *= d
+    return total
+
+
+def _validate_views(
+    pipeline: Pipeline, sizes: Mapping[str, int]
+) -> None:
+    """Compile-time bounds & element-conservation checks for structured views."""
+    from loopty.term import ArrType
+
+    for flat in pipeline._flat_stages:
+        stage_label = flat.stage.name or flat.term.name
+        stage_smap = pipeline._stage_size_maps.get(flat.index, {})
+        loop_vars = {lp.var for lp in flat.loop_stack}
+        for pname, ptype in flat.term.params:
+            if not isinstance(ptype, ArrType):
+                continue
+            binding = flat.resolved_args[pname]
+            if isinstance(binding, IndexView):
+                buf_shape = pipeline._buffer_shapes.get(binding.buffer, ())
+                if len(buf_shape) < 2:
+                    raise ValueError(
+                        f"IndexView on buffer {binding.buffer!r} in stage "
+                        f"{stage_label!r} param {pname!r} requires rank >= 2, "
+                        f"got shape {buf_shape!r}"
+                    )
+                if len(buf_shape) - 1 != len(ptype.axes):
+                    raise ValueError(
+                        f"IndexView on buffer {binding.buffer!r} (shape "
+                        f"{buf_shape!r}) yields rank {len(buf_shape) - 1}, "
+                        f"incompatible with stage {stage_label!r} param "
+                        f"{pname!r} rank {len(ptype.axes)}"
+                    )
+                try:
+                    dim0 = eval_dim_expr(buf_shape[0], sizes)
+                except ValueError:
+                    dim0 = None
+                idx_val: int | None = None
+                if isinstance(binding.index, int):
+                    idx_val = binding.index
+                elif isinstance(binding.index, str):
+                    stripped = binding.index.strip()
+                    if stripped not in loop_vars:
+                        try:
+                            idx_val = eval_dim_expr(stripped, sizes)
+                        except ValueError:
+                            idx_val = None
+                    elif dim0 is not None:
+                        for lp in flat.loop_stack:
+                            if lp.var == stripped:
+                                try:
+                                    cnt = eval_dim_expr(lp.count, sizes)
+                                except ValueError:
+                                    cnt = None
+                                if cnt is not None and cnt > dim0:
+                                    raise ValueError(
+                                        f"IndexView on buffer {binding.buffer!r} "
+                                        f"indexed by loop {lp.var!r} (count {cnt}) "
+                                        f"exceeds leading axis size {dim0}"
+                                    )
+                                break
+                if idx_val is not None:
+                    if idx_val < 0:
+                        raise ValueError(
+                            f"IndexView on buffer {binding.buffer!r} index "
+                            f"{idx_val} must be non-negative"
+                        )
+                    if dim0 is not None and idx_val >= dim0:
+                        raise ValueError(
+                            f"IndexView on buffer {binding.buffer!r} index "
+                            f"{idx_val} out of bounds for leading axis size {dim0}"
+                        )
+            elif isinstance(binding, ReshapeView):
+                if len(binding.shape) != len(ptype.axes):
+                    raise ValueError(
+                        f"ReshapeView on buffer {binding.buffer!r} shape "
+                        f"{binding.shape!r} rank {len(binding.shape)} does not "
+                        f"match stage {stage_label!r} param {pname!r} rank "
+                        f"{len(ptype.axes)}"
+                    )
+                buf_shape = pipeline._buffer_shapes.get(binding.buffer, ())
+                buf_numel = _try_eval_numel(buf_shape, sizes)
+                view_numel = _try_eval_numel(binding.shape, sizes)
+                if (
+                    buf_numel is not None
+                    and view_numel is not None
+                    and buf_numel != view_numel
+                ):
+                    raise ValueError(
+                        f"ReshapeView on buffer {binding.buffer!r} shape "
+                        f"{binding.shape!r} has {view_numel} elements, expected "
+                        f"{buf_numel} for buffer shape {buf_shape!r}"
+                    )
+            elif isinstance(binding, SubView):
+                if binding.shape is not None and len(binding.shape) != len(ptype.axes):
+                    raise ValueError(
+                        f"SubView on buffer {binding.buffer!r} shape "
+                        f"{binding.shape!r} rank {len(binding.shape)} does not "
+                        f"match stage {stage_label!r} param {pname!r} rank "
+                        f"{len(ptype.axes)}"
+                    )
+                buf_shape = pipeline._buffer_shapes.get(binding.buffer, ())
+                buf_numel = _try_eval_numel(buf_shape, sizes)
+                view_shape = (
+                    binding.shape
+                    if binding.shape is not None
+                    else tuple(_subst_axis(ax, stage_smap) for ax in ptype.axes)
+                )
+                view_numel = _try_eval_numel(view_shape, sizes)
+                off_val: int | None = None
+                if isinstance(binding.offset, int):
+                    off_val = binding.offset
+                elif isinstance(binding.offset, str):
+                    stripped = binding.offset.strip()
+                    if stripped not in loop_vars:
+                        try:
+                            off_val = eval_dim_expr(stripped, sizes)
+                        except ValueError:
+                            off_val = None
+                if off_val is not None:
+                    if off_val < 0:
+                        raise ValueError(
+                            f"SubView on buffer {binding.buffer!r} offset "
+                            f"{off_val} must be non-negative"
+                        )
+                    if (
+                        buf_numel is not None
+                        and view_numel is not None
+                        and off_val + view_numel > buf_numel
+                    ):
+                        raise ValueError(
+                            f"SubView on buffer {binding.buffer!r} covers "
+                            f"elements [{off_val}, {off_val + view_numel}), "
+                            f"exceeding buffer size {buf_numel}"
+                        )
 
 
 def _stage_term(stage: Stage) -> Any:
@@ -720,24 +1063,62 @@ class Pipeline:
                     target, off, lit = _binding_target(binding)
                     if target is None or target in loop_vars:
                         continue
-                    if target not in self._buffer_shapes:
-                        continue
-                    existing_shape = self._buffer_shapes[target]
-                    if off is None:
-                        if len(existing_shape) != len(ptype.axes):
+                    if isinstance(binding, ReshapeView):
+                        if len(binding.shape) != len(ptype.axes):
                             raise ValueError(
-                                f"incompatible shape rank for buffer {target!r}: "
-                                f"{existing_shape!r} "
-                                f"(from {shape_source.get(target, 'spec')}) vs "
-                                f"{tuple(ptype.axes)!r} "
-                                f"(from stage {stage_label!r} param {pname!r})"
+                                f"ReshapeView on buffer {target!r} shape "
+                                f"{binding.shape!r} rank {len(binding.shape)} "
+                                f"does not match stage {stage_label!r} param "
+                                f"{pname!r} rank {len(ptype.axes)}"
                             )
-                        aligned_existing: tuple[Any, ...] | None = existing_shape
-                    elif len(existing_shape) > len(ptype.axes):
-                        # Stacked higher-rank buffer sliced along leading axis/axes
-                        aligned_existing = existing_shape[-len(ptype.axes) :]
+                        aligned_existing: tuple[Any, ...] | None = binding.shape
+                        existing_shape = self._buffer_shapes.get(target, binding.shape)
+                    elif isinstance(binding, SubView) and binding.shape is not None:
+                        if len(binding.shape) != len(ptype.axes):
+                            raise ValueError(
+                                f"SubView on buffer {target!r} shape "
+                                f"{binding.shape!r} rank {len(binding.shape)} "
+                                f"does not match stage {stage_label!r} param "
+                                f"{pname!r} rank {len(ptype.axes)}"
+                            )
+                        aligned_existing = binding.shape
+                        existing_shape = self._buffer_shapes.get(target, binding.shape)
+                    elif target not in self._buffer_shapes:
+                        continue
                     else:
-                        aligned_existing = None
+                        existing_shape = self._buffer_shapes[target]
+                        if isinstance(binding, IndexView):
+                            if len(existing_shape) != len(ptype.axes) + 1:
+                                raise ValueError(
+                                    f"IndexView on buffer {target!r} (shape "
+                                    f"{existing_shape!r}) yields rank "
+                                    f"{len(existing_shape) - 1}, incompatible "
+                                    f"with stage {stage_label!r} param "
+                                    f"{pname!r} rank {len(ptype.axes)}"
+                                )
+                            aligned_existing = existing_shape[1:]
+                        elif isinstance(binding, SubView):
+                            aligned_existing = (
+                                existing_shape[-len(ptype.axes) :]
+                                if len(existing_shape) > len(ptype.axes)
+                                else None
+                            )
+                        elif off is None:
+                            if len(existing_shape) != len(ptype.axes):
+                                raise ValueError(
+                                    f"incompatible shape rank for buffer "
+                                    f"{target!r}: {existing_shape!r} "
+                                    f"(from {shape_source.get(target, 'spec')}) "
+                                    f"vs {tuple(ptype.axes)!r} "
+                                    f"(from stage {stage_label!r} "
+                                    f"param {pname!r})"
+                                )
+                            aligned_existing = existing_shape
+                        elif len(existing_shape) > len(ptype.axes):
+                            # Stacked higher-rank buffer sliced along leading axis
+                            aligned_existing = existing_shape[-len(ptype.axes) :]
+                        else:
+                            aligned_existing = None
 
                     if aligned_existing is None:
                         continue
@@ -791,6 +1172,31 @@ class Pipeline:
                     binding = flat.resolved_args[pname]
                     target, off, lit = _binding_target(binding)
                     if target is None or target in loop_vars or off is not None:
+                        continue
+                    if isinstance(binding, ReshapeView):
+                        if target not in self._buffer_shapes:
+                            self._buffer_shapes[target] = tuple(
+                                _subst_axis(ax, stage_smap) for ax in binding.shape
+                            )
+                            shape_source[target] = (
+                                f"ReshapeView in stage {stage_label!r} param {pname!r}"
+                            )
+                            changed = True
+                        continue
+                    if isinstance(binding, SubView):
+                        if target not in self._buffer_shapes:
+                            src_axes = (
+                                binding.shape
+                                if binding.shape is not None
+                                else ptype.axes
+                            )
+                            self._buffer_shapes[target] = tuple(
+                                _subst_axis(ax, stage_smap) for ax in src_axes
+                            )
+                            shape_source[target] = (
+                                f"SubView in stage {stage_label!r} param {pname!r}"
+                            )
+                            changed = True
                         continue
                     inferred_shape = tuple(
                         _subst_axis(ax, stage_smap) for ax in ptype.axes
@@ -855,7 +1261,21 @@ class Pipeline:
                     continue
                 binding = flat.resolved_args[pname]
                 target, off, lit = _binding_target(binding)
-                if target is None or target in loop_vars or off is not None:
+                if target is None or target in loop_vars:
+                    continue
+                if isinstance(binding, ReshapeView):
+                    for ax in binding.shape:
+                        if isinstance(ax, prim.Variable):
+                            register_size(ax.name)
+                        elif isinstance(ax, str) and ax.strip().isidentifier():
+                            register_size(ax.strip())
+                elif isinstance(binding, SubView) and binding.shape is not None:
+                    for ax in binding.shape:
+                        if isinstance(ax, prim.Variable):
+                            register_size(ax.name)
+                        elif isinstance(ax, str) and ax.strip().isidentifier():
+                            register_size(ax.strip())
+                elif off is not None and not isinstance(binding, IndexView):
                     continue
                 if target in self._buffer_shapes:
                     for ax in self._buffer_shapes[target]:
@@ -892,6 +1312,8 @@ class Pipeline:
                 alignment=sspec.alignment,
                 zero_init=sspec.zero_init,
             )
+
+        _validate_views(self, self.size_hints)
 
     @property
     def inputs(self) -> tuple[str, ...]:
@@ -1077,6 +1499,7 @@ class Pipeline:
         if align <= 0 or (align & (align - 1)) != 0:
             raise ValueError(f"alignment must be a positive power of two, got {align}")
         merged_sizes = {**self.size_hints, **(sizes or {})}
+        _validate_views(self, merged_sizes)
         intervals = self.liveness_intervals()
 
         # Evaluate sizes for every internal buffer
@@ -1207,6 +1630,284 @@ class Pipeline:
         from loopty._pipeline.slicing import _prune_dead_slices
 
         return _prune_dead_slices(self, output_demand, size_hints=size_hints)
+
+    def fuse_stages(
+        self,
+        stage_a: str | int | Sequence[str | int],
+        stage_b: str | int | None = None,
+        *,
+        contract_intermediates: bool = True,
+        name: str | None = None,
+    ) -> Pipeline:
+        """Fuse two (or a chain of) adjacent stages connected by an internal buffer.
+
+        Verifies legality via :func:`~loopty.fusion.fuse_kernels` (ISL write
+        injectivity, coverage ``R_C ⊆ W_P``, cross-iteration clobber freedom,
+        and ``0 REFUTED`` obligations), contracts the intermediate buffer when
+        ``contract_intermediates=True``, removes the eliminated buffer from the
+        pipeline arena, and returns a new checked :class:`Pipeline`.
+        """
+        from loopty.fusion import FusionError, fuse_kernels
+        from loopty.schedule import Schedule
+
+        if stage_b is None:
+            if isinstance(stage_a, str | bytes) or not isinstance(
+                stage_a, Sequence
+            ):
+                raise TypeError(
+                    "fuse_stages requires either (stage_a, stage_b) or a "
+                    "sequence of >= 2 adjacent stage names/indices"
+                )
+            seq = list(stage_a)
+            if len(seq) < 2:
+                raise ValueError(
+                    "fuse_stages sequence requires at least 2 adjacent stages"
+                )
+            cur = self
+            cur_first: str | int = seq[0]
+            for idx_step, nxt in enumerate(seq[1:]):
+                is_last = idx_step == len(seq) - 2
+                step_name = name if is_last else None
+                cur = cur.fuse_stages(
+                    cur_first,
+                    nxt,
+                    contract_intermediates=contract_intermediates,
+                    name=step_name,
+                )
+                # After fusing (cur_first, nxt) into one stage, track its name
+                if step_name is not None:
+                    cur_first = step_name
+                else:
+                    # Find the newly fused stage name (last fused label)
+                    cur_first = cur._last_fused_stage_name  # type: ignore[attr-defined]
+            return cur
+
+        def _stage_label(st: Stage) -> str:
+            return st.name or _stage_term(st).name
+
+        flat_by_stage_id = {id(f.stage): f for f in self._flat_stages}
+
+        def _matches(st: Stage, sel: str | int, local_idx: int) -> bool:
+            if isinstance(sel, int) and not isinstance(sel, bool):
+                flat = flat_by_stage_id.get(id(st))
+                return (flat is not None and flat.index == sel) or local_idx == sel
+            return _stage_label(st) == sel or _stage_term(st).name == sel
+
+        # Locate adjacent (sa, sb) inside the same node sequence
+        found_pair: tuple[Stage, Stage] | None = None
+
+        def _find_in(nodes: Sequence[Stage | LoopStage]) -> None:
+            nonlocal found_pair
+            if found_pair is not None:
+                return
+            for i in range(len(nodes)):
+                node = nodes[i]
+                if isinstance(node, LoopStage):
+                    _find_in(node.stages)
+                    if found_pair is not None:
+                        return
+                elif (
+                    i + 1 < len(nodes)
+                    and isinstance(nodes[i + 1], Stage)
+                    and _matches(node, stage_a, i)
+                    and _matches(nodes[i + 1], stage_b, i + 1)
+                ):
+                    found_pair = (node, nodes[i + 1])  # type: ignore[assignment]
+                    return
+
+        _find_in(self.stages)
+        if found_pair is None:
+            raise ValueError(
+                f"could not find adjacent Stage pair ({stage_a!r}, {stage_b!r}) "
+                f"in pipeline {self.name!r}"
+            )
+        sa, sb = found_pair
+        fa = flat_by_stage_id[id(sa)]
+        fb = flat_by_stage_id[id(sb)]
+
+        # Identify the pipeline-internal buffer connecting sa -> sb
+        io_set = set(self._input_specs) | set(self._output_specs)
+        candidates = sorted((fa.written_buffers & fb.read_buffers) - io_set)
+        if not candidates:
+            raise FusionError(
+                f"stages {_stage_label(sa)!r} and {_stage_label(sb)!r} share no "
+                "pipeline-internal intermediate buffer to fuse",
+                producer=_stage_label(sa),
+                consumer=_stage_label(sb),
+            )
+        if len(candidates) > 1:
+            raise FusionError(
+                f"stages {_stage_label(sa)!r} and {_stage_label(sb)!r} share "
+                f"multiple internal buffers {candidates}; fuse one at a time",
+                producer=_stage_label(sa),
+                consumer=_stage_label(sb),
+            )
+        mid = candidates[0]
+
+        # Ensure no other stage in the pipeline reads or writes `mid`
+        other_users = [
+            _stage_label(f.stage)
+            for f in self._flat_stages
+            if f.index not in (fa.index, fb.index)
+            and (mid in f.read_buffers or mid in f.written_buffers)
+        ]
+        if other_users:
+            raise FusionError(
+                f"cannot fuse stages over internal buffer {mid!r}: also used by "
+                f"stage(s) {other_users}",
+                producer=_stage_label(sa),
+                consumer=_stage_label(sb),
+                buffer=mid,
+            )
+
+        # Find exact kernel parameter names bound to `mid`
+        p_mid_params = [
+            pn
+            for pn, _pt in fa.term.params
+            if _binding_target(fa.resolved_args[pn])[0] == mid
+        ]
+        c_mid_params = [
+            pn
+            for pn, _pt in fb.term.params
+            if _binding_target(fb.resolved_args[pn])[0] == mid
+        ]
+        if len(p_mid_params) != 1 or len(c_mid_params) != 1:
+            raise FusionError(
+                f"expected unique producer/consumer parameter binding for {mid!r}",
+                producer=_stage_label(sa),
+                consumer=_stage_label(sb),
+                buffer=mid,
+            )
+        p_buf_param = p_mid_params[0]
+        c_buf_param = c_mid_params[0]
+        for label_s, bval in (
+            (_stage_label(sa), fa.resolved_args[p_buf_param]),
+            (_stage_label(sb), fb.resolved_args[c_buf_param]),
+        ):
+            if isinstance(bval, SliceRef | IndexView | SubView | ReshapeView):
+                raise FusionError(
+                    f"cannot fuse over viewed intermediate buffer {mid!r} in "
+                    f"stage {label_s!r} ({bval!r})",
+                    producer=_stage_label(sa),
+                    consumer=_stage_label(sb),
+                    buffer=mid,
+                )
+
+        # Build collision-free parameter rename maps & fused Stage.args
+        p_pmap: dict[str, str] = {}
+        c_pmap: dict[str, str] = {}
+        fused_args: dict[str, Any] = {}
+        binding_to_param: dict[str, str] = {}
+        used_pnames: set[str] = {mid}
+
+        def _alloc_param(orig_name: str, binding: Any, suffix: str) -> str:
+            if isinstance(binding, str) and binding.strip().isidentifier():
+                bkey = binding.strip()
+                if bkey in binding_to_param:
+                    return binding_to_param[bkey]
+                cand = bkey if bkey not in used_pnames else f"{orig_name}_{suffix}"
+            else:
+                cand = (
+                    orig_name
+                    if orig_name not in used_pnames
+                    else f"{orig_name}_{suffix}"
+                )
+            base = cand
+            k_i = 0
+            while cand in used_pnames:
+                k_i += 1
+                cand = f"{base}_{k_i}"
+            used_pnames.add(cand)
+            if isinstance(binding, str) and binding.strip().isidentifier():
+                binding_to_param[binding.strip()] = cand
+            fused_args[cand] = binding
+            return cand
+
+        for pn, _pt in fa.term.params:
+            if pn == p_buf_param:
+                continue
+            p_pmap[pn] = _alloc_param(pn, fa.resolved_args[pn], "p")
+        for pn, _pt in fb.term.params:
+            if pn == c_buf_param:
+                continue
+            c_pmap[pn] = _alloc_param(pn, fb.resolved_args[pn], "c")
+
+        prod_obj = (
+            sa.schedule.kernel
+            if isinstance(sa.schedule, Schedule)
+            else sa.schedule
+        )
+        cons_obj = (
+            sb.schedule.kernel
+            if isinstance(sb.schedule, Schedule)
+            else sb.schedule
+        )
+        fused_stage_name = name or f"{_stage_label(sa)}_{_stage_label(sb)}_fused"
+        fused_res = fuse_kernels(
+            prod_obj,
+            cons_obj,
+            buffer=mid,
+            name=fused_stage_name,
+            producer_buffer=p_buf_param,
+            consumer_buffer=c_buf_param,
+            producer_param_map=p_pmap,
+            consumer_param_map=c_pmap,
+            contract_intermediate=contract_intermediates,
+        )
+
+        # Preserve explicit Schedule target when either stage used one
+        fused_sched: Any = fused_res.kernel
+        if isinstance(sa.schedule, Schedule):
+            fused_sched = Schedule(fused_res.kernel, target=sa.schedule.target)
+        elif isinstance(sb.schedule, Schedule):
+            fused_sched = Schedule(fused_res.kernel, target=sb.schedule.target)
+
+        fused_stage = Stage(fused_sched, args=fused_args, name=fused_stage_name)
+
+        def _replace_in(
+            nodes: Sequence[Stage | LoopStage],
+        ) -> list[Stage | LoopStage]:
+            out: list[Stage | LoopStage] = []
+            i = 0
+            while i < len(nodes):
+                node = nodes[i]
+                if isinstance(node, LoopStage):
+                    out.append(
+                        LoopStage(
+                            node.var,
+                            node.count,
+                            _replace_in(node.stages),
+                            name=node.name,
+                        )
+                    )
+                    i += 1
+                elif (
+                    node is sa
+                    and i + 1 < len(nodes)
+                    and nodes[i + 1] is sb
+                ):
+                    out.append(fused_stage)
+                    i += 2
+                else:
+                    out.append(node)
+                    i += 1
+            return out
+
+        new_stages = _replace_in(self.stages)
+        remaining_buffers = {
+            k: v for k, v in self._scratch_specs.items() if k != mid
+        }
+        new_pipe = Pipeline(
+            self.name,
+            new_stages,
+            inputs=dict(self._input_specs),
+            outputs=dict(self._output_specs),
+            buffers=remaining_buffers,
+            alignment=self.alignment,
+            size_hints=dict(self.size_hints),
+        )
+        new_pipe._last_fused_stage_name = fused_stage_name  # type: ignore[attr-defined]
+        return new_pipe
 
     def fit_budget(
         self,
@@ -1522,7 +2223,9 @@ def _emit_pipeline_c_bundle(
                 is_ptr = isinstance(lp_arg, lp.ArrayArg)
                 if aname in param_names:
                     binding = flat.resolved_args[aname]
-                    target, off, lit = _binding_target(binding)
+                    target, off, lit = _resolve_binding_c_offset(
+                        binding, pipeline._buffer_shapes, stage_smap
+                    )
                     if target is None and lit is not None:
                         call_args.append(
                             _format_c_literal(lit, lp_arg.dtype.numpy_dtype)
@@ -1537,14 +2240,39 @@ def _emit_pipeline_c_bundle(
                             ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
                             call_args.append(f"({ctype})({target})")
                 elif aname in temp_set and is_ptr:
-                    # Kernel-internal Scratch temporary promoted off the stack
+                    # Kernel-internal local temporary promoted off the stack
                     ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
                     shape = lp_arg.shape or (1,)
-                    numel = 1
-                    for d in shape:
-                        numel *= int(d)
+                    dim_c_exprs = [
+                        _shape_expr_to_c(d, stage_smap) for d in shape
+                    ]
+                    concrete_dims: list[int] = []
+                    all_concrete = True
+                    for expr_d in dim_c_exprs:
+                        try:
+                            concrete_dims.append(eval_dim_expr(expr_d, {}))
+                        except ValueError:
+                            all_concrete = False
+                            break
                     tmp_local = f"_tmp_s{flat.index}_{aname}"
-                    body_lines.append(f"{indent}{ctype} {tmp_local}[{numel}];")
+                    if all_concrete:
+                        numel = 1
+                        for d_val in concrete_dims:
+                            numel *= max(d_val, 1)
+                        body_lines.append(
+                            f"{indent}{ctype} {tmp_local}[{numel}];"
+                        )
+                    else:
+                        numel_expr = " * ".join(
+                            f"(size_t)({e})" for e in dim_c_exprs
+                        )
+                        body_lines.append(
+                            f"{indent}size_t const {tmp_local}_n = {numel_expr};"
+                        )
+                        body_lines.append(
+                            f"{indent}{ctype} {tmp_local}"
+                            f"[{tmp_local}_n > 0 ? {tmp_local}_n : 1];"
+                        )
                     call_args.append(tmp_local)
                 else:
                     # Size parameter
