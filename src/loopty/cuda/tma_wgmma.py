@@ -18,9 +18,9 @@ Zero heavy top-level imports: importing this module never pulls in ``numpy``,
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from loopty.cuda.build import supports_wgmma_arch
 from loopty.cuda.mma_ptx import (
     EmittedCudaKernel,
     _fa2_dtype_info,
@@ -40,16 +40,6 @@ __all__ = [
     "wgmma_m64n64k16_c_coords",
     "wgmma_ptx_preamble",
 ]
-
-
-def supports_wgmma_arch(arch: str) -> bool:
-    """Return ``True`` iff ``arch`` supports Hopper ``sm_90a`` WGMMA PTX."""
-    match = re.fullmatch(r"sm_([0-9]+)([a-z]?)", arch)
-    if match is None:
-        raise ValueError(f"invalid CUDA architecture {arch!r}")
-    sm = int(match.group(1))
-    suffix = match.group(2)
-    return sm == 90 and suffix == "a"
 
 
 # {{{ Hopper 64-bit shared-memory matrix descriptor (PTX ISA 9.7.14.5.15.2)
@@ -120,35 +110,20 @@ def decode_smem_desc(desc: int) -> dict[str, int]:
 
 
 def wgmma_m64n64k16_c_coords(tid_in_wg: int) -> tuple[tuple[int, int], ...]:
-    """Exact ``(row, col)`` for the 32 FP32 accumulators of ``wgmma.m64n64k16``.
+    """Exact ``(row, col)`` for the 32 FP32 accumulators of ``wgmma.m64n64k16``."""
+    from loopty.cuda import hw_layout
 
-    For a 128-thread warpgroup (4 warps x 32 lanes):
-    warp ``w = tid_in_wg >> 5`` owns rows ``16*w .. 16*w + 15``, and each
-    4-register group ``d[4*nb .. 4*nb + 3]`` matches ``mma.sync.m16n8k16``
-    at column block ``nb * 8`` for ``nb = 0..7``.
-    """
     if not 0 <= tid_in_wg < 128:
         raise ValueError(f"tid_in_wg must be in [0, 128), got {tid_in_wg}")
-    warp = tid_in_wg >> 5
-    lane = tid_in_wg & 31
-    g = lane >> 2
-    t = lane & 3
-    row0 = warp * 16 + g
-    row1 = row0 + 8
-    coords: list[tuple[int, int]] = []
-    for nb in range(8):
-        c0 = nb * 8 + t * 2
-        coords.append((row0, c0))
-        coords.append((row0, c0 + 1))
-        coords.append((row1, c0))
-        coords.append((row1, c0 + 1))
-    return tuple(coords)
+    return hw_layout.lane_coords(
+        hw_layout.WGMMA_M64N64K16_F16, tid_in_wg, operand="D"
+    )
 
 
 # }}}
 
 
-# {{{ mbarrier Circular Buffer Safety Verifier (Zero WAR / RAW / Deadlock)
+# {{{ mbarrier Circular Buffer Safety Verifier (delegated to hw_layout BFS)
 
 
 def verify_mbarrier_ring_protocol(
@@ -156,18 +131,11 @@ def verify_mbarrier_ring_protocol(
     n_blocks: int,
     *,
     n_consumer_wg: int = 1,
+    pending_wgmma: int = 0,
 ) -> dict[str, Any]:
-    """Formally simulate the ``mbarrier`` producer-consumer circular buffer.
+    """Verify the ``mbarrier`` circular buffer via :mod:`loopty.cuda.hw_layout`."""
+    from loopty.cuda import hw_layout
 
-    Verifies across both eager-producer and lockstep interleavings that:
-    1. Every consumer wait on ``bar_full[s]`` matches the exact parity flipped
-       by the producer for the current block (zero RAW hazard, zero deadlock).
-    2. Every producer wait on ``bar_empty[s]`` (for ``iter >= stages``) matches
-       the exact parity flipped by ALL ``n_consumer_wg`` consumer warpgroups
-       after finishing ``iter - stages`` (zero WAR hazard, zero deadlock).
-    3. Every staged block is read by every consumer warpgroup before being
-       overwritten.
-    """
     if stages not in (2, 3):
         raise ValueError(f"stages must be in (2, 3), got {stages}")
     if n_blocks < 0:
@@ -175,85 +143,23 @@ def verify_mbarrier_ring_protocol(
     if n_consumer_wg not in (1, 2):
         raise ValueError(f"n_consumer_wg must be in (1, 2), got {n_consumer_wg}")
 
-    # Barrier phase state starts at 0. Waiting on parity p succeeds once the
-    # barrier has flipped strictly past phase p (i.e. flip_count >= ... and
-    # current_phase == (p ^ 1) after an odd number of flips from p).
-    # Track exact flip count per barrier for airtight epoch verification.
-    full_flips = [0] * stages
-    empty_flips = [0] * stages
-    slot_block: list[int | None] = [None] * stages
-    slot_consumers_done = [n_consumer_wg] * stages
-
-    prod_idx = 0
-    cons_idx = [0] * n_consumer_wg
-
-    steps = 0
-    max_steps = max(1, (n_blocks + 1) * (n_consumer_wg + 2) * 4)
-
-    while prod_idx < n_blocks or any(c < n_blocks for c in cons_idx):
-        progressed = False
-        steps += 1
-        if steps > max_steps:
-                raise RuntimeError(
-                    "mbarrier ring protocol deadlock detected "
-                    f"(stages={stages}, n_blocks={n_blocks}, "
-                    f"prod={prod_idx}, cons={cons_idx})"
-                )
-
-        # Producer tries to advance whenever empty barrier permits.
-        if prod_idx < n_blocks:
-            s = prod_idx % stages
-            epoch = prod_idx // stages
-            if prod_idx < stages:
-                can_produce = True
-            else:
-                req_parity = (epoch - 1) & 1
-                # Barrier has completed flip for (epoch - 1) iff empty_flips[s] >= epoch
-                # and parity flipped from req_parity -> req_parity ^ 1.
-                can_produce = (empty_flips[s] >= epoch) and (
-                    (empty_flips[s] & 1) == (req_parity ^ 1)
-                )
-            if can_produce:
-                if slot_consumers_done[s] != n_consumer_wg:
-                    raise RuntimeError(
-                        f"WAR hazard on slot {s} at prod_idx={prod_idx}: "
-                        f"{slot_consumers_done[s]}/{n_consumer_wg} consumers done"
-                    )
-                slot_block[s] = prod_idx
-                slot_consumers_done[s] = 0
-                full_flips[s] += 1
-                prod_idx += 1
-                progressed = True
-
-        # Each consumer warpgroup tries to advance whenever full barrier permits.
-        for wg in range(n_consumer_wg):
-            c = cons_idx[wg]
-            if c >= n_blocks:
-                continue
-            s = c % stages
-            epoch = c // stages
-            req_parity = epoch & 1
-            can_consume = (full_flips[s] >= epoch + 1) and (
-                (full_flips[s] & 1) == (req_parity ^ 1)
+    states_explored = 0
+    if n_blocks > 0:
+        proof = hw_layout.verify_tma_ring_protocol(
+            hw_layout.WarpGroupRingSpec(
+                stages=stages,
+                producer_warps=1,
+                consumer_warps=4 * n_consumer_wg,
+                pending=pending_wgmma,
+                n_tiles=n_blocks,
             )
-            if can_consume:
-                if slot_block[s] != c:
-                    raise RuntimeError(
-                        f"RAW hazard on slot {s} for wg={wg} at cons_idx={c}: "
-                        f"slot holds {slot_block[s]}"
-                    )
-                slot_consumers_done[s] += 1
-                if slot_consumers_done[s] == n_consumer_wg:
-                    empty_flips[s] += 1
-                cons_idx[wg] += 1
-                progressed = True
-
-        if not progressed:
+        )
+        if not proof.safe:
             raise RuntimeError(
-                "mbarrier ring protocol stalled/deadlocked "
-                f"(stages={stages}, n_blocks={n_blocks}, "
-                f"prod={prod_idx}, cons={cons_idx})"
+                f"mbarrier ring protocol {proof.violation_kind} detected "
+                f"(stages={stages}, n_blocks={n_blocks}): {proof.counterexample}"
             )
+        states_explored = proof.states_explored
 
     return {
         "stages": stages,
@@ -263,6 +169,7 @@ def verify_mbarrier_ring_protocol(
         "raw_hazards": 0,
         "war_hazards": 0,
         "deadlocks": 0,
+        "states_explored": states_explored,
     }
 
 

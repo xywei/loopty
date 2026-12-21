@@ -269,15 +269,15 @@ def test_swizzle_layout_bijection_and_bank_conflicts() -> None:
 
 def test_swizzle_hw_layout_verification() -> None:
     sw = SwizzleLayout.smem_128b_f16(64)
-    res = sw.verify_with_hw_layout(rows=64)
-    assert res["spec"].bits == 3
-    assert res["spec"].base == 4
-    assert res["spec"].shift == 7
-    assert res["is_bijection"] is True
-    assert res["is_involution"] is True
+    spec = sw.to_spec()
+    assert (spec.bits, spec.base, spec.shift) == (3, 4, 7)
+    assert sw.check_bijection(64) is True
+    res = sw.check_bank_conflicts(64)
+    assert res["spec"] == spec
+    assert res["row_ways"] == 1
+    assert res["col_ways"] == 1
     assert res["max_ways"] == 1
     assert res["conflict_free"] is True
-    assert res["bijection_fact"].status.name == "DECIDED"
     assert res["bank_fact"].status.name == "DECIDED"
 
 

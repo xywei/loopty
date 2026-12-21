@@ -23,10 +23,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from loopty.cuda.build import parse_cuda_sm as _parse_sm
 from loopty.cuda.mma_ptx import (
     EmittedCudaKernel,
     _out_dtype_info,
-    _parse_sm,
     _reconcile_mask_and_window,
 )
 from loopty.tcb_gate import verify_template_domain_contract

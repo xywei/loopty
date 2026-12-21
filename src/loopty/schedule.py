@@ -5715,9 +5715,9 @@ class Schedule:
         bank_report = layout.check_bank_conflicts(rows=check_rows)
         if bits > 0 and not bank_report["conflict_free"]:
             msg = (
-                f"{text} illegal: Swizzle<{bits}, {base}, {shift}> on "
-                f"cols={eff_cols} (elem_bytes={inferred_bytes}) has bank "
-                f"conflicts (row_ways={bank_report['row_ways']}, "
+                f"{text} illegal: loopty.cuda.hw_layout refuted Swizzle<{bits}, "
+                f"{base}, {shift}> on cols={eff_cols} (elem_bytes={inferred_bytes}) "
+                f"with bank conflicts (row_ways={bank_report['row_ways']}, "
                 f"col_ways={bank_report['col_ways']})"
             )
             raise IllegalCast(
@@ -5728,28 +5728,6 @@ class Schedule:
                     f"{self._shown_array(arr_name)} swizzle is 32-bank conflict-free",
                     status="refuted",
                     witness=bank_report,
-                    detail=msg,
-                    step=recipe,
-                    reason=msg,
-                    about=arr_name,
-                ),
-            )
-        hw_report = layout.verify_with_hw_layout(rows=check_rows)
-        if not hw_report["is_bijection"] or (
-            bits > 0 and not hw_report["conflict_free"]
-        ):
-            msg = (
-                f"{text} illegal: loopty.cuda.hw_layout refuted Swizzle<{bits}, "
-                f"{base}, {shift}> ({hw_report})"
-            )
-            raise IllegalCast(
-                msg,
-                witness=hw_report,
-                fact=self._fact(
-                    "swizzle-layout",
-                    f"{self._shown_array(arr_name)} swizzle verified by hw_layout",
-                    status="refuted",
-                    witness=hw_report,
                     detail=msg,
                     step=recipe,
                     reason=msg,
@@ -5782,7 +5760,7 @@ class Schedule:
             witness=None,
             detail=(
                 f"bijection=True, conflict_free={bank_report['conflict_free']}, "
-                f"hw_layout_max_ways={hw_report['max_ways']}"
+                f"hw_layout_max_ways={bank_report['max_ways']}"
             ),
             step=recipe,
             oracle="loopty.cuda.hw_layout",
@@ -5805,11 +5783,10 @@ class Schedule:
         """Attach and formally verify a producer-consumer ``mbarrier`` ring schedule.
 
         Verifies zero RAW/WAR hazards and deadlock freedom via
-        :func:`loopty.cuda.tma_wgmma.verify_mbarrier_ring_protocol` and
         :func:`loopty.cuda.hw_layout.verify_tma_ring_protocol`, refusing
         invalid or deadlocking ring configurations loudly with a counterexample.
         """
-        from loopty.cuda.tma_wgmma import verify_mbarrier_ring_protocol
+        from loopty.cuda import hw_layout
         from loopty.storage import UnsupportedStoragePlan
 
         recipe = (
@@ -5873,14 +5850,6 @@ class Schedule:
             )
 
         n_blocks = max(8, stages * 4)
-        ring_report = verify_mbarrier_ring_protocol(
-            stages=stages,
-            n_blocks=n_blocks,
-            n_consumer_wg=consumer_warpgroups,
-        )
-
-        from loopty.cuda import hw_layout
-
         hw_ring = hw_layout.verify_tma_ring_protocol(
             hw_layout.WarpGroupRingSpec(
                 stages=stages,
@@ -5916,7 +5885,6 @@ class Schedule:
             "pending_wgmma": pending_wgmma,
             "total_threads": (producer_warps + 4 * consumer_warpgroups) * 32,
             "verified_blocks": n_blocks,
-            "ring_report": ring_report,
             "hw_ring_states": hw_ring.states_explored,
         }
         other = self._clone()
